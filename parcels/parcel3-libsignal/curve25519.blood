@@ -1,0 +1,577 @@
+namespace parcel3_libsignal
+
+// Field arithmetic mod p = 2^255 - 19 in radix 2^29 (9 limbs), scalars
+// mod l, and extended twisted-Edwards point operations. Implemented
+// locally: Blood std exposes Ed25519 sign/verify over Edwards encodings
+// only, which does not match XEdDSA's Montgomery-key semantics.
+
+@derive(Copy, Eq)
+pub struct Fe {
+    pub v: [u64; 9]
+}
+
+pub fn fe_p() -> Fe {
+    Fe { v: [536870893, 536870911, 536870911, 536870911, 536870911, 536870911, 536870911, 536870911, 8388607] }
+}
+
+pub fn fe_d() -> Fe {
+    Fe { v: [324630691, 257584720, 276179677, 1350274, 512327687, 3980220, 432943901, 499478015, 5374828] }
+}
+
+pub fn fe_by() -> Fe {
+    Fe { v: [107374168, 322122547, 429496729, 214748364, 107374182, 322122547, 429496729, 214748364, 6710886] }
+}
+
+pub fn fe_zero() -> Fe {
+    Fe { v: [0, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+pub fn fe_one() -> Fe {
+    Fe { v: [1, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+pub fn fe_is_zero(a: Fe) -> bool {
+    let i: u64 = 0
+    while i < 9 {
+        if a.v[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn fe_ge_p(v: [u64; 9]) -> bool {
+    let p = fe_p()
+    let i = 8
+    while true {
+        if v[i] != p.v[i] {
+            return v[i] > p.v[i]
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    true
+}
+
+pub fn fe_reduce9(input: [u64; 9]) -> Fe {
+    let v = input
+    let round: u64 = 0
+    while round < 4 {
+        let i: u64 = 0
+        while i < 8 {
+            let carry = v[i] >> 29
+            v[i] &= 536870911
+            v[i + 1] += carry
+            i += 1
+        }
+        let hi = v[8] >> 23
+        v[8] &= 8388607
+        v[0] += hi * 19
+        round += 1
+    }
+    let i: u64 = 0
+    while i < 8 {
+        let carry = v[i] >> 29
+        v[i] &= 536870911
+        v[i + 1] += carry
+        i += 1
+    }
+    if fe_ge_p(v) {
+        let p = fe_p()
+        let borrow: i64 = 0
+        let j: u64 = 0
+        while j < 9 {
+            let diff = v[j].to_i64() - p.v[j].to_i64() - borrow
+            if diff < 0 {
+                diff += 536870912
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            v[j] = diff.to_u64()
+            j += 1
+        }
+    }
+    Fe { v }
+}
+
+pub fn fe_from_bytes(data: [u8]) -> Fe {
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let li: u64 = 0
+    while li < 9 {
+        let bitpos = 29 * li
+        let bytepos = bitpos / 8
+        let shift = bitpos % 8
+        let window = 0u64
+        let k: u64 = 0
+        while k < 8 {
+            let idx = bytepos + k
+            if idx < data.len() && idx < 32 {
+                window |= data[idx].to_u64() << (8 * k)
+            }
+            k += 1
+        }
+        limbs[li] = (window >> shift) & 536870911
+        li += 1
+    }
+    fe_reduce9(limbs)
+}
+
+pub fn fe_to_bytes(a: Fe) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let acc = 0u64
+    let accbits = 0u64
+    let pos = 0u64
+    let li: u64 = 0
+    while li < 9 {
+        acc |= a.v[li] << accbits
+        accbits += 29
+        while accbits >= 8 {
+            out[pos] = (acc & 255).to_u8()
+            acc >>= 8
+            accbits -= 8
+            pos += 1
+        }
+        li += 1
+    }
+    if pos < 32 {
+        out[pos] = acc.to_u8()
+    }
+    out
+}
+
+pub fn fe_add(a: Fe, b: Fe) -> Fe {
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 9 {
+        limbs[i] = a.v[i] + b.v[i]
+        i += 1
+    }
+    fe_reduce9(limbs)
+}
+
+pub fn fe_sub(a: Fe, b: Fe) -> Fe {
+    let p = fe_p()
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let borrow: i64 = 0
+    let i: u64 = 0
+    while i < 9 {
+        let diff = a.v[i].to_i64() + 2 * p.v[i].to_i64() - b.v[i].to_i64() - borrow
+        if diff < 0 {
+            diff += 536870912
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        limbs[i] = diff.to_u64()
+        i += 1
+    }
+    fe_reduce9(limbs)
+}
+
+pub fn fe_neg(a: Fe) -> Fe {
+    fe_sub(fe_zero(), a)
+}
+
+pub fn fe_mul(a: Fe, b: Fe) -> Fe {
+    let c: [u64; 17] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 9 {
+        let j: u64 = 0
+        while j < 9 {
+            c[i + j] += a.v[i] * b.v[j]
+            j += 1
+        }
+        i += 1
+    }
+    let k: u64 = 0
+    while k < 16 {
+        let carry = c[k] >> 29
+        c[k] &= 536870911
+        c[k + 1] += carry
+        k += 1
+    }
+    let f: u64 = 9
+    while f < 17 {
+        c[f - 9] += c[f] * 1216
+        f += 1
+    }
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let m: u64 = 0
+    while m < 9 {
+        limbs[m] = c[m]
+        m += 1
+    }
+    fe_reduce9(limbs)
+}
+
+pub fn fe_sq(a: Fe) -> Fe {
+    fe_mul(a, a)
+}
+
+pub fn fe_pow_exp(a: Fe, exp: [u8; 32], nbits: u64) -> Fe {
+    let result = fe_one()
+    let i = nbits
+    while true {
+        result = fe_sq(result)
+        let byte = exp[i / 8].to_u64()
+        if (byte >> (i % 8)) & 1 == 1 {
+            result = fe_mul(result, a)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn fe_invert(a: Fe) -> Fe {
+    let exp: [u8; 32] = [235, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    fe_pow_exp(a, exp, 255)
+}
+
+pub fn fe_sqrt_ratio(num: Fe, den: Fe) -> Option<Fe> {
+    if fe_is_zero(den) {
+        return .None
+    }
+    let xx = fe_mul(num, fe_invert(den))
+    let exp: [u8; 32] = [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 15]
+    let x = fe_pow_exp(xx, exp, 253)
+    if fe_sq(x) != xx {
+        let exp_i: [u8; 32] = [251, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 31]
+        let i_const = fe_pow_exp(Fe { v: [2, 0, 0, 0, 0, 0, 0, 0, 0] }, exp_i, 253)
+        x = fe_mul(x, i_const)
+    }
+    if fe_sq(x) != xx {
+        return .None
+    }
+    .Some(x)
+}
+
+pub fn fe_is_odd(a: Fe) -> bool {
+    fe_to_bytes(a)[0] & 1 == 1
+}
+
+// Scalars mod l (radix 2^64, canonical limbs < l).
+
+@derive(Copy, Eq)
+pub struct Sc {
+    pub v: [u64; 4]
+}
+
+pub fn sc_l() -> Sc {
+    let bytes = hex32("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        limbs[i] = sc_read_u64(bytes, 8 * i)
+        i += 1
+    }
+    Sc { v: limbs }
+}
+
+pub fn sc_read_u64(data: [u8], start: u64) -> u64 {
+    let value = 0u64
+    let i: u64 = 0
+    while i < 8 {
+        let idx = start + i
+        if idx < data.len() {
+            value |= data[idx].to_u64() << (8 * i)
+        }
+        i += 1
+    }
+    value
+}
+
+pub fn sc_cmp(a: Sc, b: Sc) -> i64 {
+    let i = 3
+    while true {
+        if a.v[i] > b.v[i] {
+            return 1
+        }
+        if a.v[i] < b.v[i] {
+            return -1
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn sc_sub_raw(a: Sc, b: Sc) -> Sc {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let borrow = 0u64
+    let i: u64 = 0
+    while i < 4 {
+        let ai = a.v[i]
+        let bi = b.v[i]
+        limbs[i] = ai - bi - borrow
+        if borrow == 1 {
+            borrow = if ai <= bi { 1 } else { 0 }
+        } else {
+            borrow = if ai < bi { 1 } else { 0 }
+        }
+        i += 1
+    }
+    Sc { v: limbs }
+}
+
+@overflow(wrap)
+pub fn sc_add_raw(a: Sc, b: Sc) -> (Sc, u64) {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let carry = 0u64
+    let i: u64 = 0
+    while i < 4 {
+        let s1 = a.v[i] + carry
+        let c1 = if s1 < a.v[i] { 1 } else { 0 }
+        let s2 = s1 + b.v[i]
+        let c2 = if s2 < s1 { 1 } else { 0 }
+        limbs[i] = s2
+        carry = c1 | c2
+        i += 1
+    }
+    (Sc { v: limbs }, carry)
+}
+
+pub fn sc_addmod(a: Sc, b: Sc) -> Sc {
+    let (sum, carry) = sc_add_raw(a, b)
+    let l = sc_l()
+    if carry == 1 || sc_cmp(sum, l) >= 0 {
+        return sc_sub_raw(sum, l)
+    }
+    sum
+}
+
+pub fn sc_submod(a: Sc, b: Sc) -> Sc {
+    if sc_cmp(a, b) >= 0 {
+        return sc_sub_raw(a, b)
+    }
+    let diff = sc_sub_raw(b, a)
+    sc_sub_raw(sc_l(), diff)
+}
+
+pub fn sc_neg(a: Sc) -> Sc {
+    let zero = Sc { v: [0, 0, 0, 0] }
+    if a == zero {
+        return zero
+    }
+    sc_sub_raw(sc_l(), a)
+}
+
+pub fn sc_bit(a: Sc, i: u64) -> bool {
+    (a.v[i / 64] >> (i % 64)) & 1 == 1
+}
+
+pub fn sc_mulmod(a: Sc, b: Sc) -> Sc {
+    let result = Sc { v: [0, 0, 0, 0] }
+    let i = 252
+    while true {
+        result = sc_addmod(result, result)
+        if sc_bit(b, i) {
+            result = sc_addmod(result, a)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn sc_reduce_wide(data: [u8]) -> Sc {
+    let result = Sc { v: [0, 0, 0, 0] }
+    let one = Sc { v: [1, 0, 0, 0] }
+    let bit = data.len() * 8
+    while bit > 0 {
+        bit -= 1
+        result = sc_addmod(result, result)
+        let byte = data[bit / 8].to_u64()
+        if (byte >> (bit % 8)) & 1 == 1 {
+            result = sc_addmod(result, one)
+        }
+    }
+    result
+}
+
+pub fn sc_to_bytes(a: Sc) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        let limb = a.v[i]
+        let j: u64 = 0
+        while j < 8 {
+            out[8 * i + j] = ((limb >> (8 * j)) & 255).to_u8()
+            j += 1
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn sc_from_bytes32(data: [u8]) -> Sc {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        limbs[i] = sc_read_u64(data, 8 * i)
+        i += 1
+    }
+    Sc { v: limbs }
+}
+
+@derive(Copy, Eq)
+pub struct EdPoint {
+    pub x: Fe
+    pub y: Fe
+    pub z: Fe
+    pub t: Fe
+}
+
+pub fn ed_identity() -> EdPoint {
+    EdPoint { x: fe_zero(), y: fe_one(), z: fe_one(), t: fe_zero() }
+}
+
+pub fn ed_add(p: EdPoint, q: EdPoint) -> EdPoint {
+    let a = fe_mul(fe_sub(p.y, p.x), fe_sub(q.y, q.x))
+    let b = fe_mul(fe_add(p.y, p.x), fe_add(q.y, q.x))
+    let dt = fe_mul(fe_mul(fe_d(), p.t), q.t)
+    let c = fe_add(dt, dt)
+    let zz = fe_mul(p.z, q.z)
+    let d = fe_add(zz, zz)
+    let e = fe_sub(b, a)
+    let f = fe_sub(d, c)
+    let g = fe_add(d, c)
+    let h = fe_add(b, a)
+    EdPoint { x: fe_mul(e, f), y: fe_mul(g, h), z: fe_mul(f, g), t: fe_mul(e, h) }
+}
+
+pub fn ed_double(p: EdPoint) -> EdPoint {
+    let a = fe_sq(p.x)
+    let b = fe_sq(p.y)
+    let c = fe_add(fe_sq(p.z), fe_sq(p.z))
+    let e = fe_sub(fe_sub(fe_sq(fe_add(p.x, p.y)), a), b)
+    let g = fe_add(fe_neg(a), b)
+    let f = fe_sub(g, c)
+    let h = fe_sub(fe_neg(a), b)
+    EdPoint { x: fe_mul(e, f), y: fe_mul(g, h), z: fe_mul(f, g), t: fe_mul(e, h) }
+}
+
+pub fn ed_neg(p: EdPoint) -> EdPoint {
+    EdPoint { x: fe_neg(p.x), y: p.y, z: p.z, t: fe_neg(p.t) }
+}
+
+pub fn ed_scalar_mul(p: EdPoint, scalar: Sc) -> EdPoint {
+    let result = ed_identity()
+    let i = 252u64
+    while true {
+        result = ed_double(result)
+        if sc_bit(scalar, i) {
+            result = ed_add(result, p)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn ed_encode(p: EdPoint) -> [u8; 32] {
+    let zinv = fe_invert(p.z)
+    let x = fe_mul(p.x, zinv)
+    let y = fe_mul(p.y, zinv)
+    let out = fe_to_bytes(y)
+    if fe_to_bytes(x)[0] & 1 == 1 {
+        out[31] |= 128
+    }
+    out
+}
+
+pub fn ed_from_affine(x: Fe, y: Fe) -> EdPoint {
+    EdPoint { x, y, z: fe_one(), t: fe_mul(x, y) }
+}
+
+pub fn ed_base_point() -> EdPoint {
+    let y = fe_by()
+    let num = fe_sub(fe_sq(y), fe_one())
+    let den = fe_add(fe_mul(fe_d(), fe_sq(y)), fe_one())
+    match fe_sqrt_ratio(num, den) {
+        .Some(root) => {
+            let x = if fe_is_odd(root) { fe_neg(root) } else { root }
+            ed_from_affine(x, y)
+        }
+        .None => ed_identity(),
+    }
+}
+
+pub fn ed_mul_base(scalar: Sc) -> EdPoint {
+    ed_scalar_mul(ed_base_point(), scalar)
+}
+
+pub fn ed_decode(enc: [u8; 32]) -> Option<EdPoint> {
+    let sign = enc[31] >> 7
+    let yb = enc
+    yb[31] &= 127
+    let y = fe_from_bytes(yb)
+    let num = fe_sub(fe_sq(y), fe_one())
+    let den = fe_add(fe_mul(fe_d(), fe_sq(y)), fe_one())
+    let root = fe_sqrt_ratio(num, den)?
+    let want_odd = sign == 1
+    let x = if fe_is_odd(root) != want_odd { fe_neg(root) } else { root }
+    .Some(ed_from_affine(x, y))
+}
+
+pub fn ed_is_small_order(p: EdPoint) -> bool {
+    let q = ed_double(ed_double(ed_double(p)))
+    fe_is_zero(q.x) && q.y == q.z
+}
+
+pub fn mont_to_edwards(u_bytes: [u8; 32], sign: u8) -> Option<EdPoint> {
+    let u = fe_from_bytes(u_bytes)
+    if u == fe_neg(fe_one()) {
+        return .None
+    }
+    let yn = fe_sub(u, fe_one())
+    let yd = fe_add(u, fe_one())
+    let num = fe_sub(fe_sq(yn), fe_sq(yd))
+    let den = fe_add(fe_mul(fe_d(), fe_sq(yn)), fe_sq(yd))
+    let root = fe_sqrt_ratio(num, den)?
+    let want_odd = sign & 1 == 1
+    let x = if fe_is_odd(root) != want_odd { fe_neg(root) } else { root }
+    let y = fe_mul(yn, fe_invert(yd))
+    .Some(ed_from_affine(x, y))
+}
+
+pub fn below_field_prime(u: [u8; 32]) -> bool {
+    let p: [u8; 32] = [237, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    let i = 31
+    while true {
+        if u[i] != p[i] {
+            return u[i] < p[i]
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    false
+}
+
+pub fn is_canonical_public_key(u: [u8; 32]) -> bool {
+    if !below_field_prime(u) {
+        return false
+    }
+    match mont_to_edwards(u, 0) {
+        .Some(point) => {
+            let multiple = ed_scalar_mul(point, sc_l())
+            fe_is_zero(multiple.x) && multiple.y == multiple.z
+        }
+        .None => false,
+    }
+}

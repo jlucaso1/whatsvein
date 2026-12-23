@@ -1,0 +1,153 @@
+namespace parcel3_libsignal
+
+pub fn bytes_concat2(a: [u8], b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < a.len() {
+        out.push(a[i])
+        i += 1
+    }
+    let j: u64 = 0
+    while j < b.len() {
+        out.push(b[j])
+        j += 1
+    }
+    out
+}
+
+pub fn bytes_concat3(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
+    bytes_concat2(bytes_concat2(a, b), c)
+}
+
+pub fn bytes_concat4(a: [u8], b: [u8], c: [u8], d: [u8]) -> Vec<u8> {
+    bytes_concat2(bytes_concat2(a, b), bytes_concat2(c, d))
+}
+
+pub fn sc_from_clamped(secret: [u8; 32]) -> Sc {
+    let clamped = clamp(secret)
+    sc_reduce_wide(clamped)
+}
+
+@derive(Copy, Eq)
+pub struct PreparedSigning {
+    pub scalar: Sc
+    pub public: [u8; 32]
+}
+
+pub fn prepare_signing(secret: [u8; 32]) -> PreparedSigning {
+    let reduced = sc_from_clamped(secret)
+    let point = ed_mul_base(reduced)
+    let public = ed_encode(point)
+    let sign = public[31] >> 7
+    let scalar = if sign == 1 { sc_neg(reduced) } else { reduced }
+    public[31] &= 127
+    PreparedSigning { scalar, public }
+}
+
+pub fn sign_with_prepared(prep: PreparedSigning, message: [u8], randomness: [u8; 64]) -> [u8; 64] {
+    let domain: [u8; 32] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+    domain[0] = 254
+    let scalar_bytes = sc_to_bytes(prep.scalar)
+    let nonce_input = bytes_concat4(domain, scalar_bytes, message, randomness)
+    let nonce = sc_reduce_wide(std.crypto.sha512(nonce_input))
+    let r_enc = ed_encode(ed_mul_base(nonce))
+    let challenge_input = bytes_concat3(r_enc, prep.public, message)
+    let challenge = sc_reduce_wide(std.crypto.sha512(challenge_input))
+    let s = sc_addmod(nonce, sc_mulmod(challenge, prep.scalar))
+    let s_bytes = sc_to_bytes(s)
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = r_enc[i]
+        out[32 + i] = s_bytes[i]
+        i += 1
+    }
+    out
+}
+
+
+pub fn xeddsa_sign(secret: [u8; 32], message: [u8], randomness: [u8; 64]) -> [u8; 64] {
+    sign_with_prepared(prepare_signing(secret), message, randomness)
+}
+
+pub fn parse_signature_scalar(signature: [u8; 64]) -> Option<Sc> {
+    let masked: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        masked[i] = signature[32 + i]
+        i += 1
+    }
+    masked[31] &= 127
+    if masked[31] & 224 != 0 {
+        return .None
+    }
+    let value = sc_from_bytes32(masked)
+    let l = sc_l()
+    if sc_cmp(value, l) >= 0 {
+        return .Some(sc_sub_raw(value, l))
+    }
+    .Some(value)
+}
+
+pub fn verify_with_point(point: EdPoint, encoding: [u8; 32], message: [u8], signature: [u8; 64]) -> bool {
+    let scalar = match parse_signature_scalar(signature) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let challenge_input = bytes_concat3(slice32(signature, 0), encoding, message)
+    let challenge = sc_reduce_wide(std.crypto.sha512(challenge_input))
+    let neg_challenge = sc_neg(challenge)
+    let r_point = ed_add(ed_scalar_mul(point, neg_challenge), ed_mul_base(scalar))
+    ed_encode(r_point) == slice32(signature, 0)
+}
+
+pub fn xeddsa_verify(public: [u8; 32], message: [u8], signature: [u8; 64]) -> bool {
+    if !below_field_prime(public) {
+        return false
+    }
+    let sign = signature[63] >> 7
+    let point = match mont_to_edwards(public, sign) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    if ed_is_small_order(point) {
+        return false
+    }
+    let encoding = ed_encode(point)
+    verify_with_point(point, encoding, message, signature)
+}
+
+@derive(Copy, Eq)
+pub struct PreparedVerifying {
+    pub point: EdPoint
+}
+
+pub fn prepare_verifying(public: [u8; 32]) -> PreparedVerifying fails { CurveError } {
+    let point = match mont_to_edwards(public, 0) {
+        .Some(value) => value,
+        .None => fail .InvalidKey,
+    }
+    if ed_is_small_order(point) {
+        fail .InvalidKey
+    }
+    if !below_field_prime(public) {
+        fail .InvalidKey
+    }
+    PreparedVerifying { point }
+}
+
+pub fn verify_prepared(prep: PreparedVerifying, message: [u8], signature: [u8]) -> bool {
+    if signature.len() != 64 {
+        return false
+    }
+    let sig: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        sig[i] = signature[i]
+        i += 1
+    }
+    let sign = sig[63] >> 7
+    let point = if sign == 1 { ed_neg(prep.point) } else { prep.point }
+    let encoding = ed_encode(point)
+    verify_with_point(point, encoding, message, sig)
+}

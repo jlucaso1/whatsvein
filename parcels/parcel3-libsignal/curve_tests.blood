@@ -1,0 +1,122 @@
+namespace parcel3_libsignal
+
+test "field inverse and arithmetic" {
+    let a = fe_from_bytes(filled32(0x11))
+    let b = fe_from_bytes(filled32(0x22))
+    assert fe_mul(a, b) == fe_mul(b, a)
+    assert fe_sub(fe_add(a, b), b) == a
+    assert fe_mul(a, fe_invert(a)) == fe_one()
+    assert fe_mul(fe_d(), fe_invert(fe_d())) == fe_one()
+}
+
+test "base point encoding is the ed25519 base" {
+    let enc = ed_encode(ed_base_point())
+    let expected = hex32("5866666666666666666666666666666666666666666666666666666666666666")
+    assert enc == slice32(expected, 0)
+}
+
+test "rfc8032 public key derivation through edwards" {
+    // RFC 8032 test 1 secret seed; clamp(h[0..32]) scalar mul base must
+    // give the RFC public key. This pins field, scalar, and point math
+    // against an independent vector.
+    let seed = arr_from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let hash = std.crypto.sha512(seed)
+    let clamped = clamp(slice32(hash, 0))
+    let scalar = sc_reduce_wide(clamped)
+    let public = ed_encode(ed_mul_base(scalar))
+    let expected = hex32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    assert public == slice32(expected, 0)
+}
+
+test "montgomery conversion matches edwards public" {
+    let secret = arr_from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let u = public_of(secret)
+    let point = match mont_to_edwards(u, 0) { .Some(p) => p, .None => ed_identity() }
+    let from_mont = ed_encode(point)
+    let scalar = sc_from_clamped(secret)
+    let from_edwards = ed_encode(ed_mul_base(scalar))
+    from_mont[31] &= 127
+    from_edwards[31] &= 127
+    assert from_mont == from_edwards
+}
+
+test "canonical public key matrix" {
+    let valid = public_of(filled32(0x11))
+    assert is_canonical_public_key(valid)
+    let zero: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert !is_canonical_public_key(zero)
+    let p_exact: [u8; 32] = [237, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    assert !is_canonical_public_key(p_exact)
+    assert !is_canonical_public_key(filled32(0xFF))
+}
+
+test "xeddsa sign verify roundtrip and tamper" {
+    let secret = filled32(0x77)
+    let public = public_of(secret)
+    let randomness = filled64(0xA5)
+    let message = b"xeddsa roundtrip probe"
+    let signature = xeddsa_sign(secret, message, randomness)
+    assert xeddsa_verify(public, message, signature)
+    assert !xeddsa_verify(public, b"xeddsa roundtrip probf", signature)
+    let flipped = signature
+    flipped[63] ^= 128
+    assert !xeddsa_verify(public, message, flipped)
+    let bad_r = signature
+    bad_r[0] ^= 1
+    assert !xeddsa_verify(public, message, bad_r)
+    let wrong_public = public_of(filled32(0x22))
+    assert !xeddsa_verify(wrong_public, message, signature)
+}
+
+test "xeddsa prepared keys match ordinary" {
+    let secret = arr_from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let public = public_of(secret)
+    let randomness = filled64(0x00)
+    let message = b"prepared equivalence"
+    let prep_sign = prepare_signing(secret)
+    let sig_prepared = sign_with_prepared(prep_sign, message, randomness)
+    let sig_ordinary = xeddsa_sign(secret, message, randomness)
+    assert sig_prepared == sig_ordinary
+    assert xeddsa_verify(public, message, sig_prepared)
+    let prep_verify = prepare_verifying(public)?
+    assert verify_prepared(prep_verify, message, sig_prepared)
+    assert !verify_prepared(prep_verify, message, sig_prepared[0..63])
+}
+
+test "xeddsa accepts s plus l (unreduced scalar)" {
+    let secret = filled32(0x42)
+    let public = public_of(secret)
+    let message = b"unreduced s acceptance"
+    let signature = xeddsa_sign(secret, message, filled64(0x5A))
+    let masked = slice32(signature, 32)
+    let value = sc_from_bytes32(masked)
+    let plus = sc_add_raw(value, sc_l()).0
+    let plus_bytes = sc_to_bytes(plus)
+    let sign_bit = signature[63] & 128
+    let shifted: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        shifted[i] = signature[i]
+        shifted[32 + i] = plus_bytes[i]
+        i += 1
+    }
+    shifted[63] = (shifted[63] & 127) | sign_bit
+    if shifted[63] & 128 != 0 {
+        shifted[63] = shifted[63]
+    }
+    assert xeddsa_verify(public, message, shifted)
+}
+
+test "prepared verifying rejects bad keys at prepare time" {
+    let zero: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let result = try { prepare_verifying(zero)?; "ok" } catch {
+        CurveError.InvalidKey => "invalid Curve25519 key encoding",
+        _ => "other",
+    }
+    assert result == "invalid Curve25519 key encoding"
+}
+
+
+
+
+
