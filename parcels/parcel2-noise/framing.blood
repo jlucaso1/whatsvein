@@ -1,0 +1,215 @@
+namespace parcel2_noise
+
+priv fn frame_too_large(got: u64) -> NoiseError {
+    .FrameTooLarge { max: FRAME_MAX_SIZE, got }
+}
+
+priv fn push_len24(mut out: std.bytes.Bytes, len: u64) {
+    out.push_byte(((len >> 16) & 255).to_u8())
+    out.push_byte(((len >> 8) & 255).to_u8())
+    out.push_byte((len & 255).to_u8())
+}
+
+pub fn encode_frame(payload: [u8]) -> Vec<u8> fails { NoiseError } {
+    if payload.len() >= FRAME_MAX_SIZE {
+        fail frame_too_large(payload.len())
+    }
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 3)
+    push_len24(mut out, payload.len())
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_frame_with_header(header: [u8], payload: [u8]) -> Vec<u8> fails { NoiseError } {
+    if payload.len() >= FRAME_MAX_SIZE {
+        fail frame_too_large(payload.len())
+    }
+    let out = std.bytes.Bytes.with_capacity(header.len() + payload.len() + 3)
+    out.push_bytes(header)
+    push_len24(mut out, payload.len())
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_frame_into(payload: [u8], mut out: std.bytes.Bytes) fails { NoiseError } {
+    if payload.len() >= FRAME_MAX_SIZE {
+        fail frame_too_large(payload.len())
+    }
+    out.clear()
+    push_len24(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+pub fn append_frame_into(payload: [u8], mut out: std.bytes.Bytes) fails { NoiseError } {
+    if payload.len() >= FRAME_MAX_SIZE {
+        fail frame_too_large(payload.len())
+    }
+    push_len24(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+pub fn append_frame_header_into(payload_len: u64, header: [u8], mut out: std.bytes.Bytes) fails { NoiseError } {
+    if payload_len >= FRAME_MAX_SIZE {
+        fail frame_too_large(payload_len)
+    }
+    out.push_bytes(header)
+    push_len24(mut out, payload_len)
+}
+
+pub struct FrameDecoder {
+    priv buffer: Vec<u8>
+}
+
+pub fn FrameDecoder.new() -> FrameDecoder {
+    FrameDecoder { buffer: [] }
+}
+
+pub fn FrameDecoder.feed(mut d: FrameDecoder, data: [u8]) {
+    loop (i: u64 = 0) {
+        if i < data.len() {
+            d.buffer.push(data[i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+}
+
+pub fn FrameDecoder.feed_owned(mut d: FrameDecoder, move data: Vec<u8>) {
+    d.feed(data.view_of())
+}
+
+pub fn FrameDecoder.feed_owned_after_idle(mut d: FrameDecoder, move data: Vec<u8>) {
+    d.feed(data.view_of())
+}
+
+pub fn FrameDecoder.buffered_len(d: FrameDecoder) -> u64 {
+    d.buffer.len()
+}
+
+pub fn FrameDecoder.pending_frame_len(d: FrameDecoder) -> Option<u64> {
+    if d.buffer.len() < 3 {
+        .None
+    } else {
+        .Some((d.buffer[0].to_u64() << 16) | (d.buffer[1].to_u64() << 8) | d.buffer[2].to_u64())
+    }
+}
+
+pub fn FrameDecoder.decode_frame(mut d: FrameDecoder) -> Option<Vec<u8>> {
+    match d.pending_frame_len() {
+        .None => .None
+        .Some(n) => {
+            if d.buffer.len() < 3 + n {
+                .None
+            } else {
+                let frame: Vec<u8> = d.buffer.slice(3, 3 + n)
+                let rest: Vec<u8> = d.buffer.slice(3 + n, d.buffer.len())
+                d.buffer = rest
+                .Some(frame)
+            }
+        }
+    }
+}
+
+pub fn FrameDecoder.next_frame(mut d: FrameDecoder) -> Option<Vec<u8>> {
+    d.decode_frame()
+}
+
+pub fn FrameDecoder.clear(mut d: FrameDecoder) {
+    d.buffer.clear()
+}
+
+pub fn build_preintro(data: [u8]) -> Vec<u8> fails { EdgeRoutingError } {
+    if data.len() > MAX_EDGE_ROUTING_LEN {
+        fail .RoutingInfoTooLarge
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len() + 7)
+    out.push_bytes(b"ED\x00\x01")
+    push_len24(mut out, data.len())
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn edge_preintro(data: [u8]) -> Vec<u8> fails { EdgeRoutingError } {
+    build_preintro(data)?
+}
+
+pub fn handshake_header(routing: Option<Vec<u8>>) -> (Vec<u8>, bool) {
+    let bare = std.bytes.Bytes.new()
+    bare.push_bytes(WA_HEADER)
+    match routing {
+        .None => (std.bytes.Bytes.into_vec(move bare), false)
+        .Some(data) => try {
+            let preintro = build_preintro(data.view_of())?
+            let out = std.bytes.Bytes.new()
+            out.push_bytes(preintro)
+            out.push_bytes(WA_HEADER)
+            (std.bytes.Bytes.into_vec(move out), true)
+        } catch {
+            _ => (std.bytes.Bytes.into_vec(move bare), false)
+        }
+    }
+}
+
+pub struct FrameEncoder {
+    priv key: [u8; 32]
+    priv counter: u64
+    priv poisoned: bool
+    priv poison_cause: str
+}
+
+pub fn FrameEncoder.new(key: [u8; 32]) -> FrameEncoder {
+    FrameEncoder { key, counter: 0, poisoned: false, poison_cause: "".clone() }
+}
+
+pub fn FrameEncoder.with_counter(key: [u8; 32], counter: u32) -> FrameEncoder {
+    FrameEncoder { key, counter: counter.to_u64(), poisoned: false, poison_cause: "".clone() }
+}
+
+pub fn FrameEncoder.with_counter64(key: [u8; 32], counter: u64) -> FrameEncoder {
+    FrameEncoder { key, counter, poisoned: false, poison_cause: "".clone() }
+}
+
+pub fn FrameEncoder.counter(e: FrameEncoder) -> u64 {
+    e.counter
+}
+
+pub fn FrameEncoder.is_poisoned(e: FrameEncoder) -> bool {
+    e.poisoned
+}
+
+pub fn FrameEncoder.poison(mut e: FrameEncoder) {
+    e.poisoned = true
+    e.poison_cause = "transport failure".clone()
+}
+
+pub fn FrameEncoder.poison_with(mut e: FrameEncoder, cause: str) {
+    e.poisoned = true
+    e.poison_cause = cause.clone()
+}
+
+pub fn FrameEncoder.encode(mut e: FrameEncoder, plain: [u8], mut out: std.bytes.Bytes) fails { SendError } {
+    if e.poisoned {
+        fail .Poisoned(e.poison_cause.clone())
+    }
+    if plain.len() >= FRAME_MAX_SIZE {
+        let cause = frame_too_large(plain.len())
+        fail .Framing(cause.message())
+    }
+    if e.counter >= COUNTER_MAX {
+        let cause: NoiseError = .CounterExhausted
+        fail .Crypto(cause.message())
+    }
+    let sealed = try { NoiseCipher { key: e.key }.encrypt_with_counter(e.counter.to_u32(), plain)? } catch {
+        err => fail .Crypto(err.message())
+    }
+    push_len24(mut out, sealed.len())
+    out.push_bytes(sealed)
+    e.counter += 1
+}
+
+pub fn FrameEncoder.encode_frame(mut e: FrameEncoder, plain: [u8]) -> Vec<u8> fails { SendError } {
+    let out = std.bytes.Bytes.new()
+    e.encode(plain, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}

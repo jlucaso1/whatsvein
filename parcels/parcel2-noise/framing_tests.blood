@@ -1,0 +1,213 @@
+namespace parcel2_noise
+
+test "frame encode forms and oversize fields" {
+    assert encode_frame(b"abc")? == b"\x00\x00\x03abc"
+    assert encode_frame(b"")? == b"\x00\x00\x00"
+    assert encode_frame_with_header(b"HD", b"abc")? == b"HD\x00\x00\x03abc"
+    let too_big = std.bytes.Bytes.zeroed(16777216)
+    let fields = try {
+        let _f = encode_frame(too_big.view_of())?
+        "ok"
+    } catch {
+        err => match err {
+            .FrameTooLarge { max, got } => {
+                assert max == 16777216
+                assert got == 16777216
+                "large"
+            }
+            _ => "other"
+        }
+    }
+    assert fields == "large"
+    let almost = std.bytes.Bytes.zeroed(16777215)
+    assert encode_frame(almost.view_of())?.len() == 16777218
+}
+
+test "frame into and append forms keep earlier bytes on error" {
+    let out = std.bytes.Bytes.new()
+    out.push_str("stale content here")
+    encode_frame_into(b"xy", mut out)?
+    assert out.view_of() == b"\x00\x00\x02xy"
+    append_frame_into(b"z", mut out)?
+    assert out.view_of() == b"\x00\x00\x02xy\x00\x00\x01z"
+    let before_holder = std.bytes.Bytes.new()
+    before_holder.push_bytes(out.view_of())
+    let before: Vec<u8> = std.bytes.Bytes.into_vec(move before_holder)
+    let failed = try {
+        append_frame_header_into(16777216, b"HD", mut out)?
+        false
+    } catch {
+        err => match err {
+            .FrameTooLarge { max, got } => max == 16777216 && got == 16777216
+            _ => false
+        }
+    }
+    assert failed
+    assert out.view_of() == before.view_of()
+    let failed_plain = try {
+        let big = std.bytes.Bytes.zeroed(16777216)
+        append_frame_into(big.view_of(), mut out)?
+        false
+    } catch {
+        err => err is .FrameTooLarge { .. }
+    }
+    assert failed_plain
+    assert out.view_of() == before.view_of()
+    append_frame_header_into(3, b"HD", mut out)?
+    out.push_bytes(b"abc")
+    let dec = FrameDecoder.new()
+    dec.feed(out.view_of())
+    assert (dec.decode_frame() ?? []) == b"xy"
+    assert (dec.decode_frame() ?? []) == b"z"
+}
+
+test "decoder splits at every cut match the coalesced stream" {
+    let stream = std.bytes.Bytes.new()
+    stream.push_bytes(encode_frame(b"first")?)
+    stream.push_bytes(encode_frame(b"")?)
+    stream.push_bytes(encode_frame(b"third frame")?)
+    let bytes: Vec<u8> = std.bytes.Bytes.into_vec(move stream)
+    loop (round: u64 = 0) {
+        if round < bytes.len() + 1 {
+            let d = FrameDecoder.new()
+            d.feed(bytes.view_of()[0..round])
+            d.feed(bytes.view_of()[round..bytes.len()])
+            assert (d.decode_frame() ?? []) == b"first"
+            assert (d.decode_frame() ?? []) == b""
+            assert (d.decode_frame() ?? []) == b"third frame"
+            assert d.decode_frame() is .None
+            continue(round + 1)
+        } else {
+            break
+        }
+    }
+}
+
+test "decoder retains partial frames and mismatched lengths" {
+    let d = FrameDecoder.new()
+    d.feed(b"\x00\x00\x05fir")
+    assert d.pending_frame_len() == .Some(5)
+    assert d.buffered_len() == 6
+    assert d.decode_frame() is .None
+    d.feed(b"st\x00\x00\x03abc")
+    assert (d.decode_frame() ?? []) == b"first"
+    let stuck = FrameDecoder.new()
+    stuck.feed(b"\x00\x10\x00short")
+    stuck.feed(b"\x00\x00\x03abc")
+    assert stuck.pending_frame_len() == .Some(4096)
+    assert stuck.decode_frame() is .None
+    stuck.clear()
+    assert stuck.buffered_len() == 0
+    assert stuck.pending_frame_len() is .None
+    let owned = FrameDecoder.new()
+    let owned_bytes: Vec<u8> = std.bytes.of_str("\x00\x00\x02hi")
+    owned.feed_owned(move owned_bytes)
+    assert (owned.next_frame() ?? []) == b"hi"
+}
+
+test "edge routing preintro and silent fallback" {
+    assert build_preintro(b"\x01\x02")? == b"ED\x00\x01\x00\x00\x02\x01\x02"
+    assert build_preintro(b"")? == b"ED\x00\x01\x00\x00\x00"
+    let (header, used) = handshake_header(.Some(std.bytes.of_str("route")))
+    assert used
+    assert header == b"ED\x00\x01\x00\x00\x05routeWA\x06\x03"
+    let (empty_header, empty_used) = handshake_header(.Some([]))
+    assert empty_used
+    assert empty_header == b"ED\x00\x01\x00\x00\x00WA\x06\x03"
+    let (bare, bare_used) = handshake_header(.None)
+    assert !bare_used
+    assert bare == b"WA\x06\x03"
+    let big = std.bytes.Bytes.zeroed(16777216)
+    let (fallback, fallback_used) = handshake_header(.Some(std.bytes.Bytes.into_vec(move big)))
+    assert !fallback_used
+    assert fallback == b"WA\x06\x03"
+    let failed = try {
+        let huge = std.bytes.Bytes.zeroed(16777216)
+        let _p = build_preintro(huge.view_of())?
+        false
+    } catch {
+        err => err is .RoutingInfoTooLarge
+    }
+    assert failed
+}
+
+test "frame encoder counts, poisons and preserves staged bytes" {
+    let key: [u8; 32] = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+    let enc = FrameEncoder.new(key)
+    let reader = Transport.new(key)
+    let out = std.bytes.Bytes.new()
+    enc.encode(b"one", mut out)?
+    enc.encode(b"two", mut out)?
+    assert enc.counter() == 2
+    let d = FrameDecoder.new()
+    d.feed(out.view_of())
+    let f1 = d.decode_frame() ?? []
+    assert reader.open(f1)? == b"one"
+    let f2 = d.decode_frame() ?? []
+    assert reader.open(f2)? == b"two"
+    let staged_holder = std.bytes.Bytes.new()
+    staged_holder.push_bytes(out.view_of())
+    let staged: Vec<u8> = std.bytes.Bytes.into_vec(move staged_holder)
+    let oversize = try {
+        let big = std.bytes.Bytes.zeroed(16777216)
+        enc.encode(big.view_of(), mut out)?
+        "ok"
+    } catch {
+        err => err.kind()
+    }
+    assert oversize == "Framing"
+    assert out.view_of() == staged.view_of()
+    assert enc.counter() == 2
+    enc.poison()
+    assert enc.is_poisoned()
+    let poisoned = try {
+        enc.encode(b"x", mut out)?
+        "ok"
+    } catch {
+        err => err.kind()
+    }
+    assert poisoned == "Poisoned"
+    assert out.view_of() == staged.view_of()
+    assert enc.counter() == 2
+    let shown = try {
+        enc.encode(b"x", mut out)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert shown == "Poisoned: external error"
+    let unavailable = try {
+        enc.encode(b"x", mut out)?
+        false
+    } catch {
+        err => err.is_transport_unavailable()
+    }
+    assert unavailable
+}
+
+test "frame encoder at counter max fails as crypto before writing" {
+    let key: [u8; 32] = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+    let enc = FrameEncoder.with_counter64(key, 4294967295)
+    let out = std.bytes.Bytes.new()
+    out.push_str("staged")
+    let kind = try {
+        enc.encode(b"x", mut out)?
+        "ok"
+    } catch {
+        err => err.kind()
+    }
+    assert kind == "Crypto"
+    assert out.view_of() == b"staged"
+    assert enc.counter() == 4294967295
+    let enc2 = FrameEncoder.with_counter64(key, 4294967294)
+    let framed = enc2.encode_frame(b"last")?
+    assert framed.len() == 23
+    assert enc2.counter() == 4294967295
+    let blocked = try {
+        let _f = enc2.encode_frame(b"nope")?
+        "ok"
+    } catch {
+        err => err.kind()
+    }
+    assert blocked == "Crypto"
+}
