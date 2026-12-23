@@ -1,0 +1,234 @@
+namespace parcel6_pqxdh
+
+pub struct ExpandedKey {
+    pub ek: Vec<u8>
+    pub dk_pke: Vec<u8>
+    pub h_ek: [u8; 32]
+    pub z: [u8; 32]
+}
+
+pub fn expand_seed(seed: [u8; 64]) -> ExpandedKey fails { KemError } {
+    let d = take32(seed, 0)
+    let z = take32(seed, 32)
+    let gin: Vec<u8> = []
+    let i: u64 = 0
+    while i < 32 {
+        gin.push(d[i])
+        i += 1
+    }
+    gin.push(4)
+    let g = std.crypto.sha3_512(gin)
+    let rho = take32(g, 0)
+    let sigma = take32(g, 32)
+    let shat: Vec<Vec<u64>> = []
+    let ehat: Vec<Vec<u64>> = []
+    let j: u64 = 0
+    while j < 4 {
+        shat.push(poly_ntt(move prf_eta2(sigma, j)))
+        j += 1
+    }
+    let j2: u64 = 0
+    while j2 < 4 {
+        ehat.push(poly_ntt(move prf_eta2(sigma, 4 + j2)))
+        j2 += 1
+    }
+    let ek: Vec<u8> = []
+    let dk_pke: Vec<u8> = []
+    let row: u64 = 0
+    while row < 4 {
+        let acc = ehat[row].clone()
+        let col: u64 = 0
+        while col < 4 {
+            let a = sample_ntt(rho, col, row)?
+            let prod = poly_basemul(a, shat[col])
+            let t: u64 = 0
+            while t < 256 {
+                acc[t] = mod_add(acc[t], prod[t])
+                t += 1
+            }
+            col += 1
+        }
+        ek = append_bytes(move ek, encode12(acc))
+        row += 1
+    }
+    let srow: u64 = 0
+    while srow < 4 {
+        dk_pke = append_bytes(move dk_pke, encode12(shat[srow]))
+        srow += 1
+    }
+    let a: u64 = 0
+    while a < 32 {
+        ek.push(rho[a])
+        a += 1
+    }
+    ExpandedKey { ek, dk_pke, h_ek: std.crypto.sha3_256(ek), z }
+}
+
+pub fn public_key(seed: [u8; 64]) -> Vec<u8> fails { KemError } {
+    expand_seed(seed)?.ek
+}
+
+pub fn kem_encaps_core(ek: [u8], m: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { KemError } {
+    let rho = vec_slice(ek, 1536, 32)
+    let h_ek = std.crypto.sha3_256(ek)
+    let kr_in = cat32(m, h_ek)
+    let kr = std.crypto.sha3_512(kr_in)
+    let kk = take32(kr, 0)
+    let r = take32(kr, 32)
+    let yhat: Vec<Vec<u64>> = []
+    let e1: Vec<Vec<u64>> = []
+    let j: u64 = 0
+    while j < 4 {
+        yhat.push(poly_ntt(move prf_eta2(r, j)))
+        j += 1
+    }
+    let j2: u64 = 0
+    while j2 < 4 {
+        e1.push(prf_eta2(r, 4 + j2))
+        j2 += 1
+    }
+    let e2 = prf_eta2(r, 8)
+    let ct: Vec<u8> = []
+    let row: u64 = 0
+    while row < 4 {
+        let acc = poly_zero()
+        let col: u64 = 0
+        while col < 4 {
+            let at = sample_ntt(rho, row, col)?
+            let prod = poly_basemul(at, yhat[col])
+            let t: u64 = 0
+            while t < 256 {
+                acc[t] = mod_add(acc[t], prod[t])
+                t += 1
+            }
+            col += 1
+        }
+        let u = poly_add(poly_invntt(move acc), e1[row])
+        let packed: Vec<u64> = []
+        let t2: u64 = 0
+        while t2 < 256 {
+            packed.push(compress_val(u[t2], 11))
+            t2 += 1
+        }
+        ct = append_bytes(move ct, pack_bits(packed, 11))
+        row += 1
+    }
+    let vacc = poly_zero()
+    let vcol: u64 = 0
+    while vcol < 4 {
+        let theta = decode12(vec_slice(ek, 384 * vcol, 384))
+        let prod = poly_basemul(theta, yhat[vcol])
+        let t: u64 = 0
+        while t < 256 {
+            vacc[t] = mod_add(vacc[t], prod[t])
+            t += 1
+        }
+        vcol += 1
+    }
+    let v0 = poly_invntt(move vacc)
+    let msgpoly = poly_frommsg(m)
+    let v = poly_zero()
+    let t3: u64 = 0
+    while t3 < 256 {
+        v[t3] = mod_add(mod_add(v0[t3], e2[t3]), msgpoly[t3])
+        t3 += 1
+    }
+    let vpacked: Vec<u64> = []
+    let t4: u64 = 0
+    while t4 < 256 {
+        vpacked.push(compress_val(v[t4], 5))
+        t4 += 1
+    }
+    ct = append_bytes(move ct, pack_bits(vpacked, 5))
+    (ct, kk)
+}
+
+pub fn encapsulate(public: [u8], randomness: [u8; 32]) -> (Vec<u8>, [u8; 32]) fails { KemError } {
+    if public.len() != PUBLIC_KEY_SIZE {
+        fail .Encoding("kyber public key length")
+    }
+    let ok = true
+    let row: u64 = 0
+    while row < 4 {
+        if !ek_coeffs_valid(vec_slice(public, 384 * row, 384)) {
+            ok = false
+        }
+        row += 1
+    }
+    if !ok {
+        fail .Encoding("invalid kyber public key")
+    }
+    kem_encaps_core(public, randomness)?
+}
+
+pub fn decapsulate(seed: [u8; 64], ciphertext: [u8]) -> [u8; 32] fails { KemError } {
+    if ciphertext.len() != CIPHERTEXT_SIZE {
+        fail .Encoding("kyber ciphertext length")
+    }
+    let expanded = expand_seed(seed)?
+    let uhat: Vec<Vec<u64>> = []
+    let row: u64 = 0
+    while row < 4 {
+        let raw = unpack_bits(vec_slice(ciphertext, 352 * row, 352), 11)
+        let dec: Vec<u64> = []
+        let t: u64 = 0
+        while t < 256 {
+            dec.push(decompress_val(raw[t], 11))
+            t += 1
+        }
+        uhat.push(poly_ntt(move dec))
+        row += 1
+    }
+    let vraw = unpack_bits(vec_slice(ciphertext, 1408, 160), 5)
+    let v: Vec<u64> = []
+    let t0: u64 = 0
+    while t0 < 256 {
+        v.push(decompress_val(vraw[t0], 5))
+        t0 += 1
+    }
+    let acc = poly_zero()
+    let col: u64 = 0
+    while col < 4 {
+        let shat = decode12(vec_slice(expanded.dk_pke, 384 * col, 384))
+        let prod = poly_basemul(shat, uhat[col])
+        let t: u64 = 0
+        while t < 256 {
+            acc[t] = mod_add(acc[t], prod[t])
+            t += 1
+        }
+        col += 1
+    }
+    let mp0 = poly_invntt(move acc)
+    let mp = poly_zero()
+    let t1: u64 = 0
+    while t1 < 256 {
+        mp[t1] = mod_sub(v[t1], mp0[t1])
+        t1 += 1
+    }
+    let m2 = poly_tomsg(mp)
+    let (ct2, kk) = kem_encaps_core(expanded.ek, m2)?
+    let rk_in = cat32(expanded.z, ciphertext)
+    let rk = std.crypto.shake256(rk_in, 32)
+    let diff: u64 = 0
+    let i: u64 = 0
+    while i < ciphertext.len() {
+        diff |= (ciphertext[i] ^ ct2[i]).to_u64()
+        i += 1
+    }
+    let eq: u64 = 0
+    if diff == 0 {
+        eq = 1
+    }
+    let mask: u64 = 0
+    if eq == 1 {
+        mask = 18446744073709551615
+    }
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let j: u64 = 0
+    while j < 32 {
+        let sel = (kk[j].to_u64() & mask) | (rk[j].to_u64() & (mask ^ 18446744073709551615))
+        out[j] = sel.to_u8()
+        j += 1
+    }
+    out
+}

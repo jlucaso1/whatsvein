@@ -1,0 +1,132 @@
+namespace parcel6_pqxdh
+
+pub fn hex_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((hex_nibble_p6(s.byte(i)) * 16 + hex_nibble_p6(s.byte(i + 1))).to_u8())
+        i += 2
+    }
+    out
+}
+
+pub fn hex_nibble_p6(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        (c - 48).to_u64()
+    } else if c >= 97 && c <= 102 {
+        (c - 87).to_u64()
+    } else {
+        (c - 55).to_u64()
+    }
+}
+
+pub fn to_hex_p6(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < d.len() {
+        let hi = (d[i] >> 4).to_u64()
+        let lo = (d[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+        i += 1
+    }
+    out
+}
+
+pub fn seed64_from_hex(s: str) -> [u8; 64] {
+    let b = hex_bytes(s)
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = b[i]
+        i += 1
+    }
+    out
+}
+
+pub fn arr32_from_hex(s: str) -> [u8; 32] {
+    let b = hex_bytes(s)
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = b[i]
+        i += 1
+    }
+    out
+}
+
+pub fn nist_seed() -> [u8; 64] {
+    seed64_from_hex("7c8871d318c2c067887104c7e51c86d10f91ce1ebbfdc1c05584468e878d1114ef0634e59c78932b723a17fd4053a08b61ceaa9abef3b2b16e0d4babee33a2a0")
+}
+
+test "keygen matches nist acvp ml-kem-1024 vector" {
+    let ek = public_key(nist_seed())?
+    assert ek.len() == 1568
+    assert to_hex_p6(std.crypto.sha256(ek)) == "0dd1df69dfe2385da4c63d10126fac981f52e36658bdc95e1c718c6a34294fc7"
+}
+
+test "encapsulate matches vector and decapsulate round trips" {
+    let seed = nist_seed()
+    let ek = public_key(seed)?
+    let m = arr32_from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let (ct, ss) = encapsulate(ek, m)?
+    assert ct.len() == 1568
+    assert to_hex_p6(std.crypto.sha256(ct)) == "90c9b5b7a2f85b7e036f04a4e65c3d323cc59c1625b2cd7b327fd7dd82105e53"
+    assert to_hex_p6(ss) == "f65bfb4d2ac96b103164c92c8fa074d76864d34677ca28451071d9ad4849b5b1"
+    assert decapsulate(seed, ct)? == ss
+    let tampered = ct.clone()
+    tampered[100] = tampered[100] ^ 1
+    let rejected = decapsulate(seed, tampered)?
+    assert rejected != ss
+    assert to_hex_p6(rejected) == "36fc4744c11e3fd9f62c5d325bdf108c64b1bb648c126ecee274c108caa59d48"
+}
+
+test "kem rejects malformed inputs with oracle messages" {
+    let m = arr32_from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let short: Vec<u8> = [1, 2, 3]
+    let r1 = try { encapsulate(short, m)?; "ok" } catch { e => KemError.message(e) }
+    assert r1 == "invalid encoding: kyber public key length"
+    let big: Vec<u8> = []
+    let i: u64 = 0
+    while i < 1568 {
+        big.push(255)
+        i += 1
+    }
+    let r2 = try { encapsulate(big, m)?; "ok" } catch { e => KemError.message(e) }
+    assert r2 == "invalid encoding: invalid kyber public key"
+    let r3 = try { decapsulate(nist_seed(), short)?; "ok" } catch { e => KemError.message(e) }
+    assert r3 == "invalid encoding: kyber ciphertext length"
+}
+
+test "kem round trips for deterministic pseudo random seeds" {
+    let state: u64 = 88172645463325252
+    let iter: u64 = 0
+    while iter < 6 {
+        let seed: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let m: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let b: u64 = 0
+        while b < 64 {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            seed[b] = ((state >> 32) & 255).to_u8()
+            b += 1
+        }
+        let b2: u64 = 0
+        while b2 < 32 {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            m[b2] = ((state >> 32) & 255).to_u8()
+            b2 += 1
+        }
+        let ek = public_key(seed)?
+        let (ct, ss) = encapsulate(ek, m)?
+        assert decapsulate(seed, ct)? == ss
+        let tampered = ct.clone()
+        tampered[700] = tampered[700] ^ 16
+        assert decapsulate(seed, tampered)? != ss
+        iter += 1
+    }
+}

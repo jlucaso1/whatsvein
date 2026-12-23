@@ -1,0 +1,370 @@
+namespace parcel6_pqxdh
+
+pub fn poly_zero() -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < 256 {
+        out.push(0)
+        i += 1
+    }
+    out
+}
+
+pub fn mod_add(a: u64, b: u64) -> u64 {
+    (a % Q + b % Q) % Q
+}
+
+pub fn mod_sub(a: u64, b: u64) -> u64 {
+    (a % Q + Q - b % Q) % Q
+}
+
+pub fn bitrev7(x: u64) -> u64 {
+    let v = x
+    let out: u64 = 0
+    let i: u64 = 0
+    while i < 7 {
+        out = (out << 1) | (v & 1)
+        v >>= 1
+        i += 1
+    }
+    out
+}
+
+pub fn powmod(base: u64, exp: u64) -> u64 {
+    let result: u64 = 1
+    let b = base % Q
+    let e = exp
+    while e > 0 {
+        if e & 1 == 1 {
+            result = result * b % Q
+        }
+        b = b * b % Q
+        e >>= 1
+    }
+    result
+}
+
+pub fn zeta(i: u64) -> u64 {
+    powmod(17, bitrev7(i))
+}
+
+pub fn poly_ntt(move r_in: Vec<u64>) -> Vec<u64> {
+    let r = r_in
+    let k: u64 = 1
+    let ln: u64 = 128
+    while ln >= 2 {
+        let start: u64 = 0
+        while start < 256 {
+            let z = zeta(k)
+            k += 1
+            let j: u64 = start
+            while j < start + ln {
+                let t = z * r[j + ln] % Q
+                r[j + ln] = mod_sub(r[j], t)
+                r[j] = mod_add(r[j], t)
+                j += 1
+            }
+            start += 2 * ln
+        }
+        ln >>= 1
+    }
+    r
+}
+
+pub fn poly_invntt(move r_in: Vec<u64>) -> Vec<u64> {
+    let r = r_in
+    let k: u64 = 127
+    let ln: u64 = 2
+    while ln <= 128 {
+        let start: u64 = 0
+        while start < 256 {
+            let z = zeta(k)
+            k -= 1
+            let j: u64 = start
+            while j < start + ln {
+                let t = r[j]
+                r[j] = mod_add(t, r[j + ln])
+                r[j + ln] = mod_sub(r[j + ln], t) * z % Q
+                j += 1
+            }
+            start += 2 * ln
+        }
+        ln <<= 1
+    }
+    let inv128 = powmod(128, Q - 2)
+    let i: u64 = 0
+    while i < 256 {
+        r[i] = r[i] * inv128 % Q
+        i += 1
+    }
+    r
+}
+
+pub fn poly_basemul(a: [u64], b: [u64]) -> Vec<u64> {
+    let out = poly_zero()
+    let i: u64 = 0
+    while i < 64 {
+        let z = zeta(64 + i)
+        let a0 = a[4 * i]
+        let a1 = a[4 * i + 1]
+        let b0 = b[4 * i]
+        let b1 = b[4 * i + 1]
+        out[4 * i] = mod_add(a1 * b1 % Q * z % Q, a0 * b0 % Q)
+        out[4 * i + 1] = mod_add(a0 * b1 % Q, a1 * b0 % Q)
+        let a2 = a[4 * i + 2]
+        let a3 = a[4 * i + 3]
+        let b2 = b[4 * i + 2]
+        let b3 = b[4 * i + 3]
+        let nz = mod_sub(0, z)
+        out[4 * i + 2] = mod_add(a3 * b3 % Q * nz % Q, a2 * b2 % Q)
+        out[4 * i + 3] = mod_add(a2 * b3 % Q, a3 * b2 % Q)
+        i += 1
+    }
+    out
+}
+
+pub fn poly_add(a: [u64], b: [u64]) -> Vec<u64> {
+    let out = poly_zero()
+    let i: u64 = 0
+    while i < 256 {
+        out[i] = mod_add(a[i], b[i])
+        i += 1
+    }
+    out
+}
+
+pub fn encode12(poly: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 128 {
+        let t0 = poly[2 * i] % Q
+        let t1 = poly[2 * i + 1] % Q
+        out.push(t0.to_u8())
+        out.push(((t0 >> 8) | (t1 << 4)).to_u8())
+        out.push((t1 >> 4).to_u8())
+        i += 1
+    }
+    out
+}
+
+pub fn decode12(data: [u8]) -> Vec<u64> {
+    let out = poly_zero()
+    let i: u64 = 0
+    while i < 128 {
+        out[2 * i] = (data[3 * i].to_u64() | (data[3 * i + 1].to_u64() << 8)) & 4095
+        out[2 * i + 1] = ((data[3 * i + 1].to_u64() >> 4) | (data[3 * i + 2].to_u64() << 4)) & 4095
+        i += 1
+    }
+    out
+}
+
+pub fn ek_coeffs_valid(data: [u8]) -> bool {
+    let ok = true
+    let i: u64 = 0
+    while i < 128 {
+        let t0 = (data[3 * i].to_u64() | (data[3 * i + 1].to_u64() << 8)) & 4095
+        let t1 = ((data[3 * i + 1].to_u64() >> 4) | (data[3 * i + 2].to_u64() << 4)) & 4095
+        if t0 >= Q || t1 >= Q {
+            ok = false
+        }
+        i += 1
+    }
+    ok
+}
+
+pub fn compress_val(x: u64, d: u64) -> u64 {
+    let u = x % Q
+    let scale = 1 << d
+    ((scale * u * 2 + Q) / (2 * Q)) % scale
+}
+
+pub fn decompress_val(y: u64, d: u64) -> u64 {
+    let scale = 1 << d
+    ((Q * y * 2 + scale) / (2 * scale)) % Q
+}
+
+pub fn pack_bits(vals: [u64], d: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let acc: u64 = 0
+    let accbits: u64 = 0
+    let mask = (1 << d) - 1
+    let i: u64 = 0
+    while i < 256 {
+        acc |= (vals[i] & mask) << accbits
+        accbits += d
+        while accbits >= 8 {
+            out.push(acc.to_u8())
+            acc >>= 8
+            accbits -= 8
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn unpack_bits(data: [u8], d: u64) -> Vec<u64> {
+    let out = poly_zero()
+    let acc: u64 = 0
+    let accbits: u64 = 0
+    let mask = (1 << d) - 1
+    let pos: u64 = 0
+    let i: u64 = 0
+    while i < 256 {
+        while accbits < d {
+            acc |= data[pos].to_u64() << accbits
+            pos += 1
+            accbits += 8
+        }
+        out[i] = acc & mask
+        acc >>= d
+        accbits -= d
+        i += 1
+    }
+    out
+}
+
+pub fn poly_frommsg(msg: [u8; 32]) -> Vec<u64> {
+    let out = poly_zero()
+    let i: u64 = 0
+    while i < 256 {
+        if (msg[i / 8].to_u64() >> (i % 8)) & 1 == 1 {
+            out[i] = 1665
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn poly_tomsg(poly: [u64]) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 256 {
+        if compress_val(poly[i], 1) == 1 {
+            out[i / 8] |= (1 << (i % 8)).to_u8()
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn cbd2(buf: [u8]) -> Vec<u64> {
+    let out = poly_zero()
+    let i: u64 = 0
+    while i < 32 {
+        let t = buf[4 * i].to_u64() | (buf[4 * i + 1].to_u64() << 8) | (buf[4 * i + 2].to_u64() << 16) | (buf[4 * i + 3].to_u64() << 24)
+        let d = (t & 1431655765) + ((t >> 1) & 1431655765)
+        let j: u64 = 0
+        while j < 8 {
+            let a = (d >> (4 * j)) & 3
+            let b = (d >> (4 * j + 2)) & 3
+            out[8 * i + j] = mod_sub(a, b)
+            j += 1
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn prf_eta2(seed: [u8; 32], nonce: u64) -> Vec<u64> {
+    let input: Vec<u8> = []
+    let i: u64 = 0
+    while i < 32 {
+        input.push(seed[i])
+        i += 1
+    }
+    input.push(nonce.to_u8())
+    let buf = std.crypto.shake256(input, 128)
+    cbd2(buf)
+}
+
+pub fn sample_ntt(rho: [u8], x: u64, y: u64) -> Vec<u64> fails { KemError } {
+    let input: Vec<u8> = []
+    let i: u64 = 0
+    while i < rho.len() {
+        input.push(rho[i])
+        i += 1
+    }
+    input.push(x.to_u8())
+    input.push(y.to_u8())
+    let buflen: u64 = 1024
+    let out = poly_zero()
+    let ctr: u64 = 0
+    while ctr < 256 {
+        if buflen > 1048576 {
+            fail .Crypto
+        }
+        let buf = std.crypto.shake128(input, buflen)
+        ctr = 0
+        let pos: u64 = 0
+        while ctr < 256 && pos + 3 <= buf.len() {
+            let v0 = (buf[pos].to_u64() | (buf[pos + 1].to_u64() << 8)) & 4095
+            let v1 = ((buf[pos + 1].to_u64() >> 4) | (buf[pos + 2].to_u64() << 4)) & 4095
+            pos += 3
+            if v0 < Q {
+                out[ctr] = v0
+                ctr += 1
+            }
+            if ctr < 256 && v1 < Q {
+                out[ctr] = v1
+                ctr += 1
+            }
+        }
+        buflen *= 2
+    }
+    out
+}
+
+pub fn take32(data: [u8], start: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn take64(data: [u8], start: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn vec_slice(data: [u8], start: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < len {
+        out.push(data[start + i])
+        i += 1
+    }
+    out
+}
+
+pub fn cat32(a: [u8; 32], b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 32 {
+        out.push(a[i])
+        i += 1
+    }
+    let j: u64 = 0
+    while j < b.len() {
+        out.push(b[j])
+        j += 1
+    }
+    out
+}
+
+pub fn append_bytes(move out_in: Vec<u8>, data: [u8]) -> Vec<u8> {
+    let out = out_in
+    let i: u64 = 0
+    while i < data.len() {
+        out.push(data[i])
+        i += 1
+    }
+    out
+}
