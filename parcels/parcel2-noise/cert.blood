@@ -1,0 +1,174 @@
+namespace parcel2_noise
+
+@derive(Copy, Eq)
+pub enum CertPolicy {
+    Strict
+    DangerSkipCertChainVerify
+}
+
+pub fn CertPolicy.reuses_cache(p: CertPolicy) -> bool {
+    match p {
+        .Strict => true
+        .DangerSkipCertChainVerify => false
+    }
+}
+
+@derive(Copy, Eq)
+pub struct VerifiedChain {
+    pub intermediate_key: [u8; 32]
+    pub intermediate_not_before: i64
+    pub intermediate_not_after: i64
+    pub leaf_key: [u8; 32]
+    pub leaf_not_before: i64
+    pub leaf_not_after: i64
+    pub signature_verified: bool
+}
+
+priv fn cert_fail(msg: str) -> HandshakeError {
+    .CertVerification(msg.clone())
+}
+
+priv fn join2(a: str, b: str) -> str {
+    let out = a.clone()
+    out.push(b)
+    out
+}
+
+priv fn format_opt(v: Option<u64>) -> str {
+    match v {
+        .Some(n) => {
+            let out = "Some(".clone()
+            std.text.push_u64(mut out, n)
+            out.push(")")
+            out
+        }
+        .None => "None".clone()
+    }
+}
+
+priv fn opt_i64(v: Option<u64>) -> i64 {
+    match v {
+        .Some(n) => n.to_i64()
+        .None => 0
+    }
+}
+
+priv fn key_matches(data: Vec<u8>, expected: [u8; 32]) -> bool {
+    if data.len() != 32 {
+        return false
+    }
+    loop (i: u64 = 0) {
+        if i < 32 {
+            if data[i] != expected[i] {
+                break false
+            }
+            continue(i + 1)
+        } else {
+            break true
+        }
+    }
+}
+
+priv fn verify_step(label: str, issuer_key: [u8; 32], details_raw: [u8], signature: Option<Vec<u8>>, policy: CertPolicy) -> bool fails { HandshakeError } {
+    match policy {
+        .DangerSkipCertChainVerify => return false
+        .Strict => {}
+    }
+    let sig = match signature.clone() {
+        .Some(v) => v
+        .None => fail cert_fail(join2(join2("Missing ", label), " signature"))
+    }
+    let issuer_ok = try { parse_public_key(issuer_key)?; true } catch {
+        _ => false
+    }
+    if !issuer_ok {
+        fail cert_fail(join2(join2("Invalid ", label), " issuer key (not Djb/Curve25519)"))
+    }
+    if !xeddsa_verify(issuer_key, details_raw, sig.view_of()) {
+        fail cert_fail(join2(label.clone(), " signature failed XEdDSA verify"))
+    }
+    true
+}
+
+pub fn verify_chain(chain_bytes: [u8], static_pub: [u8; 32], policy: CertPolicy, root_pub: [u8; 32]) -> VerifiedChain fails { HandshakeError } {
+    let chain = try { parse_cert_chain(chain_bytes)? } catch {
+        err => fail .ProtoDecode(err)
+    }
+    let inter_raw = match chain.intermediate.clone() {
+        .Some(v) => v
+        .None => fail cert_fail("Missing intermediate cert".clone())
+    }
+    let leaf_raw = match chain.leaf.clone() {
+        .Some(v) => v
+        .None => fail cert_fail("Missing leaf cert".clone())
+    }
+    let inter_cert = try { parse_certificate(inter_raw.view_of())? } catch {
+        err => fail .ProtoDecode(err)
+    }
+    let inter_details_raw: Vec<u8> = match inter_cert.details.clone() {
+        .Some(v) => v
+        .None => []
+    }
+    let inter_details = try { parse_details(inter_details_raw.view_of())? } catch {
+        err => fail .ProtoDecode(err)
+    }
+    let issuer_serial = inter_details.issuer_serial ?? 0
+    if issuer_serial != 0 {
+        let msg = "Unexpected intermediate issuer serial: got ".clone()
+        std.text.push_u64(mut msg, issuer_serial)
+        msg.push(", expected 0")
+        fail cert_fail(msg)
+    }
+    let inter_key_bytes = match inter_details.key.clone() {
+        .Some(v) => v
+        .None => fail cert_fail("Intermediate details missing key".clone())
+    }
+    if inter_key_bytes.is_empty() {
+        fail cert_fail("Intermediate details missing key".clone())
+    }
+    if inter_key_bytes.len() != 32 {
+        fail cert_fail("Intermediate details key is not 32 bytes".clone())
+    }
+    let inter_key = try { to_key32(inter_key_bytes.view_of())? } catch {
+        _ => fail cert_fail("Intermediate details key is not 32 bytes".clone())
+    }
+    let inter_verified = verify_step("intermediate", root_pub, inter_details_raw.view_of(), inter_cert.signature.clone(), policy)?
+    let leaf_cert = try { parse_certificate(leaf_raw.view_of())? } catch {
+        err => fail .ProtoDecode(err)
+    }
+    let leaf_details_raw: Vec<u8> = match leaf_cert.details.clone() {
+        .Some(v) => v
+        .None => []
+    }
+    let leaf_details = try { parse_details(leaf_details_raw.view_of())? } catch {
+        err => fail .ProtoDecode(err)
+    }
+    if leaf_details.issuer_serial != inter_details.serial {
+        let msg = "Leaf issuer serial mismatch: got ".clone()
+        msg.push(format_opt(leaf_details.issuer_serial))
+        msg.push(", expected ")
+        msg.push(format_opt(inter_details.serial))
+        fail cert_fail(msg)
+    }
+    let leaf_key_bytes: Vec<u8> = match leaf_details.key.clone() {
+        .Some(v) => v
+        .None => []
+    }
+    if !key_matches(leaf_key_bytes, static_pub) {
+        fail cert_fail("Cert key does not match decrypted static key".clone())
+    }
+    verify_step("leaf", inter_key, leaf_details_raw.view_of(), leaf_cert.signature.clone(), policy)?
+    VerifiedChain {
+        intermediate_key: inter_key,
+        intermediate_not_before: opt_i64(inter_details.not_before),
+        intermediate_not_after: opt_i64(inter_details.not_after),
+        leaf_key: static_pub,
+        leaf_not_before: opt_i64(leaf_details.not_before),
+        leaf_not_after: opt_i64(leaf_details.not_after),
+        signature_verified: inter_verified,
+    }
+}
+
+pub fn verify_server_cert(chain_bytes: [u8], static_pub: [u8; 32]) -> VerifiedChain fails { HandshakeError } {
+    verify_chain(chain_bytes, static_pub, .Strict, WA_CERT_PUB_KEY)?
+}

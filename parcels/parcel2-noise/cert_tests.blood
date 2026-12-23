@@ -1,0 +1,287 @@
+namespace parcel2_noise
+
+priv fn filled32_cert(b: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = b
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn rand64_cert(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 64 {
+            out.push(b)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn inter_details_ok(inter_public: [u8; 32]) -> CertDetailsMsg {
+    CertDetailsMsg {
+        serial: .Some(222),
+        issuer_serial: .None,
+        key: .Some(key_vec(inter_public)),
+        not_before: .Some(1600000000),
+        not_after: .Some(1900000000),
+    }
+}
+
+priv fn leaf_details_ok(static_public: [u8; 32]) -> CertDetailsMsg {
+    CertDetailsMsg {
+        serial: .Some(111),
+        issuer_serial: .Some(222),
+        key: .Some(key_vec(static_public)),
+        not_before: .Some(1650000000),
+        not_after: .Some(1850000000),
+    }
+}
+
+priv fn key_vec(key: [u8; 32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(key)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn sign_details(secret: [u8; 32], details: CertDetailsMsg, rand_byte: u8) -> Vec<u8> {
+    let raw = encode_details(details)
+    xeddsa_sign(secret, raw.view_of(), rand64_cert(rand_byte))
+}
+
+priv fn chain_bytes(
+    root_secret: [u8; 32],
+    inter_secret: [u8; 32],
+    inter_details: CertDetailsMsg,
+    leaf_details: CertDetailsMsg,
+    inter_sig: Option<Vec<u8>>,
+    leaf_sig: Option<Vec<u8>>,
+) -> Vec<u8> {
+    let inter_cert = NoiseCertificateMsg {
+        details: .Some(encode_details(inter_details.clone())),
+        signature: match inter_sig.clone() {
+            .Some(v) => .Some(v)
+            .None => .Some(sign_details(root_secret, inter_details.clone(), 0x51)),
+        },
+    }
+    let leaf_cert = NoiseCertificateMsg {
+        details: .Some(encode_details(leaf_details.clone())),
+        signature: match leaf_sig.clone() {
+            .Some(v) => .Some(v)
+            .None => .Some(sign_details(inter_secret, leaf_details.clone(), 0x52)),
+        },
+    }
+    encode_cert_chain(.Some(leaf_cert), .Some(inter_cert))
+}
+
+priv fn good_chain_setup() -> (KeyPair, KeyPair, KeyPair, Vec<u8>) {
+    let root = KeyPair.from_secret(filled32_cert(0xa1))
+    let inter = KeyPair.from_secret(filled32_cert(0xb2))
+    let server_static = KeyPair.from_secret(filled32_cert(0xc3))
+    let chain = chain_bytes(
+        root.secret,
+        inter.secret,
+        inter_details_ok(inter.public),
+        leaf_details_ok(server_static.public),
+        .None,
+        .None,
+    )
+    (root, inter, server_static, chain)
+}
+
+test "strict chain verifies and reports key and times" {
+    let (root, _inter, server_static, chain) = good_chain_setup()
+    let verified = verify_chain(chain.view_of(), server_static.public, .Strict, root.public)?
+    assert verified.leaf_key == server_static.public
+    assert verified.intermediate_key == _inter.public
+    assert verified.leaf_not_before == 1650000000
+    assert verified.leaf_not_after == 1850000000
+    assert verified.intermediate_not_before == 1600000000
+    assert verified.signature_verified
+}
+
+test "bypass accepts missing and wrong signatures but keeps structural binding" {
+    let (root, _inter, server_static, chain) = good_chain_setup()
+    let garbage = rand64_cert(0)
+    let no_sigs = chain_bytes(
+        root.secret,
+        _inter.secret,
+        inter_details_ok(_inter.public),
+        leaf_details_ok(server_static.public),
+        .Some(garbage.clone()),
+        .Some(garbage),
+    )
+    let bypassed = verify_chain(no_sigs.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+    assert !bypassed.signature_verified
+    assert bypassed.leaf_key == server_static.public
+    let strict_failed = try {
+        let _v = verify_chain(no_sigs.view_of(), server_static.public, .Strict, root.public)?
+        false
+    } catch {
+        err => err is .CertVerification(_)
+    }
+    assert strict_failed
+    let wrong_static = KeyPair.from_secret(filled32_cert(0xd4))
+    let binding_failed = try {
+        let _v = verify_chain(chain.view_of(), wrong_static.public, .DangerSkipCertChainVerify, root.public)?
+        false
+    } catch {
+        err => err.message() == "Server certificate verification failed: Cert key does not match decrypted static key"
+    }
+    assert binding_failed
+}
+
+test "missing signatures and missing certs fail with pinned messages" {
+    let (root, inter, server_static, _chain) = good_chain_setup()
+    let inter_details = inter_details_ok(inter.public)
+    let leaf_details = leaf_details_ok(server_static.public)
+    let no_inter_sig = encode_cert_chain(
+        .Some(NoiseCertificateMsg {
+            details: .Some(encode_details(leaf_details.clone())),
+            signature: .Some(sign_details(inter.secret, leaf_details.clone(), 0x53)),
+        }),
+        .Some(NoiseCertificateMsg {
+            details: .Some(encode_details(inter_details.clone())),
+            signature: .None,
+        }),
+    )
+    let msg = try {
+        let _v = verify_chain(no_inter_sig.view_of(), server_static.public, .Strict, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert msg == "Server certificate verification failed: Missing intermediate signature"
+    let bypass_ok = verify_chain(no_inter_sig.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+    assert !bypass_ok.signature_verified
+    let no_leaf_sig = encode_cert_chain(
+        .Some(NoiseCertificateMsg {
+            details: .Some(encode_details(leaf_details.clone())),
+            signature: .None,
+        }),
+        .Some(NoiseCertificateMsg {
+            details: .Some(encode_details(inter_details.clone())),
+            signature: .Some(sign_details(root.secret, inter_details.clone(), 0x54)),
+        }),
+    )
+    let leaf_msg = try {
+        let _v = verify_chain(no_leaf_sig.view_of(), server_static.public, .Strict, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert leaf_msg == "Server certificate verification failed: Missing leaf signature"
+    let empty_msg = try {
+        let _v = verify_chain(b"", server_static.public, .Strict, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert empty_msg == "Server certificate verification failed: Missing intermediate cert"
+    let only_inter = encode_cert_chain(
+        .None,
+        .Some(NoiseCertificateMsg {
+            details: .Some(encode_details(inter_details.clone())),
+            signature: .Some(sign_details(root.secret, inter_details.clone(), 0x55)),
+        }),
+    )
+    let leaf_missing = try {
+        let _v = verify_chain(only_inter.view_of(), server_static.public, .Strict, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert leaf_missing == "Server certificate verification failed: Missing leaf cert"
+}
+
+test "structural cert errors carry the pinned messages" {
+    let (root, inter, server_static, _chain) = good_chain_setup()
+    let bad_issuer = inter_details_ok(inter.public)
+    bad_issuer.issuer_serial = .Some(9)
+    let chain1 = chain_bytes(root.secret, inter.secret, bad_issuer, leaf_details_ok(server_static.public), .None, .None)
+    let m1 = try {
+        let _v = verify_chain(chain1.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert m1 == "Server certificate verification failed: Unexpected intermediate issuer serial: got 9, expected 0"
+    let short_key = inter_details_ok(inter.public)
+    short_key.key = .Some(std.bytes.of_str("short"))
+    let chain2 = chain_bytes(root.secret, inter.secret, short_key, leaf_details_ok(server_static.public), .None, .None)
+    let m2 = try {
+        let _v = verify_chain(chain2.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert m2 == "Server certificate verification failed: Intermediate details key is not 32 bytes"
+    let no_key = inter_details_ok(inter.public)
+    no_key.key = .None
+    let chain3 = chain_bytes(root.secret, inter.secret, no_key, leaf_details_ok(server_static.public), .None, .None)
+    let m3 = try {
+        let _v = verify_chain(chain3.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert m3 == "Server certificate verification failed: Intermediate details missing key"
+    let leaf_bad_issuer = leaf_details_ok(server_static.public)
+    leaf_bad_issuer.issuer_serial = .Some(1)
+    let chain4 = chain_bytes(root.secret, inter.secret, inter_details_ok(inter.public), leaf_bad_issuer, .None, .None)
+    let m4 = try {
+        let _v = verify_chain(chain4.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert m4 == "Server certificate verification failed: Leaf issuer serial mismatch: got Some(1), expected Some(222)"
+    let leaf_no_issuer = leaf_details_ok(server_static.public)
+    leaf_no_issuer.issuer_serial = .None
+    let chain5 = chain_bytes(root.secret, inter.secret, inter_details_ok(inter.public), leaf_no_issuer, .None, .None)
+    let m5 = try {
+        let _v = verify_chain(chain5.view_of(), server_static.public, .DangerSkipCertChainVerify, root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert m5 == "Server certificate verification failed: Leaf issuer serial mismatch: got None, expected Some(222)"
+}
+
+test "expired chains verify, wa root rejects the test root and times wrap" {
+    let (root, inter, server_static, chain) = good_chain_setup()
+    let wa_failed = try {
+        let _v = verify_server_cert(chain.view_of(), server_static.public)?
+        false
+    } catch {
+        err => err is .CertVerification(_)
+    }
+    assert wa_failed
+    let expired_leaf = leaf_details_ok(server_static.public)
+    expired_leaf.not_before = .Some(1)
+    expired_leaf.not_after = .Some(2)
+    let expired = chain_bytes(root.secret, inter.secret, inter_details_ok(inter.public), expired_leaf, .None, .None)
+    let verified = verify_chain(expired.view_of(), server_static.public, .Strict, root.public)?
+    assert verified.leaf_not_after == 2
+    let wrapped_leaf = leaf_details_ok(server_static.public)
+    wrapped_leaf.not_after = .Some(18446744073709551615)
+    let wrapped = chain_bytes(root.secret, inter.secret, inter_details_ok(inter.public), wrapped_leaf, .None, .None)
+    let wrapped_verified = verify_chain(wrapped.view_of(), server_static.public, .Strict, root.public)?
+    assert wrapped_verified.leaf_not_after == -1
+    let wrong_root = KeyPair.from_secret(filled32_cert(0xe5))
+    let root_msg = try {
+        let _v = verify_chain(chain.view_of(), server_static.public, .Strict, wrong_root.public)?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert root_msg == "Server certificate verification failed: intermediate signature failed XEdDSA verify"
+}
