@@ -112,3 +112,27 @@ test "error messages are oracle exact" {
     assert SignalError.NonCanonicalBaseKey.message() == "prekey message base key is not a canonical curve25519 point"
     assert SignalError.Encoding("truncated varint").message() == "invalid encoding: truncated varint"
 }
+
+test "generate_live draws from Random.Fixed stream" {
+    provide { std.sys.Random.Fixed } {
+        let live = KeyPair.generate_live()?
+        let core = KeyPair.generate(to32(std.rand.stream_bytes(0, 32))?)
+        assert live == core
+    }
+}
+
+test "xeddsa_sign_live draws from Random.Fixed stream" {
+    provide { std.sys.Random.Fixed } {
+        let secret = filled32(0x77)
+        let live = xeddsa_sign_live(secret, b"live message")?
+        let randomness: Vec<u8> = std.rand.stream_bytes(0, 64)
+        let fixed64 = filled64(0)
+        let i: u64 = 0
+        while i < 64 {
+            fixed64[i] = randomness[i]
+            i += 1
+        }
+        assert live == xeddsa_sign(secret, b"live message", fixed64)
+        assert xeddsa_verify(KeyPair.from_secret(secret).public, b"live message", live)
+    }
+}

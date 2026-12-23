@@ -344,6 +344,21 @@ pub fn initialize_initiator(params: InitiatorParams, ratchet_random32: [u8; 32])
     }
 }
 
+priv fn signal_random32() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let data = std.sys.Random.bytes(32)?
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[i]
+        i += 1
+    }
+    out
+}
+
+pub fn initialize_initiator_live(params: InitiatorParams) -> Session needs { std.sys.Random } fails { SignalError, std.os.Errno } {
+    initialize_initiator(params, signal_random32()?)?
+}
+
 pub fn initialize_responder(params: ResponderParams) -> Session fails { SignalError } {
     if !is_canonical_public_key(params.remote_base_key) {
         fail .NonCanonicalBaseKey
@@ -556,6 +571,10 @@ pub fn session_decrypt(mut record: SessionRecord, input: [u8], ratchet_random32:
     record.current = .Some(session)
     reservation_rebase(mut record.reservation)
     plaintext
+}
+
+pub fn session_decrypt_live(mut record: SessionRecord, input: [u8]) -> Vec<u8> needs { std.sys.Random } fails { SignalError, std.os.Errno } {
+    session_decrypt(mut record, input, signal_random32()?)?
 }
 
 pub fn base_key_matches(stored: [u8; 32], candidate: [u8; 32]) -> bool {
