@@ -1,0 +1,140 @@
+namespace parcel7_message
+
+test "jid parse and render" {
+    let a = parse_jid("15551234567:3@s.whatsapp.net")?
+    assert a.user == "15551234567"
+    assert a.device == 3
+    assert a.render() == "15551234567:3@s.whatsapp.net"
+    let b = parse_jid("15551234567@c.us")?
+    assert b.render() == "15551234567@s.whatsapp.net"
+    let c = parse_jid("1234.5@lid")?
+    assert c.user == "1234.5"
+    assert c.agent.to_u64() == 0
+    let d = parse_jid("1234.5@s.whatsapp.net")?
+    assert d.user == "1234"
+    assert d.agent.to_u64() == 5
+    assert d.render() == "1234@s.whatsapp.net"
+    let e = parse_jid("1234.5@bot")?
+    assert e.render() == "1234.5@bot"
+    assert e.phash_form() == "1234.0:0@bot"
+    let f = parse_jid("lid")?
+    assert f.user == ""
+    assert f.render() == "lid"
+    assert jid_eq(d, parse_jid("1234@s.whatsapp.net")?)
+    let bad = try { parse_jid("notajid")?; "ok" } catch { e => e.message() }
+    assert bad == "Invalid JID format: unknown server (7 bytes)"
+    let big = try { parse_jid("1:99999@unknown.test")?; "ok" } catch { e => e.message() }
+    assert big == "Failed to parse component: number too large to fit in target type"
+}
+
+test "padding rules" {
+    let two: u8 = 2
+    let three: u8 = 3
+    assert unpadded_message_len([104, 105, 2, 2], two)? == 2
+    assert unpad_message([104, 105, 2, 2], two)? == [104, 105]
+    assert unpadded_message_len([5, 5], three)? == 2
+    assert unpadded_message_len([], three)? == 0
+    let empty_err = try { unpadded_message_len([], two)?; "ok" } catch { e => e.debug() }
+    assert empty_err == "Empty"
+    let len_err = try { unpadded_message_len([5], two)?; "ok" } catch { e => e.debug() }
+    assert len_err == "InvalidLength(5)"
+    let bytes_err = try { unpadded_message_len([104, 2, 3], two)?; "ok" } catch { e => e.message() }
+    assert bytes_err == "invalid padding bytes"
+}
+
+priv fn nd(tag: str, attrs: Vec<Attr>, content: NodeContent) -> Node {
+    Node { tag: tag.clone(), attrs: attrs.clone(), content: content.clone() }
+}
+
+priv fn at(key: str, value: str) -> Attr {
+    Attr { key: key.clone(), value: value.clone() }
+}
+
+test "info dm and group" {
+    let own = parse_jid("15550000001@s.whatsapp.net")?
+    let node = nd("message", [
+        at("id", "M1"), at("t", "1700000000"), at("from", "999888777@lid"),
+        at("sender_pn", "15550000999@s.whatsapp.net"), at("notify", "Ann"),
+    ], NodeContent.Empty)
+    let info = parse_message_info(node, own, Option.None)?
+    assert info.id == "M1"
+    assert info.source.chat.render() == "999888777@lid"
+    let alt = match info.source.sender_alt {
+        Option.Some(j) => j.render(),
+        Option.None => "none",
+    }
+    assert alt == "15550000999@s.whatsapp.net"
+    assert info.push_name == "Ann"
+    assert !info.source.is_from_me
+    let gnode = nd("message", [
+        at("id", "M2"), at("t", "1700000000"), at("from", "120363000000000001@g.us"),
+        at("participant", "15550000111@s.whatsapp.net"), at("addressing_mode", "pn"),
+        at("participant_lid", "444@lid"),
+    ], NodeContent.Empty)
+    let ginfo = parse_message_info(gnode, own, Option.None)?
+    assert ginfo.source.is_group
+    let galt = match ginfo.source.sender_alt {
+        Option.Some(j) => j.render(),
+        Option.None => "none",
+    }
+    assert galt == "444@lid"
+    let err = try { parse_message_info(nd("message", [at("id", "M3")], NodeContent.Empty), own, Option.None)?; "ok" } catch { e => e.debug() }
+    assert err == "Attribute(MissingAttr(\"from\"))"
+}
+
+test "enc classify and selection" {
+    let node = nd("message", [at("id", "E1")], NodeContent.Nodes([
+        nd("enc", [at("type", "skmsg"), at("count", "4")], NodeContent.Bytes([103])),
+        nd("enc", [at("type", "msg"), at("v", "300")], NodeContent.Bytes([115])),
+        nd("enc", [at("type", "zzz")], NodeContent.Bytes([117])),
+    ]))
+    let got = classify_enc_nodes(node, Option.None)
+    assert got.session.len() == 1
+    assert got.group.len() == 1
+    assert got.session[0].padding_version == 44u8
+    assert got.session[0].enc_index == 1
+    assert got.max_retry_count == 4u8
+    assert got.ordering_violation
+    assert got.unknown_types == ["zzz"]
+}
+
+test "status build and assemble" {
+    let stanza = nd("message", [at("id", "S1")], NodeContent.Empty)
+    let parts: Vec<Jid> = [parse_jid("15550000601:3@s.whatsapp.net")?]
+    let got = ensure_status_participants(stanza, parts)
+    let kids = node_children(got)
+    assert kids[0].tag == "participants"
+    let tos = node_children(kids[0])
+    let jid_attr = match node_attr(tos[0], "jid") {
+        Option.Some(v) => v,
+        Option.None => "none",
+    }
+    assert jid_attr == "15550000601@s.whatsapp.net"
+    let own = parse_jid("888@lid")?
+    let resolved: Vec<Option<Jid>> = [Option.Some(parse_jid("15550000701@s.whatsapp.net")?), Option.None]
+    let assembled = assemble_status_participants(resolved, own)?
+    assert assembled.len() == 2
+    assert assembled[1].render() == "888@lid"
+}
+
+test "retry keys node" {
+    let got = build_retry_keys_node([1, 2, 3], 11259375, [9], 0, [8], [7], Option.None)
+    let kids = node_children(got)
+    assert kids.len() == 4
+    assert kids[0].tag == "type"
+    let keykids = node_children(kids[2])
+    let id_bytes = match node_bytes(keykids[0]) {
+        Option.Some(b) => b,
+        Option.None => [],
+    }
+    assert id_bytes == [171, 205, 239]
+}
+
+test "phash empty and order" {
+    assert participant_list_hash([]) == "2:47DEQpj8"
+    let a: Vec<Jid> = [parse_jid("999@lid")?, parse_jid("15550000101@s.whatsapp.net")?]
+    let b: Vec<Jid> = [parse_jid("15550000101@s.whatsapp.net")?, parse_jid("999@lid")?]
+    assert participant_list_hash(a) == participant_list_hash(b)
+    assert validate_bcl_hash([], "2:47DEQpj8")
+    assert !validate_bcl_hash([], "2:AAAAAAAA")
+}
