@@ -184,7 +184,7 @@ priv fn host_fields_key(h: {P}.MediaConnHostExtended) -> str {{
 priv fn str_join(v: Vec<str>) -> str {{
     let out = ""
     for s in v {{
-        if out.len() > 0 {{ out.push(",") }}
+        if out.len() > 0 {{ out.push(\",\") }}
         out.push(s.clone())
     }}
     out
@@ -363,7 +363,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken"):
+                     "message_stanza", "errors", "tctoken", "receipt"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -1254,6 +1254,75 @@ def gen_tc_token(fx: Fixtures, check: dict) -> list[str]:
         return lines
     raise ValueError(kind)
 
+
+def gen_receipt(fx: Fixtures, check: dict) -> list[str]:
+    _, case = fx.case(check)
+    kind = check["kind"]
+    if kind == "receipt.participants":
+        e = case["expect"]
+        users = ";".join(
+            "|".join([u["jid"], opt_str(u["timestamp"]), opt_str(u["type"]), opt_str(u["participant_pn"]), opt_str(u["participant_username"])])
+            for u in e["users"]
+        )
+        want = "|".join([opt_str(e["message_id"]), opt_str(e["key"]), users])
+        return [
+            f"let got = {P}.parse_receipt_participants({blood_node(case['node'])})",
+            'let us = ""',
+            "for u in got.users {",
+            '    if us.len() > 0 { us.push(";") }',
+            '    us.push("${u.jid.render()}|${ou64(u.timestamp)}|${ostr(u.receipt_type)}|${ojstr(u.participant_pn)}|${ostr(u.participant_username)}")',
+            "}",
+            f'assert "${{ostr(got.message_id)}}|${{ostr(got.key)}}|${{us}}" == {blood_str(want)}',
+        ]
+    if kind == "receipt.simple_ids":
+        want = ",".join(case["expect"])
+        return [
+            f"let got = {P}.collect_simple_message_ids({blood_node(case['node'])}, {blood_str(case['stanza_id'])}, {bstr(case['is_view'])})",
+            'let out = ""',
+            "for s in got {",
+            '    if out.len() > 0 { out.push(",") }',
+            "    out.push(s.clone())",
+            "}",
+            f"assert out == {blood_str(want)}" if want else 'assert out == ""',
+        ]
+    if kind == "receipt.should_send":
+        inp = case["input"]
+        return [
+            f"let info = {P}.ReceiptMessageInfo {{ id: {blood_str(inp['id'])}, chat: pj({blood_str(inp['chat'])}), category_peer: {bstr(inp['category_peer'])}, is_from_me: {bstr(inp['is_from_me'])}, recipient_present: {bstr(inp['recipient_present'])}, is_group: {bstr(inp['is_group'])} }}",
+            f"assert {P}.should_send_delivery_receipt(info) == {bstr(case['expect'])}",
+        ]
+    if kind == "receipt.downgrade":
+        lines = [
+            f"let err_node = {blood_node(case['error_node'])}",
+            f"let plain_node = {blood_node(case['plain_node'])}",
+        ]
+        for row in case["table"]:
+            lines.append(
+                f"let parsed = {P}.receipt_type_from_wire({blood_str(row['parsed_wire'])})\n"
+                f"    let w1 = {P}.downgrade_for_feature_incapable(err_node.clone(), parsed.clone())\n"
+                f"    assert w1.wire() == {blood_str(row['with_error_wire'])}\n"
+                f"    assert w1.debug() == {blood_str(row['with_error_debug'])}\n"
+                f"    assert {P}.downgrade_for_feature_incapable(plain_node.clone(), parsed).wire() == {blood_str(row['plain_wire'])}"
+            )
+        return lines
+    if kind == "receipt.type_wire":
+        lines = []
+        for row in case["table"]:
+            if row["input"] == "<other_delivery>":
+                lines.append(
+                    f"let t = {P}.ReceiptType.Other(\"delivery\")\n"
+                    f"    assert t.wire() == {blood_str(row['wire'])}\n"
+                    f"    assert t.debug() == {blood_str(row['debug'])}"
+                )
+            else:
+                lines.append(
+                    f"let t = {P}.receipt_type_from_wire({blood_str(row['input'])})\n"
+                    f"    assert t.wire() == {blood_str(row['wire'])}\n"
+                    f"    assert t.debug() == {blood_str(row['debug'])}"
+                )
+        return lines
+    raise ValueError(kind)
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -1274,6 +1343,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_message_stanza(fx, check)
     elif kind.startswith("tc_token."):
         body = gen_tc_token(fx, check)
+    elif kind.startswith("receipt."):
+        body = gen_receipt(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):

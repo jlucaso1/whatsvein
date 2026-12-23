@@ -31,7 +31,7 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza and business notification stanza (`stanza/devices.rs`, `stanza/business.rs`), receipt stanza handling (`stanza/receipt.rs`).
+- Device notification stanza and business notification stanza (`stanza/devices.rs`, `stanza/business.rs`). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -375,3 +375,27 @@ Candidate additions to section 14.
 - `tc_token_bucket_index(ts, dur)`, `is_tc_token_expired_with_at(token_ts, cfg, now)`, `is_sender_tc_token_expired_at(sender_ts, cfg, now)`, `should_send_new_tc_token_with_at(sender_ts, cfg, now)`, `tc_token_expiration_cutoff_with_at(cfg, now)`, `sender_tc_token_expiration_cutoff_with_at(cfg, now)`.
 - `IssuePrivacyTokensSpec`, `issue_privacy_tokens_new(jids, timestamp)`, `issue_privacy_tokens_build(spec)`, `ReceivedTcToken`, `issue_privacy_tokens_parse(spec, node)`, `ParsedTokenData`, `parse_privacy_token_notification(node)`, `TcTokenParseError`.
 - `compute_cs_token(salt, recipient_lid)`, `build_cs_token_node(token)`, `PrivacyTokenChoice`, `choose_privacy_token(tc_send_enabled, nct_send_enabled, has_valid, can_build)`.
+
+## 17. Receipt helpers
+
+`ReceiptType` wires are `delivery` for `Delivered` (empty string also parses to `Delivered`), `sent`, `sender`, `retry`, `enc_rekey_retry`, `read`, `read-self`, `played`, `played-self`, `server-error`, `inactive`, `peer_msg` and `hist_sync`. `Other(str)` holds any other string. `receipt_type_from_wire(s)` parses with the fallback. `ReceiptType.wire()` returns the canonical wire, the payload for `Other`.
+`receipt_type_is_retry(t)` is true only for `Retry`.
+
+`ReceiptUser` has `jid`, `timestamp` option u64, `receipt_type` option string (the per-user `type` attribute), `participant_pn` option JID and `participant_username` option string.
+`parse_receipt_participants(node)` reads attributes `message_id` and `key` as options from the given node. It then walks the direct children of the node. Only `user` children count. A `user` child with no readable `jid` attribute is skipped. Each kept user reads `t` as an optional u64, `type` as an optional string, `participant_pn` as an optional JID and `participant_username` as an optional string. The result is the triple of message id option, key option and user list. Non-nodes content gives an empty user list.
+
+`collect_simple_message_ids(node, stanza_id, is_view)` returns string ids. The id attribute name is `server_id` for view receipts and `id` otherwise. It reads the first `list` child when present and collects that attribute from each `item` child in order, skipping items without it. For non-view receipts the stanza id appends at the end, even when the list was present. For view receipts nothing appends.
+
+`ReceiptMessageInfo` is the candidate input for the delivery rule. It has `id` string, `chat` JID, `category_peer` bool, `is_from_me` bool, `recipient_present` bool and `is_group` bool.
+`receipt_is_self_fanout(info)` is true when `is_from_me` is true, a recipient is present, `is_group` is false, and the chat is not a group, not a status broadcast and not a newsletter.
+`should_send_delivery_receipt(info)` returns false when the id is empty, when the chat user is `status`, or when the chat is a newsletter. Otherwise it returns true when the category is peer, when the message is not from-me, or when the self-fanout rule holds.
+
+`downgrade_for_feature_incapable(node, parsed)` returns the parsed type unchanged unless it is `Delivered` and the node has an `error` child whose `reason` attribute is `lid` and whose `type` attribute is `feature-incapable`. In that case it returns `Sent`.
+
+Candidate additions to section 14.
+
+- `ReceiptType` with `wire()`, `receipt_type_from_wire(s)`, `receipt_type_is_retry(t)`.
+- `ReceiptUser`, `parse_receipt_participants(node)` returning a `ReceiptParticipants` record with `message_id`, `key` and `users`.
+- `collect_simple_message_ids(node, stanza_id, is_view)`.
+- `ReceiptMessageInfo`, `receipt_is_self_fanout(info)`, `should_send_delivery_receipt(info)`.
+- `downgrade_for_feature_incapable(node, parsed)`.

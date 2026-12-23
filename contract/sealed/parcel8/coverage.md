@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-235 checks in `checks.json`. 231 come from fixtures. 4 are runner invariants.
+257 checks in `checks.json`. 253 come from fixtures. 4 are runner invariants.
 
 | Kind | Count |
 |---|---:|
@@ -44,6 +44,11 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | newsletter.parse | 14 |
 | passive.build | 4 |
 | passive.parse | 6 |
+| receipt.downgrade | 1 |
+| receipt.participants | 5 |
+| receipt.should_send | 11 |
+| receipt.simple_ids | 4 |
+| receipt.type_wire | 1 |
 | spam.build | 2 |
 | spam.flow_wire | 1 |
 | spam.list_build | 4 |
@@ -148,7 +153,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `stanza/message.rs` | 60 | 0 | C. Typed attribute parse and build. |
 | `stanza/mod.rs` | 21 | 0 | F. Module list only. |
 | `stanza/notification.rs` | 125 | 7 | P. Disappearing mode pinned. Timestamp pinned for values that parse. The now fallback is out. |
-| `stanza/receipt.rs` | 581 | 18 | F. Receipt parse and delivery rules. Later slice. |
+| `stanza/receipt.rs` | 581 | 18 | C for participants parse, simple id collection, the delivery decision on the candidate info record, and the feature-incapable downgrade. Receipt dispatch in the client stays out. |
 | `stanza/relay_latency.rs` | 153 | 4 | C, with `PackedRelayLatency` from `types/relay_latency.rs`. |
 | `stanza/wire_tags.rs` | 111 | 0 | C. Stanza tag and notification type vocabularies. Strict parse, no fallback variant. |
 
@@ -192,6 +197,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Notification timestamp. The extractor computes the candidate rule (a parseable u64 `t` at most 8210266876799, the millisecond range bound expressed in seconds) and asserts the oracle reading equals it for parseable cases and falls back to now within 5 seconds for the rest. Mismatch aborted the first extraction run and produced the range rule in the spec.
 - The envelope target mapping in the targets check comes from the generated constants in `iq/targets.rs` and the mapping in the group IQ test in `iq/groups.rs`. The extractor records the constant values from the oracle. The mapping itself (main server to empty PN, group server to empty group, group target to the group) is read from that test and pinned as data.
 - `extract_content_bytes` and `extract_content_uint` helpers in `iq/node.rs` are `pub(crate)` in the oracle, so the extractor cannot call them. The candidate functions follow the source formula in the spec. The runner invariant and candidate tests pin the formula values. No fixture case calls them through the oracle.
+- The receipt delivery decision reads a candidate info record. The extractor builds the oracle `MessageInfo` from the same fields and asserts the spec formula (empty id, status chat user, newsletter early-out, then peer, not-from-me, or self-fanout with the recipient, group, status and newsletter exclusions) equals the oracle `should_send_delivery_receipt` result on every case. Mismatch aborts extraction.
 - Newsletter channel equality uses oracle `Jid` equality in the extractor. The device channel case pins that a device bearing channel JID does not equal the bare channel.
 - The IqError diagnostic text forms (ProtocolText atoms and the Disconnected node summary) are recorded in the fixtures as provenance. The runner pins codes and structured fields for those constructs and does not assert the diagnostic text. See Declared gaps.
 
@@ -221,4 +227,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. The candidate in `parcels/parcel8-iq-stanza` passes all 235 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. The candidate in `parcels/parcel8-iq-stanza` passes all 257 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
