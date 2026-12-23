@@ -1,0 +1,333 @@
+namespace parcel8_iq_stanza
+
+pub enum DeviceNotificationError {
+    Structure(IqParseError)
+    UnexpectedTag { expected: str, actual: str }
+    MissingKeyIndexTimestamp
+    KeyIndexTimestampOverflow(u64)
+    MissingDeviceJid
+    KeyIndexOverflow(u64)
+    DeviceIdMismatch { jid: u16, lid: u16 }
+    UnknownOperation(str)
+    MissingRemoveTimestamp
+    WrongType
+    MissingFrom
+    TimestampOverflow(u64)
+    MissingOperation
+}
+
+pub fn DeviceNotificationError.code(e: DeviceNotificationError) -> str {
+    match e {
+        DeviceNotificationError.Structure(_) => "Structure",
+        DeviceNotificationError.UnexpectedTag { expected: _, actual: _ } => "UnexpectedTag",
+        DeviceNotificationError.MissingKeyIndexTimestamp => "MissingKeyIndexTimestamp",
+        DeviceNotificationError.KeyIndexTimestampOverflow(_) => "KeyIndexTimestampOverflow",
+        DeviceNotificationError.MissingDeviceJid => "MissingDeviceJid",
+        DeviceNotificationError.KeyIndexOverflow(_) => "KeyIndexOverflow",
+        DeviceNotificationError.DeviceIdMismatch { jid: _, lid: _ } => "DeviceIdMismatch",
+        DeviceNotificationError.UnknownOperation(_) => "UnknownOperation",
+        DeviceNotificationError.MissingRemoveTimestamp => "MissingRemoveTimestamp",
+        DeviceNotificationError.WrongType => "WrongType",
+        DeviceNotificationError.MissingFrom => "MissingFrom",
+        DeviceNotificationError.TimestampOverflow(_) => "TimestampOverflow",
+        DeviceNotificationError.MissingOperation => "MissingOperation",
+    }
+}
+
+pub fn DeviceNotificationError.message(e: DeviceNotificationError) -> str {
+    match e {
+        DeviceNotificationError.Structure(inner) => inner.message(),
+        DeviceNotificationError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        DeviceNotificationError.MissingKeyIndexTimestamp => "key-index-list missing required 'ts' attribute",
+        DeviceNotificationError.KeyIndexTimestampOverflow(v) => "key-index-list 'ts' value ${v} exceeds i64::MAX",
+        DeviceNotificationError.MissingDeviceJid => "device missing required 'jid' attribute",
+        DeviceNotificationError.KeyIndexOverflow(v) => "device 'key-index' value ${v} exceeds u32::MAX",
+        DeviceNotificationError.DeviceIdMismatch { jid, lid } => "device id mismatch between jid (${jid}) and lid (${lid}) attributes",
+        DeviceNotificationError.UnknownOperation(tag) => "unknown device operation: ${tag}",
+        DeviceNotificationError.MissingRemoveTimestamp => "timestamp is required to handle device remove notification",
+        DeviceNotificationError.WrongType => "expected type='devices'",
+        DeviceNotificationError.MissingFrom => "notification missing required 'from' attribute",
+        DeviceNotificationError.TimestampOverflow(v) => "notification timestamp ${v} exceeds i64::MAX",
+        DeviceNotificationError.MissingOperation => "device notification missing required operation (add/remove/update)",
+    }
+}
+
+pub fn DeviceNotificationError.debug(e: DeviceNotificationError) -> str {
+    match e {
+        DeviceNotificationError.Structure(inner) => "Structure(${inner.debug()})",
+        DeviceNotificationError.UnexpectedTag { expected, actual } => "UnexpectedTag { expected: ${quote_debug_str(expected)}, actual: ${quote_debug_str(actual)} }",
+        DeviceNotificationError.MissingKeyIndexTimestamp => "MissingKeyIndexTimestamp",
+        DeviceNotificationError.KeyIndexTimestampOverflow(v) => "KeyIndexTimestampOverflow(${v})",
+        DeviceNotificationError.MissingDeviceJid => "MissingDeviceJid",
+        DeviceNotificationError.KeyIndexOverflow(v) => "KeyIndexOverflow(${v})",
+        DeviceNotificationError.DeviceIdMismatch { jid, lid } => "DeviceIdMismatch { jid: ${jid}, lid: ${lid} }",
+        DeviceNotificationError.UnknownOperation(tag) => "UnknownOperation(${quote_debug_str(tag)})",
+        DeviceNotificationError.MissingRemoveTimestamp => "MissingRemoveTimestamp",
+        DeviceNotificationError.WrongType => "WrongType",
+        DeviceNotificationError.MissingFrom => "MissingFrom",
+        DeviceNotificationError.TimestampOverflow(v) => "TimestampOverflow(${v})",
+        DeviceNotificationError.MissingOperation => "MissingOperation",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DeviceNotificationType {
+    Add,
+    Remove,
+    Update,
+}
+
+pub fn DeviceNotificationType.wire(t: DeviceNotificationType) -> str {
+    match t {
+        DeviceNotificationType.Add => "add",
+        DeviceNotificationType.Remove => "remove",
+        DeviceNotificationType.Update => "update",
+    }
+}
+
+pub fn DeviceNotificationType.debug(t: DeviceNotificationType) -> str {
+    match t {
+        DeviceNotificationType.Add => "Add",
+        DeviceNotificationType.Remove => "Remove",
+        DeviceNotificationType.Update => "Update",
+    }
+}
+
+pub fn device_notification_type_from_wire(s: str) -> Option<DeviceNotificationType> {
+    match s {
+        "add" => Option.Some(DeviceNotificationType.Add),
+        "remove" => Option.Some(DeviceNotificationType.Remove),
+        "update" => Option.Some(DeviceNotificationType.Update),
+        _ => Option.None,
+    }
+}
+
+pub struct KeyIndexInfo {
+    pub timestamp: i64,
+    pub signed_bytes: Option<Vec<u8>>,
+}
+
+pub fn parse_key_index_info(node: Node) -> KeyIndexInfo fails { DeviceNotificationError } {
+    if node.tag != "key-index-list" {
+        fail DeviceNotificationError.UnexpectedTag { expected: "key-index-list", actual: node.tag.clone() }
+    }
+    let ts = match optional_attr_u64(node.clone(), "ts") {
+        Option.Some(v) => v,
+        Option.None => fail DeviceNotificationError.MissingKeyIndexTimestamp,
+    }
+    if ts > 9223372036854775807 {
+        fail DeviceNotificationError.KeyIndexTimestampOverflow(ts)
+    }
+    let signed_bytes: Option<Vec<u8>> = match node.content.clone() {
+        NodeContent.Bytes(b) => {
+            if b.is_empty() {
+                Option.None
+            } else {
+                Option.Some(b.clone())
+            }
+        },
+        _ => Option.None,
+    }
+    KeyIndexInfo { timestamp: ts.to_i64(), signed_bytes }
+}
+
+pub fn key_index_info_to_node(info: KeyIndexInfo) -> Node {
+    let content = match info.signed_bytes.clone() {
+        Option.Some(b) => NodeContent.Bytes(b.clone()),
+        Option.None => NodeContent.Empty,
+    }
+    Node {
+        tag: "key-index-list",
+        attrs: [Attr { key: "ts", value: "${info.timestamp}" }],
+        content,
+    }
+}
+
+pub struct DeviceElement {
+    pub jid: Jid,
+    pub key_index: Option<u32>,
+    pub lid: Option<Jid>,
+}
+
+pub fn DeviceElement.device_id(e: DeviceElement) -> u32 {
+    e.jid.device.to_u32()
+}
+
+pub fn parse_device_element(node: Node) -> DeviceElement fails { DeviceNotificationError } {
+    if node.tag != "device" {
+        fail DeviceNotificationError.UnexpectedTag { expected: "device", actual: node.tag.clone() }
+    }
+    let jid = match optional_attr_jid(node.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail DeviceNotificationError.MissingDeviceJid,
+    }
+    let key_index: Option<u32> = match optional_attr_u64(node.clone(), "key-index") {
+        Option.Some(v) => {
+            if v > 4294967295 {
+                fail DeviceNotificationError.KeyIndexOverflow(v)
+            } else {
+                Option.Some(v.to_u32())
+            }
+        },
+        Option.None => Option.None,
+    }
+    let lid = optional_attr_jid(node.clone(), "lid")
+    match lid.clone() {
+        Option.Some(l) => {
+            if jid.device != l.device {
+                fail DeviceNotificationError.DeviceIdMismatch { jid: jid.device, lid: l.device }
+            }
+        },
+        Option.None => {}
+    }
+    DeviceElement { jid, key_index, lid }
+}
+
+pub fn device_element_to_node(e: DeviceElement) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: e.jid.render() }]
+    match e.key_index.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "key-index", value: "${v}" }),
+        Option.None => {}
+    }
+    match e.lid.clone() {
+        Option.Some(l) => attrs.push(Attr { key: "lid", value: l.render() }),
+        Option.None => {}
+    }
+    Node { tag: "device", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub struct DeviceOperation {
+    pub operation_type: DeviceNotificationType,
+    pub contact_hash: Option<str>,
+    pub devices: Vec<DeviceElement>,
+    pub key_index: Option<KeyIndexInfo>,
+}
+
+pub fn device_operation_device_ids(op: DeviceOperation) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for d in op.devices.clone() {
+        out.push(d.device_id())
+    }
+    out
+}
+
+pub fn parse_device_operation(node: Node) -> DeviceOperation fails { DeviceNotificationError } {
+    let operation_type = match device_notification_type_from_wire(node.tag.clone()) {
+        Option.Some(t) => t,
+        Option.None => fail DeviceNotificationError.UnknownOperation(node.tag.clone()),
+    }
+    let is_update = match operation_type {
+        DeviceNotificationType.Update => true,
+        _ => false,
+    }
+    if is_update {
+        let hash = try { required_attr(node.clone(), "hash")? } catch { e => fail DeviceNotificationError.Structure(e) }
+        return DeviceOperation {
+            operation_type,
+            contact_hash: Option.Some(hash),
+            devices: [],
+            key_index: Option.None,
+        }
+    }
+    let kil_node = try { required_child(node.clone(), "key-index-list")? } catch { e => fail DeviceNotificationError.Structure(e) }
+    let key_index = parse_key_index_info(kil_node)?
+    let is_remove = match operation_type {
+        DeviceNotificationType.Remove => true,
+        _ => false,
+    }
+    if is_remove && key_index.timestamp == 0 {
+        fail DeviceNotificationError.MissingRemoveTimestamp
+    }
+    let dev_node = try { required_child(node.clone(), "device")? } catch { e => fail DeviceNotificationError.Structure(e) }
+    let device = parse_device_element(dev_node)?
+    DeviceOperation {
+        operation_type,
+        contact_hash: Option.None,
+        devices: [device],
+        key_index: Option.Some(key_index),
+    }
+}
+
+pub struct DeviceNotification {
+    pub from: Jid,
+    pub lid_user: Option<Jid>,
+    pub stanza_id: str,
+    pub timestamp: i64,
+    pub operation: DeviceOperation,
+}
+
+pub struct LidPnMapping {
+    pub lid: str,
+    pub pn: str,
+}
+
+pub fn device_notification_user(n: DeviceNotification) -> str {
+    n.from.user.clone()
+}
+
+pub fn device_notification_lid_pn_mapping(n: DeviceNotification) -> Option<LidPnMapping> {
+    match n.lid_user.clone() {
+        Option.Some(lid) => {
+            if jid_is_lid(n.from.clone()) {
+                return Option.None
+            }
+            if !jid_is_lid(lid.clone()) {
+                return Option.None
+            }
+            Option.Some(LidPnMapping { lid: lid.user.clone(), pn: n.from.user.clone() })
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_device_notification(node: Node) -> DeviceNotification fails { DeviceNotificationError } {
+    if node.tag != "notification" {
+        fail DeviceNotificationError.UnexpectedTag { expected: "notification", actual: node.tag.clone() }
+    }
+    let type_ok = match optional_attr(node.clone(), "type") {
+        Option.Some(v) => v == "devices",
+        Option.None => false,
+    }
+    if !type_ok {
+        fail DeviceNotificationError.WrongType
+    }
+    let from = match optional_attr_jid(node.clone(), "from") {
+        Option.Some(j) => j,
+        Option.None => fail DeviceNotificationError.MissingFrom,
+    }
+    let lid_user = optional_attr_jid(node.clone(), "lid")
+    let stanza_id = match optional_attr(node.clone(), "id") {
+        Option.Some(v) => v,
+        Option.None => "",
+    }
+    let timestamp: i64 = match optional_attr_u64(node.clone(), "t") {
+        Option.Some(v) => {
+            if v > 9223372036854775807 {
+                fail DeviceNotificationError.TimestampOverflow(v)
+            } else {
+                v.to_i64()
+            }
+        },
+        Option.None => 0,
+    }
+    let op_node: Option<Node> = match node_first_child(node.clone(), "remove") {
+        Option.Some(n) => Option.Some(n),
+        Option.None => {
+            match node_first_child(node.clone(), "add") {
+                Option.Some(n) => Option.Some(n),
+                Option.None => node_first_child(node.clone(), "update"),
+            }
+        },
+    }
+    let operation = match op_node {
+        Option.Some(n) => parse_device_operation(n)?,
+        Option.None => fail DeviceNotificationError.MissingOperation,
+    }
+    DeviceNotification {
+        from,
+        lid_user,
+        stanza_id,
+        timestamp,
+        operation,
+    }
+}

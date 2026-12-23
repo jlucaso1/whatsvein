@@ -139,6 +139,69 @@ test "group notification legacy and normalized parse" {
     assert with_context.timestamp == 1704067200
 }
 
+test "device notification parse and build" {
+    let node = Node {
+        tag: "notification",
+        attrs: [
+            Attr { key: "type", value: "devices" },
+            Attr { key: "from", value: "15551234567@s.whatsapp.net" },
+            Attr { key: "lid", value: "100000000000001@lid" },
+            Attr { key: "id", value: "123" },
+            Attr { key: "t", value: "1000" },
+        ],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "add",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "device",
+                        attrs: [Attr { key: "jid", value: "15551234567:64@s.whatsapp.net" }, Attr { key: "key-index", value: "5" }],
+                        content: NodeContent.Empty,
+                    },
+                    Node {
+                        tag: "key-index-list",
+                        attrs: [Attr { key: "ts", value: "999" }],
+                        content: NodeContent.Bytes([1, 2, 3]),
+                    },
+                ]),
+            },
+        ]),
+    }
+    let parsed = parse_device_notification(node)?
+    assert parsed.operation.operation_type == DeviceNotificationType.Add
+    assert parsed.operation.devices[0].device_id() == 64
+    assert device_operation_device_ids(parsed.operation.clone()) == [64]
+    assert device_notification_user(parsed.clone()) == "15551234567"
+    match device_notification_lid_pn_mapping(parsed.clone()) {
+        Option.Some(mapping) => {
+            assert mapping.lid == "100000000000001"
+            assert mapping.pn == "15551234567"
+        },
+        Option.None => assert false,
+    }
+    let built = device_element_to_node(DeviceElement { jid: parse_jid("15551234567:64@s.whatsapp.net")?, key_index: Option.Some(5), lid: Option.None })
+    assert node_attr(built.clone(), "key-index") == Option.Some("5")
+    let kil = key_index_info_to_node(KeyIndexInfo { timestamp: 999, signed_bytes: Option.Some([1, 2, 3]) })
+    assert node_attr(kil, "ts") == Option.Some("999")
+}
+
+test "device notification errors" {
+    let remove_zero = Node {
+        tag: "remove",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node { tag: "device", attrs: [Attr { key: "jid", value: "15551234567:64@s.whatsapp.net" }], content: NodeContent.Empty },
+            Node { tag: "key-index-list", attrs: [Attr { key: "ts", value: "0" }], content: NodeContent.Empty },
+        ]),
+    }
+    let got = try { parse_device_operation(remove_zero)?; "ok" } catch { e => e.code() }
+    assert got == "MissingRemoveTimestamp"
+    let upd = Node { tag: "update", attrs: [], content: NodeContent.Empty }
+    let got2 = try { parse_device_operation(upd)?; "ok" } catch { e => e.message() }
+    assert got2 == "missing required attribute hash"
+}
+
 test "receipt helpers" {
     let node = Node {
         tag: "receipt",
