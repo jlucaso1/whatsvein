@@ -1,0 +1,225 @@
+namespace parcel8_iq_stanza
+
+pub struct KeepaliveSpec {
+    pub timeout_secs: Option<u64>,
+}
+
+pub fn keepalive_new() -> KeepaliveSpec {
+    KeepaliveSpec { timeout_secs: Option.None }
+}
+
+pub fn keepalive_with_timeout(secs: u64) -> KeepaliveSpec {
+    KeepaliveSpec { timeout_secs: Option.Some(secs) }
+}
+
+pub fn keepalive_build(spec: KeepaliveSpec) -> InfoQuery {
+    let q = iq_get("w:p", empty_jid(Server.Pn), NodeContent.Empty)
+    match spec.timeout_secs {
+        Option.Some(secs) => iq_with_timeout(q.clone(), secs),
+        Option.None => q,
+    }
+}
+
+pub fn keepalive_parse(spec: KeepaliveSpec, node: Node) -> bool {
+    true
+}
+
+pub enum PassiveModeError {
+    Parse(IqParseError),
+}
+
+pub fn PassiveModeError.code(e: PassiveModeError) -> str {
+    match e {
+        PassiveModeError.Parse(_) => "Parse",
+    }
+}
+
+pub fn PassiveModeError.message(e: PassiveModeError) -> str {
+    match e {
+        PassiveModeError.Parse(inner) => inner.message(),
+    }
+}
+
+pub fn PassiveModeError.debug(e: PassiveModeError) -> str {
+    e.message()
+}
+
+pub struct PassiveModeSpec {
+    pub passive: bool,
+}
+
+pub fn passive_mode_passive() -> PassiveModeSpec {
+    PassiveModeSpec { passive: true }
+}
+
+pub fn passive_mode_active() -> PassiveModeSpec {
+    PassiveModeSpec { passive: false }
+}
+
+pub fn passive_mode_new(passive: bool) -> PassiveModeSpec {
+    PassiveModeSpec { passive }
+}
+
+pub fn passive_mode_build(spec: PassiveModeSpec) -> InfoQuery {
+    let tag = if spec.passive { "passive" } else { "active" }
+    let child = Node { tag: tag.clone(), attrs: [], content: NodeContent.Empty }
+    iq_set(PASSIVE_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub fn passive_mode_parse(spec: PassiveModeSpec, node: Node) -> bool fails { PassiveModeError } {
+    let tag = if spec.passive { "passive" } else { "active" }
+    try { required_child(node, tag.clone())? } catch { e => fail PassiveModeError.Parse(e) }
+    true
+}
+
+pub enum DirtyType {
+    AccountSync,
+    Groups,
+    SyncdAppState,
+    NewsletterMetadata,
+    Other(str),
+}
+
+pub fn DirtyType.wire(t: DirtyType) -> str {
+    match t {
+        DirtyType.AccountSync => "account_sync",
+        DirtyType.Groups => "groups",
+        DirtyType.SyncdAppState => "syncd_app_state",
+        DirtyType.NewsletterMetadata => "newsletter_metadata",
+        DirtyType.Other(s) => s.clone(),
+    }
+}
+
+pub fn DirtyType.debug(t: DirtyType) -> str {
+    match t {
+        DirtyType.AccountSync => "AccountSync",
+        DirtyType.Groups => "Groups",
+        DirtyType.SyncdAppState => "SyncdAppState",
+        DirtyType.NewsletterMetadata => "NewsletterMetadata",
+        DirtyType.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn dirty_type_from_wire(s: str) -> DirtyType {
+    match s {
+        "account_sync" => DirtyType.AccountSync,
+        "groups" => DirtyType.Groups,
+        "syncd_app_state" => DirtyType.SyncdAppState,
+        "newsletter_metadata" => DirtyType.NewsletterMetadata,
+        _ => DirtyType.Other(s.clone()),
+    }
+}
+
+pub fn dirty_type_default() -> DirtyType {
+    DirtyType.AccountSync
+}
+
+pub enum DirtyBitParseError {
+    InvalidTimestamp { value: str, kind: str }
+}
+
+pub fn DirtyBitParseError.code(e: DirtyBitParseError) -> str {
+    match e {
+        DirtyBitParseError.InvalidTimestamp { value: _, kind: _ } => "InvalidTimestamp",
+    }
+}
+
+pub fn DirtyBitParseError.message(e: DirtyBitParseError) -> str {
+    match e {
+        DirtyBitParseError.InvalidTimestamp { value, kind } => "invalid timestamp '${value}': ${parse_int_kind_message(kind)}",
+    }
+}
+
+pub fn DirtyBitParseError.debug(e: DirtyBitParseError) -> str {
+    match e {
+        DirtyBitParseError.InvalidTimestamp { value, kind } => "InvalidTimestamp { value: ${quote_debug_str(value)}, source: ParseIntError { kind: ${kind} } }",
+    }
+}
+
+pub struct DirtyBit {
+    pub dirty_type: DirtyType,
+    pub timestamp: Option<u64>,
+}
+
+pub fn dirty_bit_new(t: DirtyType) -> DirtyBit {
+    DirtyBit { dirty_type: t.clone(), timestamp: Option.None }
+}
+
+pub fn dirty_bit_with_timestamp(t: DirtyType, ts: u64) -> DirtyBit {
+    DirtyBit { dirty_type: t.clone(), timestamp: Option.Some(ts) }
+}
+
+pub fn dirty_bit_from_raw(type_wire: str, timestamp: Option<str>) -> DirtyBit fails { DirtyBitParseError } {
+    let ts: Option<u64> = match timestamp.clone() {
+        Option.Some(s) => {
+            match rust_parse_u64_opt(s.clone()) {
+                Option.Some(v) => Option.Some(v),
+                Option.None => fail DirtyBitParseError.InvalidTimestamp { value: s.clone(), kind: u64_parse_kind(s.clone()) },
+            }
+        },
+        Option.None => Option.None,
+    }
+    DirtyBit { dirty_type: dirty_type_from_wire(type_wire.clone()), timestamp: ts }
+}
+
+pub struct CleanDirtyBitsSpec {
+    pub bits: Vec<DirtyBit>,
+}
+
+pub fn clean_dirty_bits_single(bit: DirtyBit) -> CleanDirtyBitsSpec {
+    CleanDirtyBitsSpec { bits: [bit.clone()] }
+}
+
+pub fn clean_dirty_bits_multiple(bits: Vec<DirtyBit>) -> CleanDirtyBitsSpec {
+    CleanDirtyBitsSpec { bits: bits.clone() }
+}
+
+pub fn clean_dirty_bits_from_raw(type_wire: str, timestamp: Option<str>) -> CleanDirtyBitsSpec fails { DirtyBitParseError } {
+    CleanDirtyBitsSpec { bits: [dirty_bit_from_raw(type_wire, timestamp)?] }
+}
+
+pub fn clean_dirty_bits_build(spec: CleanDirtyBitsSpec) -> InfoQuery {
+    let children: Vec<Node> = []
+    for bit in spec.bits {
+        let attrs: Vec<Attr> = [Attr { key: "type", value: bit.dirty_type.wire() }]
+        match bit.timestamp {
+            Option.Some(ts) => attrs.push(Attr { key: "timestamp", value: "${ts}" }),
+            Option.None => {}
+        }
+        children.push(Node { tag: "clean", attrs: attrs.clone(), content: NodeContent.Empty })
+    }
+    iq_set(DIRTY_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes(children.clone()))
+}
+
+pub struct RemoveCompanionDeviceSpec {
+    pub jid: Jid,
+}
+
+pub fn remove_companion_device_new(jid: Jid) -> RemoveCompanionDeviceSpec {
+    RemoveCompanionDeviceSpec { jid: jid.clone() }
+}
+
+pub fn remove_companion_device_build(spec: RemoveCompanionDeviceSpec) -> InfoQuery {
+    let child = Node {
+        tag: "remove-companion-device",
+        attrs: [
+            Attr { key: "jid", value: spec.jid.render() },
+            Attr { key: "reason", value: "user_initiated" },
+        ],
+        content: NodeContent.Empty,
+    }
+    iq_with_timeout(iq_set("md", empty_jid(Server.Pn), NodeContent.Nodes([child])), 3)
+}
+
+pub struct SetStatusTextSpec {
+    pub text: str,
+}
+
+pub fn set_status_text_new(text: str) -> SetStatusTextSpec {
+    SetStatusTextSpec { text: text.clone() }
+}
+
+pub fn set_status_text_build(spec: SetStatusTextSpec) -> InfoQuery {
+    let child = Node { tag: "status", attrs: [], content: NodeContent.String(spec.text.clone()) }
+    iq_set("status", empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}

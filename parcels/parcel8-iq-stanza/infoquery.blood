@@ -1,0 +1,229 @@
+namespace parcel8_iq_stanza
+
+@derive(Copy, Eq)
+pub enum InfoQueryType {
+    Set,
+    Get,
+}
+
+pub fn InfoQueryType.wire(t: InfoQueryType) -> str {
+    match t {
+        InfoQueryType.Set => "set",
+        InfoQueryType.Get => "get",
+    }
+}
+
+pub struct InfoQuery {
+    pub xmlns: str,
+    pub query_type: InfoQueryType,
+    pub to_jid: Jid,
+    pub target: Option<Jid>,
+    pub id: Option<str>,
+    pub content: NodeContent,
+    pub timeout_secs: Option<u64>,
+}
+
+pub fn iq_get(ns: str, to_jid: Jid, content: NodeContent) -> InfoQuery {
+    InfoQuery { xmlns: ns.clone(), query_type: InfoQueryType.Get, to_jid: to_jid.clone(), target: Option.None, id: Option.None, content: content.clone(), timeout_secs: Option.None }
+}
+
+pub fn iq_set(ns: str, to_jid: Jid, content: NodeContent) -> InfoQuery {
+    InfoQuery { xmlns: ns.clone(), query_type: InfoQueryType.Set, to_jid: to_jid.clone(), target: Option.None, id: Option.None, content: content.clone(), timeout_secs: Option.None }
+}
+
+pub fn iq_with_target(q: InfoQuery, target: Jid) -> InfoQuery {
+    let out = q.clone()
+    out.target = Option.Some(target.clone())
+    out
+}
+
+pub fn iq_with_timeout(q: InfoQuery, secs: u64) -> InfoQuery {
+    let out = q.clone()
+    out.timeout_secs = Option.Some(secs)
+    out
+}
+
+pub fn iq_to_node(query: InfoQuery, request_id: str) -> Node {
+    Node { tag: "iq", attrs: attrs_with_target(query.clone(), request_id), content: query.content.clone() }
+}
+
+priv fn attrs_with_target(query: InfoQuery, request_id: str) -> Vec<Attr> {
+    let attrs: Vec<Attr> = [
+        Attr { key: "id", value: request_id.clone() },
+        Attr { key: "xmlns", value: query.xmlns.clone() },
+        Attr { key: "type", value: query.query_type.wire() },
+        Attr { key: "to", value: query.to_jid.render() },
+    ]
+    match query.target {
+        Option.Some(t) => {
+            if !t.user.is_empty() {
+                attrs.push(Attr { key: "target", value: t.render() })
+            }
+        },
+        Option.None => {}
+    }
+    attrs
+}
+
+pub struct ServerErrorCode {
+    pub code: u16,
+    pub text: str,
+    pub error_type: Option<str>,
+    pub backoff: Option<u32>,
+}
+
+pub fn ServerErrorCode.message(e: ServerErrorCode) -> str {
+    "server error: code=${e.code}, text=${e.text}, class=${opt_debug_str(e.error_type)}, backoff=${opt_debug_u32(e.backoff)}"
+}
+
+pub fn ServerErrorCode.debug(e: ServerErrorCode) -> str {
+    "ServerErrorCode { code: ${e.code}, text: ${quote_debug_str(e.text)}, error_type: ${opt_debug_str(e.error_type)}, backoff: ${opt_debug_u32(e.backoff)} }"
+}
+
+pub fn opt_debug_str(v: Option<str>) -> str {
+    match v {
+        Option.Some(s) => "Some(${quote_debug_str(s)})",
+        Option.None => "None",
+    }
+}
+
+pub fn opt_debug_u32(v: Option<u32>) -> str {
+    match v {
+        Option.Some(n) => "Some(${n})",
+        Option.None => "None",
+    }
+}
+
+pub enum IqError {
+    Timeout,
+    NotConnected,
+    Disconnected(Node),
+    ServerError { code: u16, text: str, error_type: Option<str>, backoff: Option<u32> }
+    UnexpectedResponseType(Option<str>),
+    InternalChannelClosed,
+}
+
+pub fn IqError.code(e: IqError) -> str {
+    match e {
+        IqError.Timeout => "Timeout",
+        IqError.NotConnected => "NotConnected",
+        IqError.Disconnected(_) => "Disconnected",
+        IqError.ServerError { code: _, text: _, error_type: _, backoff: _ } => "ServerError",
+        IqError.UnexpectedResponseType(_) => "UnexpectedResponseType",
+        IqError.InternalChannelClosed => "InternalChannelClosed",
+    }
+}
+
+pub fn IqError.message(e: IqError) -> str {
+    match e {
+        IqError.Timeout => "IQ request timed out",
+        IqError.NotConnected => "client is not connected",
+        IqError.InternalChannelClosed => "internal channel closed unexpectedly",
+        IqError.Disconnected(n) => "received disconnect node during IQ wait: <${n.tag}>",
+        IqError.ServerError { code, text, error_type, backoff } => "received a server error response: code=${code}, text=${text}, class=${opt_debug_str(error_type)}, backoff=${opt_debug_u32(backoff)}",
+        IqError.UnexpectedResponseType(g) => "received unexpected IQ response type: ${opt_debug_str(g)}",
+    }
+}
+
+pub fn IqError.debug(e: IqError) -> str {
+    match e {
+        IqError.Timeout => "Timeout",
+        IqError.NotConnected => "NotConnected",
+        IqError.InternalChannelClosed => "InternalChannelClosed",
+        IqError.Disconnected(n) => "Disconnected(<${n.tag}>)",
+        IqError.ServerError { code, text, error_type, backoff } => "ServerError { code: ${code}, text: ${quote_debug_str(text)}, error_type: ${opt_debug_str(error_type)}, backoff: ${opt_debug_u32(backoff)} }",
+        IqError.UnexpectedResponseType(g) => "UnexpectedResponseType { got: ${opt_debug_str(g)} }",
+    }
+}
+
+pub fn IqError.is_transport_unavailable(e: IqError) -> bool {
+    match e {
+        IqError.NotConnected => true,
+        IqError.Disconnected(_) => true,
+        IqError.InternalChannelClosed => true,
+        _ => false,
+    }
+}
+
+pub fn IqError.is_timeout(e: IqError) -> bool {
+    match e {
+        IqError.Timeout => true,
+        _ => false,
+    }
+}
+
+pub fn parse_iq_response_node(node: Node) -> bool fails { IqError } {
+    if node.tag == "stream:error" || node.tag == "xmlstreamend" {
+        fail IqError.Disconnected(node.clone())
+    }
+    let response_type = node_attr(node.clone(), "type")
+    match response_type {
+        Option.Some(t) => {
+            if t == "result" {
+                return true
+            }
+            if t == "error" {
+                match node_first_child(node.clone(), "error") {
+                    Option.Some(err) => {
+                        let code_raw = optional_attr_u64(err.clone(), "code")
+                        let code: u16 = match code_raw {
+                            Option.Some(v) => (v % 65536).to_u16(),
+                            Option.None => 0,
+                        }
+                        let text = match optional_attr(err.clone(), "text") {
+                            Option.Some(s) => s,
+                            Option.None => "",
+                        }
+                        let error_type = optional_attr(err.clone(), "type")
+                        let backoff: Option<u32> = match optional_attr_u64(err.clone(), "backoff") {
+                            Option.Some(v) => {
+                                if v <= 4294967295 {
+                                    Option.Some(v.to_u32())
+                                } else {
+                                    Option.None
+                                }
+                            },
+                            Option.None => Option.None,
+                        }
+                        fail IqError.ServerError { code, text, error_type, backoff }
+                    },
+                    Option.None => {
+                        fail IqError.ServerError { code: 0, text: "Malformed error response", error_type: Option.None, backoff: Option.None }
+                    }
+                }
+            }
+            fail IqError.UnexpectedResponseType(Option.Some(t.clone()))
+        },
+        Option.None => {
+            fail IqError.UnexpectedResponseType(Option.None)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum IqTarget {
+    MainServer,
+    GroupServer,
+    GroupJid,
+}
+
+pub const TARGET_LEAVE_GROUP: IqTarget = IqTarget.GroupServer
+pub const TARGET_GROUP_PARTICIPATING: IqTarget = IqTarget.GroupServer
+pub const TARGET_BATCH_GET_GROUP_INFO: IqTarget = IqTarget.GroupServer
+pub const TARGET_GET_GROUP_INVITE_INFO: IqTarget = IqTarget.GroupServer
+pub const TARGET_GROUP_QUERY: IqTarget = IqTarget.GroupJid
+pub const TARGET_SET_GROUP_SUBJECT: IqTarget = IqTarget.GroupJid
+pub const TARGET_SET_GROUP_DESCRIPTION: IqTarget = IqTarget.GroupJid
+pub const TARGET_SET_GROUP_LOCKED: IqTarget = IqTarget.GroupJid
+pub const TARGET_REPORT_GROUP_MESSAGES: IqTarget = IqTarget.GroupJid
+pub const TARGET_GET_REPORTED_GROUP_MESSAGES: IqTarget = IqTarget.GroupJid
+pub const TARGET_GET_MEMBERSHIP_REQUESTS: IqTarget = IqTarget.GroupJid
+pub const TARGET_MEMBERSHIP_REQUEST_ACTION: IqTarget = IqTarget.GroupJid
+
+pub fn iq_target_jid(target: IqTarget, group: Jid) -> Jid {
+    match target {
+        IqTarget.MainServer => empty_jid(Server.Pn),
+        IqTarget.GroupServer => empty_jid(Server.Group),
+        IqTarget.GroupJid => group.clone(),
+    }
+}

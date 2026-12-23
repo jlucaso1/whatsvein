@@ -1,0 +1,134 @@
+namespace parcel8_iq_stanza
+
+@derive(Copy, Eq)
+pub enum SpamFlow {
+    GroupSpamBannerReport,
+    GroupInfoReport,
+    MessageMenu,
+    ContactInfo,
+    StatusReport,
+}
+
+pub fn SpamFlow.wire(f: SpamFlow) -> str {
+    match f {
+        SpamFlow.GroupSpamBannerReport => "GroupSpamBannerReport",
+        SpamFlow.GroupInfoReport => "GroupInfoReport",
+        SpamFlow.MessageMenu => "MessageMenu",
+        SpamFlow.ContactInfo => "ContactInfo",
+        SpamFlow.StatusReport => "StatusReport",
+    }
+}
+
+pub fn spam_flow_from_wire(s: str) -> Option<SpamFlow> {
+    match s {
+        "GroupSpamBannerReport" => Option.Some(SpamFlow.GroupSpamBannerReport),
+        "GroupInfoReport" => Option.Some(SpamFlow.GroupInfoReport),
+        "MessageMenu" => Option.Some(SpamFlow.MessageMenu),
+        "ContactInfo" => Option.Some(SpamFlow.ContactInfo),
+        "StatusReport" => Option.Some(SpamFlow.StatusReport),
+        _ => Option.None,
+    }
+}
+
+pub fn spam_flow_default() -> SpamFlow {
+    SpamFlow.MessageMenu
+}
+
+pub struct SpamReportRequest {
+    pub message_id: str,
+    pub message_timestamp: u64,
+    pub from_jid: Option<Jid>,
+    pub participant_jid: Option<Jid>,
+    pub group_jid: Option<Jid>,
+    pub group_subject: Option<str>,
+    pub spam_flow: SpamFlow,
+    pub raw_message: Option<Vec<u8>>,
+    pub media_type: Option<str>,
+    pub local_message_type: Option<str>,
+}
+
+pub fn build_spam_list_node(request: SpamReportRequest) -> Node {
+    let message_attrs: Vec<Attr> = [
+        Attr { key: "id", value: request.message_id.clone() },
+        Attr { key: "t", value: "${request.message_timestamp}" },
+    ]
+    match request.from_jid {
+        Option.Some(j) => message_attrs.push(Attr { key: "from", value: j.render() }),
+        Option.None => {}
+    }
+    match request.participant_jid.clone() {
+        Option.Some(j) => message_attrs.push(Attr { key: "participant", value: j.render() }),
+        Option.None => {}
+    }
+    let message_children: Vec<Node> = []
+    match request.raw_message.clone() {
+        Option.Some(raw) => {
+            let raw_attrs: Vec<Attr> = [Attr { key: "v", value: "3" }]
+            match request.media_type.clone() {
+                Option.Some(m) => raw_attrs.push(Attr { key: "mediatype", value: m.clone() }),
+                Option.None => {}
+            }
+            match request.local_message_type.clone() {
+                Option.Some(t) => raw_attrs.push(Attr { key: "local_message_type", value: t.clone() }),
+                Option.None => {}
+            }
+            message_children.push(Node { tag: "raw", attrs: raw_attrs.clone(), content: NodeContent.Bytes(raw.clone()) })
+        },
+        Option.None => {}
+    }
+    let message_node = Node {
+        tag: "message",
+        attrs: message_attrs.clone(),
+        content: if message_children.is_empty() { NodeContent.Nodes([]) } else { NodeContent.Nodes(message_children.clone()) },
+    }
+    let spam_attrs: Vec<Attr> = [Attr { key: "spam_flow", value: request.spam_flow.wire() }]
+    match request.group_jid {
+        Option.Some(j) => spam_attrs.push(Attr { key: "jid", value: j.render() }),
+        Option.None => {}
+    }
+    match request.group_subject.clone() {
+        Option.Some(s) => spam_attrs.push(Attr { key: "subject", value: s.clone() }),
+        Option.None => {}
+    }
+    Node { tag: "spam_list", attrs: spam_attrs.clone(), content: NodeContent.Nodes([message_node]) }
+}
+
+pub fn build_tc_token_node(token: Vec<u8>) -> Node {
+    Node { tag: "tctoken", attrs: [], content: NodeContent.Bytes(token.clone()) }
+}
+
+pub struct SpamReportSpec {
+    pub request: SpamReportRequest,
+    pub tc_token: Option<Vec<u8>>,
+}
+
+pub fn spam_report_new(request: SpamReportRequest) -> SpamReportSpec {
+    SpamReportSpec { request: request.clone(), tc_token: Option.None }
+}
+
+pub fn spam_report_with_tc_token(spec: SpamReportSpec, token: Vec<u8>) -> SpamReportSpec {
+    let out = spec.clone()
+    out.tc_token = Option.Some(token.clone())
+    out
+}
+
+pub fn spam_report_build(spec: SpamReportSpec) -> InfoQuery {
+    let children: Vec<Node> = [build_spam_list_node(spec.request.clone())]
+    match spec.tc_token.clone() {
+        Option.Some(token) => children.push(build_tc_token_node(token.clone())),
+        Option.None => {}
+    }
+    iq_set("spam", empty_jid(Server.Pn), NodeContent.Nodes(children.clone()))
+}
+
+pub struct SpamReportResult {
+    pub report_id: Option<str>,
+}
+
+pub fn spam_report_parse(spec: SpamReportSpec, node: Node) -> SpamReportResult {
+    let rid: Option<str> = match node_first_child(node.clone(), "report_id") {
+        Option.Some(n) => node_string_content(n),
+        Option.None => Option.None,
+    }
+    SpamReportResult { report_id: rid }
+}

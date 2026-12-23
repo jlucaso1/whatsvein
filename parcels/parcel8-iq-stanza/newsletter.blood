@@ -1,0 +1,135 @@
+namespace parcel8_iq_stanza
+
+pub enum NewsletterParseError {
+    Missing(IqParseError),
+    InvalidJid(JidError),
+    InvalidInteger { name: str, kind: str }
+    InvalidVoteHash,
+}
+
+pub fn NewsletterParseError.code(e: NewsletterParseError) -> str {
+    match e {
+        NewsletterParseError.Missing(_) => "Missing",
+        NewsletterParseError.InvalidJid(_) => "InvalidJid",
+        NewsletterParseError.InvalidInteger { name: _, kind: _ } => "InvalidInteger",
+        NewsletterParseError.InvalidVoteHash => "InvalidVoteHash",
+    }
+}
+
+pub fn NewsletterParseError.message(e: NewsletterParseError) -> str {
+    match e {
+        NewsletterParseError.Missing(inner) => inner.message(),
+        NewsletterParseError.InvalidJid(inner) => "invalid attribute jid: ${inner.message()}",
+        NewsletterParseError.InvalidInteger { name, kind } => "invalid attribute ${name}: ${parse_int_kind_message(kind)}",
+        NewsletterParseError.InvalidVoteHash => "<vote> is not a 32-byte option hash",
+    }
+}
+
+pub fn NewsletterParseError.debug(e: NewsletterParseError) -> str {
+    match e {
+        NewsletterParseError.Missing(inner) => "Missing(${inner.debug()})",
+        NewsletterParseError.InvalidJid(inner) => "InvalidJid(${inner.debug()})",
+        NewsletterParseError.InvalidInteger { name, kind } => "InvalidInteger { name: ${quote_debug_str(name)}, source: ParseIntError { kind: ${kind} } }",
+        NewsletterParseError.InvalidVoteHash => "InvalidVoteHash",
+    }
+}
+
+pub struct NewsletterMyReaction {
+    pub code: str,
+    pub timestamp: u64,
+}
+
+pub struct NewsletterMyPollVote {
+    pub timestamp: u64,
+    pub option_hashes: Vec<Vec<u8>>,
+}
+
+pub struct NewsletterMyAddOns {
+    pub server_id: u64,
+    pub reaction: Option<NewsletterMyReaction>,
+    pub poll_vote: Option<NewsletterMyPollVote>,
+}
+
+pub struct MyAddOnsSpec {
+    pub jid: Jid,
+    pub limit: u32,
+}
+
+pub fn my_addons_new(jid: Jid, limit: u32) -> MyAddOnsSpec {
+    MyAddOnsSpec { jid: jid.clone(), limit }
+}
+
+pub fn my_addons_build(spec: MyAddOnsSpec) -> InfoQuery {
+    let child = Node {
+        tag: "my_addons",
+        attrs: [
+            Attr { key: "limit", value: "${spec.limit}" },
+            Attr { key: "jid", value: spec.jid.render() },
+        ],
+        content: NodeContent.Empty,
+    }
+    iq_get(NEWSLETTER_XMLNS, empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+priv fn nl_required_child(node: Node, tag: str) -> Node fails { NewsletterParseError } {
+    try { required_child(node.clone(), tag.clone())? } catch { e => fail NewsletterParseError.Missing(e) }
+}
+
+priv fn nl_required_attr(node: Node, key: str) -> str fails { NewsletterParseError } {
+    try { required_attr(node.clone(), key.clone())? } catch { e => fail NewsletterParseError.Missing(e) }
+}
+
+priv fn nl_required_u64(node: Node, key: str) -> u64 fails { NewsletterParseError } {
+    let raw = nl_required_attr(node.clone(), key.clone())?
+    match rust_parse_u64_opt(raw.clone()) {
+        Option.Some(v) => v,
+        Option.None => fail NewsletterParseError.InvalidInteger { name: key.clone(), kind: u64_parse_kind(raw.clone()) },
+    }
+}
+
+priv fn nl_parse_message(msg_node: Node) -> NewsletterMyAddOns fails { NewsletterParseError } {
+    let server_id = nl_required_u64(msg_node.clone(), "server_id")?
+    let reaction: Option<NewsletterMyReaction> = match optional_child(msg_node.clone(), "reaction") {
+        Option.Some(rnode) => {
+            let code = nl_required_attr(rnode.clone(), "code")?
+            let ts = nl_required_u64(rnode.clone(), "t")?
+            Option.Some(NewsletterMyReaction { code, timestamp: ts })
+        },
+        Option.None => Option.None,
+    }
+    let poll_vote: Option<NewsletterMyPollVote> = match optional_child(msg_node.clone(), "votes") {
+        Option.Some(vnode) => {
+            let ts = nl_required_u64(vnode.clone(), "t")?
+            let hashes: Vec<Vec<u8>> = []
+            for vote in node_children_by_tag(vnode.clone(), "vote") {
+                match node_bytes_content(vote.clone()) {
+                    Option.Some(b) => {
+                        if b.len() != 32 {
+                            fail NewsletterParseError.InvalidVoteHash
+                        }
+                        hashes.push(b.clone())
+                    },
+                    Option.None => fail NewsletterParseError.InvalidVoteHash,
+                }
+            }
+            Option.Some(NewsletterMyPollVote { timestamp: ts, option_hashes: hashes.clone() })
+        },
+        Option.None => Option.None,
+    }
+    NewsletterMyAddOns { server_id, reaction, poll_vote }
+}
+
+pub fn my_addons_parse(spec: MyAddOnsSpec, node: Node) -> Vec<NewsletterMyAddOns> fails { NewsletterParseError } {
+    let my_addons = nl_required_child(node.clone(), "my_addons")?
+    let result: Vec<NewsletterMyAddOns> = []
+    for group in node_children_by_tag(my_addons.clone(), "messages") {
+        let raw_jid = nl_required_attr(group.clone(), "jid")?
+        let channel: Jid = try { parse_jid(raw_jid.clone())? } catch { e => fail NewsletterParseError.InvalidJid(e) }
+        if jid_eq(channel.clone(), spec.jid.clone()) {
+            for msg_node in node_children_by_tag(group.clone(), "message") {
+                result.push(nl_parse_message(msg_node.clone())?)
+            }
+        }
+    }
+    result
+}

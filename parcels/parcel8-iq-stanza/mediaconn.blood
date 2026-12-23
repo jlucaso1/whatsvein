@@ -1,0 +1,383 @@
+namespace parcel8_iq_stanza
+
+pub enum MediaConnParseError {
+    UnexpectedTag { expected: str, actual: str }
+    MissingHostname,
+    MissingAuth,
+    MissingResponseNode,
+    MissingResponseAuth,
+}
+
+pub fn MediaConnParseError.code(e: MediaConnParseError) -> str {
+    match e {
+        MediaConnParseError.UnexpectedTag { expected: _, actual: _ } => "UnexpectedTag",
+        MediaConnParseError.MissingHostname => "MissingHostname",
+        MediaConnParseError.MissingAuth => "MissingAuth",
+        MediaConnParseError.MissingResponseNode => "MissingResponseNode",
+        MediaConnParseError.MissingResponseAuth => "MissingResponseAuth",
+    }
+}
+
+pub fn MediaConnParseError.message(e: MediaConnParseError) -> str {
+    match e {
+        MediaConnParseError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        MediaConnParseError.MissingHostname => "missing hostname attribute",
+        MediaConnParseError.MissingAuth => "missing auth attribute",
+        MediaConnParseError.MissingResponseNode => "Missing media_conn node in response",
+        MediaConnParseError.MissingResponseAuth => "Missing 'auth' attribute in media_conn response",
+    }
+}
+
+pub fn MediaConnParseError.debug(e: MediaConnParseError) -> str {
+    e.message()
+}
+
+pub enum HostType {
+    Primary,
+    Fallback,
+    Other(str),
+}
+
+pub fn HostType.wire(t: HostType) -> str {
+    match t {
+        HostType.Primary => "primary",
+        HostType.Fallback => "fallback",
+        HostType.Other(s) => s.clone(),
+    }
+}
+
+pub fn HostType.debug(t: HostType) -> str {
+    match t {
+        HostType.Primary => "Primary",
+        HostType.Fallback => "Fallback",
+        HostType.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn host_type_from_wire(s: str) -> HostType {
+    match s {
+        "primary" => HostType.Primary,
+        "fallback" => HostType.Fallback,
+        _ => HostType.Other(s.clone()),
+    }
+}
+
+pub fn host_type_default() -> HostType {
+    HostType.Primary
+}
+
+pub struct MediaConnHost {
+    pub hostname: str,
+    pub host_type: HostType,
+    pub fallback_hostname: Option<str>,
+}
+
+pub struct MediaConnHostExtended {
+    pub hostname: str,
+    pub host_type: HostType,
+    pub fallback_hostname: Option<str>,
+    pub ip4: Option<str>,
+    pub ip6: Option<str>,
+    pub fallback_ip4: Option<str>,
+    pub fallback_ip6: Option<str>,
+    pub upload: bool,
+    pub download: bool,
+    pub download_categories: Vec<str>,
+    pub download_buckets: Vec<str>,
+}
+
+pub fn media_conn_host_extended_simple(hostname: str, host_type: HostType) -> MediaConnHostExtended {
+    MediaConnHostExtended {
+        hostname: hostname.clone(), host_type: host_type.clone(), fallback_hostname: Option.None,
+        ip4: Option.None, ip6: Option.None, fallback_ip4: Option.None, fallback_ip6: Option.None,
+        upload: false, download: false, download_categories: [], download_buckets: [],
+    }
+}
+
+pub fn media_conn_host_extended_primary(hostname: str, fallback_hostname: str, ip4: str, ip6: str, download_categories: Vec<str>, download_buckets: Vec<str>) -> MediaConnHostExtended {
+    MediaConnHostExtended {
+        hostname: hostname.clone(), host_type: HostType.Primary,
+        fallback_hostname: Option.Some(fallback_hostname.clone()),
+        ip4: Option.Some(ip4.clone()), ip6: Option.Some(ip6.clone()),
+        fallback_ip4: Option.Some(ip4.clone()), fallback_ip6: Option.Some(ip6.clone()),
+        upload: true, download: true,
+        download_categories: download_categories.clone(), download_buckets: download_buckets.clone(),
+    }
+}
+
+pub fn media_conn_host_to_node(host: MediaConnHostExtended) -> Node {
+    let attrs: Vec<Attr> = [
+        Attr { key: "hostname", value: host.hostname.clone() },
+        Attr { key: "type", value: host.host_type.wire() },
+    ]
+    match host.fallback_hostname.clone() { Option.Some(v) => attrs.push(Attr { key: "fallback_hostname", value: v.clone() }), Option.None => {} }
+    match host.ip4.clone() { Option.Some(v) => attrs.push(Attr { key: "ip4", value: v.clone() }), Option.None => {} }
+    match host.ip6.clone() { Option.Some(v) => attrs.push(Attr { key: "ip6", value: v.clone() }), Option.None => {} }
+    match host.fallback_ip4.clone() { Option.Some(v) => attrs.push(Attr { key: "fallback_ip4", value: v.clone() }), Option.None => {} }
+    match host.fallback_ip6.clone() { Option.Some(v) => attrs.push(Attr { key: "fallback_ip6", value: v.clone() }), Option.None => {} }
+    let children: Vec<Node> = []
+    if host.upload {
+        children.push(Node { tag: "upload", attrs: [], content: NodeContent.Empty })
+    }
+    if host.download {
+        let cats: Vec<Node> = []
+        for c in host.download_categories.clone() {
+            cats.push(Node { tag: c.clone(), attrs: [], content: NodeContent.Empty })
+        }
+        children.push(Node { tag: "download", attrs: [], content: NodeContent.Nodes(cats.clone()) })
+        if !host.download_buckets.is_empty() {
+            let bucks: Vec<Node> = []
+            for b in host.download_buckets.clone() {
+                bucks.push(Node { tag: b.clone(), attrs: [], content: NodeContent.Empty })
+            }
+            children.push(Node { tag: "download_buckets", attrs: [], content: NodeContent.Nodes(bucks.clone()) })
+        }
+    }
+    let content = if children.is_empty() { NodeContent.Empty } else { NodeContent.Nodes(children.clone()) }
+    Node { tag: "host", attrs: attrs.clone(), content }
+}
+
+priv fn child_tags(n: Node) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in node_children(n.clone()) {
+        out.push(c.tag.clone())
+    }
+    out
+}
+
+pub fn parse_media_conn_host(node: Node) -> MediaConnHostExtended fails { MediaConnParseError } {
+    if node.tag != "host" {
+        fail MediaConnParseError.UnexpectedTag { expected: "host", actual: node.tag.clone() }
+    }
+    let hostname = match optional_attr(node.clone(), "hostname") {
+        Option.Some(v) => v,
+        Option.None => fail MediaConnParseError.MissingHostname,
+    }
+    let host_type = match optional_attr(node.clone(), "type") {
+        Option.Some(v) => host_type_from_wire(v.clone()),
+        Option.None => HostType.Primary,
+    }
+    let dl_node = node_first_child(node.clone(), "download")
+    let categories: Vec<str> = match dl_node.clone() {
+        Option.Some(d) => child_tags(d.clone()),
+        Option.None => [],
+    }
+    let db_node = node_first_child(node.clone(), "download_buckets")
+    let buckets: Vec<str> = match db_node.clone() {
+        Option.Some(d) => child_tags(d.clone()),
+        Option.None => [],
+    }
+    MediaConnHostExtended {
+        hostname,
+        host_type,
+        fallback_hostname: optional_attr(node.clone(), "fallback_hostname"),
+        ip4: optional_attr(node.clone(), "ip4"),
+        ip6: optional_attr(node.clone(), "ip6"),
+        fallback_ip4: optional_attr(node.clone(), "fallback_ip4"),
+        fallback_ip6: optional_attr(node.clone(), "fallback_ip6"),
+        upload: match node_first_child(node.clone(), "upload") { Option.Some(_) => true, Option.None => false },
+        download: match dl_node { Option.Some(_) => true, Option.None => false },
+        download_categories: categories.clone(),
+        download_buckets: buckets.clone(),
+    }
+}
+
+pub struct MediaConnResponse {
+    pub auth: str,
+    pub ttl: u64,
+    pub auth_ttl: Option<u64>,
+    pub max_buckets: Option<u64>,
+    pub hosts: Vec<MediaConnHost>,
+}
+
+pub struct MediaConnResponseExtended {
+    pub auth: str,
+    pub ttl: u64,
+    pub auth_ttl: Option<u64>,
+    pub max_buckets: Option<u64>,
+    pub ip_token: Option<str>,
+    pub set_ip_token: Option<u64>,
+    pub hosts: Vec<MediaConnHostExtended>,
+}
+
+pub fn media_conn_response_extended_mock(auth: str, ttl: u64, hosts: Vec<MediaConnHostExtended>) -> MediaConnResponseExtended {
+    MediaConnResponseExtended {
+        auth: auth.clone(), ttl, auth_ttl: Option.Some(21600), max_buckets: Option.Some(12),
+        ip_token: Option.Some("MOCK_IP_TOKEN"), set_ip_token: Option.Some(1), hosts: hosts.clone(),
+    }
+}
+
+pub fn media_conn_response_extended_to_node(resp: MediaConnResponseExtended) -> Node {
+    let attrs: Vec<Attr> = [
+        Attr { key: "auth", value: resp.auth.clone() },
+        Attr { key: "ttl", value: "${resp.ttl}" },
+    ]
+    match resp.auth_ttl { Option.Some(v) => attrs.push(Attr { key: "auth_ttl", value: "${v}" }), Option.None => {} }
+    match resp.max_buckets { Option.Some(v) => attrs.push(Attr { key: "max_buckets", value: "${v}" }), Option.None => {} }
+    match resp.ip_token.clone() { Option.Some(v) => attrs.push(Attr { key: "ip_token", value: v.clone() }), Option.None => {} }
+    match resp.set_ip_token { Option.Some(v) => attrs.push(Attr { key: "set_ip_token", value: "${v}" }), Option.None => {} }
+    let host_nodes: Vec<Node> = []
+    for h in resp.hosts.clone() {
+        host_nodes.push(media_conn_host_to_node(h.clone()))
+    }
+    Node { tag: "media_conn", attrs: attrs.clone(), content: NodeContent.Nodes(host_nodes.clone()) }
+}
+
+pub fn parse_media_conn_response_extended(node: Node) -> MediaConnResponseExtended fails { MediaConnParseError } {
+    if node.tag != "media_conn" {
+        fail MediaConnParseError.UnexpectedTag { expected: "media_conn", actual: node.tag.clone() }
+    }
+    let auth = match optional_attr(node.clone(), "auth") {
+        Option.Some(v) => v,
+        Option.None => fail MediaConnParseError.MissingAuth,
+    }
+    let ttl = match optional_attr_u64(node.clone(), "ttl") { Option.Some(v) => v, Option.None => 0 }
+    let hosts: Vec<MediaConnHostExtended> = []
+    for h in node_children_by_tag(node.clone(), "host") {
+        hosts.push(parse_media_conn_host(h.clone())?)
+    }
+    MediaConnResponseExtended {
+        auth, ttl,
+        auth_ttl: optional_attr_u64(node.clone(), "auth_ttl"),
+        max_buckets: optional_attr_u64(node.clone(), "max_buckets"),
+        ip_token: optional_attr(node.clone(), "ip_token"),
+        set_ip_token: optional_attr_u64(node.clone(), "set_ip_token"),
+        hosts: hosts.clone(),
+    }
+}
+
+pub struct MediaConnSpec {
+    pub marker: u64,
+}
+
+pub fn media_conn_new() -> MediaConnSpec {
+    MediaConnSpec { marker: 0 }
+}
+
+pub fn media_conn_build(spec: MediaConnSpec) -> InfoQuery {
+    let child = Node { tag: "media_conn", attrs: [], content: NodeContent.Empty }
+    iq_set("w:m", empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub fn media_conn_parse(spec: MediaConnSpec, node: Node) -> MediaConnResponse fails { MediaConnParseError } {
+    let mc = match node_first_child(node.clone(), "media_conn") {
+        Option.Some(n) => n,
+        Option.None => fail MediaConnParseError.MissingResponseNode,
+    }
+    let auth = match optional_attr(mc.clone(), "auth") {
+        Option.Some(v) => v,
+        Option.None => fail MediaConnParseError.MissingResponseAuth,
+    }
+    let ttl = match optional_attr_u64(mc.clone(), "ttl") { Option.Some(v) => v, Option.None => 0 }
+    let hosts: Vec<MediaConnHost> = []
+    for h in node_children_by_tag(mc.clone(), "host") {
+        let parsed: Option<MediaConnHostExtended> = try { Option.Some(parse_media_conn_host(h.clone())?) } catch { _ => Option.None }
+        match parsed {
+            Option.Some(ext) => hosts.push(MediaConnHost { hostname: ext.hostname.clone(), host_type: ext.host_type.clone(), fallback_hostname: ext.fallback_hostname.clone() }),
+            Option.None => {}
+        }
+    }
+    hosts = sort_hosts_primary_first(hosts.clone())
+    MediaConnResponse {
+        auth, ttl,
+        auth_ttl: optional_attr_u64(mc.clone(), "auth_ttl"),
+        max_buckets: optional_attr_u64(mc.clone(), "max_buckets"),
+        hosts: hosts.clone(),
+    }
+}
+
+priv fn host_sort_rank(h: MediaConnHost) -> u64 {
+    match h.host_type {
+        HostType.Primary => 0,
+        _ => 1,
+    }
+}
+
+priv fn sort_hosts_primary_first(hosts: Vec<MediaConnHost>) -> Vec<MediaConnHost> {
+    let primaries: Vec<MediaConnHost> = []
+    let others: Vec<MediaConnHost> = []
+    for h in hosts.clone() {
+        if host_sort_rank(h.clone()) == 0 {
+            primaries.push(h.clone())
+        } else {
+            others.push(h.clone())
+        }
+    }
+    let out: Vec<MediaConnHost> = primaries.clone()
+    for h in others.clone() {
+        out.push(h.clone())
+    }
+    out
+}
+
+fn debug_host(h: MediaConnHost) -> str {
+    "MediaConnHost { hostname: ${quote_debug_str(h.hostname)}, host_type: ${h.host_type.debug()}, fallback_hostname: ${opt_debug_str(h.fallback_hostname)} }"
+}
+
+fn debug_host_ext(h: MediaConnHostExtended) -> str {
+    let cats = debug_str_list(h.download_categories.clone())
+    let bucks = debug_str_list(h.download_buckets.clone())
+    let up = if h.upload { "true" } else { "false" }
+    let down = if h.download { "true" } else { "false" }
+    "MediaConnHostExtended { hostname: ${quote_debug_str(h.hostname)}, host_type: ${h.host_type.debug()}, fallback_hostname: ${opt_debug_str(h.fallback_hostname)}, ip4: ${opt_debug_str(h.ip4)}, ip6: ${opt_debug_str(h.ip6)}, fallback_ip4: ${opt_debug_str(h.fallback_ip4)}, fallback_ip6: ${opt_debug_str(h.fallback_ip6)}, upload: ${up}, download: ${down}, download_categories: ${cats}, download_buckets: ${bucks} }"
+}
+
+fn debug_str_list(v: Vec<str>) -> str {
+    let out = "["
+    loop (i: u64 = 0) {
+        if i < v.len() {
+            if i > 0 { out.push(", ") }
+            out.push(quote_debug_str(v[i].clone()))
+            continue(i + 1)
+        } else { break }
+    }
+    out.push("]")
+    out
+}
+
+fn debug_hosts_plain(hosts: Vec<MediaConnHost>) -> str {
+    let out = "["
+    loop (i: u64 = 0) {
+        if i < hosts.len() {
+            if i > 0 { out.push(", ") }
+            out.push(debug_host(hosts[i].clone()))
+            continue(i + 1)
+        } else { break }
+    }
+    out.push("]")
+    out
+}
+
+fn debug_hosts_ext(hosts: Vec<MediaConnHostExtended>) -> str {
+    let out = "["
+    loop (i: u64 = 0) {
+        if i < hosts.len() {
+            if i > 0 { out.push(", ") }
+            out.push(debug_host_ext(hosts[i].clone()))
+            continue(i + 1)
+        } else { break }
+    }
+    out.push("]")
+    out
+}
+
+pub fn media_conn_response_debug_redacted(resp: MediaConnResponse) -> str {
+    let hosts = debug_hosts_plain(resp.hosts.clone())
+    "MediaConnResponse { auth: \"[REDACTED]\", ttl: ${resp.ttl}, auth_ttl: ${opt_debug_u64(resp.auth_ttl)}, max_buckets: ${opt_debug_u64(resp.max_buckets)}, hosts: ${hosts} }"
+}
+
+pub fn media_conn_response_extended_debug_redacted(resp: MediaConnResponseExtended) -> str {
+    let hosts = debug_hosts_ext(resp.hosts.clone())
+    let ip = match resp.ip_token.clone() {
+        Option.Some(_) => "Some(\"[REDACTED]\")",
+        Option.None => "None",
+    }
+    "MediaConnResponseExtended { auth: \"[REDACTED]\", ttl: ${resp.ttl}, auth_ttl: ${opt_debug_u64(resp.auth_ttl)}, max_buckets: ${opt_debug_u64(resp.max_buckets)}, ip_token: ${ip}, set_ip_token: ${opt_debug_u64(resp.set_ip_token)}, hosts: ${hosts} }"
+}
+
+priv fn opt_debug_u64(v: Option<u64>) -> str {
+    match v {
+        Option.Some(n) => "Some(${n})",
+        Option.None => "None",
+    }
+}
