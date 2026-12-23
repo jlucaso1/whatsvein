@@ -1,0 +1,426 @@
+namespace parcel8_iq_stanza
+
+pub enum ProfilePictureError {
+    Rejection(IqError)
+    Remote { code: str, text: str }
+    ServerError
+    NotAllowed
+    MissingPicture
+    MissingId
+}
+
+pub fn ProfilePictureError.code(e: ProfilePictureError) -> str {
+    match e {
+        ProfilePictureError.Rejection(_) => "Rejection",
+        ProfilePictureError.Remote { code: _, text: _ } => "Remote",
+        ProfilePictureError.ServerError => "ServerError",
+        ProfilePictureError.NotAllowed => "NotAllowed",
+        ProfilePictureError.MissingPicture => "MissingPicture",
+        ProfilePictureError.MissingId => "MissingId",
+    }
+}
+
+pub fn ProfilePictureError.message(e: ProfilePictureError) -> str {
+    match e {
+        ProfilePictureError.Rejection(inner) => inner.message(),
+        ProfilePictureError.Remote { code, text } => "Profile picture error ${code}: ${text}",
+        ProfilePictureError.ServerError => "Profile picture server error: status 500",
+        ProfilePictureError.NotAllowed => "Profile picture not allowed: status 405",
+        ProfilePictureError.MissingPicture => "Set picture response missing 'picture' child",
+        ProfilePictureError.MissingId => "Set picture response missing 'id' attribute",
+    }
+}
+
+pub fn ProfilePictureError.debug(e: ProfilePictureError) -> str {
+    match e {
+        ProfilePictureError.Rejection(inner) => "Rejection(${inner.debug()})",
+        ProfilePictureError.Remote { code, text } => "Remote { code: ${quote_debug_str(code)}, text: ${quote_debug_str(text)} }",
+        ProfilePictureError.ServerError => "ServerError",
+        ProfilePictureError.NotAllowed => "NotAllowed",
+        ProfilePictureError.MissingPicture => "MissingPicture",
+        ProfilePictureError.MissingId => "MissingId",
+    }
+}
+
+pub struct ProfilePicture {
+    pub id: str,
+    pub url: str,
+    pub direct_path: Option<str>,
+    pub hash: Option<str>,
+}
+
+@derive(Copy, Eq)
+pub enum ProfilePictureType {
+    Preview
+    Full
+}
+
+pub fn ProfilePictureType.wire(t: ProfilePictureType) -> str {
+    match t {
+        ProfilePictureType.Preview => "preview",
+        ProfilePictureType.Full => "image",
+    }
+}
+
+pub fn ProfilePictureType.debug(t: ProfilePictureType) -> str {
+    match t {
+        ProfilePictureType.Preview => "Preview",
+        ProfilePictureType.Full => "Full",
+    }
+}
+
+pub fn profile_picture_type_from_wire(s: str) -> Option<ProfilePictureType> {
+    match s {
+        "preview" => Option.Some(ProfilePictureType.Preview),
+        "image" => Option.Some(ProfilePictureType.Full),
+        _ => Option.None,
+    }
+}
+
+pub enum ProfilePictureLookup {
+    Found(ProfilePicture)
+    Unchanged
+    NotFound
+    NotAuthorized
+}
+
+pub fn profile_picture_found(lookup: ProfilePictureLookup) -> Option<ProfilePicture> {
+    match lookup {
+        ProfilePictureLookup.Found(p) => Option.Some(p.clone()),
+        _ => Option.None,
+    }
+}
+
+pub fn profile_picture_into_found(lookup: ProfilePictureLookup) -> Option<ProfilePicture> {
+    match lookup {
+        ProfilePictureLookup.Found(p) => Option.Some(p.clone()),
+        _ => Option.None,
+    }
+}
+
+pub fn profile_picture_is_found(lookup: ProfilePictureLookup) -> bool {
+    match lookup {
+        ProfilePictureLookup.Found(_) => true,
+        _ => false,
+    }
+}
+
+pub fn profile_picture_is_unchanged(lookup: ProfilePictureLookup) -> bool {
+    match lookup {
+        ProfilePictureLookup.Unchanged => true,
+        _ => false,
+    }
+}
+
+pub fn profile_picture_is_not_found(lookup: ProfilePictureLookup) -> bool {
+    match lookup {
+        ProfilePictureLookup.NotFound => true,
+        _ => false,
+    }
+}
+
+pub fn profile_picture_is_not_authorized(lookup: ProfilePictureLookup) -> bool {
+    match lookup {
+        ProfilePictureLookup.NotAuthorized => true,
+        _ => false,
+    }
+}
+
+pub struct ProfilePictureSpec {
+    pub jid: Jid,
+    pub picture_type: ProfilePictureType,
+    pub tc_token: Option<Vec<u8>>,
+    pub existing_id: Option<str>,
+    pub common_gid: Option<Jid>,
+    pub invite: Option<str>,
+    pub persona_id: Option<str>,
+    pub is_community: bool,
+    pub timeout_secs: Option<u64>,
+}
+
+pub fn profile_picture_new(jid: Jid, picture_type: ProfilePictureType) -> ProfilePictureSpec {
+    ProfilePictureSpec {
+        jid: jid.clone(),
+        picture_type,
+        tc_token: Option.None,
+        existing_id: Option.None,
+        common_gid: Option.None,
+        invite: Option.None,
+        persona_id: Option.None,
+        is_community: false,
+        timeout_secs: Option.None,
+    }
+}
+
+pub fn profile_picture_preview(jid: Jid) -> ProfilePictureSpec {
+    profile_picture_new(jid.clone(), ProfilePictureType.Preview)
+}
+
+pub fn profile_picture_full(jid: Jid) -> ProfilePictureSpec {
+    profile_picture_new(jid.clone(), ProfilePictureType.Full)
+}
+
+pub fn profile_picture_community(jid: Jid, picture_type: ProfilePictureType) -> ProfilePictureSpec {
+    let out = profile_picture_new(jid.clone(), picture_type)
+    out.is_community = true
+    out
+}
+
+pub fn profile_picture_with_existing_id(spec: ProfilePictureSpec, id: str) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.existing_id = Option.Some(id.clone())
+    out
+}
+
+pub fn profile_picture_with_common_gid(spec: ProfilePictureSpec, gid: Jid) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.common_gid = Option.Some(gid.clone())
+    out
+}
+
+pub fn profile_picture_with_invite(spec: ProfilePictureSpec, invite: str) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.invite = Option.Some(invite.clone())
+    out
+}
+
+pub fn profile_picture_with_persona_id(spec: ProfilePictureSpec, persona_id: str) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.persona_id = Option.Some(persona_id.clone())
+    out
+}
+
+pub fn profile_picture_with_community(spec: ProfilePictureSpec, flag: bool) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.is_community = flag
+    out
+}
+
+pub fn profile_picture_with_tc_token(spec: ProfilePictureSpec, token: Vec<u8>) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.tc_token = Option.Some(token.clone())
+    out
+}
+
+pub fn profile_picture_with_timeout(spec: ProfilePictureSpec, secs: u64) -> ProfilePictureSpec {
+    let out = spec.clone()
+    out.timeout_secs = Option.Some(secs)
+    out
+}
+
+pub fn profile_picture_build(spec: ProfilePictureSpec) -> InfoQuery {
+    let q: InfoQuery = if spec.is_community {
+        let attrs: Vec<Attr> = [
+            Attr { key: "parent_group_jid", value: spec.jid.render() },
+            Attr { key: "type", value: spec.picture_type.wire() },
+            Attr { key: "query", value: "url" },
+        ]
+        match spec.existing_id.clone() {
+            Option.Some(id) => attrs.push(Attr { key: "id", value: id.clone() }),
+            Option.None => {}
+        }
+        let picture = Node { tag: "picture", attrs: attrs.clone(), content: NodeContent.Empty }
+        let pictures = Node { tag: "pictures", attrs: [], content: NodeContent.Nodes([picture]) }
+        iq_get("w:g2", spec.jid.clone(), NodeContent.Nodes([pictures]))
+    } else {
+        let attrs: Vec<Attr> = [
+            Attr { key: "type", value: spec.picture_type.wire() },
+            Attr { key: "query", value: "url" },
+        ]
+        match spec.existing_id.clone() {
+            Option.Some(id) => attrs.push(Attr { key: "id", value: id.clone() }),
+            Option.None => {}
+        }
+        match spec.common_gid.clone() {
+            Option.Some(gid) => attrs.push(Attr { key: "common_gid", value: gid.render() }),
+            Option.None => {}
+        }
+        match spec.invite.clone() {
+            Option.Some(invite) => attrs.push(Attr { key: "invite", value: invite.clone() }),
+            Option.None => {}
+        }
+        match spec.persona_id.clone() {
+            Option.Some(persona) => attrs.push(Attr { key: "persona_id", value: persona.clone() }),
+            Option.None => {}
+        }
+        let content: NodeContent = match spec.tc_token.clone() {
+            Option.Some(token) => NodeContent.Nodes([build_tc_token_node(token.clone())]),
+            Option.None => NodeContent.Empty,
+        }
+        let picture = Node { tag: "picture", attrs: attrs.clone(), content }
+        iq_with_target(iq_get("w:profile:picture", empty_jid(Server.Pn), NodeContent.Nodes([picture])), spec.jid.clone())
+    }
+    match spec.timeout_secs.clone() {
+        Option.Some(secs) => iq_with_timeout(q.clone(), secs),
+        Option.None => q,
+    }
+}
+
+priv fn profile_picture_conditional(spec: ProfilePictureSpec) -> ProfilePictureLookup {
+    match spec.existing_id.clone() {
+        Option.Some(_) => ProfilePictureLookup.Unchanged,
+        Option.None => ProfilePictureLookup.NotFound,
+    }
+}
+
+pub fn profile_picture_parse(spec: ProfilePictureSpec, node: Node) -> ProfilePictureLookup fails { ProfilePictureError } {
+    let picture_opt: Option<Node> = match node_first_child(node.clone(), "pictures") {
+        Option.Some(pictures) => node_first_child(pictures.clone(), "picture"),
+        Option.None => node_first_child(node.clone(), "picture"),
+    }
+    let picture_node: Node = match picture_opt.clone() {
+        Option.Some(p) => p.clone(),
+        Option.None => return profile_picture_conditional(spec.clone()),
+    }
+    match node_first_child(picture_node.clone(), "error") {
+        Option.Some(err) => {
+            let code_str: str = match optional_attr(err.clone(), "code") {
+                Option.Some(c) => c.clone(),
+                Option.None => "0",
+            }
+            if code_str == "404" {
+                return ProfilePictureLookup.NotFound
+            }
+            if code_str == "401" || code_str == "403" {
+                return ProfilePictureLookup.NotAuthorized
+            }
+            if code_str == "429" {
+                let text: str = match optional_attr(err.clone(), "text") {
+                    Option.Some(t) => t.clone(),
+                    Option.None => "",
+                }
+                let error_type = optional_attr(err.clone(), "type")
+                let backoff: Option<u32> = match optional_attr(err.clone(), "backoff") {
+                    Option.Some(s) => {
+                        match rust_parse_u64_opt(s.clone()) {
+                            Option.Some(v) => {
+                                if v <= 4294967295 { Option.Some(v.to_u32()) } else { Option.None }
+                            },
+                            Option.None => Option.None,
+                        }
+                    },
+                    Option.None => Option.None,
+                }
+                fail ProfilePictureError.Rejection(IqError.ServerError { code: 429, text, error_type, backoff })
+            }
+            let text: str = match optional_attr(err.clone(), "text") {
+                Option.Some(t) => t.clone(),
+                Option.None => "unknown error",
+            }
+            fail ProfilePictureError.Remote { code: code_str.clone(), text }
+        },
+        Option.None => {}
+    }
+    match optional_attr(picture_node.clone(), "status") {
+        Option.Some(status) => {
+            if status == "304" {
+                return ProfilePictureLookup.Unchanged
+            }
+            if status == "204" {
+                return ProfilePictureLookup.NotFound
+            }
+            if status == "500" {
+                fail ProfilePictureError.ServerError
+            }
+            if status == "405" {
+                fail ProfilePictureError.NotAllowed
+            }
+        },
+        Option.None => {}
+    }
+    let id: str = match optional_attr(picture_node.clone(), "id") {
+        Option.Some(v) => v.clone(),
+        Option.None => return profile_picture_conditional(spec.clone()),
+    }
+    let url: str = match optional_attr(picture_node.clone(), "url") {
+        Option.Some(v) => v.clone(),
+        Option.None => return profile_picture_conditional(spec.clone()),
+    }
+    let direct_path = optional_attr(picture_node.clone(), "direct_path")
+    let hash = optional_attr(picture_node.clone(), "hash")
+    ProfilePictureLookup.Found(ProfilePicture { id, url, direct_path, hash })
+}
+
+pub struct SetProfilePictureResponse {
+    pub id: str,
+}
+
+pub struct SetProfilePictureSpec {
+    pub target: Option<Jid>,
+    pub image_data: Option<Vec<u8>>,
+}
+
+pub fn set_profile_picture_new(target: Option<Jid>, image_data: Option<Vec<u8>>) -> SetProfilePictureSpec {
+    SetProfilePictureSpec { target: target.clone(), image_data: image_data.clone() }
+}
+
+pub fn set_profile_picture_remove_own() -> SetProfilePictureSpec {
+    SetProfilePictureSpec { target: Option.None, image_data: Option.None }
+}
+
+pub fn set_profile_picture_for_own(image_data: Vec<u8>) -> SetProfilePictureSpec {
+    if image_data.is_empty() {
+        set_profile_picture_remove_own()
+    } else {
+        SetProfilePictureSpec { target: Option.None, image_data: Option.Some(image_data.clone()) }
+    }
+}
+
+pub fn set_profile_picture_remove_group(jid: Jid) -> SetProfilePictureSpec {
+    SetProfilePictureSpec { target: Option.Some(jid.clone()), image_data: Option.None }
+}
+
+pub fn set_profile_picture_for_group(jid: Jid, image_data: Vec<u8>) -> SetProfilePictureSpec {
+    if image_data.is_empty() {
+        set_profile_picture_remove_group(jid.clone())
+    } else {
+        SetProfilePictureSpec { target: Option.Some(jid.clone()), image_data: Option.Some(image_data.clone()) }
+    }
+}
+
+pub fn set_profile_picture_build(spec: SetProfilePictureSpec) -> InfoQuery {
+    let content: NodeContent = match spec.image_data.clone() {
+        Option.Some(bytes) => {
+            let picture = Node {
+                tag: "picture",
+                attrs: [Attr { key: "type", value: "image" }],
+                content: NodeContent.Bytes(bytes.clone()),
+            }
+            NodeContent.Nodes([picture])
+        },
+        Option.None => NodeContent.Empty,
+    }
+    let q = iq_set("w:profile:picture", empty_jid(Server.Pn), content)
+    match spec.target.clone() {
+        Option.Some(t) => iq_with_target(q.clone(), t.clone()),
+        Option.None => q,
+    }
+}
+
+pub fn set_profile_picture_parse(spec: SetProfilePictureSpec, node: Node) -> SetProfilePictureResponse fails { ProfilePictureError } {
+    match spec.image_data.clone() {
+        Option.Some(_) => {
+            let picture_node = match node_first_child(node.clone(), "picture") {
+                Option.Some(p) => p.clone(),
+                Option.None => fail ProfilePictureError.MissingPicture,
+            }
+            let id: str = match optional_attr(picture_node.clone(), "id") {
+                Option.Some(v) => v.clone(),
+                Option.None => fail ProfilePictureError.MissingId,
+            }
+            SetProfilePictureResponse { id }
+        },
+        Option.None => {
+            let id: str = match node_first_child(node.clone(), "picture") {
+                Option.Some(p) => {
+                    match optional_attr(p.clone(), "id") {
+                        Option.Some(v) => v.clone(),
+                        Option.None => "",
+                    }
+                },
+                Option.None => "",
+            }
+            SetProfilePictureResponse { id }
+        },
+    }
+}

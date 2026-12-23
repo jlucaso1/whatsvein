@@ -1,0 +1,175 @@
+namespace parcel8_iq_stanza
+
+pub const BLOCKLIST_MAX_ITEMS: u64 = 64000
+
+pub enum BlocklistResponseError {
+    MissingList
+    Malformed(str)
+    IncompleteList { items: u64, parsed: u64 }
+}
+
+pub fn BlocklistResponseError.code(e: BlocklistResponseError) -> str {
+    match e {
+        BlocklistResponseError.MissingList => "MissingList",
+        BlocklistResponseError.Malformed(_) => "Malformed",
+        BlocklistResponseError.IncompleteList { items: _, parsed: _ } => "IncompleteList",
+    }
+}
+
+pub fn BlocklistResponseError.message(e: BlocklistResponseError) -> str {
+    match e {
+        BlocklistResponseError.MissingList => "blocklist response has no <list> child and no dhash was sent",
+        BlocklistResponseError.Malformed(text) => "malformed blocklist response: ${text}",
+        BlocklistResponseError.IncompleteList { items, parsed } => "blocklist response has ${parsed} parseable entries out of ${items} items",
+    }
+}
+
+pub fn BlocklistResponseError.debug(e: BlocklistResponseError) -> str {
+    match e {
+        BlocklistResponseError.MissingList => "MissingList",
+        BlocklistResponseError.Malformed(text) => "Malformed(${quote_debug_str(text)})",
+        BlocklistResponseError.IncompleteList { items, parsed } => "IncompleteList { items: ${items}, parsed: ${parsed} }",
+    }
+}
+
+pub struct BlocklistMismatch {
+    pub entries: Vec<BlocklistEntry>,
+    pub dhash: Option<str>,
+}
+
+pub enum GetBlocklistOutcome {
+    Match
+    Mismatch(BlocklistMismatch)
+}
+
+pub struct GetBlocklistConditionalSpec {
+    pub dhash: Option<str>,
+}
+
+pub fn get_blocklist_conditional_new(dhash: Option<str>) -> GetBlocklistConditionalSpec {
+    let kept: Option<str> = match dhash.clone() {
+        Option.Some(h) => {
+            if h.is_empty() { Option.None } else { Option.Some(h.clone()) }
+        },
+        Option.None => Option.None,
+    }
+    GetBlocklistConditionalSpec { dhash: kept }
+}
+
+pub fn get_blocklist_conditional_unconditional() -> GetBlocklistConditionalSpec {
+    GetBlocklistConditionalSpec { dhash: Option.None }
+}
+
+pub fn get_blocklist_conditional_build(spec: GetBlocklistConditionalSpec) -> InfoQuery {
+    let content: NodeContent = match spec.dhash.clone() {
+        Option.Some(h) => {
+            let item = Node { tag: "item", attrs: [Attr { key: "dhash", value: h.clone() }], content: NodeContent.Empty }
+            NodeContent.Nodes([item])
+        },
+        Option.None => NodeContent.Empty,
+    }
+    iq_get(BLOCKLIST_IQ_NAMESPACE, empty_jid(Server.Pn), content)
+}
+
+priv fn blocklist_conditional_items(parent: Node) -> Vec<BlocklistEntry> fails { BlocklistResponseError } {
+    let entries: Vec<BlocklistEntry> = []
+    let items: u64 = 0
+    for child in node_children_by_tag(parent.clone(), "item") {
+        items = items + 1
+        if items > BLOCKLIST_MAX_ITEMS {
+            fail BlocklistResponseError.Malformed("too many <item> children")
+        }
+        let parsed: Option<BlocklistEntry> = try { Option.Some(parse_blocklist_entry(child.clone())?) } catch { _ => Option.None }
+        match parsed {
+            Option.Some(e) => {
+                let keep = match e.timestamp.clone() {
+                    Option.Some(_) => true,
+                    Option.None => node_attr(child.clone(), "t") == Option.None,
+                }
+                if keep { entries.push(e.clone()) }
+            },
+            Option.None => {}
+        }
+    }
+    if entries.len() != items {
+        fail BlocklistResponseError.IncompleteList { items, parsed: entries.len() }
+    }
+    entries
+}
+
+pub fn get_blocklist_conditional_parse(spec: GetBlocklistConditionalSpec, node: Node) -> GetBlocklistOutcome fails { BlocklistResponseError } {
+    let lists = node_children_by_tag(node.clone(), "list")
+    if lists.len() > 1 {
+        fail BlocklistResponseError.Malformed("multiple <list> children")
+    }
+    let list_opt: Option<Node> = if lists.len() == 1 { Option.Some(lists[0].clone()) } else { Option.None }
+    match list_opt.clone() {
+        Option.Some(list) => {
+            let root_children = node_children(node.clone())
+            if root_children.len() != 1 {
+                fail BlocklistResponseError.Malformed("children beside <list>")
+            }
+            if root_children[0].tag != "list" {
+                fail BlocklistResponseError.Malformed("children beside <list>")
+            }
+            let has_bytes = match node_bytes_content(list.clone()) {
+                Option.Some(_) => true,
+                Option.None => false,
+            }
+            let has_string = match node_string_content(list.clone()) {
+                Option.Some(_) => true,
+                Option.None => false,
+            }
+            if has_bytes || has_string {
+                fail BlocklistResponseError.Malformed("<list> has text content")
+            }
+            for child in node_children(list.clone()) {
+                if child.tag != "item" {
+                    fail BlocklistResponseError.Malformed("non-<item> child in <list>")
+                }
+            }
+            match optional_attr(list.clone(), "addressing_mode") {
+                Option.Some(mode) => {
+                    if mode != "pn" && mode != "lid" {
+                        fail BlocklistResponseError.Malformed("unknown addressing_mode on <list>")
+                    }
+                },
+                Option.None => {}
+            }
+            let dhash: Option<str> = match optional_attr(list.clone(), "dhash") {
+                Option.Some(v) => {
+                    if v.is_empty() { Option.None } else { Option.Some(v.clone()) }
+                },
+                Option.None => Option.None,
+            }
+            let entries = blocklist_conditional_items(list.clone())?
+            return GetBlocklistOutcome.Mismatch(BlocklistMismatch { entries, dhash })
+        },
+        Option.None => {}
+    }
+    let children = node_children(node.clone())
+    if children.is_empty() {
+        let has_bytes = match node_bytes_content(node.clone()) {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
+        let has_string = match node_string_content(node.clone()) {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
+        if has_bytes || has_string {
+            fail BlocklistResponseError.Malformed("text content instead of <list>")
+        }
+        match spec.dhash.clone() {
+            Option.Some(_) => return GetBlocklistOutcome.Match,
+            Option.None => fail BlocklistResponseError.MissingList,
+        }
+    }
+    for child in children.clone() {
+        if child.tag != "item" {
+            fail BlocklistResponseError.Malformed("unexpected children alongside direct <item> children")
+        }
+    }
+    let entries = blocklist_conditional_items(node.clone())?
+    GetBlocklistOutcome.Mismatch(BlocklistMismatch { entries, dhash: Option.None })
+}

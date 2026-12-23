@@ -273,3 +273,54 @@ test "receipt helpers" {
     let ids = collect_simple_message_ids(Node { tag: "receipt", attrs: [], content: NodeContent.Empty }, "SOLO", false)
     assert ids == ["SOLO"]
 }
+
+test "conditional blocklist item bound" {
+    let items: Vec<Node> = []
+    for i in 0..64000 {
+        items.push(Node { tag: "item", attrs: [Attr { key: "jid", value: "111@s.whatsapp.net" }], content: NodeContent.Empty })
+    }
+    let at_bound = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([Node { tag: "list", attrs: [], content: NodeContent.Nodes(items.clone()) }]),
+    }
+    let outcome = get_blocklist_conditional_parse(get_blocklist_conditional_unconditional(), at_bound)?
+    match outcome {
+        GetBlocklistOutcome.Mismatch(m) => assert m.entries.len() == 64000,
+        GetBlocklistOutcome.Match => assert false,
+    }
+    items.push(Node { tag: "item", attrs: [Attr { key: "jid", value: "111@s.whatsapp.net" }], content: NodeContent.Empty })
+    let over_bound = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([Node { tag: "list", attrs: [], content: NodeContent.Nodes(items.clone()) }]),
+    }
+    let got = try { get_blocklist_conditional_parse(get_blocklist_conditional_unconditional(), over_bound)?; "ok" } catch { e => e.message() }
+    assert got == "malformed blocklist response: too many <item> children"
+}
+
+test "privacy and picture forms" {
+    let resp_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "privacy",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node { tag: "category", attrs: [Attr { key: "name", value: "online" }, Attr { key: "value", value: "match_last_seen" }], content: NodeContent.Empty },
+                ]),
+            },
+        ]),
+    }
+    let resp = privacy_settings_parse(privacy_settings_new(), resp_node)?
+    assert privacy_settings_get_value(resp.clone(), PrivacyCategory.Online) == Option.Some(PrivacyValue.MatchLastSeen)
+    assert !privacy_category_is_valid_value(PrivacyCategory.Online, PrivacyValue.None)
+    assert privacy_category_supports_disallowed_list(PrivacyCategory.Last)
+    let picture_spec = profile_picture_with_existing_id(profile_picture_preview(parse_jid("1234567890@s.whatsapp.net")?), "old-id")
+    let lookup = profile_picture_parse(picture_spec, Node { tag: "iq", attrs: [], content: NodeContent.Empty })?
+    assert profile_picture_is_unchanged(lookup.clone())
+    let removed = set_profile_picture_build(set_profile_picture_for_own([]))
+    let is_empty = match removed.content { NodeContent.Empty => true, _ => false }
+    assert is_empty
+}

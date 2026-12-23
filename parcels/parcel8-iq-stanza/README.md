@@ -7,7 +7,7 @@ text), the group IQ specs (create, query, participating, batch,
 participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
-notifications),
+notifications, privacy settings, blocklist, contacts profile picture),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -51,6 +51,10 @@ Std and official Blood packages only. No third-party dependencies.
 - `group_notif_adapter.blood` - legacy projection with context.
 - `device_notif.blood` - device notification types, key index and device element build and parse, operation and notification parse, lid pn mapping.
 - `business_notif.blood` - business notification types, verified name parse with certificate protobuf fill, notification parse with the remove, verified name, profile, product catalog and subscriptions branches.
+- `privacy.blood` - privacy category and value wire tables, validation, settings fetch parse, set spec with disallowed lists, default disappearing mode spec.
+- `blocklist.blood` - blocklist action, protocol node error forms, item request and entry node forms, response parse, get and update specs.
+- `blocklist_conditional.blood` - conditional blocklist fetch with shape rules and item completeness counts.
+- `contacts.blood` - profile picture fetch build and parse in regular and community forms, lookup helpers, set picture build and parse.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

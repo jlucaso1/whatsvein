@@ -1,0 +1,231 @@
+namespace parcel8_iq_stanza
+
+pub const BLOCKLIST_IQ_NAMESPACE: str = "blocklist"
+
+pub enum ProtocolNodeError {
+    UnexpectedTag { expected: str, actual: str }
+    MissingAttribute { name: str }
+    AttributeOverflow { name: str }
+    UnknownWireValue { enum_name: str, value: str }
+}
+
+pub fn ProtocolNodeError.code(e: ProtocolNodeError) -> str {
+    match e {
+        ProtocolNodeError.UnexpectedTag { expected: _, actual: _ } => "UnexpectedTag",
+        ProtocolNodeError.MissingAttribute { name: _ } => "MissingAttribute",
+        ProtocolNodeError.AttributeOverflow { name: _ } => "AttributeOverflow",
+        ProtocolNodeError.UnknownWireValue { enum_name: _, value: _ } => "UnknownWireValue",
+    }
+}
+
+pub fn ProtocolNodeError.message(e: ProtocolNodeError) -> str {
+    match e {
+        ProtocolNodeError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        ProtocolNodeError.MissingAttribute { name } => "missing required attribute '${name}'",
+        ProtocolNodeError.AttributeOverflow { name } => "attribute '${name}' value exceeds u32::MAX",
+        ProtocolNodeError.UnknownWireValue { enum_name, value } => "unknown ${enum_name}: ${value}",
+    }
+}
+
+pub fn ProtocolNodeError.debug(e: ProtocolNodeError) -> str {
+    match e {
+        ProtocolNodeError.UnexpectedTag { expected, actual } => "UnexpectedTag { expected: ${quote_debug_str(expected)}, actual: ${quote_debug_str(actual)} }",
+        ProtocolNodeError.MissingAttribute { name } => "MissingAttribute { name: ${quote_debug_str(name)} }",
+        ProtocolNodeError.AttributeOverflow { name } => "AttributeOverflow { name: ${quote_debug_str(name)} }",
+        ProtocolNodeError.UnknownWireValue { enum_name, value } => "UnknownWireValue(unknown ${enum_name}: ${value})",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BlocklistAction {
+    Block
+    Unblock
+}
+
+pub fn BlocklistAction.wire(a: BlocklistAction) -> str {
+    match a {
+        BlocklistAction.Block => "block",
+        BlocklistAction.Unblock => "unblock",
+    }
+}
+
+pub fn BlocklistAction.debug(a: BlocklistAction) -> str {
+    match a {
+        BlocklistAction.Block => "Block",
+        BlocklistAction.Unblock => "Unblock",
+    }
+}
+
+pub fn blocklist_action_from_wire(s: str) -> Option<BlocklistAction> {
+    match s {
+        "block" => Option.Some(BlocklistAction.Block),
+        "unblock" => Option.Some(BlocklistAction.Unblock),
+        _ => Option.None,
+    }
+}
+
+pub struct BlocklistItemRequest {
+    pub jid: Jid,
+    pub action: BlocklistAction,
+    pub pn_jid: Option<Jid>,
+}
+
+pub fn blocklist_item_request_new(jid: Jid, action: BlocklistAction) -> BlocklistItemRequest {
+    BlocklistItemRequest { jid: jid.clone(), action, pn_jid: Option.None }
+}
+
+pub fn blocklist_item_request_block(jid: Jid) -> BlocklistItemRequest {
+    blocklist_item_request_new(jid.clone(), BlocklistAction.Block)
+}
+
+pub fn blocklist_item_request_unblock(jid: Jid) -> BlocklistItemRequest {
+    blocklist_item_request_new(jid.clone(), BlocklistAction.Unblock)
+}
+
+pub fn blocklist_item_request_block_with_pn(lid: Jid, pn_jid: Jid) -> BlocklistItemRequest {
+    BlocklistItemRequest { jid: lid.clone(), action: BlocklistAction.Block, pn_jid: Option.Some(pn_jid.clone()) }
+}
+
+pub fn blocklist_item_request_to_node(request: BlocklistItemRequest) -> Node {
+    let attrs: Vec<Attr> = [
+        Attr { key: "jid", value: request.jid.render() },
+        Attr { key: "action", value: request.action.wire() },
+    ]
+    match request.pn_jid.clone() {
+        Option.Some(pn) => attrs.push(Attr { key: "pn_jid", value: pn.render() }),
+        Option.None => {}
+    }
+    Node { tag: "item", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub fn parse_blocklist_item_request(node: Node) -> BlocklistItemRequest fails { ProtocolNodeError } {
+    if node.tag != "item" {
+        fail ProtocolNodeError.UnexpectedTag { expected: "item", actual: node.tag.clone() }
+    }
+    let jid = match optional_attr_jid(node.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail ProtocolNodeError.MissingAttribute { name: "jid" },
+    }
+    let action_raw = match optional_attr(node.clone(), "action") {
+        Option.Some(v) => v,
+        Option.None => fail ProtocolNodeError.MissingAttribute { name: "action" },
+    }
+    let action = match blocklist_action_from_wire(action_raw.clone()) {
+        Option.Some(a) => a,
+        Option.None => fail ProtocolNodeError.UnknownWireValue { enum_name: "BlocklistAction", value: action_raw.clone() },
+    }
+    let pn_jid = optional_attr_jid(node.clone(), "pn_jid")
+    BlocklistItemRequest { jid, action, pn_jid }
+}
+
+pub struct BlocklistEntry {
+    pub jid: Jid,
+    pub timestamp: Option<u64>,
+    pub username: Option<str>,
+}
+
+pub fn blocklist_entry_to_node(entry: BlocklistEntry) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: entry.jid.render() }]
+    match entry.timestamp.clone() {
+        Option.Some(t) => attrs.push(Attr { key: "t", value: "${t}" }),
+        Option.None => {}
+    }
+    match entry.username.clone() {
+        Option.Some(u) => attrs.push(Attr { key: "username", value: u.clone() }),
+        Option.None => {}
+    }
+    Node { tag: "item", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub fn parse_blocklist_entry(node: Node) -> BlocklistEntry fails { ProtocolNodeError } {
+    if node.tag != "item" {
+        fail ProtocolNodeError.UnexpectedTag { expected: "item", actual: node.tag.clone() }
+    }
+    let jid = match optional_attr_jid(node.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail ProtocolNodeError.MissingAttribute { name: "jid" },
+    }
+    let timestamp = optional_attr_u64(node.clone(), "t")
+    let username = optional_attr(node.clone(), "username")
+    BlocklistEntry { jid, timestamp, username }
+}
+
+priv fn blocklist_collect_entries(parent: Node) -> Vec<BlocklistEntry> {
+    let entries: Vec<BlocklistEntry> = []
+    for child in node_children_by_tag(parent.clone(), "item") {
+        let parsed: Option<BlocklistEntry> = try { Option.Some(parse_blocklist_entry(child.clone())?) } catch { _ => Option.None }
+        match parsed {
+            Option.Some(e) => entries.push(e.clone()),
+            Option.None => {}
+        }
+    }
+    entries
+}
+
+pub struct BlocklistResponse {
+    pub entries: Vec<BlocklistEntry>,
+}
+
+pub fn blocklist_response_to_node(response: BlocklistResponse) -> Node {
+    let children: Vec<Node> = []
+    for e in response.entries.clone() {
+        children.push(blocklist_entry_to_node(e.clone()))
+    }
+    Node { tag: "list", attrs: [], content: NodeContent.Nodes(children.clone()) }
+}
+
+pub fn parse_blocklist_response(node: Node) -> BlocklistResponse {
+    let parent = match node_first_child(node.clone(), "list") {
+        Option.Some(list) => list.clone(),
+        Option.None => node.clone(),
+    }
+    BlocklistResponse { entries: blocklist_collect_entries(parent) }
+}
+
+pub struct GetBlocklistSpec {
+}
+
+pub fn get_blocklist_new() -> GetBlocklistSpec {
+    GetBlocklistSpec { }
+}
+
+pub fn get_blocklist_build(spec: GetBlocklistSpec) -> InfoQuery {
+    iq_get(BLOCKLIST_IQ_NAMESPACE, empty_jid(Server.Pn), NodeContent.Empty)
+}
+
+pub fn get_blocklist_parse(spec: GetBlocklistSpec, node: Node) -> Vec<BlocklistEntry> {
+    let parent = match node_first_child(node.clone(), "list") {
+        Option.Some(list) => list.clone(),
+        Option.None => node.clone(),
+    }
+    blocklist_collect_entries(parent)
+}
+
+pub struct UpdateBlocklistSpec {
+    pub request: BlocklistItemRequest,
+}
+
+pub fn update_blocklist_new(jid: Jid, action: BlocklistAction) -> UpdateBlocklistSpec {
+    UpdateBlocklistSpec { request: blocklist_item_request_new(jid.clone(), action) }
+}
+
+pub fn update_blocklist_block(jid: Jid) -> UpdateBlocklistSpec {
+    UpdateBlocklistSpec { request: blocklist_item_request_block(jid.clone()) }
+}
+
+pub fn update_blocklist_unblock(jid: Jid) -> UpdateBlocklistSpec {
+    UpdateBlocklistSpec { request: blocklist_item_request_unblock(jid.clone()) }
+}
+
+pub fn update_blocklist_block_with_pn(lid: Jid, pn_jid: Jid) -> UpdateBlocklistSpec {
+    UpdateBlocklistSpec { request: blocklist_item_request_block_with_pn(lid.clone(), pn_jid.clone()) }
+}
+
+pub fn update_blocklist_build(spec: UpdateBlocklistSpec) -> InfoQuery {
+    let item = blocklist_item_request_to_node(spec.request.clone())
+    iq_set(BLOCKLIST_IQ_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([item]))
+}
+
+pub fn update_blocklist_parse(spec: UpdateBlocklistSpec, node: Node) -> bool {
+    true
+}
