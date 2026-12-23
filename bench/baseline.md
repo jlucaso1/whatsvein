@@ -1,27 +1,27 @@
-# Baseline Rust — codec binary (oráculo)
+# Rust baseline, binary codec (oracle)
 
-- Oráculo: `/home/hatch/workspace/whatsapp-rust` @ `3c7875effacf5bb2f584f55471f21f4dcb32b895`
+- Oracle: `whatsapp-rust` @ `3c7875effacf5bb2f584f55471f21f4dcb32b895`
 - Toolchain: cargo 1.100.0 (3acc79c0c 2026-11-05) / rustc 1.100.0 (0ef1bc386 2026-11-09)
-- Máquina: AMD EPYC 9D25 126-Core Processor, 4 CPUs, Linux-7.0.0-58-generic-x86_64-with-glibc2.39
-- Perfil: bench (inherits release: opt-level=3, codegen-units=1, panic=abort; lto=thin, debug=1)
+- Machine: AMD EPYC 9D25 126-Core Processor, 4 CPUs, Linux-7.0.0-58-generic-x86_64-with-glibc2.39
+- Profile: bench (inherits release: opt-level=3, codegen-units=1, panic=abort; lto=thin, debug=1)
 
-## LOC/tokens (contador do verifier, mesmas definições p/ Blood)
+## LOC/tokens (verifier counter, same definitions as Blood)
 
-| escopo | arquivos | linhas | LOC | tokens | bytes |
+| scope | files | lines | LOC | tokens | bytes |
 |---|---:|---:|---:|---:|---:|
 | src (total) | 16 | 13890 | 10994 | 115779 | 544660 |
-| src handwritten (sem *.generated.rs) | 15 | 11592 | 8699 | 70402 | 420427 |
+| src handwritten (without *.generated.rs) | 15 | 11592 | 8699 | 70402 | 420427 |
 | src generated | 1 | 2298 | 2295 | 45377 | 124233 |
 | tests | 7 | 942 | 640 | 4936 | 36547 |
 | benches | 3 | 1065 | 786 | 5835 | 40021 |
 
-Só `.rs` conta; `src/tokens.json` fica fora. LOC = linhas com código fora de comentário; tokens = tokens lexicais (ver `verifier/README.md`).
+Only `.rs` counts. `src/tokens.json` is excluded. LOC is code lines outside comments. Tokens are lexical tokens. See `verifier/README.md`.
 
 ## Bench (divan, median)
 
-Comando: `cargo bench -p wacore-binary --bench binary_benchmark --` (cwd = oráculo), 3 execuções, menor mediana por bench (contenção só infla). `per-item` = 1e9 / throughput mediano quando o bench agrupa 256 chamadas/iteração; senão é o tempo mediano da iteração. Comparar Blood contra `per-item`.
+Command: `cargo bench -p wacore-binary --bench binary_benchmark --` (cwd = oracle), 3 runs, smallest median per bench (contention only inflates). `per-item` is 1e9 / median throughput when the bench groups 256 calls per iteration. Otherwise it is the median iteration time. Compare Blood against `per-item`.
 
-| bench | per-item median | median (iteração) | mean (iteração) | items/s median |
+| bench | per-item median | median (iteration) | mean (iteration) | items/s median |
 |---|---:|---:|---:|---:|
 | bench_attr_parser | 425.2 ns | 108.80 µs | 1.64 ms | 2,352,000 |
 | bench_get_children_by_tag | 681.2 ns | 174.30 µs | 919.20 µs | 1,468,000 |
@@ -52,4 +52,4 @@ Comando: `cargo bench -p wacore-binary --bench binary_benchmark --` (cwd = orác
 | bench_unpack_compressed | 4.12 µs | 1.05 ms | 3.83 ms | 242,600 |
 | bench_unpack_uncompressed | 2.1 ns | 8.55 µs | 8.79 µs | 478,900,000 |
 
-Método e ressalvas: `bench/README.md`. Saídas cruas: `bench/raw-divan-run*.txt`. Dados: `bench/baseline.json`.
+Method and notes: `bench/README.md`. Raw output: `bench/raw-divan-run*.txt`. Data: `bench/baseline.json`.
