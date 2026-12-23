@@ -1,0 +1,136 @@
+namespace parcel3_libsignal
+
+pub fn make_sender_pair() -> (SenderKeyRecord, SenderKeyRecord, Vec<u8>) fails { SignalError } {
+    let alice = sender_record_new()
+    let dist = create_sender_distribution(mut alice, filled32(0x31), filled32(0x32), [42, 0, 0, 0])
+    reservation_waive(mut alice.reservation)
+    let bob = sender_record_new()
+    process_sender_distribution(mut bob, dist)?
+    (alice, bob, dist)
+}
+
+test "sender keys in order" {
+    let (alice, bob, dist) = make_sender_pair()?
+    let decoded = SenderKeyDistribution.decode(dist)?
+    assert decoded.id == 42
+    assert decoded.iteration == 0
+    assert decoded.chain_key == filled32(0x32)
+    let c0 = encrypt_sender_key(mut alice, b"group zero", filled64(0x5A))?
+    assert decrypt_sender_key(mut bob, c0)? == b"group zero"
+    let c1 = encrypt_sender_key(mut alice, b"group one", filled64(0x5B))?
+    assert decrypt_sender_key(mut bob, c1)? == b"group one"
+    let redistributed = create_sender_distribution(mut alice, filled32(0x99), filled32(0x98), [7, 0, 0, 0])
+    let decoded2 = SenderKeyDistribution.decode(redistributed)?
+    assert decoded2.id == 42
+    assert decoded2.iteration == 2
+}
+
+test "sender keys out of order and duplicate" {
+    let (alice, bob, _dist) = make_sender_pair()?
+    let cts: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < 6 {
+        cts.push(encrypt_sender_key(mut alice, b"group grief", filled64(0x5C))?)
+        i += 1
+    }
+    assert decrypt_sender_key(mut bob, cts[2])? == b"group grief"
+    assert decrypt_sender_key(mut bob, cts[0])? == b"group grief"
+    assert decrypt_sender_key(mut bob, cts[4])? == b"group grief"
+    let dup = try { decrypt_sender_key(mut bob, cts[2])?; "ok" } catch {
+        SignalError.Duplicate => "message key already consumed or unavailable",
+        _ => "other",
+    }
+    assert dup == "message key already consumed or unavailable"
+    assert decrypt_sender_key(mut bob, cts[1])? == b"group grief"
+    assert decrypt_sender_key(mut bob, cts[3])? == b"group grief"
+    assert decrypt_sender_key(mut bob, cts[5])? == b"group grief"
+}
+
+test "sender reprocess retains position" {
+    let (alice, bob, _dist) = make_sender_pair()?
+    let m0 = encrypt_sender_key(mut alice, b"retain zero", filled64(0x5A))?
+    let m1 = encrypt_sender_key(mut alice, b"retain one", filled64(0x5A))?
+    assert decrypt_sender_key(mut bob, m0)? == b"retain zero"
+    assert decrypt_sender_key(mut bob, m1)? == b"retain one"
+    let m2 = encrypt_sender_key(mut alice, b"retain two", filled64(0x5A))?
+    let dist2 = create_sender_distribution(mut alice, filled32(0x99), filled32(0x98), [7, 0, 0, 0])
+    process_sender_distribution(mut bob, dist2)?
+    assert decrypt_sender_key(mut bob, m2)? == b"retain two"
+    let dup = try { decrypt_sender_key(mut bob, m1)?; "ok" } catch {
+        SignalError.Duplicate => "message key already consumed or unavailable",
+        _ => "other",
+    }
+    assert dup == "message key already consumed or unavailable"
+}
+
+test "sender missing key and reservation precedence" {
+    let empty = sender_record_new()
+    let missing = try { encrypt_sender_key(mut empty, b"nobody", filled64(0x5A))?; "ok" } catch {
+        SignalError.MissingKey => "required session or key is missing",
+        _ => "other",
+    }
+    assert missing == "required session or key is missing"
+    let (alice, bob, _dist) = make_sender_pair()?
+    let bob_blocked = try { encrypt_sender_key(mut bob, b"bob cannot", filled64(0x5A))?; "ok" } catch {
+        SignalError.ReservationRequired => "durable counter reservation is required",
+        _ => "other",
+    }
+    assert bob_blocked == "durable counter reservation is required"
+    reservation_waive(mut bob.reservation)
+    let bob_missing = try { encrypt_sender_key(mut bob, b"bob cannot", filled64(0x5A))?; "ok" } catch {
+        SignalError.MissingKey => "required session or key is missing",
+        _ => "other",
+    }
+    assert bob_missing == "required session or key is missing"
+    let ct = encrypt_sender_key(mut alice, b"known group", filled64(0x5A))?
+    let unknown = {
+        let msg = SenderKeyMessage.decode(ct)?
+        msg.id += 77
+        msg.encode()
+    }
+    let unknown_result = try { decrypt_sender_key(mut bob, unknown)?; "ok" } catch {
+        SignalError.MissingKey => "required session or key is missing",
+        _ => "other",
+    }
+    assert unknown_result == "required session or key is missing"
+    assert decrypt_sender_key(mut bob, ct)? == b"known group"
+}
+
+test "sender tamper is authentication failure" {
+    let (alice, bob, _dist) = make_sender_pair()?
+    let ct = encrypt_sender_key(mut alice, b"tamper target", filled64(0x5A))?
+    let tamper_ct = {
+        let msg = SenderKeyMessage.decode(ct)?
+        msg.ciphertext[0] ^= 255
+        msg.encode()
+    }
+    let r1 = try { decrypt_sender_key(mut bob, tamper_ct)?; "ok" } catch {
+        SignalError.Authentication => "authentication failed",
+        _ => "other",
+    }
+    assert r1 == "authentication failed"
+    let tamper_sig = {
+        let msg = SenderKeyMessage.decode(ct)?
+        msg.signature[0] ^= 255
+        msg.encode()
+    }
+    let r2 = try { decrypt_sender_key(mut bob, tamper_sig)?; "ok" } catch {
+        SignalError.Authentication => "authentication failed",
+        _ => "other",
+    }
+    assert r2 == "authentication failed"
+    assert decrypt_sender_key(mut bob, ct)? == b"tamper target"
+}
+
+test "sender create on receiving record installs sending state" {
+    let (alice, bob, dist) = make_sender_pair()?
+    assert bob.states[0].signing_private.is_none()
+    let bob_dist = create_sender_distribution(mut bob, filled32(0x41), filled32(0x42), [9, 0, 0, 0])
+    assert bob.states[0].signing_private.is_some()
+    assert bob.states.len() == 2
+    let decoded = SenderKeyDistribution.decode(bob_dist)?
+    assert decoded.id == 9
+    assert decoded.chain_key == filled32(0x42)
+    let _alice_dist = dist
+    let _keep = alice
+}

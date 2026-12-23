@@ -1,0 +1,223 @@
+namespace parcel3_libsignal
+
+pub const MAX_SENDER_STATES: u64 = 5
+
+@derive(Copy, Eq)
+pub struct SenderSkipped {
+    pub iteration: u32
+    pub seed: [u8; 32]
+}
+
+@derive(Eq)
+pub struct SenderKeyState {
+    pub id: u32
+    pub iteration: u32
+    pub chain_key: [u8; 32]
+    pub signing_public: [u8; 32]
+    pub signing_private: Option<[u8; 32]>
+    pub skipped: Vec<SenderSkipped>
+}
+
+@derive(Eq)
+pub struct SenderKeyRecord {
+    pub states: Vec<SenderKeyState>
+    pub reservation: Reservation
+}
+
+pub fn sender_record_new() -> SenderKeyRecord {
+    SenderKeyRecord { states: [], reservation: reservation_new() }
+}
+
+pub fn sender_step(mut state: SenderKeyState) -> SenderSkipped fails { SignalError } {
+    if state.iteration == 4294967295 {
+        fail .CounterExhausted
+    }
+    let (seed, next_key) = chain_step(state.chain_key)
+    let stepped = SenderSkipped { iteration: state.iteration, seed }
+    state.chain_key = next_key
+    state.iteration += 1
+    stepped
+}
+
+pub fn sender_take(mut state: SenderKeyState, iteration: u32) -> SenderSkipped fails { SignalError } {
+    if iteration < state.iteration {
+        let pos: u64 = 0
+        let found = false
+        while pos < state.skipped.len() {
+            if state.skipped[pos].iteration == iteration {
+                found = true
+                break
+            }
+            pos += 1
+        }
+        if !found {
+            fail .Duplicate
+        }
+        let taken = state.skipped[pos]
+        let kept: Vec<SenderSkipped> = []
+        let i: u64 = 0
+        while i < state.skipped.len() {
+            if i != pos {
+                kept.push(state.skipped[i])
+            }
+            i += 1
+        }
+        state.skipped = kept
+        return taken
+    }
+    if iteration - state.iteration > PEER_FUTURE_LIMIT {
+        fail .FutureMessage
+    }
+    while state.iteration < iteration {
+        let stepped = sender_step(mut state)?
+        state.skipped.push(stepped)
+        if state.skipped.len() > 2000 {
+            state.skipped = state.skipped.slice(1, state.skipped.len())
+        }
+    }
+    sender_step(mut state)?
+}
+
+pub fn sender_insert_front(mut record: SenderKeyRecord, state: SenderKeyState) {
+    let old = record.states.clone()
+    let states: Vec<SenderKeyState> = [state.clone()]
+    let i: u64 = 0
+    while i < old.len() {
+        states.push(old[i].clone())
+        i += 1
+    }
+    let capped: Vec<SenderKeyState> = []
+    let ci: u64 = 0
+    while ci < states.len() && ci < MAX_SENDER_STATES {
+        capped.push(states[ci].clone())
+        ci += 1
+    }
+    record.states = capped
+}
+
+pub fn create_sender_distribution(mut record: SenderKeyRecord, signing_random32: [u8; 32], chain_random32: [u8; 32], id_random4: [u8; 4]) -> Vec<u8> {
+    let needs_new = record.states.is_empty() || record.states[0].signing_private.is_none()
+    if needs_new {
+        let signing = KeyPair.generate(signing_random32)
+        let raw_id = id_random4[0].to_u32() | (id_random4[1].to_u32() << 8) | (id_random4[2].to_u32() << 16) | (id_random4[3].to_u32() << 24)
+        let state = SenderKeyState {
+            id: raw_id & 2147483647,
+            iteration: 0,
+            chain_key: chain_random32,
+            signing_public: signing.public,
+            signing_private: .Some(signing.secret),
+            skipped: [],
+        }
+        sender_insert_front(mut record, state)
+        reservation_reset(mut record.reservation)
+    }
+    if record.states.is_empty() {
+        return []
+    }
+    let first = record.states[0].clone()
+    SenderKeyDistribution {
+        id: first.id,
+        iteration: first.iteration,
+        chain_key: first.chain_key,
+        signing_key: first.signing_public,
+    }.encode()
+}
+
+pub fn process_sender_distribution(mut record: SenderKeyRecord, input: [u8]) fails { SignalError } {
+    let dist = SenderKeyDistribution.decode(input)?
+    let retained: Option<SenderKeyState> = .None
+    let kept: Vec<SenderKeyState> = []
+    let i: u64 = 0
+    while i < record.states.len() {
+        let state = record.states[i].clone()
+        if state.id == dist.id && state.signing_public == dist.signing_key && retained.is_none() {
+            retained = .Some(state.clone())
+        }
+        if state.id != dist.id {
+            kept.push(state)
+        }
+        i += 1
+    }
+    let state = match retained {
+        .Some(existing) => existing,
+        .None => SenderKeyState {
+            id: dist.id,
+            iteration: dist.iteration,
+            chain_key: dist.chain_key,
+            signing_public: dist.signing_key,
+            signing_private: .None,
+            skipped: [],
+        },
+    }
+    record.states = kept
+    sender_insert_front(mut record, state)
+    reservation_reset(mut record.reservation)
+}
+
+pub fn encrypt_sender_key(mut record: SenderKeyRecord, plaintext: [u8], sign_randomness: [u8; 64]) -> Vec<u8> fails { SignalError } {
+    if record.states.is_empty() {
+        fail .MissingKey
+    }
+    let state = record.states[0].clone()
+    if !reservation_permits(record.reservation, state.iteration) {
+        fail .ReservationRequired
+    }
+    let private = match state.signing_private.clone() {
+        .Some(priv_key) => priv_key,
+        .None => fail .MissingKey,
+    }
+    let stepped = sender_step(mut state)?
+    let expanded = expand_sender_key(stepped.seed)?
+    let ciphertext = aes256_cbc_encrypt(expanded.cipher, expanded.iv, plaintext)
+    let unsigned_msg = SenderKeyMessage {
+        id: state.id,
+        iteration: stepped.iteration,
+        ciphertext: ciphertext.clone(),
+        signature: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    }
+    let unsigned = unsigned_msg.unsigned()
+    let signature = xeddsa_sign(private, unsigned, sign_randomness)
+    let out: Vec<u8> = []
+    let o: u64 = 0
+    while o < unsigned.len() {
+        out.push(unsigned[o])
+        o += 1
+    }
+    let s: u64 = 0
+    while s < 64 {
+        out.push(signature[s])
+        s += 1
+    }
+    if out.len() - 65 > MAX_MESSAGE_SIZE {
+        fail .Encoding("protobuf size limit")
+    }
+    record.states[0] = state
+    out
+}
+
+pub fn decrypt_sender_key(mut record: SenderKeyRecord, input: [u8]) -> Vec<u8> fails { SignalError } {
+    let msg = SenderKeyMessage.decode(input)?
+    let index = record.states.len()
+    let find_i: u64 = 0
+    while find_i < record.states.len() {
+        if record.states[find_i].id == msg.id {
+            index = find_i
+            break
+        }
+        find_i += 1
+    }
+    if index >= record.states.len() {
+        fail .MissingKey
+    }
+    let state = record.states[index].clone()
+    let unsigned_len = input.len() - 64
+    let unsigned = bytes_range(input, 0, unsigned_len)
+    if !xeddsa_verify(state.signing_public, unsigned, msg.signature) {
+        fail .Authentication
+    }
+    let taken = sender_take(mut state, msg.iteration)?
+    let expanded = expand_sender_key(taken.seed)?
+    let plaintext = aes256_cbc_decrypt(expanded.cipher, expanded.iv, msg.ciphertext)?
+    record.states[index] = state
+    plaintext
+}
