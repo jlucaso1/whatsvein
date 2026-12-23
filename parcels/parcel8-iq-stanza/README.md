@@ -8,7 +8,8 @@ participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
-prekeys, usync, AB props with the catalog and stream consume),
+prekeys, usync, AB props with the catalog and stream consume,
+MEX response parse with detailed retry hints and query build),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -73,6 +74,10 @@ Std and official Blood packages only. No third-party dependencies.
 - `props_errors.blood` - props parse errors and integer parse helpers.
 - `props_nodes.blood` - experiment and sampling prop nodes, config dispatch, props response node.
 - `props_specs.blood` - props spec build, tree parse and stream consume, group props spec.
+- `mex_types.blood` - MEX doc, GraphQL error and fatal types, duration refinement, response selection and stale query predicate.
+- `mex_parse.blood` - MEX response JSON decode, data value conversion, plain and detailed parses.
+- `mex_specs.blood` - MEX query spec build and parse forms, detailed spec wrapper.
+- `mex_tests.blood` - MEX build, parse, fatal hint and direct parse tests.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

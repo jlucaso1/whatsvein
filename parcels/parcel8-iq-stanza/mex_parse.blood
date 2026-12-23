@@ -1,0 +1,510 @@
+namespace parcel8_iq_stanza
+
+priv enum MexParseMode {
+    Raw
+    Direct
+}
+
+priv struct MexRawResult {
+    pub data: Option<std.json.Value>
+    pub errors: Option<Vec<MexGraphQLError>>
+    pub backoffs: Vec<Option<str>>
+}
+
+priv struct MexExtResult {
+    pub ext: MexErrorExtensions
+    pub backoff_raw: Option<str>
+}
+
+priv fn mex_json_fail(msg: str) -> MexQueryError {
+    MexQueryError.Json(msg.clone())
+}
+
+priv fn mex_bytes_str(b: [u8]) -> str {
+    try { std.text.from_utf8_slice(b)? } catch { _ => "" }
+}
+
+priv fn mex_raw_token(node: std.json.DocNode) -> str {
+    mex_bytes_str(node.raw_bytes().clone())
+}
+
+priv fn mex_is_float_token(raw: str) -> bool {
+    let i: u64 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == 46 || c == 101 || c == 69 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn mex_f64_canonical(raw: str) -> str fails { MexQueryError } {
+    let f = try { std.num.parse_f64(raw.clone())? } catch { _ => fail mex_json_fail("number out of range") }
+    if !std.f64.is_finite(f) {
+        fail mex_json_fail("number out of range")
+    }
+    std.json.encode(f)
+}
+
+priv fn mex_canonical_number(raw: str) -> str fails { MexQueryError } {
+    if raw == "-0" {
+        return mex_f64_canonical(raw.clone())?
+    }
+    if mex_is_float_token(raw.clone()) {
+        return mex_f64_canonical(raw.clone())?
+    }
+    if raw.starts_with("-") {
+        let v = try { std.num.parse_i64(raw.clone())? } catch { _ => return mex_f64_canonical(raw.clone())? }
+        return "${v}"
+    }
+    let v = try { std.num.parse_u64(raw.clone())? } catch { _ => return mex_f64_canonical(raw.clone())? }
+    "${v}"
+}
+
+priv fn mex_number_token_ok(raw: str) -> bool {
+    if mex_is_float_token(raw.clone()) {
+        let f = try { std.num.parse_f64(raw.clone())? } catch { _ => return false }
+        return std.f64.is_finite(f)
+    }
+    let i = try { std.num.parse_i64(raw.clone())?; true } catch { _ => false }
+    if i {
+        return true
+    }
+    let u = try { std.num.parse_u64(raw.clone())?; true } catch { _ => false }
+    if u {
+        return true
+    }
+    let f = try { std.num.parse_f64(raw.clone())? } catch { _ => return false }
+    std.f64.is_finite(f)
+}
+
+priv fn mex_skip_validate(node: std.json.DocNode) -> () fails { MexQueryError } {
+    match node.kind() {
+        _ => {}
+    }
+}
+
+priv fn mex_value_from_node(node: std.json.DocNode) -> std.json.Value fails { MexQueryError } {
+    match node.kind() {
+        std.json.Kind.Null => std.json.Value.Null,
+        std.json.Kind.Bool => std.json.Value.Bool { value: node.as_bool() ?? false },
+        std.json.Kind.Str => std.json.Value.Str { value: node.as_str() ?? "" },
+        std.json.Kind.Number => {
+            let text = mex_canonical_number(mex_raw_token(node.clone()))?
+            std.json.Value.Number { value: std.json.Number { text: text.clone() } }
+        },
+        std.json.Kind.Array => {
+            let vals: Vec<std.json.Value> = []
+            let it = node.elems()
+            loop {
+                match it.next(node) {
+                    Option.Some(n) => vals.push(mex_value_from_node(n.clone())?),
+                    Option.None => break,
+                }
+            }
+            let b = std.buf.new<std.json.Value>()
+            for v in move vals {
+                std.buf.push(mut b, move v)
+            }
+            std.json.Value.List { items: b }
+        },
+        std.json.Kind.Object => {
+            let keys: Vec<str> = []
+            let vals: Vec<std.json.Value> = []
+            let it = node.fields()
+            loop {
+                match it.next(node) {
+                    Option.Some(f) => {
+                        let key = f.key_str()
+                        let val = mex_value_from_node(f.value.clone())?
+                        let found: u64 = 0
+                        let has = false
+                        for key_i in 0..keys.len() {
+                            if keys[key_i] == key.clone() {
+                                found = key_i
+                                has = true
+                            }
+                        }
+                        if has {
+                            vals[found] = val.clone()
+                        } else {
+                            let at = keys.len()
+                            for key_i in 0..keys.len() {
+                                if at == keys.len() && key.clone() < keys[key_i].clone() {
+                                    at = key_i
+                                }
+                            }
+                            try { keys.insert(at, key.clone())?; vals.insert(at, val.clone())? } catch { _ => fail mex_json_fail("object insert") }
+                        }
+                    },
+                    Option.None => break,
+                }
+            }
+            let builder = std.json.object()
+            for i in 0..keys.len() {
+                builder.push(keys[i].clone(), vals[i].clone())
+            }
+            builder.finish()
+        },
+    }
+}
+
+priv fn mex_parse_i32_field(node: std.json.DocNode) -> Option<i32> fails { MexQueryError } {
+    if node.is_null() {
+        return Option.None
+    }
+    if mex_raw_token(node.clone()) == "-0" {
+        fail mex_json_fail("invalid type for error_code")
+    }
+    match node.as_i64() {
+        Option.Some(v) => {
+            if v < -2147483648 || v > 2147483647 {
+                fail mex_json_fail("error_code out of range")
+            }
+            Option.Some(v.to_i32())
+        },
+        Option.None => fail mex_json_fail("invalid type for error_code"),
+    }
+}
+
+priv fn mex_parse_bool_field(node: std.json.DocNode) -> Option<bool> fails { MexQueryError } {
+    if node.is_null() {
+        return Option.None
+    }
+    match node.as_bool() {
+        Option.Some(v) => Option.Some(v),
+        Option.None => fail mex_json_fail("invalid type for bool field"),
+    }
+}
+
+priv fn mex_parse_extensions(node: std.json.DocNode, mode: MexParseMode) -> MexExtResult fails { MexQueryError } {
+    let out = MexExtResult {
+        ext: MexErrorExtensions { error_code: Option.None, is_summary: Option.None, is_retryable: Option.None, severity: Option.None },
+        backoff_raw: Option.None,
+    }
+    let seen_code = false
+    let seen_summary = false
+    let seen_retryable = false
+    let seen_severity = false
+    let it = node.fields()
+    loop {
+        match it.next(node) {
+            Option.Some(f) => {
+                let key = f.key_str()
+                if key == "error_code" {
+                    if seen_code {
+                        fail mex_json_fail("duplicate field `error_code`")
+                    }
+                    seen_code = true
+                    out.ext.error_code = mex_parse_i32_field(f.value.clone())?
+                } else if key == "is_summary" {
+                    if seen_summary {
+                        fail mex_json_fail("duplicate field `is_summary`")
+                    }
+                    seen_summary = true
+                    out.ext.is_summary = mex_parse_bool_field(f.value.clone())?
+                } else if key == "is_retryable" {
+                    if seen_retryable {
+                        fail mex_json_fail("duplicate field `is_retryable`")
+                    }
+                    seen_retryable = true
+                    out.ext.is_retryable = mex_parse_bool_field(f.value.clone())?
+                } else if key == "severity" {
+                    if seen_severity {
+                        fail mex_json_fail("duplicate field `severity`")
+                    }
+                    seen_severity = true
+                    if f.value.is_null() {
+                        out.ext.severity = Option.None
+                    } else {
+                        match f.value.as_str() {
+                            Option.Some(s) => {
+                                match mode {
+                                    MexParseMode.Direct => out.ext.severity = Option.Some(s.clone()),
+                                    MexParseMode.Raw => out.ext.severity = Option.None,
+                                }
+                            },
+                            Option.None => fail mex_json_fail("invalid type for severity"),
+                        }
+                    }
+                } else if key == "backoff_sec" {
+                    match mode {
+                        MexParseMode.Raw => out.backoff_raw = Option.Some(mex_raw_token(f.value.clone())),
+                        MexParseMode.Direct => mex_skip_validate(f.value.clone())?,
+                    }
+                } else {
+                    mex_skip_validate(f.value.clone())?
+                }
+            },
+            Option.None => break,
+        }
+    }
+    out
+}
+
+priv fn mex_parse_error_elem(node: std.json.DocNode, mode: MexParseMode) -> (MexGraphQLError, Option<str>) fails { MexQueryError } {
+    if !node.is_object() {
+        fail mex_json_fail("expected error object")
+    }
+    let message: Option<str> = Option.None
+    let extensions: Option<MexErrorExtensions> = Option.None
+    let backoff_raw: Option<str> = Option.None
+    let seen_message = false
+    let seen_extensions = false
+    let it = node.fields()
+    loop {
+        match it.next(node) {
+            Option.Some(f) => {
+                let key = f.key_str()
+                if key == "message" {
+                    if seen_message {
+                        fail mex_json_fail("duplicate field `message`")
+                    }
+                    seen_message = true
+                    match f.value.as_str() {
+                        Option.Some(s) => message = Option.Some(s.clone()),
+                        Option.None => fail mex_json_fail("invalid type for message"),
+                    }
+                } else if key == "extensions" {
+                    if seen_extensions {
+                        fail mex_json_fail("duplicate field `extensions`")
+                    }
+                    seen_extensions = true
+                    if f.value.is_null() {
+                        extensions = Option.None
+                    } else if f.value.is_object() {
+                        let parsed = mex_parse_extensions(f.value.clone(), mode.clone())?
+                        extensions = Option.Some(parsed.ext.clone())
+                        backoff_raw = parsed.backoff_raw.clone()
+                    } else {
+                        fail mex_json_fail("invalid type for extensions")
+                    }
+                } else {
+                    mex_skip_validate(f.value.clone())?
+                }
+            },
+            Option.None => break,
+        }
+    }
+    let text: str = match message.clone() {
+        Option.Some(s) => s.clone(),
+        Option.None => fail mex_json_fail("missing field `message`"),
+    }
+    (MexGraphQLError { message: text.clone(), extensions: extensions.clone() }, backoff_raw.clone())
+}
+
+priv fn mex_parse_errors(node: std.json.DocNode, mode: MexParseMode) -> MexRawResult fails { MexQueryError } {
+    let errs: Vec<MexGraphQLError> = []
+    let backoffs: Vec<Option<str>> = []
+    let it = node.elems()
+    loop {
+        match it.next(node) {
+            Option.Some(n) => {
+                let parsed = mex_parse_error_elem(n.clone(), mode.clone())?
+                errs.push(parsed.0.clone())
+                backoffs.push(parsed.1.clone())
+            },
+            Option.None => break,
+        }
+    }
+    MexRawResult { data: Option.None, errors: Option.Some(errs.clone()), backoffs: backoffs.clone() }
+}
+
+
+priv fn mex_check_depth(node: std.json.DocNode, depth: u64) -> () fails { MexQueryError } {
+    if depth > 127 {
+        fail mex_json_fail("recursion limit exceeded")
+    }
+    match node.kind() {
+        std.json.Kind.Array => {
+            let it = node.elems()
+            loop {
+                match it.next(node) {
+                    Option.Some(n) => mex_check_depth(n.clone(), depth + 1)?,
+                    Option.None => break,
+                }
+            }
+        },
+        std.json.Kind.Object => {
+            let it = node.fields()
+            loop {
+                match it.next(node) {
+                    Option.Some(f) => mex_check_depth(f.value.clone(), depth + 1)?,
+                    Option.None => break,
+                }
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn mex_decode(bytes: Vec<u8>, mode: MexParseMode) -> MexRawResult fails { MexQueryError } {
+    let opts = std.json.ParseOptions { surrogates: std.json.Surrogates.Reject }
+    let doc = try { std.json.Doc.parse_bytes_with(bytes.clone(), opts)? } catch { e => fail MexQueryError.Json(e.format()) }
+    let root = doc.root()
+    if !root.is_object() {
+        fail mex_json_fail("expected MEX response object")
+    }
+    mex_check_depth(root.clone(), 1)?
+    let out = MexRawResult { data: Option.None, errors: Option.None, backoffs: [] }
+    let seen_data = false
+    let seen_errors = false
+    let it = root.fields()
+    loop {
+        match it.next(root) {
+            Option.Some(f) => {
+                let key = f.key_str()
+                if key == "data" {
+                    if seen_data {
+                        fail mex_json_fail("duplicate field `data`")
+                    }
+                    seen_data = true
+                    if f.value.is_null() {
+                        out.data = Option.None
+                    } else {
+                        out.data = Option.Some(mex_value_from_node(f.value.clone())?)
+                    }
+                } else if key == "errors" {
+                    if seen_errors {
+                        fail mex_json_fail("duplicate field `errors`")
+                    }
+                    seen_errors = true
+                    if f.value.is_null() {
+                        out.errors = Option.None
+                    } else if f.value.is_array() {
+                        let parsed = mex_parse_errors(f.value.clone(), mode.clone())?
+                        out.errors = parsed.errors.clone()
+                        out.backoffs = parsed.backoffs.clone()
+                    } else {
+                        fail mex_json_fail("invalid type for errors")
+                    }
+                } else {
+                    mex_skip_validate(f.value.clone())?
+                }
+            },
+            Option.None => break,
+        }
+    }
+    out
+}
+
+priv fn mex_result_bytes(response: Node) -> Vec<u8> fails { MexQueryError } {
+    let result: Node = match node_first_child(response.clone(), "result") {
+        Option.Some(n) => n.clone(),
+        Option.None => fail MexQueryError.MissingResult,
+    }
+    match result.content.clone() {
+        NodeContent.Bytes(b) => b.clone(),
+        NodeContent.String(s) => std.bytes.of_str(s.clone()),
+        _ => fail MexQueryError.InvalidContent,
+    }
+}
+
+priv fn mex_fatal_from(doc: MexDoc, err: MexGraphQLError) -> MexFatalError {
+    let code: i32 = match err.error_code() {
+        Option.Some(c) => c,
+        Option.None => MEX_DEFAULT_ERROR_CODE,
+    }
+    MexFatalError { query: doc.name.clone(), code: code, message: err.message.clone() }
+}
+
+priv fn mex_duration_from_raw(raw: Option<str>) -> Option<MexDuration> {
+    let text: str = match raw.clone() {
+        Option.Some(t) => t.clone(),
+        Option.None => return Option.None,
+    }
+    if text.is_empty() {
+        return Option.None
+    }
+    let first = text.byte(0)
+    if first < 48 || first > 57 {
+        return Option.None
+    }
+    let secs = try { std.num.parse_u64(text.clone())? } catch { _ => return mex_duration_from_f64_text(text.clone()) }
+    if secs == 0 {
+        return Option.None
+    }
+    mex_duration_new(secs, 0)
+}
+
+priv fn mex_duration_from_f64_text(text: str) -> Option<MexDuration> {
+    let f = try { std.num.parse_f64(text.clone())? } catch { _ => return Option.None }
+    if !std.f64.is_finite(f) {
+        return Option.None
+    }
+    if f < 0.0 {
+        return Option.None
+    }
+    if f >= 18446744073709551616.0 {
+        return Option.None
+    }
+    let whole = std.f64.trunc(f)
+    let secs = whole.to_u64()
+    let frac = f - whole
+    let nanos_f = frac * 1000000000.0 + 0.5
+    let nanos: u32 = 0
+    if nanos_f >= 1000000000.0 {
+        if secs == 18446744073709551615 {
+            return Option.None
+        }
+        secs = secs + 1
+        nanos = 0
+    } else {
+        nanos = nanos_f.to_u64().to_u32()
+    }
+    if secs == 0 && nanos == 0 {
+        return Option.None
+    }
+    mex_duration_new(secs, nanos)
+}
+
+pub fn mex_parse_response(doc: MexDoc, response: Node) -> MexResponse fails { MexQueryError } {
+    let bytes = mex_result_bytes(response.clone())?
+    let raw = mex_decode(bytes.clone(), MexParseMode.Raw)?
+    match raw.errors.clone() {
+        Option.Some(errs) => {
+            if !errs.is_empty() {
+                let idx = mex_selected_fatal_index(errs.clone()) ?? 0
+                fail MexQueryError.Fatal(mex_fatal_from(doc.clone(), errs[idx].clone()))
+            }
+            MexResponse { data: raw.data.clone(), errors: Option.Some([]) }
+        },
+        Option.None => MexResponse { data: raw.data.clone(), errors: Option.None },
+    }
+}
+
+pub fn mex_detailed_parse_response(doc: MexDoc, response: Node) -> MexResponse fails { MexDetailedQueryError } {
+    let raw = try { mex_parse_response_raw(response.clone())? } catch { e => fail MexDetailedQueryError { inner: e.clone(), backoff: Option.None, retryable: Option.None } }
+    match raw.errors.clone() {
+        Option.Some(errs) => {
+            if !errs.is_empty() {
+                let idx = mex_selected_fatal_index(errs.clone()) ?? 0
+                let fatal = errs[idx].clone()
+                let backoff_raw: Option<str> = raw.backoffs[idx].clone()
+                let inner = MexQueryError.Fatal(mex_fatal_from(doc.clone(), fatal.clone()))
+                let retryable: Option<bool> = match fatal.extensions.clone() {
+                    Option.Some(ext) => ext.is_retryable.clone(),
+                    Option.None => Option.None,
+                }
+                fail MexDetailedQueryError {
+                    inner: inner,
+                    backoff: mex_duration_from_raw(backoff_raw.clone()),
+                    retryable: retryable.clone(),
+                }
+            }
+            MexResponse { data: raw.data.clone(), errors: Option.Some([]) }
+        },
+        Option.None => MexResponse { data: raw.data.clone(), errors: Option.None },
+    }
+}
+
+priv fn mex_parse_response_raw(response: Node) -> MexRawResult fails { MexQueryError } {
+    let bytes = mex_result_bytes(response.clone())?
+    mex_decode(bytes.clone(), MexParseMode.Raw)?
+}
+
+pub fn mex_response_parse_json_bytes(bytes: Vec<u8>) -> MexResponse fails { MexQueryError } {
+    let raw = mex_decode(bytes.clone(), MexParseMode.Direct)?
+    MexResponse { data: raw.data.clone(), errors: raw.errors.clone() }
+}

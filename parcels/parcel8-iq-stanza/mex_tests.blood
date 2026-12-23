@@ -1,0 +1,65 @@
+namespace parcel8_iq_stanza
+
+priv fn mex_test_doc() -> MexDoc {
+    MexDoc { name: "WAWebMexTestQuery", id: "29829202653362039" }
+}
+
+priv fn mex_test_iq(payload: str) -> Node {
+    Node {
+        tag: "iq",
+        attrs: [Attr { key: "type", value: "result" }],
+        content: NodeContent.Nodes([
+            Node { tag: "result", attrs: [], content: NodeContent.Bytes(std.bytes.of_str(payload.clone())) },
+        ]),
+    }
+}
+
+priv fn mex_det_err(spec: MexDetailedQuerySpec, node: Node) -> MexDetailedQueryError {
+    try { mex_detailed_parse(spec.clone(), node.clone())?; MexDetailedQueryError { inner: MexQueryError.MissingResult, backoff: Option.None, retryable: Option.None } } catch { e => e }
+}
+
+test "mex query build and parse" {
+    let variables = std.json.Value.parse("{\"include_username\":true,\"input\":{\"query_input\":[{\"jid\":\"1234@s.whatsapp.net\"}]}}")?
+    let spec = mex_query_new(mex_test_doc(), variables)
+    assert spec.payload == "{\"variables\":{\"include_username\":true,\"input\":{\"query_input\":[{\"jid\":\"1234@s.whatsapp.net\"}]}}}"
+    let iq = mex_query_build(spec.clone())
+    assert iq.xmlns == MEX_NAMESPACE
+    assert iq.query_type == InfoQueryType.Get
+    match iq.content.clone() {
+        NodeContent.Nodes(nodes) => {
+            assert nodes.len() == 1
+            assert nodes[0].tag == "query"
+            assert node_attr(nodes[0].clone(), "query_id") == Option.Some("29829202653362039")
+        },
+        _ => assert false,
+    }
+
+    let ok = mex_query_parse(spec.clone(), mex_test_iq("{\"data\":{\"a\":1},\"errors\":[]}"))?
+    assert ok.has_data()
+    assert !ok.has_errors()
+    match ok.data.clone() {
+        Option.Some(v) => assert std.json.Value.encode(v.clone()) == "{\"a\":1}",
+        Option.None => assert false,
+    }
+
+    let plain_text = try { mex_query_parse(spec.clone(), mex_test_iq("{\"data\":null,\"errors\":[{\"message\":\"no username\",\"extensions\":{\"error_code\":404,\"is_retryable\":false,\"severity\":\"CRITICAL\"}}]}"))?; "ok" } catch { e => e.message() }
+    assert plain_text == "MEX fatal error (query=WAWebMexTestQuery, code=404): no username"
+
+    let detailed = mex_detailed_new(spec.clone())
+    let det_err: MexDetailedQueryError = mex_det_err(detailed.clone(), mex_test_iq("{\"data\":null,\"errors\":[{\"message\":\"slow down\",\"extensions\":{\"error_code\":429,\"backoff_sec\":1.0009,\"is_retryable\":false}}]}"))
+    assert det_err.code() == "Fatal"
+    assert det_err.retryable() == Option.Some(false)
+    match det_err.backoff() {
+        Option.Some(d) => {
+            assert d.secs == 1
+            assert d.nanos.to_u64() == 900000
+        },
+        Option.None => assert false,
+    }
+
+    let direct = mex_response_parse_json_bytes(std.bytes.of_str("{\"errors\":[{\"message\":\"m\",\"extensions\":{\"severity\":\"WARNING\",\"error_code\":7}}]}"))?
+    assert direct.fatal_error().is_some()
+    assert mex_looks_like_stale_persisted_query("PersistedQuery `doc_id` 1234 not found")
+    assert !mex_looks_like_stale_persisted_query("Group does not exist")
+    assert mex_duration_new(1, 1000000000).is_none()
+}

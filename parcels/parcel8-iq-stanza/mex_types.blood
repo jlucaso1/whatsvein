@@ -1,0 +1,239 @@
+namespace parcel8_iq_stanza
+
+pub const MEX_NAMESPACE: str = "w:mex"
+pub const MEX_DEFAULT_ERROR_CODE: i32 = 500
+
+pub struct MexDoc {
+    pub name: str,
+    pub id: str,
+}
+
+pub struct MexErrorExtensions {
+    pub error_code: Option<i32>,
+    pub is_summary: Option<bool>,
+    pub is_retryable: Option<bool>,
+    pub severity: Option<str>,
+}
+
+pub struct MexGraphQLError {
+    pub message: str,
+    pub extensions: Option<MexErrorExtensions>,
+}
+
+pub fn MexGraphQLError.error_code(e: MexGraphQLError) -> Option<i32> {
+    match e.extensions.clone() {
+        Option.Some(ext) => ext.error_code,
+        Option.None => Option.None,
+    }
+}
+
+pub fn MexGraphQLError.is_summary(e: MexGraphQLError) -> bool {
+    match e.extensions.clone() {
+        Option.Some(ext) => ext.is_summary == Option.Some(true),
+        Option.None => false,
+    }
+}
+
+pub fn MexGraphQLError.has_error_code(e: MexGraphQLError) -> bool {
+    e.error_code().is_some()
+}
+
+pub struct MexFatalError {
+    pub query: str,
+    pub code: i32,
+    pub message: str,
+}
+
+pub fn MexFatalError.message(e: MexFatalError) -> str {
+    "MEX fatal error (query=${e.query}, code=${e.code}): ${e.message}"
+}
+
+pub fn MexFatalError.debug(e: MexFatalError) -> str {
+    "MexFatalError { query: ${quote_debug_str(e.query.clone())}, code: ${e.code}, message: ${quote_debug_str(e.message.clone())} }"
+}
+
+pub enum MexQueryError {
+    MissingResult
+    InvalidContent
+    Json(str)
+    Fatal(MexFatalError)
+}
+
+pub fn MexQueryError.code(e: MexQueryError) -> str {
+    match e {
+        MexQueryError.MissingResult => "MissingResult",
+        MexQueryError.InvalidContent => "InvalidContent",
+        MexQueryError.Json(_) => "Json",
+        MexQueryError.Fatal(_) => "Fatal",
+    }
+}
+
+pub fn MexQueryError.message(e: MexQueryError) -> str {
+    match e {
+        MexQueryError.MissingResult => "Missing <result> node in MEX response",
+        MexQueryError.InvalidContent => "MEX result node content is not binary or string",
+        MexQueryError.Json(s) => s.clone(),
+        MexQueryError.Fatal(f) => f.message(),
+    }
+}
+
+pub fn MexQueryError.debug(e: MexQueryError) -> str {
+    match e {
+        MexQueryError.MissingResult => "MissingResult",
+        MexQueryError.InvalidContent => "InvalidContent",
+        MexQueryError.Json(s) => "Json(${quote_debug_str(s.clone())})",
+        MexQueryError.Fatal(f) => "Fatal(${f.debug()})",
+    }
+}
+
+pub type MexNanos = u32 where self < 1000000000
+
+pub struct MexDuration {
+    pub secs: u64,
+    pub nanos: MexNanos,
+}
+
+pub fn mex_duration_new(secs: u64, nanos: u32) -> Option<MexDuration> {
+    match MexNanos.check(nanos) {
+        Option.Some(n) => Option.Some(MexDuration { secs: secs, nanos: n }),
+        Option.None => Option.None,
+    }
+}
+
+pub fn mex_duration_zero() -> MexDuration {
+    match mex_duration_new(0, 0) {
+        Option.Some(d) => d,
+        Option.None => mex_duration_zero(),
+    }
+}
+
+pub fn MexDuration.is_zero(d: MexDuration) -> bool {
+    d.secs == 0 && d.nanos == 0
+}
+
+pub struct MexDetailedQueryError {
+    pub inner: MexQueryError,
+    pub backoff: Option<MexDuration>,
+    pub retryable: Option<bool>,
+}
+
+pub fn MexDetailedQueryError.query_error(e: MexDetailedQueryError) -> MexQueryError {
+    e.inner.clone()
+}
+
+pub fn MexDetailedQueryError.backoff(e: MexDetailedQueryError) -> Option<MexDuration> {
+    e.backoff.clone()
+}
+
+pub fn MexDetailedQueryError.retryable(e: MexDetailedQueryError) -> Option<bool> {
+    e.retryable.clone()
+}
+
+pub fn MexDetailedQueryError.code(e: MexDetailedQueryError) -> str {
+    e.inner.code()
+}
+
+pub fn MexDetailedQueryError.message(e: MexDetailedQueryError) -> str {
+    e.inner.message()
+}
+
+pub fn MexDetailedQueryError.debug(e: MexDetailedQueryError) -> str {
+    e.inner.debug()
+}
+
+pub struct MexResponse {
+    pub data: Option<std.json.Value>,
+    pub errors: Option<Vec<MexGraphQLError>>,
+}
+
+pub fn MexResponse.has_data(r: MexResponse) -> bool {
+    r.data.is_some()
+}
+
+pub fn MexResponse.has_errors(r: MexResponse) -> bool {
+    match r.errors.clone() {
+        Option.Some(errs) => !errs.is_empty(),
+        Option.None => false,
+    }
+}
+
+priv fn mex_selected_fatal_index(errors: Vec<MexGraphQLError>) -> Option<u64> {
+    if errors.is_empty() {
+        return Option.None
+    }
+    let i: u64 = 0
+    for e in errors.clone() {
+        if e.is_summary() {
+            return Option.Some(i)
+        }
+        i = i + 1
+    }
+    let j: u64 = 0
+    for e in errors.clone() {
+        if e.has_error_code() {
+            return Option.Some(j)
+        }
+        j = j + 1
+    }
+    Option.Some(0)
+}
+
+pub fn MexResponse.fatal_error(r: MexResponse) -> Option<MexGraphQLError> {
+    match r.errors.clone() {
+        Option.Some(errs) => {
+            match mex_selected_fatal_index(errs.clone()) {
+                Option.Some(idx) => Option.Some(errs[idx].clone()),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn mex_ascii_ci_byte(c: u8) -> u8 {
+    if c >= 65 && c <= 90 {
+        c + 32
+    } else {
+        c
+    }
+}
+
+priv fn mex_contains_ascii_ci(haystack: str, needle: str) -> bool {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0 {
+        return true
+    }
+    if hlen < nlen {
+        return false
+    }
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i + nlen > hlen {
+            break false
+        }
+        let k: u64 = 0
+        let matched = true
+        loop (k: u64 = 0) {
+            if k >= nlen {
+                break matched
+            }
+            if mex_ascii_ci_byte(haystack.byte(i + k)) != mex_ascii_ci_byte(needle.byte(k)) {
+                matched = false
+            }
+            continue(k + 1)
+        }
+        if matched {
+            return true
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn mex_looks_like_stale_persisted_query(message: str) -> bool {
+    mex_contains_ascii_ci(message.clone(), "doc_id")
+        || mex_contains_ascii_ci(message.clone(), "persistedquery")
+        || mex_contains_ascii_ci(message.clone(), "persisted query")
+        || mex_contains_ascii_ci(message.clone(), "document not found")
+        || mex_contains_ascii_ci(message.clone(), "unknown query")
+}
