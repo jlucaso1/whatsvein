@@ -192,7 +192,7 @@ XEdDSA signature (signing key = the sender state's signing key) covering
 everything before the signature; verification happens before any chain
 step on decrypt, against the state whose `id` matches (unknown id is
 `MissingKey` before signature checks, and signature failure is
-`Crypto`).
+`Authentication`).
 
 Distribution messages (`0x33 || protobuf{1: id, 2: iteration,
 3: chain_key, 4: tagged signing_key}`) create or update recipient state.
