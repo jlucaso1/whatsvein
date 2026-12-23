@@ -1,0 +1,137 @@
+namespace parcel8_iq_stanza
+
+pub enum PropsParseError {
+    UnexpectedTag { expected: str, actual: str }
+    MissingAttribute(str)
+    ZeroCode(str)
+    SamplingWeight(i32)
+    BothCodes(str)
+    NeitherCode(str)
+    Integer(str)
+    Structure(IqParseError)
+    Binary(str)
+    IncompleteGroupProperty
+    InvalidGroupCode
+    ConflictingGroupValues
+}
+
+pub fn PropsParseError.code(e: PropsParseError) -> str {
+    match e {
+        PropsParseError.UnexpectedTag { .. } => "UnexpectedTag",
+        PropsParseError.MissingAttribute(_) => "MissingAttribute",
+        PropsParseError.ZeroCode(_) => "ZeroCode",
+        PropsParseError.SamplingWeight(_) => "SamplingWeight",
+        PropsParseError.BothCodes(_) => "BothCodes",
+        PropsParseError.NeitherCode(_) => "NeitherCode",
+        PropsParseError.Integer(_) => "Integer",
+        PropsParseError.Structure(_) => "Structure",
+        PropsParseError.Binary(_) => "Binary",
+        PropsParseError.IncompleteGroupProperty => "IncompleteGroupProperty",
+        PropsParseError.InvalidGroupCode => "InvalidGroupCode",
+        PropsParseError.ConflictingGroupValues => "ConflictingGroupValues",
+    }
+}
+
+pub fn PropsParseError.message(e: PropsParseError) -> str {
+    match e {
+        PropsParseError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        PropsParseError.MissingAttribute(name) => "missing ${name} in prop",
+        PropsParseError.ZeroCode(name) => "${name} must be >= 1",
+        PropsParseError.SamplingWeight(w) => "sampling_weight out of range (-10000..=10000): ${w}",
+        PropsParseError.BothCodes(attrs) => "prop has both config_code and event_code (attrs: ${attrs})",
+        PropsParseError.NeitherCode(attrs) => "prop has neither config_code nor event_code (attrs: ${attrs})",
+        PropsParseError.Integer(kind) => parse_int_kind_message(kind.clone()),
+        PropsParseError.Structure(inner) => inner.message(),
+        PropsParseError.Binary(text) => text.clone(),
+        PropsParseError.IncompleteGroupProperty => "incomplete group experiment property",
+        PropsParseError.InvalidGroupCode => "invalid group experiment code",
+        PropsParseError.ConflictingGroupValues => "conflicting group experiment values",
+    }
+}
+
+pub fn PropsParseError.debug(e: PropsParseError) -> str {
+    PropsParseError.message(e.clone())
+}
+
+priv fn props_u32_parse_kind(s: str) -> str {
+    let kind = u64_parse_kind(s.clone())
+    if kind != "" {
+        return kind
+    }
+    match rust_parse_u64_opt(s.clone()) {
+        Option.Some(v) => if v > 4294967295 { "PosOverflow" } else { "" },
+        Option.None => "InvalidDigit",
+    }
+}
+
+priv fn props_i32_parse_kind(s: str) -> str {
+    let kind = i64_parse_kind(s.clone())
+    if kind != "" {
+        return kind
+    }
+    match rust_parse_i64_opt(s.clone()) {
+        Option.Some(v) => {
+            if v > 2147483647 {
+                "PosOverflow"
+            } else if v < -2147483648 {
+                "NegOverflow"
+            } else {
+                ""
+            }
+        },
+        Option.None => "InvalidDigit",
+    }
+}
+
+priv fn props_parse_u32_req(s: str) -> u32 fails { PropsParseError } {
+    let kind = props_u32_parse_kind(s.clone())
+    if kind != "" {
+        fail PropsParseError.Integer(kind.clone())
+    }
+    match rust_parse_u64_opt(s.clone()) {
+        Option.Some(v) => v.to_u32(),
+        Option.None => fail PropsParseError.Integer("InvalidDigit"),
+    }
+}
+
+priv fn props_parse_i32_req(s: str) -> i32 fails { PropsParseError } {
+    let kind = props_i32_parse_kind(s.clone())
+    if kind != "" {
+        fail PropsParseError.Integer(kind.clone())
+    }
+    match rust_parse_i64_opt(s.clone()) {
+        Option.Some(v) => v.to_i32(),
+        Option.None => fail PropsParseError.Integer("InvalidDigit"),
+    }
+}
+
+priv fn props_parse_u32_opt(s: str) -> Option<u32> {
+    if props_u32_parse_kind(s.clone()) != "" {
+        return Option.None
+    }
+    match rust_parse_u64_opt(s.clone()) {
+        Option.Some(v) => Option.Some(v.to_u32()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn props_attrs_render(node: Node) -> str {
+    let out = "["
+    let first = true
+    for a in node.attrs.clone() {
+        if first {
+            first = false
+        } else {
+            out.push(", ")
+        }
+        out.push(a.key.clone())
+        out.push("=")
+        out.push(a.value.clone())
+    }
+    out.push("]")
+    out
+}
+
+priv fn props_structure_missing_child(tag: str) -> PropsParseError {
+    PropsParseError.Structure(IqParseError.MissingChild { tag: tag.clone() })
+}

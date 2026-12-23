@@ -1,0 +1,169 @@
+namespace parcel8_iq_stanza
+
+pub const PROPS_NAMESPACE: str = "abt"
+pub const PROPS_PROTOCOL_VERSION: str = "1"
+
+pub struct PropsSpec {
+    pub hash: Option<str>,
+    pub refresh_id: Option<u32>,
+    pub retain: Option<Vec<u32>>,
+}
+
+pub fn props_spec_new() -> PropsSpec {
+    PropsSpec { hash: Option.None, refresh_id: Option.None, retain: Option.None }
+}
+
+pub fn props_spec_with_hash(hash: str) -> PropsSpec {
+    PropsSpec { hash: Option.Some(hash.clone()), refresh_id: Option.None, retain: Option.None }
+}
+
+pub fn props_spec_with_refresh_id(refresh_id: u32) -> PropsSpec {
+    PropsSpec { hash: Option.None, refresh_id: Option.Some(refresh_id), retain: Option.None }
+}
+
+pub fn props_spec_retaining(spec: PropsSpec, codes: Vec<u32>) -> PropsSpec {
+    let out = spec.clone()
+    out.retain = Option.Some(codes.clone())
+    out
+}
+
+priv fn props_spec_keeps(spec: PropsSpec, code: u32) -> bool {
+    match spec.retain.clone() {
+        Option.Some(codes) => codes.contains(code),
+        Option.None => true,
+    }
+}
+
+pub fn props_spec_build(spec: PropsSpec) -> InfoQuery {
+    let attrs: Vec<Attr> = [Attr { key: "protocol", value: PROPS_PROTOCOL_VERSION }]
+    match spec.hash.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "hash", value: v.clone() }),
+        Option.None => {}
+    }
+    match spec.refresh_id.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "refresh_id", value: "${v}" }),
+        Option.None => {}
+    }
+    let node = Node { tag: "props", attrs: attrs.clone(), content: NodeContent.Empty }
+    iq_get(PROPS_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([node]))
+}
+
+pub fn props_spec_parse(spec: PropsSpec, node: Node) -> PropsResponse fails { PropsParseError } {
+    let props_node: Node = match node_first_child(node.clone(), "props") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail props_structure_missing_child("props"),
+    }
+    let parsed = parse_props_response(props_node.clone())?
+    match spec.retain.clone() {
+        Option.Some(_) => {
+            let out = parsed.clone()
+            let kept: Vec<PropsExperimentEntry> = []
+            for e in parsed.experiment_props.clone() {
+                let keep = props_spec_keeps(spec.clone(), e.code)
+                if keep {
+                    kept.push(e.clone())
+                }
+            }
+            out.experiment_props = kept.clone()
+            out
+        },
+        Option.None => parsed,
+    }
+}
+
+pub fn props_spec_consume(spec: PropsSpec, siblings: Vec<Node>) -> PropsResponse fails { PropsParseError } {
+    let found: Option<Node> = Option.None
+    for s in siblings.clone() {
+        if s.tag == "props" {
+            found = Option.Some(s.clone())
+            break
+        }
+    }
+    let props_node: Node = match found.clone() {
+        Option.Some(c) => c.clone(),
+        Option.None => fail props_structure_missing_child("props"),
+    }
+    let out = props_response_header(props_node.clone())
+    for child in node_children_by_tag(props_node.clone(), "prop") {
+        match props_experiment_entry(child.clone()) {
+            Option.Some(e) => {
+                let keep = props_spec_keeps(spec.clone(), e.code)
+                if keep {
+                    out.experiment_props.push(e.clone())
+                }
+            },
+            Option.None => {}
+        }
+    }
+    out
+}
+
+pub struct GroupPropsResponse {
+    pub hash: Option<str>,
+    pub experiment_props: Vec<PropsExperimentEntry>,
+}
+
+pub struct GroupPropsSpec {
+    pub group: Jid,
+}
+
+pub fn group_props_new(group: Jid) -> GroupPropsSpec {
+    GroupPropsSpec { group: group.clone() }
+}
+
+pub fn group_props_build(spec: GroupPropsSpec) -> InfoQuery {
+    let node = Node {
+        tag: "props",
+        attrs: [Attr { key: "group", value: spec.group.render() }],
+        content: NodeContent.Empty,
+    }
+    iq_get(PROPS_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([node]))
+}
+
+pub fn group_props_parse(spec: GroupPropsSpec, node: Node) -> GroupPropsResponse fails { PropsParseError } {
+    let props_node: Node = match node_first_child(node.clone(), "props") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail props_structure_missing_child("props"),
+    }
+    let out = GroupPropsResponse { hash: optional_attr(props_node.clone(), "hash"), experiment_props: [] }
+    for child in node_children_by_tag(props_node.clone(), "prop") {
+        let code_raw = optional_attr(child.clone(), "config_code")
+        let value_raw = optional_attr(child.clone(), "config_value")
+        let code_text: str = match code_raw.clone() {
+            Option.Some(c) => c.clone(),
+            Option.None => {
+                match value_raw.clone() {
+                    Option.Some(_) => fail PropsParseError.IncompleteGroupProperty,
+                    Option.None => continue,
+                }
+            },
+        }
+        let value_text: str = match value_raw.clone() {
+            Option.Some(v) => v.clone(),
+            Option.None => fail PropsParseError.IncompleteGroupProperty,
+        }
+        let code = props_parse_u32_req(code_text.clone())?
+        if code == 0 {
+            fail PropsParseError.InvalidGroupCode
+        }
+        let existing = props_group_find_value(out.clone(), code)
+        match existing.clone() {
+            Option.Some(prev) => {
+                if prev != value_text.clone() {
+                    fail PropsParseError.ConflictingGroupValues
+                }
+            },
+            Option.None => out.experiment_props.push(PropsExperimentEntry { code: code, value: value_text.clone() }),
+        }
+    }
+    out
+}
+
+priv fn props_group_find_value(response: GroupPropsResponse, code: u32) -> Option<str> {
+    for e in response.experiment_props.clone() {
+        if e.code == code {
+            return Option.Some(e.value.clone())
+        }
+    }
+    Option.None
+}

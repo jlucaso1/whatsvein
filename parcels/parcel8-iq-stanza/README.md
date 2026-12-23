@@ -8,7 +8,7 @@ participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
-prekeys, usync),
+prekeys, usync, AB props with the catalog and stream consume),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -66,6 +66,13 @@ Std and official Blood packages only. No third-party dependencies.
 - `usync_bot.blood` - bot profile result types and parse.
 - `usync_specs.blood` - projection errors, is-on-WhatsApp spec, username lookup spec, user info spec.
 - `usync_devices.blood` - device list and complete specs, LID query spec, flat device forms.
+- `ab_catalog_types.blood` - AB catalog types, entry keys, fingerprints and lookup helpers.
+- `ab_catalog_web0.blood` to `ab_catalog_web4.blood`, `ab_catalog_group.blood`, `ab_catalog_hybrid.blood` - generated registry lists. Regenerate with `tools/gen_ab_catalog.py`.
+- `ab_catalog_historical.blood`, `ab_catalog_stale.blood` - generated historical, stale and watched lists.
+- `ab_catalog_lists.blood` - catalog list assembly.
+- `props_errors.blood` - props parse errors and integer parse helpers.
+- `props_nodes.blood` - experiment and sampling prop nodes, config dispatch, props response node.
+- `props_specs.blood` - props spec build, tree parse and stream consume, group props spec.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

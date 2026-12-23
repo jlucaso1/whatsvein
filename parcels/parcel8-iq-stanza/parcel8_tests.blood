@@ -511,3 +511,73 @@ test "usync parse projections" {
         Option.Some(_) => assert false,
     }
 }
+
+test "ab props catalog and props specs" {
+    assert ab_catalog_web_all().len().to_u32() == AB_CATALOG_WEB_COUNT
+    assert ab_catalog_all().len().to_u32() == AB_CATALOG_ALL_COUNT
+    assert ab_props_watched().len().to_u32() == AB_PROPS_WATCHED_COUNT
+    let watched_first = ab_props_watched()[0].clone()
+    assert watched_first.name == "status_infra_1_1_session_split"
+    let watched_last = ab_props_watched()[39].clone()
+    assert watched_last.registry == AbRegistry.Stale
+    assert watched_last.name == "profile_pic_privacy_token"
+    let by_code = ab_catalog_const_by_code(AbRegistry.Group, 26270)
+    match by_code {
+        Option.Some(e) => assert e.name == "group_history_messages_time_limit_secs_group_level",
+        Option.None => assert false,
+    }
+    assert ab_catalog_const(AbRegistry.Web, "no_such_prop").is_none()
+    assert ab_catalog_fingerprint([]) == 14695981039346656037
+
+    let prop = PropsExperimentProp { config_code: 123, config_value: "v", config_expo_key: Option.Some(456) }
+    let parsed = parse_experiment_prop(experiment_prop_to_node(prop.clone()))?
+    assert parsed.config_code == 123
+    assert parsed.config_expo_key == Option.Some(456)
+    let sampling = parse_sampling_prop(sampling_prop_to_node(SamplingProp { event_code: 5138, sampling_weight: -10000 }))?
+    assert sampling.sampling_weight == -10000
+    let bad_weight = try { parse_sampling_prop(Node { tag: "prop", attrs: [Attr { key: "event_code", value: "1" }, Attr { key: "sampling_weight", value: "10001" }], content: NodeContent.Empty })?; "ok" } catch { e => e.code() }
+    assert bad_weight == "SamplingWeight"
+
+    let response_node = Node {
+        tag: "iq",
+        attrs: [Attr { key: "type", value: "result" }],
+        content: NodeContent.Nodes([
+            Node { tag: "unrelated", attrs: [], content: NodeContent.Empty },
+            Node {
+                tag: "props",
+                attrs: [Attr { key: "hash", value: "h1" }, Attr { key: "refresh", value: "3600" }],
+                content: NodeContent.Nodes([
+                    Node { tag: "prop", attrs: [Attr { key: "config_code", value: "3" }, Attr { key: "config_value", value: "v3" }], content: NodeContent.Empty },
+                    Node { tag: "prop", attrs: [Attr { key: "event_code", value: "3" }, Attr { key: "sampling_weight", value: "100" }], content: NodeContent.Empty },
+                    Node { tag: "prop", attrs: [Attr { key: "config_code", value: "30" }, Attr { key: "config_value", value: "v30" }], content: NodeContent.Empty },
+                ]),
+            },
+        ]),
+    }
+    let tree = props_spec_parse(props_spec_new(), response_node.clone())?
+    assert tree.experiment_props.len() == 2
+    let siblings = node_children(response_node.clone())
+    let streamed = props_spec_consume(props_spec_new(), siblings.clone())?
+    assert streamed.experiment_props.len() == 2
+    assert streamed.experiment_props[0].code == tree.experiment_props[0].code
+    let retained = props_spec_consume(props_spec_retaining(props_spec_new(), [30]), siblings.clone())?
+    assert retained.experiment_props.len() == 1
+    assert retained.experiment_props[0].code == 30
+    let group_spec = group_props_new(parse_jid("120363000000000001@g.us")?)
+    let group_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "props",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node { tag: "prop", attrs: [Attr { key: "config_code", value: "26270" }, Attr { key: "config_value", value: "1" }], content: NodeContent.Empty },
+                    Node { tag: "prop", attrs: [Attr { key: "config_code", value: "26270" }, Attr { key: "config_value", value: "0" }], content: NodeContent.Empty },
+                ]),
+            },
+        ]),
+    }
+    let conflict = try { group_props_parse(group_spec.clone(), group_node.clone())?; "ok" } catch { e => e.code() }
+    assert conflict == "ConflictingGroupValues"
+}

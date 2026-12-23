@@ -1,0 +1,148 @@
+namespace parcel8_iq_stanza
+
+@derive(Copy, Eq)
+pub enum AbPropType {
+    Bool
+    Int
+    Float
+    Str
+}
+
+pub fn ab_prop_type_debug(t: AbPropType) -> str {
+    match t {
+        AbPropType.Bool => "Bool",
+        AbPropType.Int => "Int",
+        AbPropType.Float => "Float",
+        AbPropType.Str => "Str",
+    }
+}
+
+pub enum AbPropDefault {
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(str)
+}
+
+@derive(Copy, Eq)
+pub enum AbRegistry {
+    Web
+    Group
+    Hybrid
+    Stale
+}
+
+pub fn ab_registry_wire(r: AbRegistry) -> str {
+    match r {
+        AbRegistry.Web => "web",
+        AbRegistry.Group => "group",
+        AbRegistry.Hybrid => "hybrid",
+        AbRegistry.Stale => "stale",
+    }
+}
+
+pub struct AbCatalogEntry {
+    pub registry: AbRegistry,
+    pub name: str,
+    pub code: u32,
+    pub value_type: AbPropType,
+    pub default: AbPropDefault,
+}
+
+pub const AB_CATALOG_WEB_COUNT: u32 = 3025
+pub const AB_CATALOG_GROUP_COUNT: u32 = 17
+pub const AB_CATALOG_HYBRID_COUNT: u32 = 460
+pub const AB_CATALOG_ALL_COUNT: u32 = 3502
+pub const AB_CATALOG_HISTORICAL_COUNT: u32 = 57
+pub const AB_PROPS_STALE_COUNT: u32 = 90
+pub const AB_PROPS_WATCHED_COUNT: u32 = 40
+
+pub fn ab_catalog_entry_key(e: AbCatalogEntry) -> str {
+    let rendered: str = match e.default.clone() {
+        AbPropDefault.Bool(b) => if b { "true" } else { "false" },
+        AbPropDefault.Int(n) => "${n}",
+        AbPropDefault.Float(f) => "${f}",
+        AbPropDefault.Str(s) => s.clone(),
+    }
+    "${ab_registry_wire(e.registry)}:${e.name}:${e.code}:${ab_prop_type_debug(e.value_type)}:${rendered}"
+}
+
+pub fn ab_catalog_fingerprint(entries: Vec<AbCatalogEntry>) -> u64 {
+    let hash: u64 = 14695981039346656037
+    for e in entries.clone() {
+        let key = ab_catalog_entry_key(e.clone())
+        for i in 0..key.len() {
+            hash = (hash ^ key.byte(i).to_u64()).wrapping_mul(1099511628211)
+        }
+        hash = (hash ^ 10).wrapping_mul(1099511628211)
+    }
+    hash
+}
+
+pub fn ab_catalog_by_name(entries: Vec<AbCatalogEntry>, name: str) -> Option<AbCatalogEntry> {
+    for e in entries.clone() {
+        if e.name == name {
+            return Option.Some(e.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn ab_catalog_by_code(entries: Vec<AbCatalogEntry>, code: u32) -> Option<AbCatalogEntry> {
+    for e in entries.clone() {
+        if e.code == code {
+            return Option.Some(e.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn ab_catalog_const(registry: AbRegistry, name: str) -> Option<AbCatalogEntry> {
+    match ab_catalog_const_list(registry.clone(), name.clone()) {
+        Option.Some(e) => Option.Some(e.clone()),
+        Option.None => ab_catalog_historical_const(registry.clone(), name.clone()),
+    }
+}
+
+pub fn ab_catalog_const_by_code(registry: AbRegistry, code: u32) -> Option<AbCatalogEntry> {
+    match ab_catalog_const_code_list(registry.clone(), code) {
+        Option.Some(e) => Option.Some(e.clone()),
+        Option.None => ab_catalog_historical_const_by_code(registry.clone(), code),
+    }
+}
+
+priv fn ab_catalog_const_list(registry: AbRegistry, name: str) -> Option<AbCatalogEntry> {
+    match registry {
+        AbRegistry.Web => ab_catalog_by_name(ab_catalog_web_all(), name.clone()),
+        AbRegistry.Group => ab_catalog_by_name(ab_catalog_group_all(), name.clone()),
+        AbRegistry.Hybrid => ab_catalog_by_name(ab_catalog_hybrid_all(), name.clone()),
+        AbRegistry.Stale => ab_catalog_by_name(ab_props_stale(), name.clone()),
+    }
+}
+
+priv fn ab_catalog_const_code_list(registry: AbRegistry, code: u32) -> Option<AbCatalogEntry> {
+    match registry {
+        AbRegistry.Web => ab_catalog_by_code(ab_catalog_web_all(), code),
+        AbRegistry.Group => ab_catalog_by_code(ab_catalog_group_all(), code),
+        AbRegistry.Hybrid => ab_catalog_by_code(ab_catalog_hybrid_all(), code),
+        AbRegistry.Stale => ab_catalog_by_code(ab_props_stale(), code),
+    }
+}
+
+priv fn ab_catalog_historical_const(registry: AbRegistry, name: str) -> Option<AbCatalogEntry> {
+    match registry {
+        AbRegistry.Web => ab_catalog_by_name(ab_catalog_web_historical(), name.clone()),
+        AbRegistry.Group => ab_catalog_by_name(ab_catalog_group_historical(), name.clone()),
+        AbRegistry.Hybrid => ab_catalog_by_name(ab_catalog_hybrid_historical(), name.clone()),
+        AbRegistry.Stale => Option.None,
+    }
+}
+
+priv fn ab_catalog_historical_const_by_code(registry: AbRegistry, code: u32) -> Option<AbCatalogEntry> {
+    match registry {
+        AbRegistry.Web => ab_catalog_by_code(ab_catalog_web_historical(), code),
+        AbRegistry.Group => ab_catalog_by_code(ab_catalog_group_historical(), code),
+        AbRegistry.Hybrid => ab_catalog_by_code(ab_catalog_hybrid_historical(), code),
+        AbRegistry.Stale => Option.None,
+    }
+}

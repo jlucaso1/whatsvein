@@ -1,0 +1,216 @@
+namespace parcel8_iq_stanza
+
+pub struct PropsExperimentProp {
+    pub config_code: u32,
+    pub config_value: str,
+    pub config_expo_key: Option<u32>,
+}
+
+pub fn experiment_prop_to_node(prop: PropsExperimentProp) -> Node {
+    let attrs: Vec<Attr> = [
+        Attr { key: "config_code", value: "${prop.config_code}" },
+        Attr { key: "config_value", value: prop.config_value.clone() },
+    ]
+    match prop.config_expo_key.clone() {
+        Option.Some(k) => attrs.push(Attr { key: "config_expo_key", value: "${k}" }),
+        Option.None => {}
+    }
+    Node { tag: "prop", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub fn parse_experiment_prop(node: Node) -> PropsExperimentProp fails { PropsParseError } {
+    if node.tag != "prop" {
+        fail PropsParseError.UnexpectedTag { expected: "prop", actual: node.tag.clone() }
+    }
+    let code_raw: str = match optional_attr(node.clone(), "config_code") {
+        Option.Some(v) => v.clone(),
+        Option.None => fail PropsParseError.MissingAttribute("config_code"),
+    }
+    let code = props_parse_u32_req(code_raw.clone())?
+    if code == 0 {
+        fail PropsParseError.ZeroCode("config_code")
+    }
+    let value: str = match optional_attr(node.clone(), "config_value") {
+        Option.Some(v) => v.clone(),
+        Option.None => fail PropsParseError.MissingAttribute("config_value"),
+    }
+    let expo_key: Option<u32> = match optional_attr(node.clone(), "config_expo_key") {
+        Option.Some(v) => props_parse_u32_opt(v.clone()),
+        Option.None => Option.None,
+    }
+    PropsExperimentProp { config_code: code, config_value: value.clone(), config_expo_key: expo_key }
+}
+
+pub struct SamplingProp {
+    pub event_code: u32,
+    pub sampling_weight: i32,
+}
+
+pub fn sampling_prop_to_node(prop: SamplingProp) -> Node {
+    Node {
+        tag: "prop",
+        attrs: [
+            Attr { key: "event_code", value: "${prop.event_code}" },
+            Attr { key: "sampling_weight", value: "${prop.sampling_weight}" },
+        ],
+        content: NodeContent.Empty,
+    }
+}
+
+pub fn parse_sampling_prop(node: Node) -> SamplingProp fails { PropsParseError } {
+    if node.tag != "prop" {
+        fail PropsParseError.UnexpectedTag { expected: "prop", actual: node.tag.clone() }
+    }
+    let code_raw: str = match optional_attr(node.clone(), "event_code") {
+        Option.Some(v) => v.clone(),
+        Option.None => fail PropsParseError.MissingAttribute("event_code"),
+    }
+    let code = props_parse_u32_req(code_raw.clone())?
+    if code == 0 {
+        fail PropsParseError.ZeroCode("event_code")
+    }
+    let weight_raw: str = match optional_attr(node.clone(), "sampling_weight") {
+        Option.Some(v) => v.clone(),
+        Option.None => fail PropsParseError.MissingAttribute("sampling_weight"),
+    }
+    let weight = props_parse_i32_req(weight_raw.clone())?
+    if weight < -10000 || weight > 10000 {
+        fail PropsParseError.SamplingWeight(weight)
+    }
+    SamplingProp { event_code: code, sampling_weight: weight }
+}
+
+pub enum AbPropConfig {
+    Experiment(PropsExperimentProp)
+    Sampling(SamplingProp)
+}
+
+pub fn ab_prop_config_to_node(config: AbPropConfig) -> Node {
+    match config {
+        AbPropConfig.Experiment(p) => experiment_prop_to_node(p.clone()),
+        AbPropConfig.Sampling(p) => sampling_prop_to_node(p.clone()),
+    }
+}
+
+pub fn parse_ab_prop_config(node: Node) -> AbPropConfig fails { PropsParseError } {
+    if node.tag != "prop" {
+        fail PropsParseError.UnexpectedTag { expected: "prop", actual: node.tag.clone() }
+    }
+    let has_config = optional_attr(node.clone(), "config_code").is_some()
+    let has_event = optional_attr(node.clone(), "event_code").is_some()
+    if has_config && has_event {
+        fail PropsParseError.BothCodes(props_attrs_render(node.clone()))
+    }
+    if has_config {
+        return AbPropConfig.Experiment(parse_experiment_prop(node.clone())?)
+    }
+    if has_event {
+        return AbPropConfig.Sampling(parse_sampling_prop(node.clone())?)
+    }
+    fail PropsParseError.NeitherCode(props_attrs_render(node.clone()))
+}
+
+pub struct PropsExperimentEntry {
+    pub code: u32,
+    pub value: str,
+}
+
+pub struct PropsResponse {
+    pub ab_key: Option<str>,
+    pub hash: Option<str>,
+    pub refresh: Option<u32>,
+    pub refresh_id: Option<u32>,
+    pub delta_update: bool,
+    pub experiment_props: Vec<PropsExperimentEntry>,
+}
+
+pub fn props_response_to_node(response: PropsResponse) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "protocol", value: PROPS_PROTOCOL_VERSION }]
+    match response.ab_key.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "ab_key", value: v.clone() }),
+        Option.None => {}
+    }
+    match response.hash.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "hash", value: v.clone() }),
+        Option.None => {}
+    }
+    match response.refresh.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "refresh", value: "${v}" }),
+        Option.None => {}
+    }
+    match response.refresh_id.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "refresh_id", value: "${v}" }),
+        Option.None => {}
+    }
+    attrs.push(Attr { key: "delta_update", value: if response.delta_update { "true" } else { "false" } })
+    let children: Vec<Node> = []
+    for e in response.experiment_props.clone() {
+        children.push(Node {
+            tag: "prop",
+            attrs: [
+                Attr { key: "config_code", value: "${e.code}" },
+                Attr { key: "config_value", value: e.value.clone() },
+            ],
+            content: NodeContent.Empty,
+        })
+    }
+    Node { tag: "props", attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) }
+}
+
+priv fn props_response_header(node: Node) -> PropsResponse {
+    let refresh: Option<u32> = match optional_attr(node.clone(), "refresh") {
+        Option.Some(v) => props_parse_u32_opt(v.clone()),
+        Option.None => Option.None,
+    }
+    let refresh_id: Option<u32> = match optional_attr(node.clone(), "refresh_id") {
+        Option.Some(v) => props_parse_u32_opt(v.clone()),
+        Option.None => Option.None,
+    }
+    let delta = match optional_attr(node.clone(), "delta_update") {
+        Option.Some(v) => v == "true",
+        Option.None => false,
+    }
+    PropsResponse {
+        ab_key: optional_attr(node.clone(), "ab_key"),
+        hash: optional_attr(node.clone(), "hash"),
+        refresh: refresh,
+        refresh_id: refresh_id,
+        delta_update: delta,
+        experiment_props: [],
+    }
+}
+
+priv fn props_experiment_entry(child: Node) -> Option<PropsExperimentEntry> {
+    let code_raw: str = match optional_attr(child.clone(), "config_code") {
+        Option.Some(v) => v.clone(),
+        Option.None => return Option.None,
+    }
+    let code: u32 = match props_parse_u32_opt(code_raw.clone()) {
+        Option.Some(c) => {
+            if c == 0 {
+                return Option.None
+            }
+            c
+        },
+        Option.None => return Option.None,
+    }
+    let value: str = match optional_attr(child.clone(), "config_value") {
+        Option.Some(v) => v.clone(),
+        Option.None => return Option.None,
+    }
+    Option.Some(PropsExperimentEntry { code: code, value: value.clone() })
+}
+
+pub fn parse_props_response(node: Node) -> PropsResponse fails { PropsParseError } {
+    if node.tag != "props" {
+        fail PropsParseError.UnexpectedTag { expected: "props", actual: node.tag.clone() }
+    }
+    let out = props_response_header(node.clone())
+    for child in node_children_by_tag(node.clone(), "prop") {
+        match props_experiment_entry(child.clone()) {
+            Option.Some(e) => out.experiment_props.push(e.clone()),
+            Option.None => {}
+        }
+    }
+    out
+}
