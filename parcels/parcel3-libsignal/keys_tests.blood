@@ -1,0 +1,114 @@
+namespace parcel3_libsignal
+
+pub fn hex32(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((hex_nibble(s.byte(i)) * 16 + hex_nibble(s.byte(i + 1))).to_u8())
+        i += 2
+    }
+    out
+}
+
+pub fn hex_nibble(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        (c - 48).to_u64()
+    } else if c >= 97 && c <= 102 {
+        (c - 87).to_u64()
+    } else {
+        (c - 55).to_u64()
+    }
+}
+
+pub fn to_hex(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < d.len() {
+        let hi = (d[i] >> 4).to_u64()
+        let lo = (d[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+        i += 1
+    }
+    out
+}
+
+pub fn arr_from_hex(s: str) -> [u8; 32] {
+    let bytes = hex32(s)
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = bytes[i]
+        i += 1
+    }
+    out
+}
+
+pub fn filled32(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+test "rfc7748 alice bob agreement" {
+    let alice_priv = arr_from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let bob_priv = arr_from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    let alice_pub = public_of(alice_priv)
+    let bob_pub = public_of(bob_priv)
+    assert to_hex(alice_pub) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
+    assert to_hex(bob_pub) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
+    let shared_a = agreement(alice_priv, bob_pub)?
+    let shared_b = agreement(bob_priv, alice_pub)?
+    assert shared_a == shared_b
+    assert to_hex(shared_a) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+}
+
+test "generate clamps injected fill" {
+    let kp = KeyPair.generate(filled32(0xFF))
+    assert kp.secret[0] == 248
+    assert kp.secret[31] == 127
+    assert kp.public == public_of(kp.secret)
+    let zero = KeyPair.generate(filled32(0x00))
+    assert zero.secret[0] == 0
+    assert zero.secret[31] == 64
+}
+
+test "serialized public parse matrix" {
+    let raw = filled32(0x11)
+    let tagged = serialize_public(raw)
+    assert tagged[0] == 5
+    let parsed = parse_public_serialized(tagged)?
+    assert parsed == raw
+    let short = try { parse_public_serialized(raw)?; "ok" } catch {
+        CurveError.InvalidKey => "invalid Curve25519 key encoding",
+        _ => "other",
+    }
+    assert short == "invalid Curve25519 key encoding"
+    let empty = try { parse_public_serialized([])?; "ok" } catch {
+        CurveError.NoKeyTypeIdentifier => "missing public key type identifier",
+        _ => "other",
+    }
+    assert empty == "missing public key type identifier"
+}
+
+test "small order agreement is typed crypto error" {
+    let peer: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let result = try { agreement(filled32(0x11), peer)?; "ok" } catch {
+        CurveError.Crypto => "Curve25519 cryptographic operation failed",
+        _ => "other",
+    }
+    assert result == "Curve25519 cryptographic operation failed"
+}
+
+test "error messages are oracle exact" {
+    assert CurveError.NoKeyTypeIdentifier.message() == "missing public key type identifier"
+    assert SignalError.Version.message() == "unsupported protocol version"
+    assert SignalError.Authentication.message() == "authentication failed"
+    assert SignalError.NonCanonicalBaseKey.message() == "prekey message base key is not a canonical curve25519 point"
+    assert SignalError.Encoding("truncated varint").message() == "invalid encoding: truncated varint"
+}

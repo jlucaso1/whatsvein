@@ -1,0 +1,105 @@
+namespace parcel3_libsignal
+
+pub fn clamp(key: [u8; 32]) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = key[i]
+        i += 1
+    }
+    out[0] &= 248
+    out[31] = (out[31] & 127) | 64
+    out
+}
+
+pub fn to32(data: [u8]) -> [u8; 32] fails { CurveError } {
+    if data.len() != 32 {
+        fail .InvalidKey
+    }
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[i]
+        i += 1
+    }
+    out
+}
+
+// Raw scalar as stored. Clamping is applied inside public-key derivation,
+// agreement and signing, never at parse time.
+@derive(Copy, Eq)
+pub struct KeyPair {
+    pub secret: [u8; 32]
+    pub public: [u8; 32]
+}
+
+pub fn KeyPair.from_secret(secret: [u8; 32]) -> KeyPair {
+    KeyPair { secret, public: std.crypto.x25519_public(secret) }
+}
+
+// Generation clamps the injected fill before storing, so the clamp bits
+// are observable in the stored secret.
+pub fn KeyPair.generate(random32: [u8; 32]) -> KeyPair {
+    let secret = clamp(random32)
+    KeyPair { secret, public: std.crypto.x25519_public(secret) }
+}
+
+pub fn generate_batch(randoms: Vec<[u8; 32]>) -> Vec<KeyPair> {
+    let out: Vec<KeyPair> = []
+    let i: u64 = 0
+    while i < randoms.len() {
+        out.push(KeyPair.generate(randoms[i]))
+        i += 1
+    }
+    out
+}
+
+pub fn parse_private(data: [u8]) -> [u8; 32] fails { CurveError } {
+    to32(data)?
+}
+
+pub fn parse_public_raw(data: [u8]) -> [u8; 32] fails { CurveError } {
+    to32(data)?
+}
+
+pub fn serialize_public(public: [u8; 32]) -> [u8; 33] {
+    let out: [u8; 33] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i + 1] = public[i]
+        i += 1
+    }
+    out
+}
+
+pub fn parse_public_serialized(data: [u8]) -> [u8; 32] fails { CurveError } {
+    if data.is_empty() {
+        fail .NoKeyTypeIdentifier
+    }
+    if data.len() != 33 || data[0] != 5 {
+        fail .InvalidKey
+    }
+    to32(data[1..33])?
+}
+
+pub fn public_of(secret: [u8; 32]) -> [u8; 32] {
+    std.crypto.x25519_public(secret)
+}
+
+// std x25519_shared rejects an all-zero shared secret (small-order peer).
+pub fn agreement(secret: [u8; 32], peer_public: [u8; 32]) -> [u8; 32] fails { CurveError } {
+    try { std.crypto.x25519_shared(secret, peer_public)? } catch {
+        _ => fail .Crypto
+    }
+}
+
+pub fn is_zero32(data: [u8]) -> bool {
+    let i: u64 = 0
+    while i < data.len() {
+        if data[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
