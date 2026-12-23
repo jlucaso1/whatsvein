@@ -26,6 +26,7 @@ Std and official Blood packages only. No third-party dependencies.
 - `stanza_helpers.blood` - notification helpers, connect failure, relay latency.
 - `wire_tags.blood` - info bulletin, stanza tag and notification type vocabularies.
 - `message_stanza.blood` - typed message stanza attributes.
+- `tctoken.blood` - trusted contact token math, issue spec, notification parse, cs token.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

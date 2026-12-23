@@ -1,0 +1,260 @@
+namespace parcel8_iq_stanza
+
+pub const TC_TOKEN_BUCKET_DURATION: i64 = 604800
+pub const TC_TOKEN_NUM_BUCKETS: i64 = 4
+pub const TC_TOKEN_MAX_DURATION: i64 = 15552000
+pub const PRIVACY_NAMESPACE: str = "privacy"
+
+pub struct TcTokenConfig {
+    pub bucket_duration: i64,
+    pub num_buckets: i64,
+    pub sender_bucket_duration: i64,
+    pub sender_num_buckets: i64,
+}
+
+pub fn tc_token_config_default() -> TcTokenConfig {
+    TcTokenConfig {
+        bucket_duration: TC_TOKEN_BUCKET_DURATION,
+        num_buckets: TC_TOKEN_NUM_BUCKETS,
+        sender_bucket_duration: TC_TOKEN_BUCKET_DURATION,
+        sender_num_buckets: TC_TOKEN_NUM_BUCKETS,
+    }
+}
+
+priv fn clamp_duration(v: i64) -> i64 {
+    if v < 1 { return 1 }
+    if v > TC_TOKEN_MAX_DURATION { return TC_TOKEN_MAX_DURATION }
+    v
+}
+
+priv fn clamp_count(v: i64) -> i64 {
+    if v < 1 { return 1 }
+    v
+}
+
+pub fn tc_token_config_clamped(cfg: TcTokenConfig) -> TcTokenConfig {
+    TcTokenConfig {
+        bucket_duration: clamp_duration(cfg.bucket_duration),
+        num_buckets: clamp_count(cfg.num_buckets),
+        sender_bucket_duration: clamp_duration(cfg.sender_bucket_duration),
+        sender_num_buckets: clamp_count(cfg.sender_num_buckets),
+    }
+}
+
+pub fn tc_token_bucket_index(ts: i64, dur: i64) -> i64 {
+    ts / dur
+}
+
+priv fn sat_sub_nonneg(a: i64, b: i64) -> i64 {
+    if a < -9223372036854775808 + b {
+        -9223372036854775808
+    } else {
+        a - b
+    }
+}
+
+priv fn sat_mul_pos(a: i64, b: i64) -> i64 {
+    if a >= 0 {
+        if a > 9223372036854775807 / b {
+            9223372036854775807
+        } else {
+            a * b
+        }
+    } else {
+        if a < -9223372036854775808 / b {
+            -9223372036854775808
+        } else {
+            a * b
+        }
+    }
+}
+
+priv fn cutoff_at(now: i64, dur: i64, num_buckets: i64) -> i64 {
+    let current = tc_token_bucket_index(now, dur)
+    let expired = sat_sub_nonneg(current, num_buckets - 1)
+    sat_mul_pos(expired, dur)
+}
+
+pub fn tc_token_expiration_cutoff_with_at(cfg: TcTokenConfig, now: i64) -> i64 {
+    let c = tc_token_config_clamped(cfg.clone())
+    cutoff_at(now, c.bucket_duration, c.num_buckets)
+}
+
+pub fn sender_tc_token_expiration_cutoff_with_at(cfg: TcTokenConfig, now: i64) -> i64 {
+    let c = tc_token_config_clamped(cfg.clone())
+    cutoff_at(now, c.sender_bucket_duration, c.sender_num_buckets)
+}
+
+pub fn is_tc_token_expired_with_at(token_ts: i64, cfg: TcTokenConfig, now: i64) -> bool {
+    token_ts < tc_token_expiration_cutoff_with_at(cfg.clone(), now)
+}
+
+pub fn is_sender_tc_token_expired_at(sender_ts: i64, cfg: TcTokenConfig, now: i64) -> bool {
+    sender_ts < sender_tc_token_expiration_cutoff_with_at(cfg.clone(), now)
+}
+
+pub fn should_send_new_tc_token_with_at(sender_ts: Option<i64>, cfg: TcTokenConfig, now: i64) -> bool {
+    let c = tc_token_config_clamped(cfg.clone())
+    match sender_ts {
+        Option.None => true,
+        Option.Some(ts) => tc_token_bucket_index(now, c.sender_bucket_duration) > tc_token_bucket_index(ts, c.sender_bucket_duration),
+    }
+}
+
+pub enum TcTokenParseError {
+    MissingTokens,
+    MissingAttribute(str),
+    InvalidTimestamp { value: str, kind: str }
+    InvalidNotificationTimestamp { value: str, kind: str }
+}
+
+pub fn TcTokenParseError.code(e: TcTokenParseError) -> str {
+    match e {
+        TcTokenParseError.MissingTokens => "MissingTokens",
+        TcTokenParseError.MissingAttribute(_) => "MissingAttribute",
+        TcTokenParseError.InvalidTimestamp { value: _, kind: _ } => "InvalidTimestamp",
+        TcTokenParseError.InvalidNotificationTimestamp { value: _, kind: _ } => "InvalidNotificationTimestamp",
+    }
+}
+
+pub fn TcTokenParseError.message(e: TcTokenParseError) -> str {
+    match e {
+        TcTokenParseError.MissingTokens => "<tokens> child not found",
+        TcTokenParseError.MissingAttribute(name) => "missing required attribute ${name}",
+        TcTokenParseError.InvalidTimestamp { value, kind } => "invalid timestamp '${value}': ${parse_int_kind_message(kind)}",
+        TcTokenParseError.InvalidNotificationTimestamp { value, kind } => "invalid timestamp '${value}' in privacy_token notification: ${parse_int_kind_message(kind)}",
+    }
+}
+
+pub fn TcTokenParseError.debug(e: TcTokenParseError) -> str {
+    e.message()
+}
+
+pub struct ReceivedTcToken {
+    pub jid: Jid,
+    pub token: Vec<u8>,
+    pub timestamp: i64,
+}
+
+pub struct ParsedTokenData {
+    pub token: Vec<u8>,
+    pub timestamp: i64,
+}
+
+pub struct IssuePrivacyTokensSpec {
+    pub jids: Vec<Jid>,
+    pub timestamp: i64,
+}
+
+pub fn issue_privacy_tokens_new(jids: Vec<Jid>, timestamp: i64) -> IssuePrivacyTokensSpec {
+    IssuePrivacyTokensSpec { jids: jids.clone(), timestamp }
+}
+
+pub fn issue_privacy_tokens_build(spec: IssuePrivacyTokensSpec) -> InfoQuery {
+    let token_nodes: Vec<Node> = []
+    for j in spec.jids.clone() {
+        token_nodes.push(Node {
+            tag: "token",
+            attrs: [
+                Attr { key: "jid", value: j.render() },
+                Attr { key: "t", value: "${spec.timestamp}" },
+                Attr { key: "type", value: "trusted_contact" },
+            ],
+            content: NodeContent.Empty,
+        })
+    }
+    let tokens = Node { tag: "tokens", attrs: [], content: NodeContent.Nodes(token_nodes.clone()) }
+    iq_set(PRIVACY_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([tokens]))
+}
+
+priv fn parse_i64_attr(node: Node, key: str, notification: bool) -> i64 fails { TcTokenParseError } {
+    let raw = match optional_attr(node.clone(), key.clone()) {
+        Option.Some(v) => v,
+        Option.None => fail TcTokenParseError.MissingAttribute(key.clone()),
+    }
+    match rust_parse_i64_opt(raw.clone()) {
+        Option.Some(v) => v,
+        Option.None => {
+            let kind = i64_parse_kind(raw.clone())
+            if notification {
+                fail TcTokenParseError.InvalidNotificationTimestamp { value: raw.clone(), kind }
+            } else {
+                fail TcTokenParseError.InvalidTimestamp { value: raw.clone(), kind }
+            }
+        }
+    }
+}
+
+pub fn issue_privacy_tokens_parse(spec: IssuePrivacyTokensSpec, node: Node) -> Vec<ReceivedTcToken> fails { TcTokenParseError } {
+    let tokens_node = match node_first_child(node.clone(), "tokens") {
+        Option.Some(n) => n,
+        Option.None => return [],
+    }
+    let out: Vec<ReceivedTcToken> = []
+    for token_node in node_children_by_tag(tokens_node.clone(), "token") {
+        let jid = match optional_attr_jid(token_node.clone(), "jid") {
+            Option.Some(j) => j,
+            Option.None => fail TcTokenParseError.MissingAttribute("jid"),
+        }
+        let timestamp = parse_i64_attr(token_node.clone(), "t", false)?
+        match node_bytes_content(token_node.clone()) {
+            Option.Some(bytes) => out.push(ReceivedTcToken { jid: jid.clone(), token: bytes.clone(), timestamp }),
+            Option.None => {}
+        }
+    }
+    out
+}
+
+pub fn parse_privacy_token_notification(node: Node) -> Vec<ParsedTokenData> fails { TcTokenParseError } {
+    let tokens_node = match node_first_child(node.clone(), "tokens") {
+        Option.Some(n) => n,
+        Option.None => fail TcTokenParseError.MissingTokens,
+    }
+    let out: Vec<ParsedTokenData> = []
+    for token_node in node_children_by_tag(tokens_node.clone(), "token") {
+        let token_type = match optional_attr(token_node.clone(), "type") {
+            Option.Some(v) => v,
+            Option.None => "",
+        }
+        if token_type == "trusted_contact" {
+            let timestamp = parse_i64_attr(token_node.clone(), "t", true)?
+            match node_bytes_content(token_node.clone()) {
+                Option.Some(bytes) => out.push(ParsedTokenData { token: bytes.clone(), timestamp }),
+                Option.None => {}
+            }
+        }
+    }
+    out
+}
+
+pub fn compute_cs_token(salt: Vec<u8>, recipient_lid: str) -> Vec<u8> {
+    let msg = std.bytes.Bytes.new()
+    msg.push_str(recipient_lid.clone())
+    let mac = std.crypto.hmac_sha256(salt.clone(), msg.view_of())
+    let out: Vec<u8> = []
+    for b in mac {
+        out.push(b)
+    }
+    out
+}
+
+pub fn build_cs_token_node(token: Vec<u8>) -> Node {
+    Node { tag: "cstoken", attrs: [], content: NodeContent.Bytes(token.clone()) }
+}
+
+@derive(Copy, Eq)
+pub enum PrivacyTokenChoice {
+    TcToken,
+    CsToken,
+    None,
+}
+
+pub fn choose_privacy_token(tc_send_enabled: bool, nct_send_enabled: bool, has_valid_tc_token: bool, can_build_cs_token: bool) -> PrivacyTokenChoice {
+    if has_valid_tc_token {
+        PrivacyTokenChoice.TcToken
+    } else if nct_send_enabled && can_build_cs_token {
+        PrivacyTokenChoice.CsToken
+    } else {
+        PrivacyTokenChoice.None
+    }
+}
