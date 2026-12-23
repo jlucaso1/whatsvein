@@ -1,0 +1,165 @@
+namespace parcel4_waproto
+
+test "syncdversion roundtrip" {
+    let wire = encode_named("SyncdVersion", [Field { num: 1, value: .Uint64(57) }])?
+    assert wire == [8, 57]
+    let back = decode_named("SyncdVersion", wire, default_options())?
+    assert back.len() == 1
+    match back[0].value {
+        Value.Uint64(v) => assert v == 57,
+        _ => assert false,
+    }
+}
+
+test "adv packed" {
+    let fields = [
+        Field { num: 1, value: .Uint32(77) },
+        Field { num: 4, value: .Uint32(0) },
+        Field { num: 4, value: .Uint32(300) },
+    ]
+    let wire = encode_named("ADVKeyIndexList", fields)?
+    let back = decode_named("ADVKeyIndexList", wire, default_options())?
+    assert back.len() == 3
+    assert encode_named("ADVKeyIndexList", back)? == wire
+}
+
+test "open enum preserved closed dropped" {
+    let wire: Vec<u8> = [8, 7]
+    let back = decode_named("SyncdMutation", wire, default_options())?
+    assert back.len() == 1
+    assert encode_named("SyncdMutation", back)? == wire
+    let wire2: Vec<u8> = [96, 231, 7]
+    let back2 = decode_named("ClientPayload", wire2, default_options())?
+    assert back2.len() == 0
+}
+
+test "required default encode" {
+    let wire = encode_named("QP.FilterClause", [])?
+    assert wire.len() > 0
+}
+
+test "nested syncd patch" {
+    let fields = [Field {
+        num: 2,
+        value: .Msg([
+            Field { num: 1, value: .Enum(0) },
+            Field {
+                num: 2,
+                value: .Msg([
+                    Field {
+                        num: 1,
+                        value: .Msg([Field { num: 1, value: .Bytes([170, 170]) }]),
+                    },
+                ]),
+            },
+        ]),
+    }]
+    let wire = encode_named("SyncdPatch", fields)?
+    let back = decode_named("SyncdPatch", wire, default_options())?
+    assert encode_named("SyncdPatch", back)? == wire
+}
+
+
+test "raw roundtrip" {
+    let fields = [
+        RawField { num: 1, value: .Varint(300) },
+        RawField { num: 2, value: .Len([104, 105]) },
+        RawField { num: 3, value: .Group([RawField { num: 1, value: .Varint(7) }]) },
+    ]
+    let wire = encode_fields(fields)?
+    let back = decode_fields(wire)?
+    assert back.len() == 3
+    assert encode_fields(back)? == wire
+}
+
+test "varint noncanonical and too long" {
+    let fields = decode_fields([8, 128, 0])?
+    assert fields.len() == 1
+    let err = try {
+        decode_fields([8, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 1])?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert err == "VarintTooLong"
+}
+
+test "sint32" {
+    assert sint32_decode([0])? == 0
+    assert sint32_decode([1])? == -1
+    assert sint32_decode([2])? == 1
+    assert zigzag_decode32(4294967295) == -2147483648
+}
+
+
+test "aes256 fips197" {
+    let key: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    let plain: Vec<u8> = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255]
+    let expect: Vec<u8> = [142, 162, 183, 202, 81, 103, 69, 191, 234, 252, 73, 144, 75, 73, 96, 137]
+    assert aes_encrypt_block(key, plain) == expect
+    assert aes_decrypt_block(key, expect) == plain
+}
+
+test "cbc roundtrip and padding" {
+    let key = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+    let iv = std.bytes.of_str("fedcba9876543210")
+    let ct = aes256_cbc_encrypt(key.clone(), iv.clone(), [104, 105])
+    assert ct.len() == 16
+    assert aes256_cbc_decrypt(key, iv, ct)? == [104, 105]
+}
+
+
+pub fn rep(byte: u8, n: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.resize(n, byte)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "record encode decode roundtrip" {
+    let master: Vec<u8> = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+    let keys = expand_app_state_keys(master)
+    let value_fields = [
+        Field { num: 1, value: .Int64(1234567890) },
+        Field {
+            num: 7,
+            value: .Msg([Field { num: 1, value: .Str("Test User") }]),
+        },
+    ]
+    let value_bytes = encode_named("SyncActionValue", value_fields)?
+    let iv: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let enc = encode_record(0, std.bytes.of_str("[\"setting_pushName\"]"), value_bytes.clone(), 1, keys.clone(), std.bytes.of_str("test_key_id"), iv)
+    assert enc.record.value_blob.len() >= 48
+    let dec = decode_record(
+        0,
+        RecordInput { index_blob: Option.Some(enc.record.index_mac.clone()), value_blob: Option.Some(enc.record.value_blob.clone()) },
+        keys,
+        std.bytes.of_str("test_key_id"),
+        true,
+    )?
+    assert dec.value_bytes == Option.Some(value_bytes)
+    assert dec.version == Option.Some(1)
+    assert dec.index_list.len() == 1
+    assert dec.index_list[0] == "setting_pushName"
+}
+
+test "index list escapes" {
+    let raw = std.bytes.of_str("[\"a\\nb\",\"\\u00e9x\",\"\\ud83d\\ude00\"]")
+    let items = parse_index_list(Option.Some(raw))
+    assert items.len() == 3
+    assert items[0] == "a\nb"
+    assert parse_index_list(Option.Some(std.bytes.of_str("[1,2]"))).len() == 0
+    assert parse_index_list(Option.Some(std.bytes.of_str("not json"))).len() == 0
+}
+
+test "fold and apply" {
+    let state = hash_state_new()
+    let folded = fold_records(state, [
+        RecordParts { index_mac: Option.Some(rep(1, 32)), value_blob: Option.Some(rep(9, 80)) },
+    ])
+    assert folded.folded == 1
+    let applied = apply_patch_mutations(hash_state_new(), [
+        MutationMacPart { operation: Option.Some(1), index_mac: Option.Some(rep(2, 32)), value_blob: Option.None, prev_value_mac: Option.None },
+    ])
+    assert applied.has_missing_remove
+    assert applied.error.is_none()
+}

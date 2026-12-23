@@ -1,0 +1,475 @@
+namespace parcel4_waproto
+
+pub enum AppStateError {
+    MissingPreviousSetValueOperation,
+    MismatchingLTHash,
+    MismatchingContentMAC,
+    MismatchingIndexMAC,
+    KeyNotFound,
+    MissingValueBlob,
+    ValueBlobTooShort,
+    DecryptionFailed,
+    DecodeFailed,
+    MissingIndexMAC,
+    MissingKeyId,
+    SnapshotMACMismatch,
+    SnapshotMACMissing,
+    PatchSnapshotMACMismatch,
+    PatchMACMismatch,
+    PatchVersionMismatch { expected: u64, got: u64 },
+    DuplicateIndexInPatch,
+    UnsupportedSyncdOperation(i32),
+}
+
+pub fn AppStateError.code(e: AppStateError) -> str {
+    match e {
+        AppStateError.MissingPreviousSetValueOperation => "MissingPreviousSetValueOperation",
+        AppStateError.MismatchingLTHash => "MismatchingLTHash",
+        AppStateError.MismatchingContentMAC => "MismatchingContentMAC",
+        AppStateError.MismatchingIndexMAC => "MismatchingIndexMAC",
+        AppStateError.KeyNotFound => "KeyNotFound",
+        AppStateError.MissingValueBlob => "MissingValueBlob",
+        AppStateError.ValueBlobTooShort => "ValueBlobTooShort",
+        AppStateError.DecryptionFailed => "DecryptionFailed",
+        AppStateError.DecodeFailed => "DecodeFailed",
+        AppStateError.MissingIndexMAC => "MissingIndexMAC",
+        AppStateError.MissingKeyId => "MissingKeyId",
+        AppStateError.SnapshotMACMismatch => "SnapshotMACMismatch",
+        AppStateError.SnapshotMACMissing => "SnapshotMACMissing",
+        AppStateError.PatchSnapshotMACMismatch => "PatchSnapshotMACMismatch",
+        AppStateError.PatchMACMismatch => "PatchMACMismatch",
+        AppStateError.PatchVersionMismatch { .. } => "PatchVersionMismatch",
+        AppStateError.DuplicateIndexInPatch => "DuplicateIndexInPatch",
+        AppStateError.UnsupportedSyncdOperation(_) => "UnsupportedSyncdOperation",
+    }
+}
+
+pub fn AppStateError.message(e: AppStateError) -> str {
+    match e {
+        AppStateError.MissingPreviousSetValueOperation => "missing value MAC of previous SET operation",
+        AppStateError.MismatchingLTHash => "mismatching LTHash",
+        AppStateError.MismatchingContentMAC => "mismatching content MAC",
+        AppStateError.MismatchingIndexMAC => "mismatching index MAC",
+        AppStateError.KeyNotFound => "didn't find app state key",
+        AppStateError.MissingValueBlob => "missing value blob in record",
+        AppStateError.ValueBlobTooShort => "value blob too short (need at least 48 bytes for IV + MAC)",
+        AppStateError.DecryptionFailed => "decryption failed",
+        AppStateError.DecodeFailed => "failed to decode protobuf",
+        AppStateError.MissingIndexMAC => "missing index MAC in record",
+        AppStateError.MissingKeyId => "missing key ID in record",
+        AppStateError.SnapshotMACMismatch => "snapshot MAC mismatch",
+        AppStateError.SnapshotMACMissing => "snapshot MAC missing",
+        AppStateError.PatchSnapshotMACMismatch => "patch snapshot MAC mismatch",
+        AppStateError.PatchMACMismatch => "patch MAC mismatch",
+        AppStateError.PatchVersionMismatch { expected, got } => "patch version mismatch: expected ${expected}, got ${got}",
+        AppStateError.DuplicateIndexInPatch => "duplicate index within a single patch",
+        AppStateError.UnsupportedSyncdOperation(op) => "unsupported syncd operation ${op} in patch",
+    }
+}
+
+pub fn AppStateError.debug(e: AppStateError) -> str {
+    match e {
+        AppStateError.PatchVersionMismatch { expected, got } => "PatchVersionMismatch { expected: ${expected}, got: ${got} }",
+        AppStateError.UnsupportedSyncdOperation(op) => "UnsupportedSyncdOperation(${op})",
+        _ => e.code(),
+    }
+}
+
+pub fn ct_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u64 = 0
+    loop (i: u64 = 0) {
+        if i < a.len() {
+            diff |= (a[i] ^ b[i]).to_u64()
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    diff == 0
+}
+
+pub struct ExpandedKeys {
+    pub index: Vec<u8>,
+    pub value_encryption: Vec<u8>,
+    pub value_mac: Vec<u8>,
+    pub snapshot_mac: Vec<u8>,
+    pub patch_mac: Vec<u8>,
+}
+
+pub fn expand_app_state_keys(key_data: [u8]) -> ExpandedKeys {
+    let prk = std.crypto.hkdf_sha256_extract(b"", key_data)
+    let okm = std.bytes.Bytes.zeroed(160)
+    let view = okm.slice_mut(0, 160)
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, b"WhatsApp Mutation Keys", mut view)?
+    } catch {
+        _ => {}
+    }
+    let all = okm.view_of()
+    ExpandedKeys {
+        index: all[0..32].to_vec(),
+        value_encryption: all[32..64].to_vec(),
+        value_mac: all[64..96].to_vec(),
+        snapshot_mac: all[96..128].to_vec(),
+        patch_mac: all[128..160].to_vec(),
+    }
+}
+
+pub fn hmac_sha256_of(key: [u8], parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let mac = std.crypto.HmacSha256.new(key)
+    for part in parts {
+        mac.update(part)
+    }
+    let digest = mac.finish()
+    digest.to_vec()
+}
+
+pub fn generate_index_mac(index: [u8], key: [u8]) -> Vec<u8> {
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(index)
+    mac.finish().to_vec()
+}
+
+pub fn generate_content_mac(operation: i32, data: [u8], key_id: [u8], key: [u8]) -> Vec<u8> {
+    let mac = std.crypto.HmacSha512.new(key)
+    mac.update([((operation + 1) & 255).to_u8()])
+    mac.update(key_id)
+    mac.update(data)
+    let len_byte = ((key_id.len() + 1) & 255).to_u8()
+    mac.update([0, 0, 0, 0, 0, 0, 0, len_byte])
+    mac.finish()[0..32].to_vec()
+}
+
+pub fn version_network_order(version: u64) -> Vec<u8> {
+    let v = version & 4294967295
+    [0u8, 0, 0, 0, (v >> 24).to_u8(), (v >> 16).to_u8(), (v >> 8).to_u8(), v.to_u8()].to_vec()
+}
+
+pub fn value_mac_start(len: u64) -> u64 {
+    if len >= 32 {
+        len - 32
+    } else if 2 * len >= 32 {
+        2 * len - 32
+    } else {
+        0
+    }
+}
+
+pub fn value_mac_tail(blob: [u8]) -> Vec<u8> {
+    blob[value_mac_start(blob.len())..blob.len()].to_vec()
+}
+
+pub fn generate_patch_mac(
+    snapshot_mac: Option<Vec<u8>>,
+    blobs: Vec<Option<Vec<u8>>>,
+    name: str,
+    key: [u8],
+    version: u64,
+) -> Vec<u8> {
+    let mac = std.crypto.HmacSha256.new(key)
+    match snapshot_mac {
+        Option.Some(sm) => mac.update(sm),
+        Option.None => {}
+    }
+    for blob in blobs {
+        match blob {
+            Option.Some(b) => mac.update(value_mac_tail(b)),
+            Option.None => {}
+        }
+    }
+    mac.update(version_network_order(version))
+    mac.update(std.bytes.of_str(name))
+    mac.finish().to_vec()
+}
+
+pub fn generate_snapshot_mac(version: u64, hash: [u8], name: str, key: [u8]) -> Vec<u8> {
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(hash)
+    mac.update(version_network_order(version))
+    mac.update(std.bytes.of_str(name))
+    mac.finish().to_vec()
+}
+
+pub fn validate_snapshot_mac(
+    mac: Option<Vec<u8>>,
+    state_version: u64,
+    state_hash: [u8],
+    key: [u8],
+    name: str,
+) -> () fails { AppStateError } {
+    match mac {
+        Option.None => fail .SnapshotMACMissing,
+        Option.Some(expected) => {
+            let computed = generate_snapshot_mac(state_version, state_hash, name, key)
+            if !ct_bytes_eq(computed, expected) {
+                fail .SnapshotMACMismatch
+            }
+            ()
+        }
+    }
+}
+
+pub fn validate_patch_macs(
+    snapshot_mac: Option<Vec<u8>>,
+    patch_mac: Option<Vec<u8>>,
+    blobs: Vec<Option<Vec<u8>>>,
+    patch_version: u64,
+    state_version: u64,
+    state_hash: [u8],
+    mac_mismatch_fatal: bool,
+    patch_key: [u8],
+    snapshot_key: [u8],
+    name: str,
+) -> bool fails { AppStateError } {
+    match patch_mac {
+        Option.None => fail .PatchMACMismatch,
+        Option.Some(expected) => {
+            let computed = generate_patch_mac(
+                snapshot_mac.clone(),
+                blobs,
+                name.clone(),
+                patch_key,
+                patch_version,
+            )
+            if !ct_bytes_eq(computed, expected) {
+                fail .PatchMACMismatch
+            }
+        }
+    }
+    match snapshot_mac {
+        Option.None => fail .PatchSnapshotMACMismatch,
+        Option.Some(expected) => {
+            if mac_mismatch_fatal {
+                false
+            } else {
+                let computed = generate_snapshot_mac(state_version, state_hash, name, snapshot_key)
+                !ct_bytes_eq(computed, expected)
+            }
+        }
+    }
+}
+
+pub fn hkdf128(ikm: [u8]) -> Vec<u8> {
+    let prk = std.crypto.hkdf_sha256_extract(b"", ikm)
+    let okm = std.bytes.Bytes.zeroed(128)
+    let view = okm.slice_mut(0, 128)
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, b"WhatsApp Patch Integrity", mut view)?
+    } catch {
+        _ => {}
+    }
+    okm.view_of().to_vec()
+}
+
+pub fn lthash_operand(base: Vec<u8>, operand: [u8], subtract: bool) -> Vec<u8> {
+    let base = base.clone()
+    let derived = hkdf128(operand)
+    let lanes = if base.len() < derived.len() { base.len() / 2 } else { derived.len() / 2 }
+    loop (i: u64 = 0) {
+        if i < lanes {
+            let a = base[2 * i].to_u64() | (base[2 * i + 1].to_u64() << 8)
+            let d = derived[2 * i].to_u64() | (derived[2 * i + 1].to_u64() << 8)
+            let v = if subtract { (a + 65536 - d) & 65535 } else { (a + d) & 65535 }
+            base[2 * i] = v.to_u8()
+            base[2 * i + 1] = (v >> 8).to_u8()
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    base
+}
+
+pub fn lthash_apply(base: [u8], subtract: Vec<Vec<u8>>, add: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = base.to_vec()
+    for operand in subtract {
+        out = lthash_operand(out, operand, true)
+    }
+    for operand in add {
+        out = lthash_operand(out, operand, false)
+    }
+    out
+}
+
+pub struct HashState {
+    pub version: u64,
+    pub hash: Vec<u8>,
+    pub mac_mismatch_fatal: bool,
+    pub bootstrapped: bool,
+}
+
+pub fn hash_state_new() -> HashState {
+    HashState {
+        version: 0,
+        hash: std.bytes.Bytes.zeroed(128).view_of().to_vec(),
+        mac_mismatch_fatal: false,
+        bootstrapped: false,
+    }
+}
+
+pub fn HashState.has_baseline(s: HashState) -> bool {
+    s.bootstrapped || s.version > 0
+}
+
+pub struct RecordParts {
+    pub index_mac: Option<Vec<u8>>,
+    pub value_blob: Option<Vec<u8>>,
+}
+
+pub struct FoldEntry {
+    pub key: Vec<u8>,
+    pub tail: Vec<u8>,
+}
+
+pub struct FoldOutcome {
+    pub state: HashState,
+    pub folded: u64,
+    pub unkeyed: u64,
+    pub valueless: u64,
+}
+
+pub fn fold_records(state: HashState, records: [RecordParts]) -> FoldOutcome {
+    let state = state.clone()
+    let entries: Vec<FoldEntry> = []
+    let unkeyed: u64 = 0
+    let valueless: u64 = 0
+    for record in records {
+        match record.value_blob.clone() {
+            Option.None => {
+                valueless += 1
+            }
+            Option.Some(blob) => {
+                let key = match record.index_mac.clone() {
+                    Option.Some(k) => k,
+                    Option.None => [],
+                }
+                if key.is_empty() {
+                    unkeyed += 1
+                }
+                entries.push(FoldEntry { key, tail: value_mac_tail(blob) })
+            }
+        }
+    }
+    let winners: Vec<Vec<u8>> = []
+    let seen: Vec<Vec<u8>> = []
+    loop (rev: u64 = 0) {
+        if rev < entries.len() {
+            let entry = entries[entries.len() - 1 - rev].clone()
+            let dup = false
+            for k in seen.clone() {
+                if k == entry.key {
+                    dup = true
+                }
+            }
+            if !dup {
+                seen.push(entry.key.clone())
+                winners.push(entry.tail.clone())
+            }
+            continue(rev + 1)
+        } else {
+            break
+        }
+    }
+    let folded = winners.len()
+    state.hash = lthash_apply(state.hash.clone(), [], winners)
+    FoldOutcome { state, folded, unkeyed, valueless }
+}
+
+pub struct MutationMacPart {
+    pub operation: Option<i32>,
+    pub index_mac: Option<Vec<u8>>,
+    pub value_blob: Option<Vec<u8>>,
+    pub prev_value_mac: Option<Vec<u8>>,
+}
+
+pub struct ApplyOutcome {
+    pub state: HashState,
+    pub has_missing_remove: bool,
+    pub error: Option<AppStateError>,
+}
+
+pub fn apply_patch_mutations(state: HashState, mutations: [MutationMacPart]) -> ApplyOutcome {
+    let state = state.clone()
+    let has_missing_remove = false
+    let index_mode = true
+    for m in mutations {
+        if m.index_mac.is_none() {
+            index_mode = false
+        }
+    }
+    let removed_keys: Vec<Vec<u8>> = []
+    if index_mode {
+        for m in mutations {
+            let is_remove = match m.operation {
+                Option.Some(1) => true,
+                _ => false,
+            }
+            if is_remove {
+                match m.index_mac.clone() {
+                    Option.Some(k) => removed_keys.push(k),
+                    Option.None => {}
+                }
+            }
+        }
+    }
+    let added: Vec<Vec<u8>> = []
+    let removed: Vec<Vec<u8>> = []
+    let failed: Option<AppStateError> = Option.None
+    loop (i: u64 = 0) {
+        if i < mutations.len() && failed.is_none() {
+            let m = mutations[i].clone()
+            let op: i32 = match m.operation {
+                Option.None => 0,
+                Option.Some(v) => v,
+            }
+            if op != 0 && op != 1 {
+                failed = Option.Some(AppStateError.UnsupportedSyncdOperation(op))
+                continue(i + 1)
+            }
+            let is_set = op == 0
+            if is_set {
+                match m.value_blob.clone() {
+                    Option.Some(blob) => added.push(value_mac_tail(blob)),
+                    Option.None => {}
+                }
+            }
+            match m.index_mac.clone() {
+                Option.Some(index_mac) => {
+                    if is_set && removed_keys.contains(index_mac.clone()) {
+                        continue(i + 1)
+                    }
+                    match m.prev_value_mac.clone() {
+                        Option.Some(prev) => removed.push(prev),
+                        Option.None => {
+                            if !is_set {
+                                has_missing_remove = true
+                            }
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    match failed {
+        Option.Some(e) => ApplyOutcome {
+            state,
+            has_missing_remove,
+            error: Option.Some(e),
+        },
+        Option.None => {
+            state.hash = lthash_apply(state.hash.clone(), removed, added)
+            ApplyOutcome {
+                state,
+                has_missing_remove,
+                error: Option.None,
+            }
+        }
+    }
+}

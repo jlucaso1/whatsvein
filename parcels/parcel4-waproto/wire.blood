@@ -1,0 +1,441 @@
+namespace parcel4_waproto
+
+pub const MAX_FIELD_NUMBER: u64 = 536870911
+pub const MAX_MESSAGE_BYTES: u64 = 2147483647
+
+pub fn hex_lower(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits = "0123456789abcdef"
+    let rev = ""
+    let x = n
+    while x > 0 {
+        let d = x % 16
+        rev.push(digits[d..d + 1])
+        x = x / 16
+    }
+    let out = ""
+    loop (i: u64 = 0) {
+        if i < rev.len() {
+            out.push(rev[rev.len() - 1 - i..rev.len() - i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn quote_debug_str(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 {
+            out.push("\\u{")
+            out.push(hex_lower(c.to_u64()))
+            out.push("}")
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out.push("\"")
+    out
+}
+
+pub enum DecodeError {
+    UnexpectedEof,
+    VarintTooLong,
+    InvalidWireType(u64),
+    InvalidFieldNumber,
+    MessageTooLarge,
+    WireTypeMismatch { field_number: u64, expected: u64, actual: u64 },
+    InvalidUtf8,
+    RecursionLimitExceeded,
+    InvalidEndGroup(u64),
+    InvalidMessageSet(str),
+    UnknownFieldLimitExceeded,
+    ElementMemoryLimitExceeded,
+    Custom(str),
+}
+
+pub fn DecodeError.code(e: DecodeError) -> str {
+    match e {
+        DecodeError.UnexpectedEof => "UnexpectedEof",
+        DecodeError.VarintTooLong => "VarintTooLong",
+        DecodeError.InvalidWireType(_) => "InvalidWireType",
+        DecodeError.InvalidFieldNumber => "InvalidFieldNumber",
+        DecodeError.MessageTooLarge => "MessageTooLarge",
+        DecodeError.WireTypeMismatch { .. } => "WireTypeMismatch",
+        DecodeError.InvalidUtf8 => "InvalidUtf8",
+        DecodeError.RecursionLimitExceeded => "RecursionLimitExceeded",
+        DecodeError.InvalidEndGroup(_) => "InvalidEndGroup",
+        DecodeError.InvalidMessageSet(_) => "InvalidMessageSet",
+        DecodeError.UnknownFieldLimitExceeded => "UnknownFieldLimitExceeded",
+        DecodeError.ElementMemoryLimitExceeded => "ElementMemoryLimitExceeded",
+        DecodeError.Custom(_) => "Custom",
+    }
+}
+
+pub fn DecodeError.message(e: DecodeError) -> str {
+    match e {
+        DecodeError.UnexpectedEof => "unexpected end of buffer",
+        DecodeError.VarintTooLong => "varint exceeded maximum length of 10 bytes",
+        DecodeError.InvalidWireType(w) => "invalid wire type: ${w}",
+        DecodeError.InvalidFieldNumber => "invalid field number",
+        DecodeError.MessageTooLarge => "message length exceeds the size limit (2 GiB protobuf maximum, or a configured DecodeOptions limit)",
+        DecodeError.WireTypeMismatch { field_number, expected, actual } => "wire type mismatch on field ${field_number}: expected ${expected}, got ${actual}",
+        DecodeError.InvalidUtf8 => "invalid UTF-8 in string field",
+        DecodeError.RecursionLimitExceeded => "recursion limit exceeded",
+        DecodeError.InvalidEndGroup(n) => "invalid end-group tag: field number ${n}",
+        DecodeError.InvalidMessageSet(s) => "invalid MessageSet item: ${s}",
+        DecodeError.UnknownFieldLimitExceeded => "unknown field limit exceeded",
+        DecodeError.ElementMemoryLimitExceeded => "element memory limit exceeded",
+        DecodeError.Custom(s) => "custom representation rejected the field value: ${s}",
+    }
+}
+
+pub fn DecodeError.debug(e: DecodeError) -> str {
+    match e {
+        DecodeError.UnexpectedEof => "UnexpectedEof",
+        DecodeError.VarintTooLong => "VarintTooLong",
+        DecodeError.InvalidWireType(w) => "InvalidWireType(${w})",
+        DecodeError.InvalidFieldNumber => "InvalidFieldNumber",
+        DecodeError.MessageTooLarge => "MessageTooLarge",
+        DecodeError.WireTypeMismatch { field_number, expected, actual } => "WireTypeMismatch { field_number: ${field_number}, expected: ${expected}, actual: ${actual} }",
+        DecodeError.InvalidUtf8 => "InvalidUtf8",
+        DecodeError.RecursionLimitExceeded => "RecursionLimitExceeded",
+        DecodeError.InvalidEndGroup(n) => "InvalidEndGroup(${n})",
+        DecodeError.InvalidMessageSet(s) => "InvalidMessageSet(${quote_debug_str(s)})",
+        DecodeError.UnknownFieldLimitExceeded => "UnknownFieldLimitExceeded",
+        DecodeError.ElementMemoryLimitExceeded => "ElementMemoryLimitExceeded",
+        DecodeError.Custom(s) => "Custom(${quote_debug_str(s)})",
+    }
+}
+
+pub enum EncodeError {
+    MessageTooLarge,
+    ExceedsBudget { len: u64, max_bytes: u64 },
+}
+
+pub fn EncodeError.code(e: EncodeError) -> str {
+    match e {
+        EncodeError.MessageTooLarge => "MessageTooLarge",
+        EncodeError.ExceedsBudget { .. } => "ExceedsBudget",
+    }
+}
+
+pub fn EncodeError.message(e: EncodeError) -> str {
+    match e {
+        EncodeError.MessageTooLarge => "message encoded size exceeds the 2 GiB protobuf limit",
+        EncodeError.ExceedsBudget { len, max_bytes } => "message encoded size ${len} exceeds the caller budget of ${max_bytes} bytes",
+    }
+}
+
+pub fn EncodeError.debug(e: EncodeError) -> str {
+    match e {
+        EncodeError.MessageTooLarge => "MessageTooLarge",
+        EncodeError.ExceedsBudget { len, max_bytes } => "ExceedsBudget { len: ${len}, max_bytes: ${max_bytes} }",
+    }
+}
+
+pub struct DecodeOptions {
+    pub max_message_size: u64,
+    pub unknown_field_limit: u64,
+    pub recursion_limit: u64,
+}
+
+pub fn default_options() -> DecodeOptions {
+    DecodeOptions {
+        max_message_size: MAX_MESSAGE_BYTES,
+        unknown_field_limit: 1000000,
+        recursion_limit: 100,
+    }
+}
+
+pub fn effective_max_message_size(opts: DecodeOptions) -> u64 {
+    if opts.max_message_size > MAX_MESSAGE_BYTES {
+        MAX_MESSAGE_BYTES
+    } else {
+        opts.max_message_size
+    }
+}
+
+pub enum RawValue {
+    Varint(u64),
+    Fixed64(u64),
+    Len(Vec<u8>),
+    Group(Vec<RawField>),
+    Fixed32(u32),
+}
+
+pub struct RawField {
+    pub num: u64,
+    pub value: RawValue,
+}
+
+pub fn read_varint(data: [u8], mut pos: u64) -> u64 fails { DecodeError } {
+    let acc: u64 = 0
+    loop (i: u64 = 0) {
+        if pos >= data.len() {
+            fail .UnexpectedEof
+        }
+        let byte = data[pos]
+        pos += 1
+        let low = byte & 127
+        if i == 9 {
+            acc |= (low & 1).to_u64() << 63
+        } else {
+            acc |= low.to_u64() << (i * 7)
+        }
+        if byte < 128 {
+            acc
+        } else if i == 9 {
+            fail .VarintTooLong
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+pub fn read_tag(data: [u8], mut pos: u64) -> (u64, u64) fails { DecodeError } {
+    let value = read_varint(data, mut pos)?
+    if value > 4294967295 {
+        fail .InvalidFieldNumber
+    }
+    let wire = value & 7
+    if wire > 5 {
+        fail .InvalidWireType(wire)
+    }
+    let num = value >> 3
+    if num == 0 {
+        fail .InvalidFieldNumber
+    }
+    (num, wire)
+}
+
+pub fn read_take(data: [u8], mut pos: u64, n: u64) -> Vec<u8> fails { DecodeError } {
+    if n > data.len() - pos {
+        fail .UnexpectedEof
+    }
+    let out = data[pos..pos + n].to_vec()
+    pos += n
+    out
+}
+
+pub fn read_le_u64(b: [u8]) -> u64 {
+    let v: u64 = 0
+    loop (i: u64 = 0) {
+        if i < 8 {
+            v |= b[i].to_u64() << (i * 8)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    v
+}
+
+pub fn read_le_u32(b: [u8]) -> u32 {
+    let v: u64 = 0
+    loop (i: u64 = 0) {
+        if i < 4 {
+            v |= b[i].to_u64() << (i * 8)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    v.to_u32()
+}
+
+pub fn read_fixed64(data: [u8], mut pos: u64) -> u64 fails { DecodeError } {
+    read_le_u64(read_take(data, mut pos, 8)?)
+}
+
+pub fn read_fixed32(data: [u8], mut pos: u64) -> u32 fails { DecodeError } {
+    read_le_u32(read_take(data, mut pos, 4)?)
+}
+
+pub fn read_len_bytes(data: [u8], mut pos: u64) -> Vec<u8> fails { DecodeError } {
+    let len = read_varint(data, mut pos)?
+    read_take(data, mut pos, len)?
+}
+
+pub fn put_varint(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    loop {
+        let byte = (v & 127).to_u8()
+        v >>= 7
+        if v == 0 {
+            out.push_byte(byte)
+            break
+        }
+        out.push_byte(byte | 128)
+    }
+}
+
+pub fn put_tag(mut out: std.bytes.Bytes, num: u64, wire: u64) {
+    put_varint(mut out, (num << 3) | wire)
+}
+
+pub fn put_le_u64(mut out: std.bytes.Bytes, value: u64) {
+    loop (i: u64 = 0) {
+        if i < 8 {
+            out.push_byte((value >> (i * 8)).to_u8())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+}
+
+pub fn put_le_u32(mut out: std.bytes.Bytes, value: u32) {
+    loop (i: u64 = 0) {
+        if i < 4 {
+            out.push_byte((value.to_u64() >> (i * 8)).to_u8())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+}
+
+pub fn read_group_fields(
+    data: [u8],
+    mut pos: u64,
+    group_num: u64,
+    depth: u64,
+) -> Vec<RawField> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    loop {
+        let (num, wire) = read_tag(data, mut pos)?
+        if wire == 4 {
+            if num == group_num {
+                break fields
+            }
+            fail .InvalidEndGroup(num)
+        }
+        let value = read_raw_value(data, mut pos, num, wire, depth)?
+        fields.push(RawField { num, value })
+    }
+}
+
+pub fn read_raw_value(
+    data: [u8],
+    mut pos: u64,
+    num: u64,
+    wire: u64,
+    depth: u64,
+) -> RawValue fails { DecodeError } {
+    match wire {
+        0 => RawValue.Varint(read_varint(data, mut pos)?),
+        1 => RawValue.Fixed64(read_fixed64(data, mut pos)?),
+        2 => RawValue.Len(read_len_bytes(data, mut pos)?),
+        3 => {
+            if depth == 0 {
+                fail .RecursionLimitExceeded
+            }
+            RawValue.Group(read_group_fields(data, mut pos, num, depth - 1)?)
+        }
+        5 => RawValue.Fixed32(read_fixed32(data, mut pos)?),
+        _ => RawValue.Varint(0),
+    }
+}
+
+pub fn decode_fields_with(input: [u8], opts: DecodeOptions) -> Vec<RawField> fails { DecodeError } {
+    if input.len() > effective_max_message_size(opts) {
+        fail .MessageTooLarge
+    }
+    let pos: u64 = 0
+    let fields: Vec<RawField> = []
+    while pos < input.len() {
+        let (num, wire) = read_tag(input, mut pos)?
+        if wire == 4 {
+            fail .InvalidWireType(4)
+        }
+        let value = read_raw_value(input, mut pos, num, wire, opts.recursion_limit)?
+        fields.push(RawField { num, value })
+    }
+    fields
+}
+
+pub fn decode_fields(input: [u8]) -> Vec<RawField> fails { DecodeError } {
+    decode_fields_with(input, default_options())?
+}
+
+pub fn encode_raw_field(mut out: std.bytes.Bytes, num: u64, value: RawValue) fails { DecodeError } {
+    if num == 0 || num > MAX_FIELD_NUMBER {
+        fail .InvalidFieldNumber
+    }
+    match value {
+        RawValue.Varint(v) => {
+            put_tag(mut out, num, 0)
+            put_varint(mut out, v)
+        }
+        RawValue.Fixed64(v) => {
+            put_tag(mut out, num, 1)
+            put_le_u64(mut out, v)
+        }
+        RawValue.Len(b) => {
+            put_tag(mut out, num, 2)
+            put_varint(mut out, b.len())
+            out.push_bytes(b)
+        }
+        RawValue.Group(children) => {
+            put_tag(mut out, num, 3)
+            for child in children {
+                encode_raw_field(mut out, child.num, child.value)?
+            }
+            put_tag(mut out, num, 4)
+        }
+        RawValue.Fixed32(v) => {
+            put_tag(mut out, num, 5)
+            put_le_u32(mut out, v)
+        }
+    }
+}
+
+pub fn encode_fields(fields: [RawField]) -> Vec<u8> fails { DecodeError } {
+    let out = std.bytes.Bytes.new()
+    for field in fields {
+        encode_raw_field(mut out, field.num, field.value)?
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn zigzag_decode32(v: u64) -> i32 {
+    let u = (v & 4294967295).to_i64()
+    if u & 1 == 1 {
+        -(u >> 1) - 1
+    } else {
+        u >> 1
+    }
+    .to_i32()
+}
+
+pub fn zigzag_decode64(v: u64) -> i64 {
+    let neg = v & 1 == 1
+    let half = (v >> 1).to_i64()
+    if neg {
+        -half - 1
+    } else {
+        half
+    }
+}
+
+pub fn sint32_decode(input: [u8]) -> i32 fails { DecodeError } {
+    let pos: u64 = 0
+    zigzag_decode32(read_varint(input, mut pos)?)
+}
+
+pub fn validate_utf8(data: [u8]) -> str fails { DecodeError } {
+    try {
+        std.text.from_utf8_slice(data)?
+    } catch {
+        _ => fail .InvalidUtf8
+    }
+}
