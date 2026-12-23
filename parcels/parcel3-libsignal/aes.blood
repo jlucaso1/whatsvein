@@ -1,0 +1,297 @@
+namespace parcel3_libsignal
+
+// AES-256 block cipher (FIPS 197) implemented locally: Blood std exposes
+// AES-GCM but no raw block or CBC operation, and Signal message keys use
+// AES-256-CBC. The S-box is computed from the GF(2^8) inverse plus the
+// affine transform instead of embedding lookup tables.
+
+pub fn gf_mul(a: u8, b: u8) -> u8 {
+    let result = 0u64
+    let aa = a.to_u64()
+    let bb = b.to_u64()
+    let i = 0u64
+    while i < 8 {
+        if bb & 1 == 1 {
+            result ^= aa
+        }
+        let hi = aa & 128
+        aa = (aa << 1) & 255
+        if hi != 0 {
+            aa ^= 283
+        }
+        bb >>= 1
+        i += 1
+    }
+    result.to_u8()
+}
+
+pub fn gf_inv(a: u8) -> u8 {
+    if a == 0 {
+        return 0
+    }
+    let result = 1u64
+    let base = a.to_u64()
+    let exp = 254u64
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = gf_mul(result.to_u8(), base.to_u8()).to_u64()
+        }
+        base = gf_mul(base.to_u8(), base.to_u8()).to_u64()
+        exp >>= 1
+    }
+    result.to_u8()
+}
+
+pub fn aes_sbox(x: u8) -> u8 {
+    let inv = gf_inv(x)
+    let s = inv.to_u64()
+    s ^= ((inv.to_u64() << 1) | (inv.to_u64() >> 7)) & 255
+    s ^= ((inv.to_u64() << 2) | (inv.to_u64() >> 6)) & 255
+    s ^= ((inv.to_u64() << 3) | (inv.to_u64() >> 5)) & 255
+    s ^= ((inv.to_u64() << 4) | (inv.to_u64() >> 4)) & 255
+    (s ^ 99).to_u8()
+}
+
+pub fn aes_inv_sbox(x: u8) -> u8 {
+    let target = x
+    let i: u64 = 0
+    let found: u8 = 0
+    while i < 256 {
+        if aes_sbox(i.to_u8()) == target {
+            found = i.to_u8()
+            break
+        }
+        i += 1
+    }
+    found
+}
+
+pub fn aes256_expand_key(key: [u8; 32]) -> [u8; 240] {
+    let w: [u8; 240] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        w[i] = key[i]
+        i += 1
+    }
+    let rcon: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128]
+    let word = 8u64
+    while word < 60 {
+        let t0 = w[(word - 1) * 4]
+        let t1 = w[(word - 1) * 4 + 1]
+        let t2 = w[(word - 1) * 4 + 2]
+        let t3 = w[(word - 1) * 4 + 3]
+        if word % 8 == 0 {
+            let a0 = aes_sbox(t1)
+            let a1 = aes_sbox(t2)
+            let a2 = aes_sbox(t3)
+            let a3 = aes_sbox(t0)
+            t0 = a0 ^ rcon[word / 8 - 1]
+            t1 = a1
+            t2 = a2
+            t3 = a3
+        } else if word % 8 == 4 {
+            t0 = aes_sbox(t0)
+            t1 = aes_sbox(t1)
+            t2 = aes_sbox(t2)
+            t3 = aes_sbox(t3)
+        }
+        w[word * 4] = w[(word - 8) * 4] ^ t0
+        w[word * 4 + 1] = w[(word - 8) * 4 + 1] ^ t1
+        w[word * 4 + 2] = w[(word - 8) * 4 + 2] ^ t2
+        w[word * 4 + 3] = w[(word - 8) * 4 + 3] ^ t3
+        word += 1
+    }
+    w
+}
+
+pub fn aes_add_round_key(state: [u8; 16], w: [u8; 240], round: u64) -> [u8; 16] {
+    let out = state
+    let i: u64 = 0
+    while i < 16 {
+        out[i] ^= w[round * 16 + i]
+        i += 1
+    }
+    out
+}
+
+pub fn aes_sub_bytes(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = aes_sbox(out[i])
+        i += 1
+    }
+    out
+}
+
+pub fn aes_inv_sub_bytes(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = aes_inv_sbox(out[i])
+        i += 1
+    }
+    out
+}
+
+pub fn aes_shift_rows(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let orig = state
+    let r: u64 = 1
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            out[r + 4 * c] = orig[r + 4 * ((c + r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+    out
+}
+
+pub fn aes_inv_shift_rows(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let orig = state
+    let r: u64 = 1
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            out[r + 4 * c] = orig[r + 4 * ((c + 4 - r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+    out
+}
+
+pub fn aes_mix_columns(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let c: u64 = 0
+    while c < 4 {
+        let a0 = gf_mul(out[4 * c], 2)
+        let a1 = gf_mul(out[4 * c + 1], 2)
+        let a2 = gf_mul(out[4 * c + 2], 2)
+        let a3 = gf_mul(out[4 * c + 3], 2)
+        let s0 = out[4 * c]
+        let s1 = out[4 * c + 1]
+        let s2 = out[4 * c + 2]
+        let s3 = out[4 * c + 3]
+        out[4 * c] = a0 ^ gf_mul(s1, 3) ^ s2 ^ s3
+        out[4 * c + 1] = s0 ^ a1 ^ gf_mul(s2, 3) ^ s3
+        out[4 * c + 2] = s0 ^ s1 ^ a2 ^ gf_mul(s3, 3)
+        out[4 * c + 3] = gf_mul(s0, 3) ^ s1 ^ s2 ^ a3
+        c += 1
+    }
+    out
+}
+
+pub fn aes_inv_mix_columns(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let c: u64 = 0
+    while c < 4 {
+        let s0 = out[4 * c]
+        let s1 = out[4 * c + 1]
+        let s2 = out[4 * c + 2]
+        let s3 = out[4 * c + 3]
+        out[4 * c] = gf_mul(s0, 14) ^ gf_mul(s1, 11) ^ gf_mul(s2, 13) ^ gf_mul(s3, 9)
+        out[4 * c + 1] = gf_mul(s0, 9) ^ gf_mul(s1, 14) ^ gf_mul(s2, 11) ^ gf_mul(s3, 13)
+        out[4 * c + 2] = gf_mul(s0, 13) ^ gf_mul(s1, 9) ^ gf_mul(s2, 14) ^ gf_mul(s3, 11)
+        out[4 * c + 3] = gf_mul(s0, 11) ^ gf_mul(s1, 13) ^ gf_mul(s2, 9) ^ gf_mul(s3, 14)
+        c += 1
+    }
+    out
+}
+
+pub fn aes256_encrypt_block(key: [u8; 32], block: [u8; 16]) -> [u8; 16] {
+    let w = aes256_expand_key(key)
+    let state = aes_add_round_key(block, w, 0)
+    let round = 1u64
+    while round < 14 {
+        state = aes_sub_bytes(state)
+        state = aes_shift_rows(state)
+        state = aes_mix_columns(state)
+        state = aes_add_round_key(state, w, round)
+        round += 1
+    }
+    state = aes_sub_bytes(state)
+    state = aes_shift_rows(state)
+    aes_add_round_key(state, w, 14)
+}
+
+pub fn aes256_decrypt_block(key: [u8; 32], block: [u8; 16]) -> [u8; 16] {
+    let w = aes256_expand_key(key)
+    let state = aes_add_round_key(block, w, 14)
+    let round = 13u64
+    while round >= 1 {
+        state = aes_inv_shift_rows(state)
+        state = aes_inv_sub_bytes(state)
+        state = aes_add_round_key(state, w, round)
+        state = aes_inv_mix_columns(state)
+        if round == 1 {
+            break
+        }
+        round -= 1
+    }
+    state = aes_inv_shift_rows(state)
+    state = aes_inv_sub_bytes(state)
+    aes_add_round_key(state, w, 0)
+}
+
+pub fn aes256_cbc_encrypt(key: [u8; 32], iv: [u8; 16], plaintext: [u8]) -> Vec<u8> {
+    let pad_len = (16 - plaintext.len() % 16).to_u8()
+    let total = plaintext.len() + pad_len.to_u64()
+    let out: Vec<u8> = []
+    let prev = iv
+    let offset = 0u64
+    while offset < total {
+        let block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let i: u64 = 0
+        while i < 16 {
+            let pos = offset + i
+            let byte = if pos < plaintext.len() { plaintext[pos] } else { pad_len }
+            block[i] = byte ^ prev[i]
+            i += 1
+        }
+        let enc = aes256_encrypt_block(key, block)
+        let j: u64 = 0
+        while j < 16 {
+            out.push(enc[j])
+            j += 1
+        }
+        prev = enc
+        offset += 16
+    }
+    out
+}
+
+pub fn aes256_cbc_decrypt(key: [u8; 32], iv: [u8; 16], ciphertext: [u8]) -> Vec<u8> fails { SignalError } {
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        fail .InvalidCiphertext
+    }
+    let out: Vec<u8> = []
+    let prev = iv
+    let offset = 0u64
+    while offset < ciphertext.len() {
+        let block = slice16(ciphertext, offset)
+        let dec = aes256_decrypt_block(key, block)
+        let i: u64 = 0
+        while i < 16 {
+            out.push(dec[i] ^ prev[i])
+            i += 1
+        }
+        prev = block
+        offset += 16
+    }
+    let pad_len = out[out.len() - 1].to_u64()
+    if pad_len == 0 || pad_len > 16 || pad_len > out.len() {
+        fail .InvalidCiphertext
+    }
+    let i: u64 = 0
+    while i < pad_len {
+        if out[out.len() - 1 - i] != pad_len.to_u8() {
+            fail .InvalidCiphertext
+        }
+        i += 1
+    }
+    out.slice(0, out.len() - pad_len)
+}

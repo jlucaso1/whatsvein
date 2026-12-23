@@ -1,0 +1,81 @@
+namespace parcel3_libsignal
+
+pub fn arr16_from_hex(s: str) -> [u8; 16] {
+    let bytes = hex32(s)
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = bytes[i]
+        i += 1
+    }
+    out
+}
+
+test "fips197 aes256 block vector" {
+    let key = arr_from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let pt = arr16_from_hex("00112233445566778899aabbccddeeff")
+    let ct = aes256_encrypt_block(key, pt)
+    assert to_hex(ct) == "8ea2b7ca516745bfeafc49904b496089"
+    assert aes256_decrypt_block(key, ct) == pt
+}
+
+test "nist sp800-38a cbc aes256 first block" {
+    let key = arr_from_hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    let iv = arr16_from_hex("000102030405060708090a0b0c0d0e0f")
+    let pt = arr16_from_hex("6bc1bee22e409f96e93d7e117393172a")
+    let ct = aes256_cbc_encrypt(key, iv, pt)
+    assert ct.len() == 32
+    assert to_hex(ct[0..16]) == "f58c4c04d6e5f1ba779eabfb5f7bfbd6"
+    let back = aes256_cbc_decrypt(key, iv, ct)?
+    assert back == pt
+}
+
+test "cbc padding boundaries roundtrip" {
+    let key = filled32(0x2A)
+    let iv = arr16_from_hex("000102030405060708090a0b0c0d0e0f")
+    let lengths: Vec<u64> = [0, 1, 15, 16, 17, 31, 32, 100]
+    let li: u64 = 0
+    while li < lengths.len() {
+        let length = lengths[li]
+        let pt: Vec<u8> = []
+        let i: u64 = 0
+        while i < length {
+            pt.push(((i * 31 + 7) % 256).to_u8())
+            i += 1
+        }
+        let ct = aes256_cbc_encrypt(key, iv, pt)
+        assert ct.len() == length + (16 - length % 16)
+        let back = aes256_cbc_decrypt(key, iv, ct)?
+        assert back == pt
+        li += 1
+    }
+}
+
+test "cbc decrypt errors are invalid ciphertext" {
+    let key = filled32(0x2A)
+    let iv = arr16_from_hex("000102030405060708090a0b0c0d0e0f")
+    let pt = filled32(0x61)
+    let ct = aes256_cbc_encrypt(key, iv, pt)
+    let empty = try { aes256_cbc_decrypt(key, iv, [])?; "ok" } catch {
+        SignalError.InvalidCiphertext => "invalid ciphertext framing or padding",
+        _ => "other",
+    }
+    assert empty == "invalid ciphertext framing or padding"
+    let short = try { aes256_cbc_decrypt(key, iv, ct[0..15])?; "ok" } catch {
+        SignalError.InvalidCiphertext => "invalid ciphertext framing or padding",
+        _ => "other",
+    }
+    assert short == "invalid ciphertext framing or padding"
+    let tampered: Vec<u8> = []
+    let i: u64 = 0
+    while i < ct.len() {
+        tampered.push(ct[i])
+        i += 1
+    }
+    tampered[tampered.len() - 1] ^= 0xFF
+    let bad_pad = try { aes256_cbc_decrypt(key, iv, tampered)?; "ok" } catch {
+        SignalError.InvalidCiphertext => "invalid ciphertext framing or padding",
+        _ => "other",
+    }
+    assert bad_pad == "invalid ciphertext framing or padding"
+}
