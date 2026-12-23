@@ -1,0 +1,432 @@
+namespace parcel8_iq_stanza
+
+pub struct GroupQueryIq {
+    pub group_jid: Jid,
+    pub phash: Option<str>,
+}
+
+pub fn group_query_new(group_jid: Jid) -> GroupQueryIq {
+    GroupQueryIq { group_jid: group_jid.clone(), phash: Option.None }
+}
+
+pub fn group_query_with_phash(group_jid: Jid, phash: Option<str>) -> GroupQueryIq {
+    GroupQueryIq { group_jid: group_jid.clone(), phash: phash.clone() }
+}
+
+pub fn group_query_build(spec: GroupQueryIq) -> InfoQuery {
+    let attrs: Vec<Attr> = [Attr { key: "request", value: "interactive" }]
+    match spec.phash.clone() {
+        Option.Some(p) => attrs.push(Attr { key: "phash", value: p.clone() }),
+        Option.None => {}
+    }
+    iq_get(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([Node { tag: "query", attrs: attrs.clone(), content: NodeContent.Empty }]))
+}
+
+pub enum GroupMetadataOutcome {
+    Full(GroupMetadataResponse)
+    NotModified
+}
+
+pub fn group_query_parse(spec: GroupQueryIq, n: Node) -> GroupMetadataOutcome fails { GroupNodeError } {
+    match node_first_child(n.clone(), "group") {
+        Option.Some(g) => GroupMetadataOutcome.Full(parse_group_metadata_response(g)?),
+        Option.None => {
+            match node_first_child(n.clone(), "community") {
+                Option.Some(g) => GroupMetadataOutcome.Full(parse_group_metadata_response(g)?),
+                Option.None => GroupMetadataOutcome.NotModified,
+            }
+        },
+    }
+}
+
+fn has_participating_shape(n: Node, container: str, child: str) -> bool {
+    n.tag == container || has_child(n.clone(), container.clone()) || has_child(n.clone(), child.clone())
+}
+
+fn parse_participating_response_g(n: Node, container: str, child: str) -> GroupParticipatingResponse fails { GroupNodeError } {
+    if n.tag == container.clone() {
+        return parse_group_participating_response_node(n.clone())?
+    }
+    match node_first_child(n.clone(), container.clone()) {
+        Option.Some(c) => parse_group_participating_response_node(c)?,
+        Option.None => {
+            let groups: Vec<GroupMetadataResponse> = []
+            for child_node in node_children_by_tag(n.clone(), child.clone()) {
+                groups.push(parse_group_metadata_response(child_node)?)
+            }
+            if groups.is_empty() {
+                fail GroupNodeError.MissingParticipating { container: container.clone(), child: child.clone() }
+            }
+            GroupParticipatingResponse { groups: groups.clone() }
+        },
+    }
+}
+
+fn parse_participating_overview_response_g(n: Node, container: str, child: str) -> GroupParticipatingOverviewResponse fails { GroupNodeError } {
+    if n.tag == container.clone() {
+        return parse_group_participating_overview_response_node(n.clone())?
+    }
+    match node_first_child(n.clone(), container.clone()) {
+        Option.Some(c) => parse_group_participating_overview_response_node(c)?,
+        Option.None => {
+            let groups: Vec<GroupOverviewData> = []
+            for child_node in node_children_by_tag(n.clone(), child.clone()) {
+                groups.push(parse_group_overview_data(child_node)?)
+            }
+            if groups.is_empty() {
+                fail GroupNodeError.MissingParticipating { container: container.clone(), child: child.clone() }
+            }
+            GroupParticipatingOverviewResponse { groups: groups.clone() }
+        },
+    }
+}
+
+fn community_full_response(n: Node) -> GroupParticipatingResponse fails { GroupNodeError } {
+    let result = parse_participating_response_g(n.clone(), "communities", "community")?
+    let groups: Vec<GroupMetadataResponse> = []
+    for g in result.groups {
+        let item = g.clone()
+        item.is_parent_group = true
+        groups.push(item.clone())
+    }
+    GroupParticipatingResponse { groups: groups.clone() }
+}
+
+fn community_overview_response(n: Node) -> GroupParticipatingOverviewResponse fails { GroupNodeError } {
+    let result = parse_participating_overview_response_g(n.clone(), "communities", "community")?
+    let groups: Vec<GroupOverviewData> = []
+    for g in result.groups {
+        let item = g.clone()
+        item.is_parent_group = true
+        groups.push(item.clone())
+    }
+    GroupParticipatingOverviewResponse { groups: groups.clone() }
+}
+
+pub struct GroupParticipatingIq {
+    pub marker: u64,
+}
+
+pub fn group_participating_new() -> GroupParticipatingIq {
+    GroupParticipatingIq { marker: 0 }
+}
+
+pub struct GroupParticipatingOverviewIq {
+    pub marker: u64,
+}
+
+pub fn group_participating_overview_new() -> GroupParticipatingOverviewIq {
+    GroupParticipatingOverviewIq { marker: 0 }
+}
+
+pub struct CommunityParticipatingIq {
+    pub marker: u64,
+}
+
+pub fn community_participating_new() -> CommunityParticipatingIq {
+    CommunityParticipatingIq { marker: 0 }
+}
+
+pub struct CommunityParticipatingOverviewIq {
+    pub marker: u64,
+}
+
+pub fn community_participating_overview_new() -> CommunityParticipatingOverviewIq {
+    CommunityParticipatingOverviewIq { marker: 0 }
+}
+
+pub struct GroupParticipatingRefreshIq {
+    pub marker: u64,
+}
+
+pub fn group_participating_refresh_new() -> GroupParticipatingRefreshIq {
+    GroupParticipatingRefreshIq { marker: 0 }
+}
+
+fn participating_iq(request: GroupParticipatingRequest) -> InfoQuery {
+    iq_get(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([group_participating_request_to_node(request.clone())]))
+}
+
+pub fn group_participating_build(spec: GroupParticipatingIq) -> InfoQuery {
+    participating_iq(group_participating_request_new())
+}
+
+pub fn group_participating_refresh_build(spec: GroupParticipatingRefreshIq) -> InfoQuery {
+    participating_iq(group_participating_request_new())
+}
+
+pub fn community_participating_build(spec: CommunityParticipatingIq) -> InfoQuery {
+    participating_iq(group_participating_request_new())
+}
+
+pub fn group_participating_overview_build(spec: GroupParticipatingOverviewIq) -> InfoQuery {
+    participating_iq(group_participating_request_overview())
+}
+
+pub fn community_participating_overview_build(spec: CommunityParticipatingOverviewIq) -> InfoQuery {
+    participating_iq(group_participating_request_overview())
+}
+
+pub fn group_participating_parse(spec: GroupParticipatingIq, n: Node) -> GroupParticipatingResponse fails { GroupNodeError } {
+    if has_participating_shape(n.clone(), "groups", "group") {
+        parse_participating_response_g(n.clone(), "groups", "group")?
+    } else {
+        community_full_response(n.clone())?
+    }
+}
+
+pub fn community_participating_parse(spec: CommunityParticipatingIq, n: Node) -> GroupParticipatingResponse fails { GroupNodeError } {
+    if has_participating_shape(n.clone(), "communities", "community") {
+        return community_full_response(n.clone())?
+    }
+    let result = parse_participating_response_g(n.clone(), "groups", "group")?
+    let groups: Vec<GroupMetadataResponse> = []
+    for g in result.groups {
+        if g.is_parent_group {
+            groups.push(g.clone())
+        }
+    }
+    GroupParticipatingResponse { groups: groups.clone() }
+}
+
+pub fn group_participating_overview_parse(spec: GroupParticipatingOverviewIq, n: Node) -> GroupParticipatingOverviewResponse fails { GroupNodeError } {
+    let groups: Vec<GroupOverviewData> = []
+    let seen: bool = false
+    if has_participating_shape(n.clone(), "groups", "group") {
+        let part = parse_participating_overview_response_g(n.clone(), "groups", "group")?
+        for g in part.groups {
+            groups.push(g.clone())
+        }
+        seen = true
+    }
+    if has_participating_shape(n.clone(), "communities", "community") {
+        let part = community_overview_response(n.clone())?
+        for g in part.groups {
+            groups.push(g.clone())
+        }
+        seen = true
+    }
+    if seen {
+        return GroupParticipatingOverviewResponse { groups: groups.clone() }
+    }
+    community_overview_response(n.clone())?
+}
+
+pub fn community_participating_overview_parse(spec: CommunityParticipatingOverviewIq, n: Node) -> GroupParticipatingOverviewResponse fails { GroupNodeError } {
+    if has_participating_shape(n.clone(), "communities", "community") {
+        return community_overview_response(n.clone())?
+    }
+    let result = parse_participating_overview_response_g(n.clone(), "groups", "group")?
+    let groups: Vec<GroupOverviewData> = []
+    for g in result.groups {
+        if g.is_parent_group {
+            groups.push(g.clone())
+        }
+    }
+    GroupParticipatingOverviewResponse { groups: groups.clone() }
+}
+
+pub enum BatchGroupMetadataResult {
+    Full(GroupMetadataResponse)
+    Truncated { id: Jid, size: u32, is_parent_group: bool }
+    Forbidden(Jid)
+    NotFound(Jid)
+}
+
+pub enum BatchGroupOverviewResult {
+    Full(GroupOverviewData)
+    Truncated { id: Jid, size: u32 }
+    Forbidden(Jid)
+    NotFound(Jid)
+}
+
+enum BatchGroupShape {
+    Full
+    Truncated { id: Jid, size: u32 }
+    Forbidden(Jid)
+    NotFound(Jid)
+}
+
+fn batch_group_shape(n: Node) -> BatchGroupShape fails { GroupNodeError } {
+    match node_attr(n.clone(), "error") {
+        Option.Some(code) => {
+            let id_str = req_attr_g(n.clone(), "id")?
+            let id = try { parse_group_id(id_str.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+            match code.clone() {
+                "403" => BatchGroupShape.Forbidden(id.clone()),
+                "404" => BatchGroupShape.NotFound(id.clone()),
+                _ => fail GroupNodeError.UnexpectedBatchError(code.clone()),
+            }
+        },
+        Option.None => {
+            let truncated: bool = match node_attr(n.clone(), "truncated") {
+                Option.Some(v) => {
+                    if v == "true" {
+                        true
+                    } else {
+                        fail GroupNodeError.InvalidTruncated(v.clone())
+                    }
+                },
+                Option.None => false,
+            }
+            if !truncated {
+                return BatchGroupShape.Full
+            }
+            let id_str = req_attr_g(n.clone(), "id")?
+            let id = try { parse_group_id(id_str.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+            let size: u32 = match group_optional_bounded_u32_attr(n.clone(), "size", GROUP_INFO_PARTICIPANT_LIMIT)? {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.MissingTruncatedSize,
+            }
+            BatchGroupShape.Truncated { id: id.clone(), size }
+        },
+    }
+}
+
+fn batch_group_result(n: Node, is_community: bool) -> BatchGroupMetadataResult fails { GroupNodeError } {
+    match batch_group_shape(n.clone())? {
+        BatchGroupShape.Full => {
+            let full = parse_group_metadata_response(n.clone())?
+            if is_community {
+                full.is_parent_group = true
+            }
+            BatchGroupMetadataResult.Full(full.clone())
+        },
+        BatchGroupShape.Truncated { id, size } => BatchGroupMetadataResult.Truncated { id: id.clone(), size, is_parent_group: is_community },
+        BatchGroupShape.Forbidden(id) => BatchGroupMetadataResult.Forbidden(id.clone()),
+        BatchGroupShape.NotFound(id) => BatchGroupMetadataResult.NotFound(id.clone()),
+    }
+}
+
+fn parse_refresh_entries(parent: Node, child_tag: str, is_community: bool) -> Vec<BatchGroupMetadataResult> fails { GroupNodeError } {
+    let bad_content: bool = match parent.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(_) => true,
+        _ => false,
+    }
+    let container: str = if is_community { "communities" } else { "groups" }
+    if bad_content {
+        fail GroupNodeError.MissingParticipating { container: container.clone(), child: child_tag.clone() }
+    }
+    let rows: Vec<BatchGroupMetadataResult> = []
+    for child in node_children_by_tag(parent.clone(), child_tag.clone()) {
+        rows.push(batch_group_result(child.clone(), is_community)?)
+    }
+    let populated: bool = match parent.content.clone() {
+        NodeContent.Nodes(nodes) => !nodes.is_empty(),
+        _ => false,
+    }
+    if populated && rows.is_empty() {
+        fail GroupNodeError.MissingParticipating { container: container.clone(), child: child_tag.clone() }
+    }
+    rows.clone()
+}
+
+pub fn group_participating_refresh_parse(spec: GroupParticipatingRefreshIq, n: Node) -> Vec<BatchGroupMetadataResult> fails { GroupNodeError } {
+    let rows: Vec<BatchGroupMetadataResult> = []
+    let seen: bool = false
+    if n.tag == "groups" || n.tag == "communities" {
+        let is_community: bool = n.tag == "communities"
+        let child_tag: str = if is_community { "community" } else { "group" }
+        for row in parse_refresh_entries(n.clone(), child_tag.clone(), is_community)? {
+            rows.push(row.clone())
+        }
+        seen = true
+    } else {
+        let direct_group: bool = false
+        let direct_community: bool = false
+        for child in node_children(n.clone()) {
+            match child.tag.clone() {
+                "groups" => {
+                    seen = true
+                    for row in parse_refresh_entries(child.clone(), "group", false)? {
+                        rows.push(row.clone())
+                    }
+                },
+                "communities" => {
+                    seen = true
+                    for row in parse_refresh_entries(child.clone(), "community", true)? {
+                        rows.push(row.clone())
+                    }
+                },
+                "group" => direct_group = true,
+                "community" => direct_community = true,
+                _ => {}
+            }
+        }
+        if direct_group {
+            seen = true
+            for row in parse_refresh_entries(n.clone(), "group", false)? {
+                rows.push(row.clone())
+            }
+        }
+        if direct_community {
+            seen = true
+            for row in parse_refresh_entries(n.clone(), "community", true)? {
+                rows.push(row.clone())
+            }
+        }
+    }
+    if !seen {
+        fail GroupNodeError.MissingParticipating { container: "groups", child: "group" }
+    }
+    rows.clone()
+}
+
+fn batch_group_iq(jids: Vec<Jid>) -> InfoQuery {
+    let children: Vec<Node> = []
+    for j in jids {
+        children.push(Node { tag: "group", attrs: [Attr { key: "jid", value: j.render() }], content: NodeContent.Empty })
+    }
+    iq_get(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([Node { tag: "query", attrs: [], content: NodeContent.Nodes(children.clone()) }]))
+}
+
+pub struct BatchGetGroupInfoIq {
+    pub group_jids: Vec<Jid>,
+}
+
+pub fn batch_get_group_info_new(jids: Vec<Jid>) -> BatchGetGroupInfoIq {
+    BatchGetGroupInfoIq { group_jids: jids.clone() }
+}
+
+pub fn batch_get_group_info_build(spec: BatchGetGroupInfoIq) -> InfoQuery {
+    batch_group_iq(spec.group_jids.clone())
+}
+
+pub fn batch_get_group_info_parse(spec: BatchGetGroupInfoIq, n: Node) -> Vec<BatchGroupMetadataResult> fails { GroupNodeError } {
+    let first = req_child_g(n.clone(), "groups")?
+    let _ = first.clone()
+    let rows: Vec<BatchGroupMetadataResult> = []
+    for container in node_children_by_tag(n.clone(), "groups") {
+        for row in parse_refresh_entries(container.clone(), "group", false)? {
+            rows.push(row.clone())
+        }
+    }
+    rows.clone()
+}
+
+pub struct BatchGetGroupOverviewIq {
+    pub group_jids: Vec<Jid>,
+}
+
+pub fn batch_get_group_overview_new(jids: Vec<Jid>) -> BatchGetGroupOverviewIq {
+    BatchGetGroupOverviewIq { group_jids: jids.clone() }
+}
+
+pub fn batch_get_group_overview_build(spec: BatchGetGroupOverviewIq) -> InfoQuery {
+    batch_group_iq(spec.group_jids.clone())
+}
+
+pub fn batch_get_group_overview_parse(spec: BatchGetGroupOverviewIq, n: Node) -> Vec<BatchGroupOverviewResult> fails { GroupNodeError } {
+    let container = req_child_g(n.clone(), "groups")?
+    let rows: Vec<BatchGroupOverviewResult> = []
+    for child in node_children_by_tag(container.clone(), "group") {
+        match batch_group_shape(child.clone())? {
+            BatchGroupShape.Full => rows.push(BatchGroupOverviewResult.Full(parse_group_overview_data(child.clone())?)),
+            BatchGroupShape.Truncated { id, size } => rows.push(BatchGroupOverviewResult.Truncated { id: id.clone(), size }),
+            BatchGroupShape.Forbidden(id) => rows.push(BatchGroupOverviewResult.Forbidden(id.clone())),
+            BatchGroupShape.NotFound(id) => rows.push(BatchGroupOverviewResult.NotFound(id.clone())),
+        }
+    }
+    rows.clone()
+}

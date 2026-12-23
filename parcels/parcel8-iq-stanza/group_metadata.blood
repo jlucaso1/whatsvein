@@ -1,0 +1,711 @@
+namespace parcel8_iq_stanza
+
+pub struct GroupMetadataResponse {
+    pub id: Jid,
+    pub subject: Option<GroupSubject>,
+    pub notify: Option<str>,
+    pub addressing_mode: AddressingMode,
+    pub participants: Vec<GroupParticipantResponse>,
+    pub creator: Option<Jid>,
+    pub creator_pn: Option<Jid>,
+    pub creator_username: Option<str>,
+    pub creator_country_code: Option<str>,
+    pub creation_time: Option<u64>,
+    pub participant_version_id: Option<str>,
+    pub admin_version_id: Option<str>,
+    pub open_thread_id: Option<str>,
+    pub has_missing_participant_identification: bool,
+    pub subject_time: Option<u64>,
+    pub subject_owner: Option<Jid>,
+    pub subject_owner_pn: Option<Jid>,
+    pub subject_owner_username: Option<str>,
+    pub description: Option<str>,
+    pub description_id: Option<str>,
+    pub description_owner: Option<Jid>,
+    pub description_owner_pn: Option<Jid>,
+    pub description_owner_username: Option<str>,
+    pub description_time: Option<u64>,
+    pub is_locked: bool,
+    pub is_announcement: bool,
+    pub ephemeral: Option<GroupEphemeralSettings>,
+    pub membership_approval: bool,
+    pub member_add_mode: Option<MemberAddMode>,
+    pub member_link_mode: Option<MemberLinkMode>,
+    pub size: Option<u32>,
+    pub is_parent_group: bool,
+    pub parent_membership_approval_required: bool,
+    pub parent_group_jid: Option<Jid>,
+    pub is_default_sub_group: bool,
+    pub is_general_chat: bool,
+    pub allow_non_admin_sub_group_creation: bool,
+    pub no_frequently_forwarded: bool,
+    pub member_share_history_mode: Option<MemberShareHistoryMode>,
+    pub growth_locked: Option<GrowthLockInfo>,
+    pub is_suspended: bool,
+    pub suspension_can_auto_file: bool,
+    pub appeal_status: Option<GroupAppealStatus>,
+    pub appeal_update_time: Option<u64>,
+    pub is_support_group: bool,
+    pub allow_admin_reports: bool,
+    pub is_hidden_group: bool,
+    pub is_incognito: bool,
+    pub has_group_history: bool,
+    pub is_auto_add_disabled: bool,
+    pub has_capi: bool,
+    pub evolution_version: Option<u32>,
+    pub has_group_safety_check: bool,
+    pub participant_label_enabled: bool,
+    pub is_limit_sharing_enabled: bool,
+    pub limit_sharing_trigger: Option<u32>,
+}
+
+fn mode_add_of(n: Node) -> Option<MemberAddMode> {
+    match node_first_child(n, "member_add_mode") {
+        Option.Some(c) => {
+            match node_content_as_string(c) {
+                Option.Some(s) => member_add_mode_from_wire(s),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+fn mode_link_of(n: Node) -> Option<MemberLinkMode> {
+    match node_first_child(n, "member_link_mode") {
+        Option.Some(c) => {
+            match node_content_as_string(c) {
+                Option.Some(s) => member_link_mode_from_wire(s),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+fn mode_share_of(n: Node) -> Option<MemberShareHistoryMode> {
+    match node_first_child(n, "member_share_group_history_mode") {
+        Option.Some(c) => {
+            match node_content_as_string(c) {
+                Option.Some(s) => member_share_history_mode_from_wire(s),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+fn has_child(n: Node, tag: str) -> bool {
+    match node_first_child(n, tag) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+pub fn parse_group_metadata_response(n: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    if n.tag != "group" && n.tag != "community" {
+        fail GroupNodeError.UnexpectedGroupTag(n.tag.clone())
+    }
+    let id_str = match node_attr(n.clone(), "id") {
+        Option.Some(s) => s,
+        Option.None => fail GroupNodeError.MissingId,
+    }
+    let id = try { parse_group_id(id_str.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+    let subject: Option<GroupSubject> = match node_attr(n.clone(), "subject") {
+        Option.Some(s) => Option.Some(group_subject_unchecked(s.clone())),
+        Option.None => Option.None,
+    }
+    let addressing_str = match node_attr(n.clone(), "addressing_mode") {
+        Option.Some(s) => s,
+        Option.None => "pn",
+    }
+    let addressing_mode = addressing_mode_from_wire(addressing_str.clone())?
+    let size = group_optional_bounded_u32_attr(n.clone(), "size", GROUP_INFO_PARTICIPANT_LIMIT)?
+    let participants: Vec<GroupParticipantResponse> = []
+    for child in node_children_by_tag(n.clone(), "participant") {
+        participants.push(parse_group_participant_response(child)?)
+    }
+    if participants.len() > GROUP_INFO_PARTICIPANT_LIMIT.to_u64() {
+        fail GroupNodeError.TooManyParticipants(participants.len())
+    }
+    let ephemeral: Option<GroupEphemeralSettings> = match node_first_child(n.clone(), "ephemeral") {
+        Option.Some(c) => Option.Some(parse_group_ephemeral_settings(c)?),
+        Option.None => Option.None,
+    }
+    let membership_approval: bool = match node_first_child(n.clone(), "membership_approval_mode") {
+        Option.Some(mode_node) => {
+            match node_first_child(mode_node, "group_join") {
+                Option.Some(join_node) => match node_attr(join_node, "state") {
+                    Option.Some(s) => s == "on",
+                    Option.None => false,
+                },
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+    let desc_node = node_first_child(n.clone(), "description")
+    let description: Option<str> = match desc_node.clone() {
+        Option.Some(d) => {
+            match node_first_child(d, "body") {
+                Option.Some(body) => node_content_as_string(body),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+    let description_id: Option<str> = match desc_node.clone() {
+        Option.Some(d) => node_attr(d, "id"),
+        Option.None => Option.None,
+    }
+    let description_owner: Option<Jid> = match desc_node.clone() {
+        Option.Some(d) => optional_attr_jid(d, "participant"),
+        Option.None => Option.None,
+    }
+    let description_owner_pn: Option<Jid> = match desc_node.clone() {
+        Option.Some(d) => optional_attr_jid(d, "participant_pn"),
+        Option.None => Option.None,
+    }
+    let description_owner_username: Option<str> = match desc_node.clone() {
+        Option.Some(d) => node_attr(d, "participant_username"),
+        Option.None => Option.None,
+    }
+    let description_time: Option<u64> = match desc_node.clone() {
+        Option.Some(d) => {
+            match node_attr(d, "t") {
+                Option.Some(s) => rust_parse_u64_opt(s),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+    let parent_node = node_first_child(n.clone(), "parent")
+    let is_parent_group: bool = match parent_node.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let parent_membership_approval_required: bool = match parent_node.clone() {
+        Option.Some(p) => {
+            match node_attr(p, "default_membership_approval_mode") {
+                Option.Some(v) => v == "request_required",
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+    let growth_locked: Option<GrowthLockInfo> = match node_first_child(n.clone(), "growth_locked") {
+        Option.Some(g) => {
+            let lock_type: str = match node_attr(g.clone(), "type") {
+                Option.Some(s) => s,
+                Option.None => "",
+            }
+            let expiration: u64 = match node_attr(g.clone(), "expiration") {
+                Option.Some(s) => {
+                    match rust_parse_u64_opt(s.clone()) {
+                        Option.Some(v) => v,
+                        Option.None => 0,
+                    }
+                },
+                Option.None => 0,
+            }
+            Option.Some(GrowthLockInfo { lock_type: lock_type.clone(), expiration })
+        },
+        Option.None => Option.None,
+    }
+    let suspended_node = node_first_child(n.clone(), "suspended")
+    let is_suspended: bool = match suspended_node.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let suspension_can_auto_file: bool = match suspended_node.clone() {
+        Option.Some(s) => {
+            match node_attr(s, "can_auto_file") {
+                Option.Some(v) => {
+                    match protocol_bool_value(v.clone()) {
+                        Option.Some(b) => b,
+                        Option.None => fail GroupNodeError.Binary(binary_bool_list_message([binary_bool_error("can_auto_file", v.clone())])),
+                    }
+                },
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+    let appeal_status: Option<GroupAppealStatus> = match node_first_child(n.clone(), "appeal_status") {
+        Option.Some(a) => {
+            let v = match node_attr(a, "type") {
+                Option.Some(s) => s,
+                Option.None => fail GroupNodeError.MissingNodeAttribute { node: "appeal_status", attribute: "type" },
+            }
+            match group_appeal_status_from_wire(v.clone()) {
+                Option.Some(st) => Option.Some(st),
+                Option.None => fail GroupNodeError.InvalidAppealStatus(v.clone()),
+            }
+        },
+        Option.None => Option.None,
+    }
+    let appeal_update_time: Option<u64> = match node_first_child(n.clone(), "appeal_update_time") {
+        Option.Some(a) => {
+            match group_optional_u64_attr(a, "value")? {
+                Option.Some(v) => Option.Some(v),
+                Option.None => fail GroupNodeError.MissingNodeAttribute { node: "appeal_update_time", attribute: "value" },
+            }
+        },
+        Option.None => Option.None,
+    }
+    let evolution_version: Option<u32> = match node_first_child(n.clone(), "evolution_version") {
+        Option.Some(e) => {
+            match group_optional_bounded_u32_attr(e, "value", GROUP_EVOLUTION_VERSION_MAX)? {
+                Option.Some(v) => Option.Some(v),
+                Option.None => fail GroupNodeError.MissingNodeAttribute { node: "evolution_version", attribute: "value" },
+            }
+        },
+        Option.None => Option.None,
+    }
+    let limit_sharing_node = node_first_child(n.clone(), "limit_sharing_enabled")
+    let is_limit_sharing_enabled: bool = match limit_sharing_node.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let limit_sharing_trigger: Option<u32> = match limit_sharing_node.clone() {
+        Option.Some(l) => group_optional_bounded_u32_attr(l, "trigger", GROUP_SETTING_TRIGGER_MAX)?,
+        Option.None => Option.None,
+    }
+    let parent_group_jid: Option<Jid> = match node_first_child(n.clone(), "linked_parent") {
+        Option.Some(p) => optional_attr_jid(p, "jid"),
+        Option.None => Option.None,
+    }
+    GroupMetadataResponse {
+        id: id.clone(),
+        subject: subject.clone(),
+        notify: node_attr(n.clone(), "notify"),
+        addressing_mode: addressing_mode.clone(),
+        participants: participants.clone(),
+        creator: optional_attr_jid(n.clone(), "creator"),
+        creator_pn: optional_attr_jid(n.clone(), "creator_pn"),
+        creator_username: node_attr(n.clone(), "creator_username"),
+        creator_country_code: node_attr(n.clone(), "creator_country_code"),
+        creation_time: optional_attr_u64(n.clone(), "creation"),
+        participant_version_id: node_attr(n.clone(), "p_v_id"),
+        admin_version_id: node_attr(n.clone(), "a_v_id"),
+        open_thread_id: node_attr(n.clone(), "open_thread_id"),
+        has_missing_participant_identification: has_child(n.clone(), "missing_participant_identification"),
+        subject_time: optional_attr_u64(n.clone(), "s_t"),
+        subject_owner: optional_attr_jid(n.clone(), "s_o"),
+        subject_owner_pn: optional_attr_jid(n.clone(), "s_o_pn"),
+        subject_owner_username: node_attr(n.clone(), "s_o_username"),
+        description: description.clone(),
+        description_id: description_id.clone(),
+        description_owner: description_owner.clone(),
+        description_owner_pn: description_owner_pn.clone(),
+        description_owner_username: description_owner_username.clone(),
+        description_time: description_time.clone(),
+        is_locked: has_child(n.clone(), "locked"),
+        is_announcement: has_child(n.clone(), "announcement"),
+        ephemeral: ephemeral.clone(),
+        membership_approval,
+        member_add_mode: mode_add_of(n.clone()),
+        member_link_mode: mode_link_of(n.clone()),
+        size: size.clone(),
+        is_parent_group,
+        parent_membership_approval_required,
+        parent_group_jid: parent_group_jid.clone(),
+        is_default_sub_group: has_child(n.clone(), "default_sub_group"),
+        is_general_chat: has_child(n.clone(), "general_chat"),
+        allow_non_admin_sub_group_creation: has_child(n.clone(), "allow_non_admin_sub_group_creation"),
+        no_frequently_forwarded: has_child(n.clone(), "no_frequently_forwarded"),
+        member_share_history_mode: mode_share_of(n.clone()),
+        growth_locked: growth_locked.clone(),
+        is_suspended,
+        suspension_can_auto_file,
+        appeal_status: appeal_status.clone(),
+        appeal_update_time: appeal_update_time.clone(),
+        is_support_group: has_child(n.clone(), "support"),
+        allow_admin_reports: has_child(n.clone(), "allow_admin_reports"),
+        is_hidden_group: has_child(n.clone(), "hidden_group"),
+        is_incognito: has_child(n.clone(), "incognito"),
+        has_group_history: has_child(n.clone(), "group_history"),
+        is_auto_add_disabled: has_child(n.clone(), "auto_add_disabled"),
+        has_capi: has_child(n.clone(), "capi"),
+        evolution_version: evolution_version.clone(),
+        has_group_safety_check: has_child(n.clone(), "group_safety_check"),
+        participant_label_enabled: has_child(n.clone(), "participant_label_enabled"),
+        is_limit_sharing_enabled,
+        limit_sharing_trigger: limit_sharing_trigger.clone(),
+    }
+}
+
+fn empty_node(tag: str) -> Node {
+    Node { tag: tag.clone(), attrs: [], content: NodeContent.Empty }
+}
+
+pub fn group_metadata_to_node(m: GroupMetadataResponse) -> Node {
+    let children: Vec<Node> = []
+    for p in m.participants.clone() {
+        children.push(group_participant_response_to_node(p.clone()))
+    }
+    if m.has_missing_participant_identification {
+        children.push(empty_node("missing_participant_identification"))
+    }
+    if m.is_locked {
+        children.push(empty_node("locked"))
+    }
+    if m.is_announcement {
+        children.push(empty_node("announcement"))
+    }
+    match m.ephemeral.clone() {
+        Option.Some(e) => children.push(group_ephemeral_settings_to_node(e.clone())),
+        Option.None => {}
+    }
+    if m.membership_approval {
+        children.push(Node {
+            tag: "membership_approval_mode",
+            attrs: [],
+            content: NodeContent.Nodes([Node { tag: "group_join", attrs: [Attr { key: "state", value: "on" }], content: NodeContent.Empty }]),
+        })
+    }
+    match m.member_add_mode.clone() {
+        Option.Some(mode) => children.push(Node { tag: "member_add_mode", attrs: [], content: NodeContent.String(mode.wire()) }),
+        Option.None => {}
+    }
+    match m.member_link_mode.clone() {
+        Option.Some(mode) => children.push(Node { tag: "member_link_mode", attrs: [], content: NodeContent.String(mode.wire()) }),
+        Option.None => {}
+    }
+    let has_desc = m.description.is_some() || m.description_id.is_some() || m.description_owner.is_some() || m.description_owner_pn.is_some() || m.description_owner_username.is_some() || m.description_time.is_some()
+    if has_desc {
+        let dattrs: Vec<Attr> = []
+        match m.description_id.clone() {
+            Option.Some(v) => dattrs.push(Attr { key: "id", value: v.clone() }),
+            Option.None => {}
+        }
+        match m.description_owner.clone() {
+            Option.Some(v) => dattrs.push(Attr { key: "participant", value: v.render() }),
+            Option.None => {}
+        }
+        match m.description_owner_pn.clone() {
+            Option.Some(v) => dattrs.push(Attr { key: "participant_pn", value: v.render() }),
+            Option.None => {}
+        }
+        match m.description_owner_username.clone() {
+            Option.Some(v) => dattrs.push(Attr { key: "participant_username", value: v.clone() }),
+            Option.None => {}
+        }
+        match m.description_time {
+            Option.Some(v) => dattrs.push(Attr { key: "t", value: "${v}" }),
+            Option.None => {}
+        }
+        let dcontent: NodeContent = match m.description.clone() {
+            Option.Some(v) => NodeContent.Nodes([Node { tag: "body", attrs: [], content: NodeContent.String(v.clone()) }]),
+            Option.None => NodeContent.Empty,
+        }
+        children.push(Node { tag: "description", attrs: dattrs.clone(), content: dcontent.clone() })
+    }
+    if m.is_parent_group {
+        let pattrs: Vec<Attr> = []
+        if m.parent_membership_approval_required {
+            pattrs.push(Attr { key: "default_membership_approval_mode", value: "request_required" })
+        }
+        children.push(Node { tag: "parent", attrs: pattrs.clone(), content: NodeContent.Empty })
+    }
+    match m.parent_group_jid.clone() {
+        Option.Some(v) => children.push(Node { tag: "linked_parent", attrs: [Attr { key: "jid", value: v.render() }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    if m.is_default_sub_group {
+        children.push(empty_node("default_sub_group"))
+    }
+    if m.is_general_chat {
+        children.push(empty_node("general_chat"))
+    }
+    if m.allow_non_admin_sub_group_creation {
+        children.push(empty_node("allow_non_admin_sub_group_creation"))
+    }
+    if m.no_frequently_forwarded {
+        children.push(empty_node("no_frequently_forwarded"))
+    }
+    match m.member_share_history_mode.clone() {
+        Option.Some(mode) => children.push(Node { tag: "member_share_group_history_mode", attrs: [], content: NodeContent.String(mode.wire()) }),
+        Option.None => {}
+    }
+    match m.growth_locked.clone() {
+        Option.Some(g) => children.push(Node {
+            tag: "growth_locked",
+            attrs: [Attr { key: "type", value: g.lock_type.clone() }, Attr { key: "expiration", value: "${g.expiration}" }],
+            content: NodeContent.Empty,
+        }),
+        Option.None => {}
+    }
+    if m.is_support_group {
+        children.push(empty_node("support"))
+    }
+    if m.is_suspended {
+        let sattrs: Vec<Attr> = []
+        if m.suspension_can_auto_file {
+            sattrs.push(Attr { key: "can_auto_file", value: "true" })
+        }
+        children.push(Node { tag: "suspended", attrs: sattrs.clone(), content: NodeContent.Empty })
+    }
+    match m.appeal_status.clone() {
+        Option.Some(st) => children.push(Node { tag: "appeal_status", attrs: [Attr { key: "type", value: st.wire() }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    match m.appeal_update_time {
+        Option.Some(v) => children.push(Node { tag: "appeal_update_time", attrs: [Attr { key: "value", value: "${v}" }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    if m.allow_admin_reports {
+        children.push(empty_node("allow_admin_reports"))
+    }
+    if m.is_hidden_group {
+        children.push(empty_node("hidden_group"))
+    }
+    if m.is_incognito {
+        children.push(empty_node("incognito"))
+    }
+    if m.has_group_history {
+        children.push(empty_node("group_history"))
+    }
+    if m.is_auto_add_disabled {
+        children.push(empty_node("auto_add_disabled"))
+    }
+    if m.has_capi {
+        children.push(empty_node("capi"))
+    }
+    match m.evolution_version {
+        Option.Some(v) => children.push(Node { tag: "evolution_version", attrs: [Attr { key: "value", value: "${v}" }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    if m.has_group_safety_check {
+        children.push(empty_node("group_safety_check"))
+    }
+    if m.participant_label_enabled {
+        children.push(empty_node("participant_label_enabled"))
+    }
+    if m.is_limit_sharing_enabled {
+        let attrs: Vec<Attr> = []
+        match m.limit_sharing_trigger {
+            Option.Some(v) => attrs.push(Attr { key: "trigger", value: "${v}" }),
+            Option.None => {}
+        }
+        children.push(Node { tag: "limit_sharing_enabled", attrs: attrs.clone(), content: NodeContent.Empty })
+    }
+    let attrs: Vec<Attr> = [
+        Attr { key: "id", value: m.id.render() },
+        Attr { key: "addressing_mode", value: m.addressing_mode.wire() },
+    ]
+    match m.subject.clone() {
+        Option.Some(s) => attrs.push(Attr { key: "subject", value: group_subject_text(s) }),
+        Option.None => {}
+    }
+    match m.notify.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "notify", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.creator.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "creator", value: v.render() }),
+        Option.None => {}
+    }
+    match m.creator_pn.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "creator_pn", value: v.render() }),
+        Option.None => {}
+    }
+    match m.creator_username.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "creator_username", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.creator_country_code.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "creator_country_code", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.creation_time {
+        Option.Some(v) => attrs.push(Attr { key: "creation", value: "${v}" }),
+        Option.None => {}
+    }
+    match m.participant_version_id.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "p_v_id", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.admin_version_id.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "a_v_id", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.open_thread_id.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "open_thread_id", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.subject_time {
+        Option.Some(v) => attrs.push(Attr { key: "s_t", value: "${v}" }),
+        Option.None => {}
+    }
+    match m.subject_owner.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "s_o", value: v.render() }),
+        Option.None => {}
+    }
+    match m.subject_owner_pn.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "s_o_pn", value: v.render() }),
+        Option.None => {}
+    }
+    match m.subject_owner_username.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "s_o_username", value: v.clone() }),
+        Option.None => {}
+    }
+    match m.size {
+        Option.Some(v) => attrs.push(Attr { key: "size", value: "${v}" }),
+        Option.None => {}
+    }
+    Node { tag: "group", attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) }
+}
+
+pub struct GroupOverviewData {
+    pub id: Jid,
+    pub subject: Option<str>,
+    pub size: Option<u32>,
+    pub is_parent_group: bool,
+    pub parent_group_jid: Option<Jid>,
+    pub is_default_sub_group: bool,
+    pub is_general_chat: bool,
+}
+
+pub fn parse_group_overview_data(n: Node) -> GroupOverviewData fails { GroupNodeError } {
+    if n.tag != "group" && n.tag != "community" {
+        fail GroupNodeError.UnexpectedGroupTag(n.tag.clone())
+    }
+    let id_str = match node_attr(n.clone(), "id") {
+        Option.Some(s) => s,
+        Option.None => fail GroupNodeError.MissingId,
+    }
+    let id = try { parse_group_id(id_str.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+    let size = group_optional_bounded_u32_attr(n.clone(), "size", GROUP_INFO_PARTICIPANT_LIMIT)?
+    let parent_group_jid: Option<Jid> = match node_first_child(n.clone(), "linked_parent") {
+        Option.Some(p) => {
+            let raw = match node_attr(p, "jid") {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.Binary("Missing required attribute: jid"),
+            }
+            let j = try { parse_jid(raw.clone())? } catch { e => fail GroupNodeError.Binary("JID parsing error: ${e.message()}") }
+            Option.Some(j)
+        },
+        Option.None => Option.None,
+    }
+    GroupOverviewData {
+        id: id.clone(),
+        subject: node_attr(n.clone(), "subject"),
+        size: size.clone(),
+        is_parent_group: has_child(n.clone(), "parent"),
+        parent_group_jid: parent_group_jid.clone(),
+        is_default_sub_group: has_child(n.clone(), "default_sub_group"),
+        is_general_chat: has_child(n.clone(), "general_chat"),
+    }
+}
+
+pub fn group_overview_to_node(o: GroupOverviewData) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "id", value: o.id.render() }]
+    match o.subject.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "subject", value: v.clone() }),
+        Option.None => {}
+    }
+    match o.size {
+        Option.Some(v) => attrs.push(Attr { key: "size", value: "${v}" }),
+        Option.None => {}
+    }
+    let children: Vec<Node> = []
+    if o.is_parent_group {
+        children.push(empty_node("parent"))
+    }
+    match o.parent_group_jid.clone() {
+        Option.Some(v) => children.push(Node { tag: "linked_parent", attrs: [Attr { key: "jid", value: v.render() }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    if o.is_default_sub_group {
+        children.push(empty_node("default_sub_group"))
+    }
+    if o.is_general_chat {
+        children.push(empty_node("general_chat"))
+    }
+    Node { tag: "group", attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) }
+}
+
+pub struct GroupParticipatingRequest {
+    pub include_participants: bool,
+    pub include_description: bool,
+}
+
+pub fn group_participating_request_new() -> GroupParticipatingRequest {
+    GroupParticipatingRequest { include_participants: true, include_description: true }
+}
+
+pub fn group_participating_request_overview() -> GroupParticipatingRequest {
+    GroupParticipatingRequest { include_participants: false, include_description: false }
+}
+
+pub fn group_participating_request_to_node(r: GroupParticipatingRequest) -> Node {
+    let children: Vec<Node> = []
+    if r.include_participants {
+        children.push(empty_node("participants"))
+    }
+    if r.include_description {
+        children.push(empty_node("description"))
+    }
+    Node { tag: "participating", attrs: [], content: NodeContent.Nodes(children.clone()) }
+}
+
+pub fn parse_group_participating_request(n: Node) -> GroupParticipatingRequest fails { GroupNodeError } {
+    if n.tag != "participating" {
+        fail GroupNodeError.UnexpectedTag { expected: "participating", actual: n.tag.clone() }
+    }
+    GroupParticipatingRequest {
+        include_participants: has_child(n.clone(), "participants"),
+        include_description: has_child(n.clone(), "description"),
+    }
+}
+
+pub struct GroupParticipatingResponse {
+    pub groups: Vec<GroupMetadataResponse>,
+}
+
+pub struct GroupParticipatingOverviewResponse {
+    pub groups: Vec<GroupOverviewData>,
+}
+
+pub fn parse_group_participating_response_node(n: Node) -> GroupParticipatingResponse fails { GroupNodeError } {
+    let child_tag: str = match n.tag.clone() {
+        "groups" => "group",
+        "communities" => "community",
+        _ => fail GroupNodeError.UnexpectedParticipatingTag(n.tag.clone()),
+    }
+    let groups: Vec<GroupMetadataResponse> = []
+    for child in node_children_by_tag(n.clone(), child_tag.clone()) {
+        groups.push(parse_group_metadata_response(child)?)
+    }
+    GroupParticipatingResponse { groups: groups.clone() }
+}
+
+pub fn group_participating_response_to_node(r: GroupParticipatingResponse) -> Node {
+    let children: Vec<Node> = []
+    for g in r.groups {
+        children.push(group_metadata_to_node(g.clone()))
+    }
+    Node { tag: "groups", attrs: [], content: NodeContent.Nodes(children.clone()) }
+}
+
+pub fn parse_group_participating_overview_response_node(n: Node) -> GroupParticipatingOverviewResponse fails { GroupNodeError } {
+    let child_tag: str = match n.tag.clone() {
+        "groups" => "group",
+        "communities" => "community",
+        _ => fail GroupNodeError.UnexpectedParticipatingTag(n.tag.clone()),
+    }
+    let groups: Vec<GroupOverviewData> = []
+    for child in node_children_by_tag(n.clone(), child_tag.clone()) {
+        groups.push(parse_group_overview_data(child)?)
+    }
+    GroupParticipatingOverviewResponse { groups: groups.clone() }
+}
+
+pub fn group_participating_overview_response_to_node(r: GroupParticipatingOverviewResponse) -> Node {
+    let children: Vec<Node> = []
+    for g in r.groups {
+        children.push(group_overview_to_node(g.clone()))
+    }
+    Node { tag: "groups", attrs: [], content: NodeContent.Nodes(children.clone()) }
+}

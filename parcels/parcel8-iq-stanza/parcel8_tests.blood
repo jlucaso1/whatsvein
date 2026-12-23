@@ -43,6 +43,46 @@ test "tc token buckets and cs token" {
     assert compute_cs_token([1, 2, 3, 4], "12345@lid").len() == 32
 }
 
+test "group metadata and create" {
+    let node = Node {
+        tag: "group",
+        attrs: [Attr { key: "id", value: "120363000000000001@g.us" }, Attr { key: "subject", value: "Crew" }],
+        content: NodeContent.Nodes([
+            Node { tag: "participant", attrs: [Attr { key: "jid", value: "111@lid" }, Attr { key: "type", value: "admin" }], content: NodeContent.Empty },
+            Node { tag: "ephemeral", attrs: [Attr { key: "expiration", value: "86400" }, Attr { key: "trigger", value: "20" }], content: NodeContent.Empty },
+        ]),
+    }
+    let parsed = parse_group_metadata_response(node)?
+    assert parsed.participants.len() == 1
+    assert parsed.participants[0].participant_type == ParticipantType.Admin
+    assert parsed.ephemeral.is_some()
+    let oversized = try { group_subject_new("this subject is definitely longer than one hundred characters for the group subject limit in the oracle")?; "ok" } catch { e => e.code() }
+    assert oversized == "StringLengthError"
+    let opts = group_create_options_new("Crew")
+    let create_node = build_create_group_node(opts, "DESC1234")
+    assert create_node.tag == "create"
+    let live_id = ""
+    provide { std.sys.Random.Fixed } {
+        live_id = generate_description_id_live()?
+    }
+    assert live_id.len() == 8
+}
+
+test "group query batch and join" {
+    let gid = parse_jid("120363000000000001@g.us")?
+    let spec = group_query_with_phash(gid.clone(), Option.Some("2:abc"))
+    let q = group_query_build(spec.clone())
+    assert q.xmlns == "w:g2"
+    let outcome = group_query_parse(group_query_new(gid.clone()), Node { tag: "iq", attrs: [], content: NodeContent.Empty })?
+    let not_modified: bool = match outcome {
+        GroupMetadataOutcome.NotModified => true,
+        GroupMetadataOutcome.Full(_) => false,
+    }
+    assert not_modified
+    let joined = accept_group_invite_v4_parse(accept_group_invite_v4_new(gid.clone(), "CODE", 42, parse_jid("111@lid")?), Node { tag: "iq", attrs: [], content: NodeContent.Empty })?
+    assert join_group_result_jid(joined.clone()).render() == "120363000000000001@g.us"
+}
+
 test "receipt helpers" {
     let node = Node {
         tag: "receipt",

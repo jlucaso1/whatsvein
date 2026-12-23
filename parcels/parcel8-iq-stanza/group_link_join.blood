@@ -1,0 +1,615 @@
+namespace parcel8_iq_stanza
+
+pub struct LinkedGroupResult {
+    pub jid: Jid,
+    pub error: Option<u32>,
+}
+
+pub struct LinkSubgroup {
+    pub jid: Jid,
+    pub hidden_group: bool,
+}
+
+pub fn link_subgroup_visible(jid: Jid) -> LinkSubgroup {
+    LinkSubgroup { jid: jid.clone(), hidden_group: false }
+}
+
+pub fn link_subgroup_hidden(jid: Jid) -> LinkSubgroup {
+    LinkSubgroup { jid: jid.clone(), hidden_group: true }
+}
+
+pub struct LinkSubgroupsResponse {
+    pub groups: Vec<LinkedGroupResult>,
+}
+
+pub struct UnlinkSubgroupsResponse {
+    pub groups: Vec<LinkedGroupResult>,
+}
+
+pub struct LinkSubgroupsIq {
+    pub parent_jid: Jid,
+    pub groups: Vec<LinkSubgroup>,
+}
+
+pub fn link_subgroups_new(parent_jid: Jid, subgroup_jids: Vec<Jid>) -> LinkSubgroupsIq {
+    let groups: Vec<LinkSubgroup> = []
+    for j in subgroup_jids {
+        groups.push(link_subgroup_visible(j.clone()))
+    }
+    LinkSubgroupsIq { parent_jid: parent_jid.clone(), groups: groups.clone() }
+}
+
+pub fn link_subgroups_new_with_groups(parent_jid: Jid, groups: Vec<LinkSubgroup>) -> LinkSubgroupsIq {
+    LinkSubgroupsIq { parent_jid: parent_jid.clone(), groups: groups.clone() }
+}
+
+pub fn link_subgroups_build(spec: LinkSubgroupsIq) -> InfoQuery {
+    let group_nodes: Vec<Node> = []
+    for g in spec.groups.clone() {
+        let content: NodeContent = if g.hidden_group {
+            NodeContent.Nodes([empty_node("hidden_group")])
+        } else {
+            NodeContent.Empty
+        }
+        group_nodes.push(Node { tag: "group", attrs: [Attr { key: "jid", value: g.jid.render() }], content: content.clone() })
+    }
+    let link_node = Node {
+        tag: "link",
+        attrs: [Attr { key: "link_type", value: "sub_group" }],
+        content: NodeContent.Nodes(group_nodes.clone()),
+    }
+    let links_node = Node { tag: "links", attrs: [], content: NodeContent.Nodes([link_node]) }
+    iq_set(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([links_node]))
+}
+
+fn parse_linked_rows(container: Node) -> Vec<LinkedGroupResult> fails { GroupNodeError } {
+    let rows: Vec<LinkedGroupResult> = []
+    for child in node_children_by_tag(container.clone(), "group") {
+        let jid_str = req_attr_g(child.clone(), "jid")?
+        let jid = try { parse_jid(jid_str.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+        let error: Option<u32> = match node_attr(child.clone(), "error") {
+            Option.Some(s) => rust_parse_u32_opt(s),
+            Option.None => Option.None,
+        }
+        rows.push(LinkedGroupResult { jid: jid.clone(), error: error.clone() })
+    }
+    rows.clone()
+}
+
+pub fn link_subgroups_parse(spec: LinkSubgroupsIq, node: Node) -> LinkSubgroupsResponse fails { GroupNodeError } {
+    let links_node = req_child_g(node, "links")?
+    let link_node = req_child_g(links_node, "link")?
+    LinkSubgroupsResponse { groups: parse_linked_rows(link_node)? }
+}
+
+pub struct UnlinkSubgroupsIq {
+    pub parent_jid: Jid,
+    pub subgroup_jids: Vec<Jid>,
+    pub remove_orphan_members: bool,
+}
+
+pub fn unlink_subgroups_new(parent_jid: Jid, subgroup_jids: Vec<Jid>, remove_orphan_members: bool) -> UnlinkSubgroupsIq {
+    UnlinkSubgroupsIq { parent_jid: parent_jid.clone(), subgroup_jids: subgroup_jids.clone(), remove_orphan_members }
+}
+
+pub fn unlink_subgroups_build(spec: UnlinkSubgroupsIq) -> InfoQuery {
+    let group_nodes: Vec<Node> = []
+    for j in spec.subgroup_jids.clone() {
+        let attrs: Vec<Attr> = [Attr { key: "jid", value: j.render() }]
+        if spec.remove_orphan_members {
+            attrs.push(Attr { key: "remove_orphaned_members", value: "true" })
+        }
+        group_nodes.push(Node { tag: "group", attrs: attrs.clone(), content: NodeContent.Empty })
+    }
+    let unlink_node = Node {
+        tag: "unlink",
+        attrs: [Attr { key: "unlink_type", value: "sub_group" }],
+        content: NodeContent.Nodes(group_nodes.clone()),
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([unlink_node]))
+}
+
+pub fn unlink_subgroups_parse(spec: UnlinkSubgroupsIq, node: Node) -> UnlinkSubgroupsResponse fails { GroupNodeError } {
+    let unlink_node = req_child_g(node, "unlink")?
+    UnlinkSubgroupsResponse { groups: parse_linked_rows(unlink_node)? }
+}
+
+pub struct QueryLinkedGroupIq {
+    pub parent_jid: Jid,
+    pub subgroup_jid: Jid,
+}
+
+pub fn query_linked_group_new(parent_jid: Jid, subgroup_jid: Jid) -> QueryLinkedGroupIq {
+    QueryLinkedGroupIq { parent_jid: parent_jid.clone(), subgroup_jid: subgroup_jid.clone() }
+}
+
+pub fn query_linked_group_build(spec: QueryLinkedGroupIq) -> InfoQuery {
+    let node = Node {
+        tag: "query_linked",
+        attrs: [Attr { key: "type", value: "sub_group" }, Attr { key: "jid", value: spec.subgroup_jid.render() }],
+        content: NodeContent.Empty,
+    }
+    iq_get(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn query_linked_group_parse(spec: QueryLinkedGroupIq, node: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    let linked = req_child_g(node.clone(), "linked_group")?
+    let group_node = req_child_g(linked, "group")?
+    parse_group_metadata_response(group_node)?
+}
+
+pub struct GetLinkedGroupsParticipantsIq {
+    pub parent_jid: Jid,
+}
+
+pub fn get_linked_groups_participants_new(parent_jid: Jid) -> GetLinkedGroupsParticipantsIq {
+    GetLinkedGroupsParticipantsIq { parent_jid: parent_jid.clone() }
+}
+
+pub fn get_linked_groups_participants_build(spec: GetLinkedGroupsParticipantsIq) -> InfoQuery {
+    iq_get(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([empty_node("linked_groups_participants")]))
+}
+
+pub fn get_linked_groups_participants_parse(spec: GetLinkedGroupsParticipantsIq, node: Node) -> Vec<GroupParticipantResponse> fails { GroupNodeError } {
+    let container = req_child_g(node, "linked_groups_participants")?
+    let direct: Vec<GroupParticipantResponse> = []
+    for child in node_children_by_tag(container.clone(), "participant") {
+        direct.push(parse_group_participant_response(child)?)
+    }
+    if !direct.is_empty() {
+        return direct.clone()
+    }
+    let rows: Vec<GroupParticipantResponse> = []
+    for group_node in node_children_by_tag(container.clone(), "group") {
+        for child in node_children_by_tag(group_node.clone(), "participant") {
+            rows.push(parse_group_participant_response(child)?)
+        }
+    }
+    rows.clone()
+}
+
+pub enum JoinGroupResult {
+    Joined(Jid)
+    PendingApproval(Jid)
+}
+
+pub fn join_group_result_jid(r: JoinGroupResult) -> Jid {
+    match r {
+        JoinGroupResult.Joined(j) => j.clone(),
+        JoinGroupResult.PendingApproval(j) => j.clone(),
+    }
+}
+
+pub fn parse_join_group_response(node: Node) -> JoinGroupResult fails { GroupNodeError } {
+    match node_first_child(node.clone(), "group") {
+        Option.Some(g) => {
+            let jid_str = req_attr_g(g, "jid")?
+            let jid = try { parse_jid(jid_str.clone())? } catch { e => fail GroupNodeError.InvalidGroupJid(e) }
+            return JoinGroupResult.Joined(jid)
+        },
+        Option.None => {}
+    }
+    match node_first_child(node.clone(), "community") {
+        Option.Some(g) => {
+            let jid_str = req_attr_g(g, "jid")?
+            let jid = try { parse_jid(jid_str.clone())? } catch { e => fail GroupNodeError.InvalidGroupJid(e) }
+            return JoinGroupResult.Joined(jid)
+        },
+        Option.None => {}
+    }
+    match node_first_child(node.clone(), "membership_approval_request") {
+        Option.Some(a) => {
+            let jid_str = req_attr_g(a, "jid")?
+            let jid = try { parse_jid(jid_str.clone())? } catch { e => fail GroupNodeError.InvalidGroupJid(e) }
+            return JoinGroupResult.PendingApproval(jid)
+        },
+        Option.None => {}
+    }
+    fail GroupNodeError.MissingJoinResult
+}
+
+pub struct AcceptGroupInviteIq {
+    pub code: str,
+}
+
+pub fn accept_group_invite_new(code: str) -> AcceptGroupInviteIq {
+    AcceptGroupInviteIq { code: code.clone() }
+}
+
+pub fn accept_group_invite_build(spec: AcceptGroupInviteIq) -> InfoQuery {
+    let node = Node { tag: "invite", attrs: [Attr { key: "code", value: spec.code.clone() }], content: NodeContent.Empty }
+    iq_set(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([node]))
+}
+
+pub fn accept_group_invite_parse(spec: AcceptGroupInviteIq, node: Node) -> JoinGroupResult fails { GroupNodeError } {
+    parse_join_group_response(node)?
+}
+
+pub struct AcceptGroupInviteV4Iq {
+    pub group_jid: Jid,
+    pub code: str,
+    pub expiration: i64,
+    pub admin_jid: Jid,
+}
+
+pub fn accept_group_invite_v4_new(group_jid: Jid, code: str, expiration: i64, admin_jid: Jid) -> AcceptGroupInviteV4Iq {
+    AcceptGroupInviteV4Iq { group_jid: group_jid.clone(), code: code.clone(), expiration, admin_jid: admin_jid.clone() }
+}
+
+pub fn accept_group_invite_v4_build(spec: AcceptGroupInviteV4Iq) -> InfoQuery {
+    let node = Node {
+        tag: "accept",
+        attrs: [
+            Attr { key: "code", value: spec.code.clone() },
+            Attr { key: "expiration", value: "${spec.expiration}" },
+            Attr { key: "admin", value: spec.admin_jid.render() },
+        ],
+        content: NodeContent.Empty,
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn accept_group_invite_v4_parse(spec: AcceptGroupInviteV4Iq, node: Node) -> JoinGroupResult fails { GroupNodeError } {
+    if has_child(node.clone(), "group") || has_child(node.clone(), "community") {
+        return parse_join_group_response(node.clone())?
+    }
+    let approvals = node_children_by_tag(node.clone(), "membership_approval_request")
+    if approvals.len() == 1 {
+        return JoinGroupResult.PendingApproval(spec.group_jid.clone())
+    }
+    JoinGroupResult.Joined(spec.group_jid.clone())
+}
+
+pub struct JoinLinkedGroupIq {
+    pub parent_jid: Jid,
+    pub subgroup_jid: Jid,
+}
+
+pub fn join_linked_group_new(parent_jid: Jid, subgroup_jid: Jid) -> JoinLinkedGroupIq {
+    JoinLinkedGroupIq { parent_jid: parent_jid.clone(), subgroup_jid: subgroup_jid.clone() }
+}
+
+pub fn join_linked_group_build(spec: JoinLinkedGroupIq) -> InfoQuery {
+    let node = Node { tag: "join_linked_group", attrs: [Attr { key: "jid", value: spec.subgroup_jid.render() }], content: NodeContent.Empty }
+    iq_set(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn join_linked_group_parse(spec: JoinLinkedGroupIq, node: Node) -> JoinGroupResult fails { GroupNodeError } {
+    let is_empty: bool = match node.content.clone() {
+        NodeContent.Empty => true,
+        _ => false,
+    }
+    if is_empty {
+        return JoinGroupResult.Joined(spec.subgroup_jid.clone())
+    }
+    let kids = node_children(node.clone())
+    if kids.len() == 1 {
+        let linked = kids[0].clone()
+        if linked.tag == "linked_group" {
+            let inner = node_children(linked.clone())
+            if inner.len() == 1 {
+                let group_node = inner[0].clone()
+                if group_node.tag == "group" {
+                    match node_attr(group_node.clone(), "id") {
+                        Option.Some(id_str) => {
+                            let parsed: Option<Jid> = try { Option.Some(parse_group_id(id_str.clone())?) } catch { _ => Option.None }
+                            match parsed.clone() {
+                                Option.Some(j) => return JoinGroupResult.Joined(j.clone()),
+                                Option.None => {}
+                            }
+                        },
+                        Option.None => {}
+                    }
+                }
+            }
+        }
+    }
+    parse_join_group_response(node.clone())?
+}
+
+pub struct GetGroupInviteInfoIq {
+    pub code: str,
+}
+
+pub fn get_group_invite_info_new(code: str) -> GetGroupInviteInfoIq {
+    GetGroupInviteInfoIq { code: code.clone() }
+}
+
+pub fn get_group_invite_info_build(spec: GetGroupInviteInfoIq) -> InfoQuery {
+    let node = Node { tag: "invite", attrs: [Attr { key: "code", value: spec.code.clone() }], content: NodeContent.Empty }
+    iq_get(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([node]))
+}
+
+pub fn get_group_invite_info_parse(spec: GetGroupInviteInfoIq, node: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    match node_first_child(node.clone(), "group") {
+        Option.Some(g) => parse_group_metadata_response(g)?,
+        Option.None => {
+            match node_first_child(node.clone(), "community") {
+                Option.Some(g) => parse_group_metadata_response(g)?,
+                Option.None => fail GroupNodeError.MissingInviteResult,
+            }
+        },
+    }
+}
+
+pub struct MembershipRequest {
+    pub jid: Jid,
+    pub request_time: Option<u64>,
+}
+
+pub struct GetMembershipRequestsIq {
+    pub group_jid: Jid,
+}
+
+pub fn get_membership_requests_new(group_jid: Jid) -> GetMembershipRequestsIq {
+    GetMembershipRequestsIq { group_jid: group_jid.clone() }
+}
+
+pub fn get_membership_requests_build(spec: GetMembershipRequestsIq) -> InfoQuery {
+    iq_get(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([empty_node("membership_approval_requests")]))
+}
+
+pub fn get_membership_requests_parse(spec: GetMembershipRequestsIq, node: Node) -> Vec<MembershipRequest> fails { GroupNodeError } {
+    let container: Node = match node_first_child(node.clone(), "membership_approval_requests") {
+        Option.Some(c) => c,
+        Option.None => fail GroupNodeError.MissingMembershipRequests,
+    }
+    let rows: Vec<MembershipRequest> = []
+    for child in node_children_by_tag(container.clone(), "membership_approval_request") {
+        let jid_str = req_attr_g(child.clone(), "jid")?
+        let jid = try { parse_jid(jid_str.clone())? } catch { e => fail GroupNodeError.InvalidMembershipJid(e) }
+        let request_time: Option<u64> = match node_attr(child.clone(), "request_time") {
+            Option.Some(s) => rust_parse_u64_opt(s),
+            Option.None => Option.None,
+        }
+        rows.push(MembershipRequest { jid: jid.clone(), request_time: request_time.clone() })
+    }
+    rows.clone()
+}
+
+pub enum GroupProfilePictureOutcome {
+    Found { url: str, direct_path: Option<str>, photo_id: Option<str> }
+    Unchanged
+    NotFound
+    Error { code: u16 }
+}
+
+pub struct GroupProfilePicture {
+    pub group_jid: Jid,
+    pub url: Option<str>,
+    pub direct_path: Option<str>,
+    pub photo_id: Option<str>,
+    pub status: Option<u16>,
+}
+
+pub fn group_profile_picture_is_unchanged(p: GroupProfilePicture) -> bool {
+    match p.status {
+        Option.Some(s) => s == 304,
+        Option.None => false,
+    }
+}
+
+pub fn group_profile_picture_is_not_found(p: GroupProfilePicture) -> bool {
+    match p.status {
+        Option.Some(s) => s == 204,
+        Option.None => false,
+    }
+}
+
+pub fn group_profile_picture_is_found(p: GroupProfilePicture) -> bool {
+    p.url.is_some()
+}
+
+pub fn group_profile_picture_outcome(p: GroupProfilePicture) -> GroupProfilePictureOutcome {
+    match p.status {
+        Option.Some(304) => GroupProfilePictureOutcome.Unchanged,
+        Option.Some(204) => GroupProfilePictureOutcome.NotFound,
+        Option.Some(code) => {
+            if code >= 400 {
+                GroupProfilePictureOutcome.Error { code }
+            } else {
+                match p.url.clone() {
+                    Option.Some(url) => GroupProfilePictureOutcome.Found { url: url.clone(), direct_path: p.direct_path.clone(), photo_id: p.photo_id.clone() },
+                    Option.None => GroupProfilePictureOutcome.NotFound,
+                }
+            }
+        },
+        Option.None => {
+            match p.url.clone() {
+                Option.Some(url) => GroupProfilePictureOutcome.Found { url: url.clone(), direct_path: p.direct_path.clone(), photo_id: p.photo_id.clone() },
+                Option.None => GroupProfilePictureOutcome.NotFound,
+            }
+        },
+    }
+}
+
+pub struct GroupPictureEntry {
+    pub jid: Jid,
+    pub picture_type: PictureType,
+    pub existing_id: Option<str>,
+    pub is_parent_group: bool,
+}
+
+pub fn group_picture_entry_new(jid: Jid, picture_type: PictureType) -> GroupPictureEntry {
+    GroupPictureEntry { jid: jid.clone(), picture_type, existing_id: Option.None, is_parent_group: false }
+}
+
+pub fn group_picture_entry_with_existing_id(e: GroupPictureEntry, id: str) -> GroupPictureEntry {
+    let out = e.clone()
+    out.existing_id = Option.Some(id.clone())
+    out
+}
+
+pub fn group_picture_entry_as_parent_group(e: GroupPictureEntry, is_parent_group: bool) -> GroupPictureEntry {
+    let out = e.clone()
+    out.is_parent_group = is_parent_group
+    out
+}
+
+pub struct GetGroupProfilePicturesIq {
+    pub entries: Vec<GroupPictureEntry>,
+    pub to_jid: Option<Jid>,
+    pub membership_hint: Option<Jid>,
+}
+
+pub fn get_group_profile_pictures_new(group_jids: Vec<Jid>) -> GetGroupProfilePicturesIq {
+    let entries: Vec<GroupPictureEntry> = []
+    for j in group_jids {
+        entries.push(group_picture_entry_new(j.clone(), PictureType.Preview))
+    }
+    GetGroupProfilePicturesIq { entries: entries.clone(), to_jid: Option.None, membership_hint: Option.None }
+}
+
+pub fn get_group_profile_pictures_with_type(group_jids: Vec<Jid>, picture_types: Vec<PictureType>) -> GetGroupProfilePicturesIq {
+    let entries: Vec<GroupPictureEntry> = []
+    let i: u64 = 0
+    for j in group_jids {
+        let t: PictureType = if i < picture_types.len() { picture_types[i] } else { PictureType.Preview }
+        entries.push(group_picture_entry_new(j.clone(), t.clone()))
+        i = i + 1
+    }
+    GetGroupProfilePicturesIq { entries: entries.clone(), to_jid: Option.None, membership_hint: Option.None }
+}
+
+pub fn get_group_profile_pictures_with_entries(entries: Vec<GroupPictureEntry>) -> GetGroupProfilePicturesIq {
+    GetGroupProfilePicturesIq { entries: entries.clone(), to_jid: Option.None, membership_hint: Option.None }
+}
+
+pub fn get_group_profile_pictures_with_to_jid(spec: GetGroupProfilePicturesIq, to_jid: Jid) -> GetGroupProfilePicturesIq {
+    let out = spec.clone()
+    out.to_jid = Option.Some(to_jid.clone())
+    out
+}
+
+pub fn get_group_profile_pictures_with_membership_hint(spec: GetGroupProfilePicturesIq, hint: Jid) -> GetGroupProfilePicturesIq {
+    let out = spec.clone()
+    out.membership_hint = Option.Some(hint.clone())
+    out
+}
+
+pub fn get_group_profile_pictures_build(spec: GetGroupProfilePicturesIq) -> InfoQuery {
+    let children: Vec<Node> = []
+    for e in spec.entries.clone() {
+        let attrs: Vec<Attr> = [
+            Attr { key: "type", value: e.picture_type.wire() },
+            Attr { key: "query", value: "url" },
+        ]
+        if e.is_parent_group {
+            attrs.push(Attr { key: "parent_group_jid", value: e.jid.render() })
+        } else {
+            attrs.push(Attr { key: "sub_group_jid", value: e.jid.render() })
+        }
+        match e.existing_id.clone() {
+            Option.Some(id) => attrs.push(Attr { key: "id", value: id.clone() }),
+            Option.None => {}
+        }
+        children.push(Node { tag: "picture", attrs: attrs.clone(), content: NodeContent.Empty })
+    }
+    let pattrs: Vec<Attr> = []
+    match spec.membership_hint.clone() {
+        Option.Some(hint) => pattrs.push(Attr { key: "linked_groups_membership_hint", value: hint.render() }),
+        Option.None => {}
+    }
+    let pictures_node = Node { tag: "pictures", attrs: pattrs.clone(), content: NodeContent.Nodes(children.clone()) }
+    let to_jid: Jid = match spec.to_jid.clone() {
+        Option.Some(t) => t.clone(),
+        Option.None => empty_jid(Server.Group),
+    }
+    iq_get(GROUP_IQ_NAMESPACE, to_jid.clone(), NodeContent.Nodes([pictures_node]))
+}
+
+pub fn get_group_profile_pictures_parse(spec: GetGroupProfilePicturesIq, node: Node) -> Vec<GroupProfilePicture> fails { GroupNodeError } {
+    let pictures_node = req_child_g(node, "pictures")?
+    let rows: Vec<GroupProfilePicture> = []
+    for pic in node_children_by_tag(pictures_node.clone(), "picture") {
+        let jid_str: Option<str> = match node_attr(pic.clone(), "sub_group_jid") {
+            Option.Some(v) => Option.Some(v),
+            Option.None => {
+                match node_attr(pic.clone(), "parent_group_jid") {
+                    Option.Some(v) => Option.Some(v),
+                    Option.None => node_attr(pic.clone(), "jid"),
+                }
+            },
+        }
+        match jid_str.clone() {
+            Option.Some(s) => {
+                let group_jid = try { parse_group_id(s.clone())? } catch { e => fail GroupNodeError.Jid(e) }
+                let status: Option<u16> = match node_attr(pic.clone(), "status") {
+                    Option.Some(v) => rust_parse_u16_opt(v),
+                    Option.None => Option.None,
+                }
+                rows.push(GroupProfilePicture {
+                    group_jid: group_jid.clone(),
+                    url: node_attr(pic.clone(), "url"),
+                    direct_path: node_attr(pic.clone(), "direct_path"),
+                    photo_id: node_attr(pic.clone(), "id"),
+                    status: status.clone(),
+                })
+            },
+            Option.None => {}
+        }
+    }
+    rows.clone()
+}
+
+pub struct GroupMessageReporter {
+    pub jid: Jid,
+    pub timestamp: u64,
+    pub phone_number: Option<Jid>,
+    pub username: Option<str>,
+}
+
+pub struct ReportedGroupMessage {
+    pub message_id: str,
+    pub reporters: Vec<GroupMessageReporter>,
+}
+
+pub struct ReportedGroupMessages {
+    pub addressing_mode: Option<AddressingMode>,
+    pub reports: Vec<ReportedGroupMessage>,
+}
+
+pub struct GetReportedGroupMessagesIq {
+    pub group_jid: Jid,
+}
+
+pub fn get_reported_group_messages_new(group_jid: Jid) -> GetReportedGroupMessagesIq {
+    GetReportedGroupMessagesIq { group_jid: group_jid.clone() }
+}
+
+pub fn get_reported_group_messages_build(spec: GetReportedGroupMessagesIq) -> InfoQuery {
+    iq_get(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([empty_node("reports")]))
+}
+
+pub fn get_reported_group_messages_parse(spec: GetReportedGroupMessagesIq, node: Node) -> ReportedGroupMessages fails { GroupNodeError } {
+    let addressing_mode: Option<AddressingMode> = match node_attr(node.clone(), "addressing_mode") {
+        Option.Some(s) => {
+            try { Option.Some(addressing_mode_from_wire(s.clone())?) } catch { _ => Option.None }
+        },
+        Option.None => Option.None,
+    }
+    let reports_node = req_child_g(node, "reports")?
+    let reports: Vec<ReportedGroupMessage> = []
+    for report in node_children_by_tag(reports_node.clone(), "report") {
+        let message_id = req_attr_g(report.clone(), "message_id")?
+        let reporters: Vec<GroupMessageReporter> = []
+        for reporter in node_children_by_tag(report.clone(), "reporter") {
+            let jid = match optional_attr_jid(reporter.clone(), "jid") {
+                Option.Some(j) => j,
+                Option.None => fail GroupNodeError.MissingReporterAttribute { message_id: message_id.clone(), attribute: "jid" },
+            }
+            let timestamp: u64 = match optional_attr_u64(reporter.clone(), "timestamp") {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.MissingReporterAttribute { message_id: message_id.clone(), attribute: "timestamp" },
+            }
+            reporters.push(GroupMessageReporter {
+                jid: jid.clone(),
+                timestamp,
+                phone_number: optional_attr_jid(reporter.clone(), "phone_number"),
+                username: node_attr(reporter.clone(), "username"),
+            })
+        }
+        reports.push(ReportedGroupMessage { message_id: message_id.clone(), reporters: reporters.clone() })
+    }
+    ReportedGroupMessages { addressing_mode: addressing_mode.clone(), reports: reports.clone() }
+}

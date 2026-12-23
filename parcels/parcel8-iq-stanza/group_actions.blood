@@ -1,0 +1,646 @@
+namespace parcel8_iq_stanza
+
+pub struct AddRequestInfo {
+    pub code: str,
+    pub expiration: u64,
+}
+
+pub struct ParticipantChangeResponse {
+    pub jid: Jid,
+    pub status: Option<str>,
+    pub error: Option<str>,
+    pub phone_number: Option<Jid>,
+    pub username: Option<str>,
+    pub add_request: Option<AddRequestInfo>,
+}
+
+pub fn participant_change_is_ok(r: ParticipantChangeResponse) -> bool {
+    match r.error.clone() {
+        Option.Some(_) => false,
+        Option.None => true,
+    }
+}
+
+pub fn parse_participant_change_response(n: Node) -> ParticipantChangeResponse fails { GroupNodeError } {
+    if n.tag != "participant" {
+        fail GroupNodeError.UnexpectedTag { expected: "participant", actual: n.tag.clone() }
+    }
+    let jid = match optional_attr_jid(n.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail GroupNodeError.MissingParticipantJid,
+    }
+    let add_request: Option<AddRequestInfo> = match node_first_child(n.clone(), "add_request") {
+        Option.Some(a) => {
+            let code: str = match node_attr(a.clone(), "code") {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.MissingAddRequestAttribute("code"),
+            }
+            let exp_raw: str = match node_attr(a.clone(), "expiration") {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.MissingAddRequestAttribute("expiration"),
+            }
+            let expiration: u64 = match rust_parse_u64_opt(exp_raw.clone()) {
+                Option.Some(v) => v,
+                Option.None => fail GroupNodeError.InvalidAddRequestExpiration(u64_parse_kind(exp_raw.clone())),
+            }
+            Option.Some(AddRequestInfo { code: code.clone(), expiration })
+        },
+        Option.None => Option.None,
+    }
+    ParticipantChangeResponse {
+        jid: jid.clone(),
+        status: node_attr(n.clone(), "type"),
+        error: node_attr(n.clone(), "error"),
+        phone_number: optional_attr_jid(n.clone(), "phone_number"),
+        username: node_attr(n.clone(), "username"),
+        add_request: add_request.clone(),
+    }
+}
+
+pub fn participant_change_response_to_node(r: ParticipantChangeResponse) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: r.jid.render() }]
+    match r.status.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "type", value: v.clone() }),
+        Option.None => {}
+    }
+    match r.error.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "error", value: v.clone() }),
+        Option.None => {}
+    }
+    match r.phone_number.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "phone_number", value: v.render() }),
+        Option.None => {}
+    }
+    match r.username.clone() {
+        Option.Some(v) => attrs.push(Attr { key: "username", value: v.clone() }),
+        Option.None => {}
+    }
+    let content: NodeContent = match r.add_request.clone() {
+        Option.Some(ar) => NodeContent.Nodes([Node {
+            tag: "add_request",
+            attrs: [Attr { key: "code", value: ar.code.clone() }, Attr { key: "expiration", value: "${ar.expiration}" }],
+            content: NodeContent.Empty,
+        }]),
+        Option.None => NodeContent.Empty,
+    }
+    Node { tag: "participant", attrs: attrs.clone(), content: content.clone() }
+}
+
+fn participant_jid_node(j: Jid) -> Node {
+    Node { tag: "participant", attrs: [Attr { key: "jid", value: j.render() }], content: NodeContent.Empty }
+}
+
+fn add_participant_node(p: GroupParticipantOptions) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: p.jid.render() }]
+    match p.phone_number.clone() {
+        Option.Some(pn) => {
+            if jid_is_lid(p.jid.clone()) {
+                attrs.push(Attr { key: "phone_number", value: pn.render() })
+            }
+        },
+        Option.None => {}
+    }
+    let content: NodeContent = match p.privacy.clone() {
+        Option.Some(bytes) => NodeContent.Nodes([Node { tag: "privacy", attrs: [], content: NodeContent.String(hex_encode_lower(bytes.clone())) }]),
+        Option.None => NodeContent.Empty,
+    }
+    Node { tag: "participant", attrs: attrs.clone(), content: content.clone() }
+}
+
+fn build_action_iq(group_jid: Jid, action: str, participants: Vec<Jid>, linked: bool) -> InfoQuery {
+    let children: Vec<Node> = []
+    for j in participants {
+        children.push(participant_jid_node(j.clone()))
+    }
+    let attrs: Vec<Attr> = []
+    if linked {
+        attrs.push(Attr { key: "linked_groups", value: "true" })
+    }
+    let action_node = Node { tag: action.clone(), attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) }
+    iq_set(GROUP_IQ_NAMESPACE, group_jid.clone(), NodeContent.Nodes([action_node]))
+}
+
+fn parse_action_rows(node: Node, action: str) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    let action_node = req_child_g(node, action.clone())?
+    let rows: Vec<ParticipantChangeResponse> = []
+    for child in node_children_by_tag(action_node.clone(), "participant") {
+        rows.push(parse_participant_change_response(child)?)
+    }
+    rows.clone()
+}
+
+pub struct AddParticipantsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<GroupParticipantOptions>,
+}
+
+pub fn add_participants_new(group_jid: Jid, jids: Vec<Jid>) -> AddParticipantsIq {
+    let participants: Vec<GroupParticipantOptions> = []
+    for j in jids {
+        participants.push(group_participant_options_new(j.clone()))
+    }
+    AddParticipantsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn add_participants_with_options(group_jid: Jid, participants: Vec<GroupParticipantOptions>) -> AddParticipantsIq {
+    AddParticipantsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn add_participants_build(spec: AddParticipantsIq) -> InfoQuery {
+    let children: Vec<Node> = []
+    for p in spec.participants.clone() {
+        children.push(add_participant_node(p.clone()))
+    }
+    let action_node = Node { tag: "add", attrs: [], content: NodeContent.Nodes(children.clone()) }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([action_node]))
+}
+
+pub fn add_participants_parse(spec: AddParticipantsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "add")?
+}
+
+pub struct RemoveParticipantsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn remove_participants_new(group_jid: Jid, participants: Vec<Jid>) -> RemoveParticipantsIq {
+    RemoveParticipantsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn remove_participants_build(spec: RemoveParticipantsIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "remove", spec.participants.clone(), false)
+}
+
+pub fn remove_participants_parse(spec: RemoveParticipantsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "remove")?
+}
+
+pub struct RemoveParticipantsIncludingLinkedGroupsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn remove_participants_including_linked_groups_new(group_jid: Jid, participants: Vec<Jid>) -> RemoveParticipantsIncludingLinkedGroupsIq {
+    RemoveParticipantsIncludingLinkedGroupsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn remove_participants_including_linked_groups_build(spec: RemoveParticipantsIncludingLinkedGroupsIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "remove", spec.participants.clone(), true)
+}
+
+pub fn remove_participants_including_linked_groups_parse(spec: RemoveParticipantsIncludingLinkedGroupsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "remove")?
+}
+
+pub struct PromoteParticipantsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn promote_participants_new(group_jid: Jid, participants: Vec<Jid>) -> PromoteParticipantsIq {
+    PromoteParticipantsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn promote_participants_build(spec: PromoteParticipantsIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "promote", spec.participants.clone(), false)
+}
+
+pub fn promote_participants_parse(spec: PromoteParticipantsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "promote")?
+}
+
+pub struct DemoteParticipantsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn demote_participants_new(group_jid: Jid, participants: Vec<Jid>) -> DemoteParticipantsIq {
+    DemoteParticipantsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn demote_participants_build(spec: DemoteParticipantsIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "demote", spec.participants.clone(), false)
+}
+
+pub fn demote_participants_parse(spec: DemoteParticipantsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "demote")?
+}
+
+pub struct CancelMembershipRequestsIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn cancel_membership_requests_new(group_jid: Jid, participants: Vec<Jid>) -> CancelMembershipRequestsIq {
+    CancelMembershipRequestsIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn cancel_membership_requests_build(spec: CancelMembershipRequestsIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "cancel_membership_requests", spec.participants.clone(), false)
+}
+
+pub fn cancel_membership_requests_parse(spec: CancelMembershipRequestsIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "cancel_membership_requests")?
+}
+
+pub struct RevokeRequestCodeIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+}
+
+pub fn revoke_request_code_new(group_jid: Jid, participants: Vec<Jid>) -> RevokeRequestCodeIq {
+    RevokeRequestCodeIq { group_jid: group_jid.clone(), participants: participants.clone() }
+}
+
+pub fn revoke_request_code_build(spec: RevokeRequestCodeIq) -> InfoQuery {
+    build_action_iq(spec.group_jid.clone(), "revoke", spec.participants.clone(), false)
+}
+
+pub fn revoke_request_code_parse(spec: RevokeRequestCodeIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    parse_action_rows(node, "revoke")?
+}
+
+pub struct MembershipRequestActionIq {
+    pub group_jid: Jid,
+    pub participants: Vec<Jid>,
+    pub approve: bool,
+}
+
+pub fn membership_request_action_approve(group_jid: Jid, participants: Vec<Jid>) -> MembershipRequestActionIq {
+    MembershipRequestActionIq { group_jid: group_jid.clone(), participants: participants.clone(), approve: true }
+}
+
+pub fn membership_request_action_reject(group_jid: Jid, participants: Vec<Jid>) -> MembershipRequestActionIq {
+    MembershipRequestActionIq { group_jid: group_jid.clone(), participants: participants.clone(), approve: false }
+}
+
+pub fn membership_request_action_build(spec: MembershipRequestActionIq) -> InfoQuery {
+    let action_tag: str = if spec.approve { "approve" } else { "reject" }
+    let children: Vec<Node> = []
+    for j in spec.participants.clone() {
+        children.push(participant_jid_node(j.clone()))
+    }
+    let node = Node {
+        tag: "membership_requests_action",
+        attrs: [],
+        content: NodeContent.Nodes([Node { tag: action_tag.clone(), attrs: [], content: NodeContent.Nodes(children.clone()) }]),
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn membership_request_action_parse(spec: MembershipRequestActionIq, node: Node) -> Vec<ParticipantChangeResponse> fails { GroupNodeError } {
+    let action_node = req_child_g(node, "membership_requests_action")?
+    let action_tag: str = if spec.approve { "approve" } else { "reject" }
+    let inner = req_child_g(action_node, action_tag.clone())?
+    let rows: Vec<ParticipantChangeResponse> = []
+    for child in node_children_by_tag(inner.clone(), "participant") {
+        rows.push(parse_participant_change_response(child)?)
+    }
+    rows.clone()
+}
+
+pub struct GetGroupInviteLinkIq {
+    pub group_jid: Jid,
+    pub reset: bool,
+}
+
+pub fn get_group_invite_link_new(group_jid: Jid, reset: bool) -> GetGroupInviteLinkIq {
+    GetGroupInviteLinkIq { group_jid: group_jid.clone(), reset }
+}
+
+pub fn get_group_invite_link_build(spec: GetGroupInviteLinkIq) -> InfoQuery {
+    let invite = empty_node("invite")
+    if spec.reset {
+        iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([invite]))
+    } else {
+        iq_get(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([invite]))
+    }
+}
+
+pub fn get_group_invite_link_parse(spec: GetGroupInviteLinkIq, node: Node) -> str fails { IqParseError } {
+    let invite = required_child(node, "invite")?
+    let code = required_attr(invite, "code")?
+    "https://chat.whatsapp.com/${code}"
+}
+
+pub struct SetGroupSubjectIq {
+    pub group_jid: Jid,
+    pub subject: GroupSubject,
+}
+
+pub fn set_group_subject_new(group_jid: Jid, subject: GroupSubject) -> SetGroupSubjectIq {
+    SetGroupSubjectIq { group_jid: group_jid.clone(), subject: subject.clone() }
+}
+
+pub fn set_group_subject_build(spec: SetGroupSubjectIq) -> InfoQuery {
+    let child = Node { tag: "subject", attrs: [], content: NodeContent.String(group_subject_text(spec.subject.clone())) }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([child]))
+}
+
+pub fn set_group_subject_parse(spec: SetGroupSubjectIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetGroupDescriptionIq {
+    pub group_jid: Jid,
+    pub description: Option<GroupDescription>,
+    pub id: str,
+    pub prev: Option<str>,
+}
+
+pub fn set_group_description_new(group_jid: Jid, description: Option<GroupDescription>, id: str, prev: Option<str>) -> SetGroupDescriptionIq {
+    SetGroupDescriptionIq { group_jid: group_jid.clone(), description: description.clone(), id: id.clone(), prev: prev.clone() }
+}
+
+pub fn set_group_description_new_live(group_jid: Jid, description: Option<GroupDescription>, prev: Option<str>) -> SetGroupDescriptionIq needs { std.sys.Random } fails { std.os.Errno } {
+    set_group_description_new(group_jid.clone(), description.clone(), generate_description_id_live()?, prev.clone())
+}
+
+pub fn set_group_description_build(spec: SetGroupDescriptionIq) -> InfoQuery {
+    let node: Node = match spec.description.clone() {
+        Option.Some(desc) => {
+            let attrs: Vec<Attr> = [Attr { key: "id", value: spec.id.clone() }]
+            match spec.prev.clone() {
+                Option.Some(p) => attrs.push(Attr { key: "prev", value: p.clone() }),
+                Option.None => {}
+            }
+            Node {
+                tag: "description",
+                attrs: attrs.clone(),
+                content: NodeContent.Nodes([Node { tag: "body", attrs: [], content: NodeContent.String(group_description_text(desc.clone())) }]),
+            }
+        },
+        Option.None => {
+            let attrs: Vec<Attr> = [
+                Attr { key: "id", value: spec.id.clone() },
+                Attr { key: "delete", value: "true" },
+            ]
+            match spec.prev.clone() {
+                Option.Some(p) => attrs.push(Attr { key: "prev", value: p.clone() }),
+                Option.None => {}
+            }
+            Node { tag: "description", attrs: attrs.clone(), content: NodeContent.Empty }
+        },
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn set_group_description_parse(spec: SetGroupDescriptionIq, node: Node) -> bool {
+    true
+}
+
+pub struct LeaveGroupIq {
+    pub group_jid: Jid,
+}
+
+pub fn leave_group_new(group_jid: Jid) -> LeaveGroupIq {
+    LeaveGroupIq { group_jid: group_jid.clone() }
+}
+
+pub fn leave_group_build(spec: LeaveGroupIq) -> InfoQuery {
+    let group_node = Node { tag: "group", attrs: [Attr { key: "id", value: spec.group_jid.render() }], content: NodeContent.Empty }
+    let leave_node = Node { tag: "leave", attrs: [], content: NodeContent.Nodes([group_node]) }
+    iq_set(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([leave_node]))
+}
+
+pub fn leave_group_parse(spec: LeaveGroupIq, node: Node) -> bool {
+    true
+}
+
+fn build_property_toggle_iq(group_jid: Jid, tag: str) -> InfoQuery {
+    iq_set(GROUP_IQ_NAMESPACE, group_jid.clone(), NodeContent.Nodes([empty_node(tag.clone())]))
+}
+
+pub struct SetGroupLockedIq {
+    pub group_jid: Jid,
+    pub locked: bool,
+}
+
+pub fn set_group_locked_lock(group_jid: Jid) -> SetGroupLockedIq {
+    SetGroupLockedIq { group_jid: group_jid.clone(), locked: true }
+}
+
+pub fn set_group_locked_unlock(group_jid: Jid) -> SetGroupLockedIq {
+    SetGroupLockedIq { group_jid: group_jid.clone(), locked: false }
+}
+
+pub fn set_group_locked_build(spec: SetGroupLockedIq) -> InfoQuery {
+    let tag: str = if spec.locked { "locked" } else { "unlocked" }
+    build_property_toggle_iq(spec.group_jid.clone(), tag.clone())
+}
+
+pub fn set_group_locked_parse(spec: SetGroupLockedIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetGroupAnnouncementIq {
+    pub group_jid: Jid,
+    pub announce: bool,
+}
+
+pub fn set_group_announcement_announce(group_jid: Jid) -> SetGroupAnnouncementIq {
+    SetGroupAnnouncementIq { group_jid: group_jid.clone(), announce: true }
+}
+
+pub fn set_group_announcement_unannounce(group_jid: Jid) -> SetGroupAnnouncementIq {
+    SetGroupAnnouncementIq { group_jid: group_jid.clone(), announce: false }
+}
+
+pub fn set_group_announcement_build(spec: SetGroupAnnouncementIq) -> InfoQuery {
+    let tag: str = if spec.announce { "announcement" } else { "not_announcement" }
+    build_property_toggle_iq(spec.group_jid.clone(), tag.clone())
+}
+
+pub fn set_group_announcement_parse(spec: SetGroupAnnouncementIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetGroupEphemeralIq {
+    pub group_jid: Jid,
+    pub expiration: Option<u32>,
+    pub trigger: Option<u32>,
+}
+
+pub fn set_group_ephemeral_enable(group_jid: Jid, expiration: u32) -> SetGroupEphemeralIq {
+    SetGroupEphemeralIq { group_jid: group_jid.clone(), expiration: Option.Some(expiration), trigger: Option.None }
+}
+
+pub fn set_group_ephemeral_enable_with_trigger(group_jid: Jid, expiration: u32, trigger: u32) -> SetGroupEphemeralIq {
+    SetGroupEphemeralIq { group_jid: group_jid.clone(), expiration: Option.Some(expiration), trigger: Option.Some(trigger) }
+}
+
+pub fn set_group_ephemeral_disable(group_jid: Jid) -> SetGroupEphemeralIq {
+    SetGroupEphemeralIq { group_jid: group_jid.clone(), expiration: Option.None, trigger: Option.None }
+}
+
+pub fn set_group_ephemeral_build(spec: SetGroupEphemeralIq) -> InfoQuery {
+    let node: Node = match spec.expiration {
+        Option.Some(exp) => {
+            let attrs: Vec<Attr> = [Attr { key: "expiration", value: "${exp}" }]
+            match spec.trigger {
+                Option.Some(t) => {
+                    if t <= EPHEMERAL_TRIGGER_MAX {
+                        attrs.push(Attr { key: "trigger", value: "${t}" })
+                    }
+                },
+                Option.None => {}
+            }
+            Node { tag: "ephemeral", attrs: attrs.clone(), content: NodeContent.Empty }
+        },
+        Option.None => empty_node("not_ephemeral"),
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn set_group_ephemeral_parse(spec: SetGroupEphemeralIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetGroupMembershipApprovalIq {
+    pub group_jid: Jid,
+    pub mode: MembershipApprovalMode,
+}
+
+pub fn set_group_membership_approval_new(group_jid: Jid, mode: MembershipApprovalMode) -> SetGroupMembershipApprovalIq {
+    SetGroupMembershipApprovalIq { group_jid: group_jid.clone(), mode }
+}
+
+pub fn set_group_membership_approval_build(spec: SetGroupMembershipApprovalIq) -> InfoQuery {
+    let node = Node {
+        tag: "membership_approval_mode",
+        attrs: [],
+        content: NodeContent.Nodes([Node { tag: "group_join", attrs: [Attr { key: "state", value: spec.mode.wire() }], content: NodeContent.Empty }]),
+    }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn set_group_membership_approval_parse(spec: SetGroupMembershipApprovalIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetNoFrequentlyForwardedIq {
+    pub group_jid: Jid,
+    pub enabled: bool,
+}
+
+pub fn set_no_frequently_forwarded_new(group_jid: Jid, enabled: bool) -> SetNoFrequentlyForwardedIq {
+    SetNoFrequentlyForwardedIq { group_jid: group_jid.clone(), enabled }
+}
+
+pub fn set_no_frequently_forwarded_build(spec: SetNoFrequentlyForwardedIq) -> InfoQuery {
+    let tag: str = if spec.enabled { "no_frequently_forwarded" } else { "frequently_forwarded_ok" }
+    build_property_toggle_iq(spec.group_jid.clone(), tag.clone())
+}
+
+pub fn set_no_frequently_forwarded_parse(spec: SetNoFrequentlyForwardedIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetAllowAdminReportsIq {
+    pub group_jid: Jid,
+    pub enabled: bool,
+}
+
+pub fn set_allow_admin_reports_new(group_jid: Jid, enabled: bool) -> SetAllowAdminReportsIq {
+    SetAllowAdminReportsIq { group_jid: group_jid.clone(), enabled }
+}
+
+pub fn set_allow_admin_reports_build(spec: SetAllowAdminReportsIq) -> InfoQuery {
+    let tag: str = if spec.enabled { "allow_admin_reports" } else { "not_allow_admin_reports" }
+    build_property_toggle_iq(spec.group_jid.clone(), tag.clone())
+}
+
+pub fn set_allow_admin_reports_parse(spec: SetAllowAdminReportsIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetGroupHistoryIq {
+    pub group_jid: Jid,
+    pub enabled: bool,
+}
+
+pub fn set_group_history_new(group_jid: Jid, enabled: bool) -> SetGroupHistoryIq {
+    SetGroupHistoryIq { group_jid: group_jid.clone(), enabled }
+}
+
+pub fn set_group_history_build(spec: SetGroupHistoryIq) -> InfoQuery {
+    let tag: str = if spec.enabled { "group_history" } else { "no_group_history" }
+    build_property_toggle_iq(spec.group_jid.clone(), tag.clone())
+}
+
+pub fn set_group_history_parse(spec: SetGroupHistoryIq, node: Node) -> bool {
+    true
+}
+
+pub struct SetMemberAddModeIq {
+    pub group_jid: Jid,
+    pub mode: MemberAddMode,
+}
+
+pub fn set_member_add_mode_new(group_jid: Jid, mode: MemberAddMode) -> SetMemberAddModeIq {
+    SetMemberAddModeIq { group_jid: group_jid.clone(), mode }
+}
+
+pub fn set_member_add_mode_build(spec: SetMemberAddModeIq) -> InfoQuery {
+    let node = Node { tag: "member_add_mode", attrs: [], content: NodeContent.String(spec.mode.wire()) }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn set_member_add_mode_parse(spec: SetMemberAddModeIq, node: Node) -> bool {
+    true
+}
+
+pub struct AcknowledgeGroupIq {
+    pub group_jid: Jid,
+}
+
+pub fn acknowledge_group_new(group_jid: Jid) -> AcknowledgeGroupIq {
+    AcknowledgeGroupIq { group_jid: group_jid.clone() }
+}
+
+pub fn acknowledge_group_build(spec: AcknowledgeGroupIq) -> InfoQuery {
+    build_property_toggle_iq(spec.group_jid.clone(), "ack")
+}
+
+pub fn acknowledge_group_parse(spec: AcknowledgeGroupIq, node: Node) -> bool {
+    true
+}
+
+pub struct DeleteCommunityIq {
+    pub parent_jid: Jid,
+}
+
+pub fn delete_community_new(parent_jid: Jid) -> DeleteCommunityIq {
+    DeleteCommunityIq { parent_jid: parent_jid.clone() }
+}
+
+pub fn delete_community_build(spec: DeleteCommunityIq) -> InfoQuery {
+    iq_set(GROUP_IQ_NAMESPACE, spec.parent_jid.clone(), NodeContent.Nodes([empty_node("delete_parent")]))
+}
+
+pub fn delete_community_parse(spec: DeleteCommunityIq, node: Node) -> bool {
+    true
+}
+
+pub struct ReportGroupMessagesIq {
+    pub group_jid: Jid,
+    pub message_ids: Vec<str>,
+}
+
+pub fn report_group_messages_new(group_jid: Jid, message_ids: Vec<str>) -> ReportGroupMessagesIq {
+    ReportGroupMessagesIq { group_jid: group_jid.clone(), message_ids: message_ids.clone() }
+}
+
+pub fn report_group_messages_build(spec: ReportGroupMessagesIq) -> InfoQuery {
+    let children: Vec<Node> = []
+    for id in spec.message_ids.clone() {
+        children.push(Node { tag: "report", attrs: [Attr { key: "message_id", value: id.clone() }], content: NodeContent.Empty })
+    }
+    let node = Node { tag: "reports", attrs: [], content: NodeContent.Nodes(children.clone()) }
+    iq_set(GROUP_IQ_NAMESPACE, spec.group_jid.clone(), NodeContent.Nodes([node]))
+}
+
+pub fn report_group_messages_parse(spec: ReportGroupMessagesIq, node: Node) -> bool {
+    true
+}

@@ -1,0 +1,214 @@
+namespace parcel8_iq_stanza
+
+pub struct GroupParticipantDetails {
+    pub participant_label: Option<str>,
+    pub participant_label_mtime: Option<u64>,
+    pub join_time: Option<u64>,
+    pub group_history_sent: Option<bool>,
+    pub display_name: Option<str>,
+    pub is_addressable: bool,
+}
+
+pub fn group_participant_details_default() -> GroupParticipantDetails {
+    GroupParticipantDetails {
+        participant_label: Option.None,
+        participant_label_mtime: Option.None,
+        join_time: Option.None,
+        group_history_sent: Option.None,
+        display_name: Option.None,
+        is_addressable: true,
+    }
+}
+
+fn details_is_default(d: GroupParticipantDetails) -> bool {
+    match d.participant_label.clone() {
+        Option.Some(_) => false,
+        Option.None => {
+            match d.participant_label_mtime {
+                Option.Some(_) => false,
+                Option.None => {
+                    match d.join_time {
+                        Option.Some(_) => false,
+                        Option.None => {
+                            match d.group_history_sent {
+                                Option.Some(_) => false,
+                                Option.None => {
+                                    match d.display_name.clone() {
+                                        Option.Some(_) => false,
+                                        Option.None => d.is_addressable,
+                                    }
+                                },
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+pub fn parse_group_participant_details(n: Node) -> Option<GroupParticipantDetails> fails { GroupNodeError } {
+    let errors: Vec<str> = []
+    let group_history_sent: Option<bool> = match node_attr(n.clone(), "group_history_sent") {
+        Option.Some(v) => {
+            match protocol_bool_value(v.clone()) {
+                Option.Some(b) => Option.Some(b),
+                Option.None => {
+                    errors.push(binary_bool_error("group_history_sent", v.clone()))
+                    Option.None
+                },
+            }
+        },
+        Option.None => Option.None,
+    }
+    let is_addressable: bool = match node_attr(n.clone(), "addressable") {
+        Option.Some(v) => {
+            match protocol_bool_value(v.clone()) {
+                Option.Some(b) => b,
+                Option.None => {
+                    errors.push(binary_bool_error("addressable", v.clone()))
+                    true
+                },
+            }
+        },
+        Option.None => true,
+    }
+    if !errors.is_empty() {
+        fail GroupNodeError.Binary(binary_bool_list_message(errors.clone()))
+    }
+    let details = GroupParticipantDetails {
+        participant_label: optional_attr(n.clone(), "participant_label"),
+        participant_label_mtime: group_optional_u64_attr(n.clone(), "participant_label_mtime")?,
+        join_time: group_optional_u64_attr(n.clone(), "join_time")?,
+        group_history_sent: group_history_sent.clone(),
+        display_name: optional_attr(n.clone(), "display_name"),
+        is_addressable,
+    }
+    if details_is_default(details.clone()) {
+        Option.None
+    } else {
+        Option.Some(details)
+    }
+}
+
+pub struct GroupParticipantResponse {
+    pub jid: Jid,
+    pub phone_number: Option<Jid>,
+    pub lid: Option<Jid>,
+    pub username: Option<str>,
+    pub participant_type: ParticipantType,
+    pub details: Option<GroupParticipantDetails>,
+}
+
+pub fn parse_group_participant_response(n: Node) -> GroupParticipantResponse fails { GroupNodeError } {
+    if n.tag != "participant" {
+        fail GroupNodeError.UnexpectedTag { expected: "participant", actual: n.tag.clone() }
+    }
+    let jid = match optional_attr_jid(n.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail GroupNodeError.MissingParticipantJid,
+    }
+    let username: Option<str> = match optional_attr(n.clone(), "username") {
+        Option.Some(u) => Option.Some(u),
+        Option.None => optional_attr(n.clone(), "participant_username"),
+    }
+    let participant_type: ParticipantType = match node_attr(n.clone(), "type") {
+        Option.Some(s) => {
+            match participant_type_from_wire(s.clone()) {
+                Option.Some(t) => t,
+                Option.None => ParticipantType.Member,
+            }
+        },
+        Option.None => ParticipantType.Member,
+    }
+    GroupParticipantResponse {
+        jid: jid.clone(),
+        phone_number: optional_attr_jid(n.clone(), "phone_number"),
+        lid: optional_attr_jid(n.clone(), "lid"),
+        username: username.clone(),
+        participant_type,
+        details: parse_group_participant_details(n.clone())?,
+    }
+}
+
+pub fn group_participant_response_to_node(p: GroupParticipantResponse) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: p.jid.render() }]
+    match p.phone_number.clone() {
+        Option.Some(j) => attrs.push(Attr { key: "phone_number", value: j.render() }),
+        Option.None => {}
+    }
+    match p.lid.clone() {
+        Option.Some(j) => attrs.push(Attr { key: "lid", value: j.render() }),
+        Option.None => {}
+    }
+    match p.username.clone() {
+        Option.Some(u) => attrs.push(Attr { key: "username", value: u.clone() }),
+        Option.None => {}
+    }
+    match p.participant_type {
+        ParticipantType.Member => {}
+        _ => attrs.push(Attr { key: "type", value: p.participant_type.wire() }),
+    }
+    match p.details.clone() {
+        Option.Some(d) => {
+            match d.participant_label.clone() {
+                Option.Some(v) => attrs.push(Attr { key: "participant_label", value: v.clone() }),
+                Option.None => {}
+            }
+            match d.participant_label_mtime {
+                Option.Some(v) => attrs.push(Attr { key: "participant_label_mtime", value: "${v}" }),
+                Option.None => {}
+            }
+            match d.join_time {
+                Option.Some(v) => attrs.push(Attr { key: "join_time", value: "${v}" }),
+                Option.None => {}
+            }
+            match d.group_history_sent {
+                Option.Some(v) => attrs.push(Attr { key: "group_history_sent", value: if v { "true" } else { "false" } }),
+                Option.None => {}
+            }
+            match d.display_name.clone() {
+                Option.Some(v) => attrs.push(Attr { key: "display_name", value: v.clone() }),
+                Option.None => {}
+            }
+            if !d.is_addressable {
+                attrs.push(Attr { key: "addressable", value: "false" })
+            }
+        },
+        Option.None => {}
+    }
+    Node { tag: "participant", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub struct GroupEphemeralSettings {
+    pub expiration: Option<u32>,
+    pub trigger: Option<u32>,
+}
+
+pub fn parse_group_ephemeral_settings(n: Node) -> GroupEphemeralSettings fails { GroupNodeError } {
+    if n.tag != "ephemeral" {
+        fail GroupNodeError.UnexpectedTag { expected: "ephemeral", actual: n.tag.clone() }
+    }
+    GroupEphemeralSettings {
+        expiration: group_optional_bounded_u32_attr(n.clone(), "expiration", GROUP_EPHEMERAL_EXPIRATION_MAX)?,
+        trigger: group_optional_bounded_u32_attr(n.clone(), "trigger", GROUP_SETTING_TRIGGER_MAX)?,
+    }
+}
+
+pub fn group_ephemeral_settings_to_node(e: GroupEphemeralSettings) -> Node {
+    let attrs: Vec<Attr> = []
+    match e.expiration {
+        Option.Some(v) => attrs.push(Attr { key: "expiration", value: "${v}" }),
+        Option.None => {}
+    }
+    match e.trigger {
+        Option.Some(v) => attrs.push(Attr { key: "trigger", value: "${v}" }),
+        Option.None => {}
+    }
+    Node { tag: "ephemeral", attrs: attrs.clone(), content: NodeContent.Empty }
+}
+
+pub struct GrowthLockInfo {
+    pub lock_type: str,
+    pub expiration: u64,
+}

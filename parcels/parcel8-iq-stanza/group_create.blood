@@ -1,0 +1,274 @@
+namespace parcel8_iq_stanza
+
+pub struct GroupParticipantOptions {
+    pub jid: Jid,
+    pub phone_number: Option<Jid>,
+    pub privacy: Option<Vec<u8>>,
+}
+
+pub fn group_participant_options_new(jid: Jid) -> GroupParticipantOptions {
+    GroupParticipantOptions { jid: jid.clone(), phone_number: Option.None, privacy: Option.None }
+}
+
+pub fn group_participant_options_from_phone(phone_number: Jid) -> GroupParticipantOptions {
+    group_participant_options_new(phone_number.clone())
+}
+
+pub fn group_participant_options_with_phone_number(o: GroupParticipantOptions, phone_number: Jid) -> GroupParticipantOptions {
+    let out = o.clone()
+    out.phone_number = Option.Some(phone_number.clone())
+    out
+}
+
+pub fn group_participant_options_with_privacy(o: GroupParticipantOptions, privacy: Vec<u8>) -> GroupParticipantOptions {
+    let out = o.clone()
+    out.privacy = Option.Some(privacy.clone())
+    out
+}
+
+pub fn normalize_participants(parts: Vec<GroupParticipantOptions>) -> Vec<GroupParticipantOptions> {
+    let out: Vec<GroupParticipantOptions> = []
+    for p in parts {
+        let item = p.clone()
+        if !jid_is_lid(item.jid.clone()) {
+            item.phone_number = Option.None
+        }
+        out.push(item.clone())
+    }
+    out
+}
+
+pub struct GroupCreateOptions {
+    pub subject: str,
+    pub participants: Vec<GroupParticipantOptions>,
+    pub member_link_mode: Option<MemberLinkMode>,
+    pub member_add_mode: Option<MemberAddMode>,
+    pub membership_approval_mode: Option<MembershipApprovalMode>,
+    pub ephemeral_expiration: Option<u32>,
+    pub is_parent: bool,
+    pub closed: bool,
+    pub allow_non_admin_sub_group_creation: bool,
+    pub create_general_chat: bool,
+    pub linked_parent: Option<Jid>,
+    pub hidden_group: bool,
+    pub description: Option<GroupDescription>,
+}
+
+pub fn group_create_options_new(subject: str) -> GroupCreateOptions {
+    GroupCreateOptions {
+        subject: subject.clone(),
+        participants: [],
+        member_link_mode: Option.Some(MemberLinkMode.AdminLink),
+        member_add_mode: Option.Some(MemberAddMode.AllMemberAdd),
+        membership_approval_mode: Option.Some(MembershipApprovalMode.Off),
+        ephemeral_expiration: Option.Some(0),
+        is_parent: false,
+        closed: false,
+        allow_non_admin_sub_group_creation: false,
+        create_general_chat: false,
+        linked_parent: Option.None,
+        hidden_group: false,
+        description: Option.None,
+    }
+}
+
+pub fn group_create_options_with_participant(o: GroupCreateOptions, p: GroupParticipantOptions) -> GroupCreateOptions {
+    let out = o.clone()
+    out.participants.push(p.clone())
+    out
+}
+
+pub fn group_create_options_with_participants(o: GroupCreateOptions, parts: Vec<GroupParticipantOptions>) -> GroupCreateOptions {
+    let out = o.clone()
+    out.participants = parts.clone()
+    out
+}
+
+pub fn group_create_options_with_member_link_mode(o: GroupCreateOptions, mode: MemberLinkMode) -> GroupCreateOptions {
+    let out = o.clone()
+    out.member_link_mode = Option.Some(mode)
+    out
+}
+
+pub fn group_create_options_with_member_add_mode(o: GroupCreateOptions, mode: MemberAddMode) -> GroupCreateOptions {
+    let out = o.clone()
+    out.member_add_mode = Option.Some(mode)
+    out
+}
+
+pub fn group_create_options_with_ephemeral_expiration(o: GroupCreateOptions, expiration: u32) -> GroupCreateOptions {
+    let out = o.clone()
+    out.ephemeral_expiration = Option.Some(expiration)
+    out
+}
+
+fn participant_create_node(p: GroupParticipantOptions) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "jid", value: p.jid.render() }]
+    match p.phone_number.clone() {
+        Option.Some(pn) => attrs.push(Attr { key: "phone_number", value: pn.render() }),
+        Option.None => {}
+    }
+    let content: NodeContent = match p.privacy.clone() {
+        Option.Some(bytes) => NodeContent.Nodes([Node { tag: "privacy", attrs: [], content: NodeContent.String(hex_encode_lower(bytes.clone())) }]),
+        Option.None => NodeContent.Empty,
+    }
+    Node { tag: "participant", attrs: attrs.clone(), content: content.clone() }
+}
+
+pub fn build_create_group_node(o: GroupCreateOptions, description_id: str) -> Node {
+    let children: Vec<Node> = []
+    match o.member_link_mode.clone() {
+        Option.Some(mode) => children.push(Node { tag: "member_link_mode", attrs: [], content: NodeContent.String(mode.wire()) }),
+        Option.None => {}
+    }
+    match o.member_add_mode.clone() {
+        Option.Some(mode) => children.push(Node { tag: "member_add_mode", attrs: [], content: NodeContent.String(mode.wire()) }),
+        Option.None => {}
+    }
+    for p in normalize_participants(o.participants.clone()) {
+        children.push(participant_create_node(p.clone()))
+    }
+    match o.ephemeral_expiration {
+        Option.Some(v) => children.push(Node { tag: "ephemeral", attrs: [Attr { key: "expiration", value: "${v}" }], content: NodeContent.Empty }),
+        Option.None => {}
+    }
+    match o.membership_approval_mode.clone() {
+        Option.Some(mode) => children.push(Node {
+            tag: "membership_approval_mode",
+            attrs: [],
+            content: NodeContent.Nodes([Node { tag: "group_join", attrs: [Attr { key: "state", value: mode.wire() }], content: NodeContent.Empty }]),
+        }),
+        Option.None => {}
+    }
+    match o.linked_parent.clone() {
+        Option.Some(parent) => children.push(Node { tag: "linked_parent", attrs: [Attr { key: "jid", value: parent.render() }], content: NodeContent.Empty }),
+        Option.None => {
+            if o.is_parent {
+                let pattrs: Vec<Attr> = []
+                if o.closed {
+                    pattrs.push(Attr { key: "default_membership_approval_mode", value: "request_required" })
+                }
+                children.push(Node { tag: "parent", attrs: pattrs.clone(), content: NodeContent.Empty })
+                if o.allow_non_admin_sub_group_creation {
+                    children.push(empty_node("allow_non_admin_sub_group_creation"))
+                }
+                if o.create_general_chat {
+                    children.push(empty_node("create_general_chat"))
+                }
+            }
+        },
+    }
+    if o.hidden_group {
+        children.push(empty_node("hidden_group"))
+    }
+    match o.description.clone() {
+        Option.Some(desc) => children.push(Node {
+            tag: "description",
+            attrs: [Attr { key: "id", value: description_id.clone() }],
+            content: NodeContent.Nodes([Node { tag: "body", attrs: [], content: NodeContent.String(group_description_text(desc.clone())) }]),
+        }),
+        Option.None => {}
+    }
+    Node {
+        tag: "create",
+        attrs: [Attr { key: "subject", value: o.subject.clone() }],
+        content: NodeContent.Nodes(children.clone()),
+    }
+}
+
+pub fn build_create_group_node_live(o: GroupCreateOptions) -> Node needs { std.sys.Random } fails { std.os.Errno } {
+    build_create_group_node(o.clone(), generate_description_id_live()?)
+}
+
+fn parse_create_group_response(n: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    let group_node: Node = match node_first_child(n.clone(), "group") {
+        Option.Some(g) => g,
+        Option.None => {
+            match node_first_child(n.clone(), "community") {
+                Option.Some(g) => g,
+                Option.None => fail GroupNodeError.MissingCreateResult,
+            }
+        },
+    }
+    parse_group_metadata_response(group_node)?
+}
+
+pub struct GroupCreateIq {
+    pub options: GroupCreateOptions,
+}
+
+pub fn group_create_new(options: GroupCreateOptions) -> GroupCreateIq {
+    GroupCreateIq { options: options.clone() }
+}
+
+pub fn group_create_build(spec: GroupCreateIq, description_id: str) -> InfoQuery {
+    iq_set(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([build_create_group_node(spec.options.clone(), description_id.clone())]))
+}
+
+pub fn group_create_parse(spec: GroupCreateIq, n: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    let info = parse_create_group_response(n)?
+    let linked: bool = info.parent_group_jid.is_some() || spec.options.linked_parent.is_some()
+    if spec.options.is_parent && !linked {
+        info.is_parent_group = true
+        if spec.options.closed {
+            info.parent_membership_approval_required = true
+        }
+        if spec.options.allow_non_admin_sub_group_creation {
+            info.allow_non_admin_sub_group_creation = true
+        }
+    }
+    if spec.options.hidden_group {
+        info.is_hidden_group = true
+    }
+    info
+}
+
+pub struct CommunityCreateIq {
+    pub subject: GroupSubject,
+    pub closed: bool,
+    pub allow_non_admin_sub_group_creation: bool,
+    pub create_general_chat: bool,
+}
+
+pub fn community_create_new(subject: GroupSubject, closed: bool, allow_non_admin_sub_group_creation: bool, create_general_chat: bool) -> CommunityCreateIq {
+    CommunityCreateIq {
+        subject: subject.clone(),
+        closed,
+        allow_non_admin_sub_group_creation,
+        create_general_chat,
+    }
+}
+
+pub fn community_create_build(spec: CommunityCreateIq) -> InfoQuery {
+    let pattrs: Vec<Attr> = []
+    if spec.closed {
+        pattrs.push(Attr { key: "default_membership_approval_mode", value: "request_required" })
+    }
+    let children: Vec<Node> = [Node { tag: "parent", attrs: pattrs.clone(), content: NodeContent.Empty }]
+    if spec.allow_non_admin_sub_group_creation {
+        children.push(empty_node("allow_non_admin_sub_group_creation"))
+    }
+    if spec.create_general_chat {
+        children.push(empty_node("create_general_chat"))
+    }
+    let create_node = Node {
+        tag: "create",
+        attrs: [Attr { key: "subject", value: group_subject_text(spec.subject.clone()) }],
+        content: NodeContent.Nodes(children.clone()),
+    }
+    iq_set(GROUP_IQ_NAMESPACE, empty_jid(Server.Group), NodeContent.Nodes([create_node]))
+}
+
+pub fn community_create_parse(spec: CommunityCreateIq, n: Node) -> GroupMetadataResponse fails { GroupNodeError } {
+    let info = parse_create_group_response(n)?
+    if info.parent_group_jid.is_none() {
+        info.is_parent_group = true
+        if spec.closed {
+            info.parent_membership_approval_required = true
+        }
+        if spec.allow_non_admin_sub_group_creation {
+            info.allow_non_admin_sub_group_creation = true
+        }
+    }
+    info
+}
