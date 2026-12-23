@@ -1,0 +1,691 @@
+namespace parcel7_message
+
+pub enum AddressingMode {
+    Pn,
+    Lid,
+}
+
+pub fn AddressingMode.wire(a: AddressingMode) -> str {
+    match a {
+        AddressingMode.Pn => "pn",
+        AddressingMode.Lid => "lid",
+    }
+}
+
+pub enum MessageCategory {
+    Empty,
+    Peer,
+    Other(str),
+}
+
+pub fn MessageCategory.wire(c: MessageCategory) -> str {
+    match c {
+        MessageCategory.Empty => "",
+        MessageCategory.Peer => "peer",
+        MessageCategory.Other(s) => s.clone(),
+    }
+}
+
+pub enum StanzaMessageType {
+    Text,
+    Media,
+    MediaNotify,
+    Pay,
+    Poll,
+    Reaction,
+    Event,
+    Unknown(str),
+}
+
+pub fn StanzaMessageType.wire(t: StanzaMessageType) -> str {
+    match t {
+        StanzaMessageType.Text => "text",
+        StanzaMessageType.Media => "media",
+        StanzaMessageType.MediaNotify => "medianotify",
+        StanzaMessageType.Pay => "pay",
+        StanzaMessageType.Poll => "poll",
+        StanzaMessageType.Reaction => "reaction",
+        StanzaMessageType.Event => "event",
+        StanzaMessageType.Unknown(s) => s.clone(),
+    }
+}
+
+pub enum PollType {
+    Creation,
+    QuizCreation,
+    Vote,
+    ResultSnapshot,
+    Edit,
+}
+
+pub fn PollType.wire(p: PollType) -> str {
+    match p {
+        PollType.Creation => "creation",
+        PollType.QuizCreation => "quiz_creation",
+        PollType.Vote => "vote",
+        PollType.ResultSnapshot => "result_snapshot",
+        PollType.Edit => "edit",
+    }
+}
+
+pub enum EditAttribute {
+    Empty,
+    MessageEdit,
+    PinInChat,
+    AdminEdit,
+    SenderRevoke,
+    AdminRevoke,
+    Unknown(str),
+}
+
+pub fn EditAttribute.wire(e: EditAttribute) -> str {
+    match e {
+        EditAttribute.Empty => "",
+        EditAttribute.MessageEdit => "1",
+        EditAttribute.PinInChat => "2",
+        EditAttribute.AdminEdit => "3",
+        EditAttribute.SenderRevoke => "7",
+        EditAttribute.AdminRevoke => "8",
+        EditAttribute.Unknown(s) => s.clone(),
+    }
+}
+
+pub enum BotEditType {
+    First,
+    Inner,
+    Last,
+}
+
+pub fn BotEditType.wire(b: BotEditType) -> str {
+    match b {
+        BotEditType.First => "first",
+        BotEditType.Inner => "inner",
+        BotEditType.Last => "last",
+    }
+}
+
+pub struct MessageSource {
+    pub chat: Jid,
+    pub sender: Jid,
+    pub is_from_me: bool,
+    pub is_group: bool,
+    pub addressing_mode: Option<AddressingMode>,
+    pub sender_alt: Option<Jid>,
+    pub recipient_alt: Option<Jid>,
+    pub broadcast_list_owner: Option<Jid>,
+    pub recipient: Option<Jid>,
+}
+
+pub struct ScheduledMeta {
+    pub reveal_key_id: str,
+    pub scheduled_at: u64,
+    pub reveal_key: Option<Vec<u8>>,
+}
+
+pub struct MsgMetaInfo {
+    pub is_group_status: bool,
+    pub session_scope: Option<str>,
+    pub content_type: Option<str>,
+    pub appdata: Option<str>,
+    pub target_id: Option<str>,
+    pub target_sender: Option<Jid>,
+    pub target_chat: Option<Jid>,
+    pub thread_message_id: Option<str>,
+    pub thread_message_sender_jid: Option<Jid>,
+    pub poll_type: Option<PollType>,
+    pub reporting_tag: Option<Vec<u8>>,
+    pub reporting_token: Option<Vec<u8>>,
+    pub reporting_token_version: Option<i64>,
+    pub scheduled: Option<ScheduledMeta>,
+}
+
+pub struct MsgBotInfo {
+    pub edit_type: Option<BotEditType>,
+    pub edit_target_id: Option<str>,
+    pub edit_sender_timestamp_ms: Option<i64>,
+}
+
+pub struct MessageInfo {
+    pub is_status_stanza: bool,
+    pub source: MessageSource,
+    pub id: str,
+    pub server_id: i64,
+    pub newsletter_server_id: Option<u64>,
+    pub stanza_type: Option<StanzaMessageType>,
+    pub push_name: str,
+    pub timestamp: i64,
+    pub category: MessageCategory,
+    pub edit: EditAttribute,
+    pub is_offline: bool,
+    pub server_timestamp_us: Option<i64>,
+    pub verified_level: Option<str>,
+    pub verified_name_serial: Option<i64>,
+    pub peer_recipient_pn: Option<Jid>,
+    pub bcl_participants: Vec<Jid>,
+    pub meta_info: Option<MsgMetaInfo>,
+    pub bot_info: Option<MsgBotInfo>,
+}
+
+priv fn soft_jid(n: Node, key: str) -> Option<Jid> {
+    match node_attr(n, key) {
+        Option.Some(v) => {
+            try { Option.Some(parse_jid(v)?) } catch { _ => Option.None }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn jid_or_info(v: str) -> Jid fails { InfoError } {
+    try { parse_jid(v)? } catch { e => fail InfoError.Attribute(BinaryError.InvalidJid(e)) }
+}
+
+priv fn hard_jid(n: Node, key: str) -> Jid fails { InfoError } {
+    match node_attr(n, key) {
+        Option.Some(v) => jid_or_info(v)?,
+        Option.None => fail InfoError.Attribute(BinaryError.MissingAttr(key.clone())),
+    }
+}
+
+priv fn soft_u64(n: Node, key: str) -> Option<u64> {
+    match node_attr(n, key) {
+        Option.Some(v) => {
+            try { Option.Some(std.num.parse_u64(v)?) } catch { _ => Option.None }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn u64_to_i64(v: u64) -> Option<i64> {
+    let max_i64: u64 = 9223372036854775807
+    if v <= max_i64 {
+        Option.Some(v.to_i64())
+    } else {
+        Option.None
+    }
+}
+
+priv fn soft_i64(n: Node, key: str) -> Option<i64> {
+    match soft_u64(n, key) {
+        Option.Some(v) => u64_to_i64(v),
+        Option.None => Option.None,
+    }
+}
+
+priv fn unix_time(n: Node, key: str) -> i64 {
+    match node_attr(n, key) {
+        Option.Some(v) => {
+            try { std.num.parse_i64(v)? } catch { _ => 0 }
+        },
+        Option.None => 0,
+    }
+}
+
+priv fn addressing_from(v: str) -> Option<AddressingMode> {
+    match v {
+        "pn" => Option.Some(AddressingMode.Pn),
+        "lid" => Option.Some(AddressingMode.Lid),
+        _ => Option.None,
+    }
+}
+
+priv fn category_from(v: Option<str>) -> MessageCategory {
+    match v {
+        Option.None => MessageCategory.Empty,
+        Option.Some(s) => {
+            if s == "" {
+                MessageCategory.Empty
+            } else if s == "peer" {
+                MessageCategory.Peer
+            } else {
+                MessageCategory.Other(s.clone())
+            }
+        }
+    }
+}
+
+priv fn stanza_type_from(v: Option<str>) -> Option<StanzaMessageType> {
+    match v {
+        Option.None => Option.None,
+        Option.Some(s) => {
+            let t = match s {
+                "text" => StanzaMessageType.Text,
+                "media" => StanzaMessageType.Media,
+                "medianotify" => StanzaMessageType.MediaNotify,
+                "pay" => StanzaMessageType.Pay,
+                "poll" => StanzaMessageType.Poll,
+                "reaction" => StanzaMessageType.Reaction,
+                "event" => StanzaMessageType.Event,
+                _ => StanzaMessageType.Unknown(s.clone()),
+            }
+            Option.Some(t)
+        }
+    }
+}
+
+priv fn edit_from(v: Option<str>) -> EditAttribute {
+    match v {
+        Option.None => EditAttribute.Empty,
+        Option.Some(s) => {
+            match s {
+                "" => EditAttribute.Empty,
+                "1" => EditAttribute.MessageEdit,
+                "2" => EditAttribute.PinInChat,
+                "3" => EditAttribute.AdminEdit,
+                "7" => EditAttribute.SenderRevoke,
+                "8" => EditAttribute.AdminRevoke,
+                _ => EditAttribute.Unknown(s.clone()),
+            }
+        }
+    }
+}
+
+priv fn poll_type_from(v: Option<str>) -> Option<PollType> {
+    match v {
+        Option.None => Option.None,
+        Option.Some(s) => {
+            match s {
+                "creation" => Option.Some(PollType.Creation),
+                "quiz_creation" => Option.Some(PollType.QuizCreation),
+                "vote" => Option.Some(PollType.Vote),
+                "result_snapshot" => Option.Some(PollType.ResultSnapshot),
+                "edit" => Option.Some(PollType.Edit),
+                _ => Option.None,
+            }
+        }
+    }
+}
+
+priv fn bot_edit_from(v: Option<str>) -> Option<BotEditType> {
+    match v {
+        Option.None => Option.None,
+        Option.Some(s) => {
+            match s {
+                "first" => Option.Some(BotEditType.First),
+                "inner" => Option.Some(BotEditType.Inner),
+                "last" => Option.Some(BotEditType.Last),
+                _ => Option.None,
+            }
+        }
+    }
+}
+
+priv fn is_poll_type(t: Option<StanzaMessageType>) -> bool {
+    match t {
+        Option.Some(StanzaMessageType.Poll) => true,
+        _ => false,
+    }
+}
+
+priv fn hex_bytes_of(b: Vec<u8>) -> Option<Vec<u8>> {
+    let text = try { std.text.from_utf8(b)? } catch { _ => return Option.None }
+    try { Option.Some(std.enc.hex_decode_vec(text)?) } catch { _ => Option.None }
+}
+
+priv fn scheduled_from(meta_node: Node, from_me: bool) -> Option<ScheduledMeta> {
+    let st = match soft_u64(meta_node, "st") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if st == 0 {
+        return Option.None
+    }
+    let key_node = match node_first_child(meta_node, "key") {
+        Option.Some(k) => k,
+        Option.None => return Option.None,
+    }
+    let rkid = match node_attr(key_node, "rkid") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if rkid.is_empty() {
+        return Option.None
+    }
+    let reveal: Option<Vec<u8>> = Option.None
+    if from_me {
+        match node_bytes(key_node) {
+            Option.Some(b) => {
+                if b.len() == 32 {
+                    reveal = Option.Some(b)
+                } else {
+                    match hex_bytes_of(b.clone()) {
+                        Option.Some(raw) => {
+                            if raw.len() == 32 {
+                                reveal = Option.Some(raw)
+                            } else {
+                                return Option.None
+                            }
+                        },
+                        Option.None => return Option.None,
+                    }
+                }
+            },
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(ScheduledMeta { reveal_key_id: rkid, scheduled_at: st, reveal_key: reveal })
+}
+
+priv fn bot_timestamp_ms(b: Node) -> Option<i64> {
+    match soft_u64(b, "sender_timestamp_ms") {
+        Option.Some(v) => {
+            match u64_to_i64(v) {
+                Option.Some(ms) => {
+                    if ms >= TIMESTAMP_MIN_MS && ms <= TIMESTAMP_MAX_MS {
+                        Option.Some(ms)
+                    } else {
+                        Option.None
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_message_info(node: Node, own_jid: Jid, own_lid: Option<Jid>) -> MessageInfo fails { InfoError } {
+    let id = match node_attr(node, "id") {
+        Option.Some(v) => v,
+        Option.None => fail InfoError.Attribute(BinaryError.MissingAttr("id".clone())),
+    }
+    if id.is_empty() {
+        fail InfoError.EmptyId
+    }
+    let from = hard_jid(node, "from")?
+    let addressing_mode: Option<AddressingMode> = match node_attr(node, "addressing_mode") {
+        Option.Some(v) => addressing_from(v),
+        Option.None => Option.None,
+    }
+    let peer_recipient_pn = soft_jid(node, "peer_recipient_pn")
+    let chat = from.clone()
+    let sender = from.clone()
+    let is_from_me = false
+    let is_group = false
+    let sender_alt: Option<Jid> = Option.None
+    let recipient_alt: Option<Jid> = Option.None
+    let broadcast_list_owner: Option<Jid> = Option.None
+    let recipient: Option<Jid> = Option.None
+    if from.server == Server.Broadcast {
+        let participant = hard_jid(node, "participant")?
+        is_from_me = jid_matches_user_or_lid(participant, own_jid, own_lid)
+        if participant.is_pn_family() {
+            sender_alt = soft_jid(node, "participant_lid")
+        } else if participant.is_lid_family() {
+            sender_alt = soft_jid(node, "participant_pn")
+        }
+        chat = from.clone()
+        sender = participant.clone()
+        is_group = true
+        if from.user != "status" {
+            broadcast_list_owner = Option.Some(participant.clone())
+        }
+    } else if from.is_group() {
+        let sender_j = hard_jid(node, "participant")?
+        match addressing_mode {
+            Option.Some(AddressingMode.Lid) => {
+                sender_alt = soft_jid(node, "participant_pn")
+            },
+            Option.Some(AddressingMode.Pn) => {
+                sender_alt = soft_jid(node, "participant_lid")
+            },
+            Option.None => {}
+        }
+        is_from_me = jid_matches_user_or_lid(sender_j, own_jid, own_lid)
+        chat = from.clone()
+        sender = sender_j.clone()
+        is_group = true
+    } else if jid_matches_user_or_lid(from, own_jid, own_lid) {
+        match node_attr(node, "recipient") {
+            Option.Some(v) => {
+                recipient = Option.Some(jid_or_info(v)?)
+            },
+            Option.None => {}
+        }
+        match recipient {
+            Option.Some(r) => {
+                chat = jid_to_non_ad(r)
+                if r.is_lid_family() && !r.user.is_empty() {
+                    match peer_recipient_pn {
+                        Option.Some(p) => {
+                            if p.is_pn_family() && !p.user.is_empty() {
+                                recipient_alt = Option.Some(p.clone())
+                            }
+                        },
+                        Option.None => {}
+                    }
+                }
+            },
+            Option.None => {
+                chat = jid_to_non_ad(from)
+            }
+        }
+        if from.server == Server.Lid {
+            sender_alt = Option.Some(own_jid.clone())
+        } else if from.server == Server.Pn {
+            match own_lid {
+                Option.Some(l) => {
+                    sender_alt = Option.Some(l.clone())
+                },
+                Option.None => {}
+            }
+        }
+        sender = from.clone()
+        is_from_me = true
+    } else {
+        if from.server == Server.Lid {
+            sender_alt = soft_jid(node, "sender_pn")
+        } else {
+            sender_alt = soft_jid(node, "sender_lid")
+        }
+        chat = jid_to_non_ad(from)
+        sender = from.clone()
+    }
+    let source = MessageSource {
+        chat: chat.clone(),
+        sender: sender.clone(),
+        is_from_me,
+        is_group,
+        addressing_mode,
+        sender_alt,
+        recipient_alt,
+        broadcast_list_owner,
+        recipient,
+    }
+    let bcl_participants: Vec<Jid> = []
+    if from.server == Server.Broadcast {
+        match node_first_child(node, "participants") {
+            Option.Some(p) => {
+                for c in node_children(p) {
+                    if c.tag == "to" {
+                        match soft_jid(c, "jid") {
+                            Option.Some(j) => bcl_participants.push(j),
+                            Option.None => {}
+                        }
+                    }
+                }
+            },
+            Option.None => {}
+        }
+    }
+    let category = category_from(node_attr(node, "category"))
+    let stanza_type = stanza_type_from(node_attr(node, "type"))
+    let parsed_server_id = soft_u64(node, "server_id")
+    let newsletter_server_id: Option<u64> = Option.None
+    if source.chat.is_newsletter() {
+        newsletter_server_id = parsed_server_id
+    }
+    let server_id: i64 = match parsed_server_id {
+        Option.Some(v) => {
+            if v >= SERVER_ID_MIN && v <= SERVER_ID_MAX {
+                v.to_i64()
+            } else {
+                0
+            }
+        },
+        Option.None => 0,
+    }
+    let chat = if source.chat.is_newsletter() {
+        jid_to_non_ad(source.chat)
+    } else {
+        source.chat.clone()
+    }
+    let source = MessageSource {
+        chat,
+        sender: source.sender.clone(),
+        is_from_me: source.is_from_me,
+        is_group: source.is_group,
+        addressing_mode: source.addressing_mode,
+        sender_alt: source.sender_alt.clone(),
+        recipient_alt: source.recipient_alt.clone(),
+        broadcast_list_owner: source.broadcast_list_owner.clone(),
+        recipient: source.recipient.clone(),
+    }
+    let is_status_stanza = node.tag == "status" && !from.is_newsletter()
+    let meta_present = false
+    let meta_is_group_status = false
+    let meta_session_scope: Option<str> = Option.None
+    let meta_content_type: Option<str> = Option.None
+    let meta_appdata: Option<str> = Option.None
+    let meta_target_id: Option<str> = Option.None
+    let meta_target_sender: Option<Jid> = Option.None
+    let meta_target_chat: Option<Jid> = Option.None
+    let meta_thread_id: Option<str> = Option.None
+    let meta_thread_sender: Option<Jid> = Option.None
+    let meta_poll_type: Option<PollType> = Option.None
+    let reporting_tag: Option<Vec<u8>> = Option.None
+    let reporting_token: Option<Vec<u8>> = Option.None
+    let reporting_token_version: Option<i64> = Option.None
+    let scheduled: Option<ScheduledMeta> = Option.None
+    if is_status_stanza && from.is_group() {
+        meta_present = true
+        meta_is_group_status = true
+    }
+    match node_first_child(node, "meta") {
+        Option.Some(meta_node) => {
+            meta_present = true
+            match node_attr(meta_node, "is_group_status") {
+                Option.Some(v) => {
+                    if v == "true" {
+                        meta_is_group_status = true
+                    }
+                },
+                Option.None => {}
+            }
+            match node_attr(meta_node, "session_scope") {
+                Option.Some(v) => {
+                    if v == "default" || v == "status" || v == "pq" {
+                        meta_session_scope = Option.Some(v)
+                    }
+                },
+                Option.None => {}
+            }
+            meta_content_type = node_attr(meta_node, "content_type")
+            meta_appdata = node_attr(meta_node, "appdata")
+            meta_target_id = node_attr(meta_node, "target_id")
+            meta_target_sender = soft_jid(meta_node, "target_sender_jid")
+            meta_target_chat = soft_jid(meta_node, "target_chat_jid")
+            meta_thread_id = node_attr(meta_node, "thread_msg_id")
+            meta_thread_sender = soft_jid(meta_node, "thread_msg_sender_jid")
+            if is_poll_type(stanza_type) {
+                meta_poll_type = poll_type_from(node_attr(meta_node, "polltype"))
+            }
+            match node_attr(meta_node, "type") {
+                Option.Some(v) => {
+                    if v == "scheduled_message" {
+                        scheduled = scheduled_from(meta_node, is_from_me)
+                    }
+                },
+                Option.None => {}
+            }
+        },
+        Option.None => {}
+    }
+    match node_first_child(node, "reporting") {
+        Option.Some(rep) => {
+            match node_first_child(rep, "reporting_tag") {
+                Option.Some(t) => {
+                    match node_bytes(t) {
+                        Option.Some(b) => {
+                            meta_present = true
+                            reporting_tag = Option.Some(b)
+                        },
+                        Option.None => {}
+                    }
+                },
+                Option.None => {}
+            }
+            match node_first_child(rep, "reporting_token") {
+                Option.Some(t) => {
+                    match node_bytes(t) {
+                        Option.Some(b) => {
+                            meta_present = true
+                            reporting_token = Option.Some(b)
+                            reporting_token_version = Option.Some(match soft_i64(t, "v") {
+                                Option.Some(n) => n,
+                                Option.None => 1,
+                            })
+                        },
+                        Option.None => {}
+                    }
+                },
+                Option.None => {}
+            }
+        },
+        Option.None => {}
+    }
+    let bot_info: Option<MsgBotInfo> = match node_first_child(node, "bot") {
+        Option.Some(b) => Option.Some(MsgBotInfo {
+            edit_type: bot_edit_from(node_attr(b, "edit")),
+            edit_target_id: node_attr(b, "edit_target_id"),
+            edit_sender_timestamp_ms: bot_timestamp_ms(b),
+        }),
+        Option.None => Option.None,
+    }
+    let meta_info: Option<MsgMetaInfo> = if meta_present {
+        Option.Some(MsgMetaInfo {
+            is_group_status: meta_is_group_status,
+            session_scope: meta_session_scope,
+            content_type: meta_content_type,
+            appdata: meta_appdata,
+            target_id: meta_target_id,
+            target_sender: meta_target_sender,
+            target_chat: meta_target_chat,
+            thread_message_id: meta_thread_id,
+            thread_message_sender_jid: meta_thread_sender,
+            poll_type: meta_poll_type,
+            reporting_tag,
+            reporting_token,
+            reporting_token_version,
+            scheduled,
+        })
+    } else {
+        Option.None
+    }
+    let push_name = match node_attr(node, "notify") {
+        Option.Some(v) => v,
+        Option.None => "",
+    }
+    MessageInfo {
+        is_status_stanza,
+        source,
+        id,
+        server_id,
+        newsletter_server_id,
+        stanza_type,
+        push_name,
+        timestamp: unix_time(node, "t"),
+        category,
+        edit: edit_from(node_attr(node, "edit")),
+        is_offline: match node_attr(node, "offline") {
+            Option.Some(_) => true,
+            Option.None => false,
+        },
+        server_timestamp_us: soft_i64(node, "sts"),
+        verified_level: node_attr(node, "verified_level"),
+        verified_name_serial: soft_i64(node, "verified_name"),
+        peer_recipient_pn,
+        bcl_participants,
+        meta_info,
+        bot_info,
+    }
+}
