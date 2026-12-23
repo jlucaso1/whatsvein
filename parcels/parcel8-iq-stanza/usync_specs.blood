@@ -1,0 +1,566 @@
+namespace parcel8_iq_stanza
+
+pub enum UsyncProjectionError {
+    Subprotocol { protocol: UsyncProtocolKind, error: UsyncSubprotocolError }
+    UnvalidatedCompanions(Jid)
+    MissingContact
+    UnknownContactType(str)
+    MissingUser(Jid)
+    NoDevices(Jid)
+}
+
+pub fn UsyncProjectionError.code(e: UsyncProjectionError) -> str {
+    match e {
+        UsyncProjectionError.Subprotocol { protocol: _, error: _ } => "Subprotocol",
+        UsyncProjectionError.UnvalidatedCompanions(_) => "UnvalidatedCompanions",
+        UsyncProjectionError.MissingContact => "MissingContact",
+        UsyncProjectionError.UnknownContactType(_) => "UnknownContactType",
+        UsyncProjectionError.MissingUser(_) => "MissingUser",
+        UsyncProjectionError.NoDevices(_) => "NoDevices",
+    }
+}
+
+pub fn UsyncProjectionError.message(e: UsyncProjectionError) -> str {
+    match e {
+        UsyncProjectionError.Subprotocol { protocol, error } => usync_subprotocol_error_message(protocol.clone(), error.clone()),
+        UsyncProjectionError.UnvalidatedCompanions(j) => "device-list response has unvalidated companions for ${j.render()}",
+        UsyncProjectionError.MissingContact => "username lookup answered without a contact result",
+        UsyncProjectionError.UnknownContactType(s) => "username lookup answered with an unknown contact type: ${s}",
+        UsyncProjectionError.MissingUser(j) => "device-list response omitted user ${j.render()}",
+        UsyncProjectionError.NoDevices(j) => "device-list response returned no devices for ${j.render()}",
+    }
+}
+
+pub fn UsyncProjectionError.debug(e: UsyncProjectionError) -> str {
+    e.message()
+}
+
+pub enum UsyncResponseError {
+    Parse(UsyncParseError)
+    Projection(UsyncProjectionError)
+}
+
+pub fn UsyncResponseError.code(e: UsyncResponseError) -> str {
+    match e {
+        UsyncResponseError.Parse(inner) => inner.code(),
+        UsyncResponseError.Projection(inner) => inner.code(),
+    }
+}
+
+pub fn UsyncResponseError.message(e: UsyncResponseError) -> str {
+    match e {
+        UsyncResponseError.Parse(inner) => inner.message(),
+        UsyncResponseError.Projection(inner) => inner.message(),
+    }
+}
+
+pub fn UsyncResponseError.debug(e: UsyncResponseError) -> str {
+    e.message()
+}
+
+pub enum UsernameLookupError {
+    InvalidLength { length: u64 }
+    Query(UsyncValidationError)
+}
+
+pub fn UsernameLookupError.code(e: UsernameLookupError) -> str {
+    match e {
+        UsernameLookupError.InvalidLength { length: _ } => "InvalidLength",
+        UsernameLookupError.Query(_) => "Query",
+    }
+}
+
+pub fn UsernameLookupError.message(e: UsernameLookupError) -> str {
+    match e {
+        UsernameLookupError.InvalidLength { length } => "username length ${length} is outside the 3..=35 the server accepts",
+        UsernameLookupError.Query(inner) => "the username query is not a valid usync query: ${inner.message()}",
+    }
+}
+
+pub fn UsernameLookupError.debug(e: UsernameLookupError) -> str {
+    match e {
+        UsernameLookupError.InvalidLength { length } => "InvalidLength { length: ${length} }",
+        UsernameLookupError.Query(inner) => "Query(${inner.debug()})",
+    }
+}
+
+priv fn usync_wrapped_parse(node: Node) -> UsyncResponse fails { UsyncResponseError } {
+    try { parse_usync_response(node.clone())? } catch { e => fail UsyncResponseError.Parse(e) }
+}
+
+priv fn usync_reject_core(r: UsyncResponse, kinds: Vec<UsyncProtocolKind>) -> () fails { UsyncProjectionError } {
+    for s in r.protocol_states.clone() {
+        let wanted = false
+        for k in kinds.clone() {
+            if k == s.protocol {
+                wanted = true
+            }
+        }
+        if wanted {
+            match s.error.clone() {
+                Option.Some(e) => fail UsyncProjectionError.Subprotocol { protocol: s.protocol.clone(), error: e.clone() },
+                Option.None => {}
+            }
+        }
+    }
+}
+
+priv fn usync_reject_wrapped(r: UsyncResponse, kinds: Vec<UsyncProtocolKind>) -> () fails { UsyncResponseError } {
+    try { usync_reject_core(r.clone(), kinds.clone())? } catch { e => fail UsyncResponseError.Projection(e) }
+}
+
+priv fn usync_legacy_kinds() -> Vec<UsyncProtocolKind> {
+    [UsyncProtocolKind.Contact, UsyncProtocolKind.Lid, UsyncProtocolKind.Business, UsyncProtocolKind.Status, UsyncProtocolKind.Picture, UsyncProtocolKind.Devices]
+}
+
+priv fn usync_non_device_kinds() -> Vec<UsyncProtocolKind> {
+    [UsyncProtocolKind.Contact, UsyncProtocolKind.Lid, UsyncProtocolKind.Business, UsyncProtocolKind.Status, UsyncProtocolKind.Picture]
+}
+
+priv fn usync_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn usync_project_lid(u: UsyncUserResult) -> (Option<Jid>, Option<UsyncSubprotocolError>) {
+    match usync_user_result_protocol(u.clone(), UsyncProtocolKind.Lid) {
+        Option.Some(UsyncProtocolResult.LidValue(v)) => (v.clone(), Option.None),
+        Option.Some(UsyncProtocolResult.LidError(e)) => (Option.None, Option.Some(e.clone())),
+        _ => (Option.None, Option.None),
+    }
+}
+
+priv fn usync_project_business(u: UsyncUserResult) -> (bool, Option<VerifiedName>, Option<UsyncSubprotocolError>, Option<Jid>) {
+    match usync_user_result_protocol(u.clone(), UsyncProtocolKind.Business) {
+        Option.Some(UsyncProtocolResult.BusinessValue(b)) => (true, b.verified_name.clone(), Option.None, b.pn_jid.clone()),
+        Option.Some(UsyncProtocolResult.BusinessError(e)) => (false, Option.None, Option.Some(e.clone()), Option.None),
+        _ => (false, Option.None, Option.None, Option.None),
+    }
+}
+
+priv fn usync_contact_username(u: UsyncUserResult) -> Option<str> {
+    match usync_user_result_protocol(u.clone(), UsyncProtocolKind.Contact) {
+        Option.Some(UsyncProtocolResult.ContactValue(c)) => match c.username.clone() {
+            Option.Some(s) => {
+                if s.clone().is_empty() {
+                    Option.None
+                } else {
+                    Option.Some(s.clone())
+                }
+            },
+            Option.None => Option.None,
+        },
+        _ => Option.None,
+    }
+}
+
+priv fn usync_project_username(u: UsyncUserResult) -> (Option<str>, Option<UsyncSubprotocolError>) {
+    match usync_user_result_protocol(u.clone(), UsyncProtocolKind.Username) {
+        Option.Some(UsyncProtocolResult.UsernameValue(v)) => {
+            let filtered: Option<str> = match v.clone() {
+                Option.Some(s) => {
+                    if s.clone().is_empty() {
+                        Option.None
+                    } else {
+                        Option.Some(s.clone())
+                    }
+                },
+                Option.None => Option.None,
+            }
+            (filtered.clone(), Option.None)
+        },
+        Option.Some(UsyncProtocolResult.UsernameError(e)) => (usync_contact_username(u.clone()), Option.Some(e.clone())),
+        _ => (usync_contact_username(u.clone()), Option.None),
+    }
+}
+
+priv fn usync_project_pn(u: UsyncUserResult, business_pn: Option<Jid>) -> Option<Jid> {
+    let chosen: Option<Jid> = match u.pn_jid.clone() {
+        Option.Some(j) => Option.Some(j.clone()),
+        Option.None => match u.id.clone() {
+            Option.Some(id) => {
+                if id.is_lid_family() && usync_all_digits(id.user.clone()) {
+                    business_pn.clone()
+                } else {
+                    Option.None
+                }
+            },
+            Option.None => Option.None,
+        },
+    }
+    match chosen.clone() {
+        Option.Some(pn) => {
+            let ok: bool = pn.user.clone() != "0" && pn.is_pn_family() && usync_all_digits(pn.user.clone()) && pn.agent == 0 && pn.integrator == 0
+            if ok {
+                Option.Some(pn.clone())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct UsyncLidMapping {
+    pub phone_number: str,
+    pub lid: str,
+}
+
+priv fn usync_project_lid_mapping(u: UsyncUserResult) -> Option<UsyncLidMapping> {
+    let user_jid: Jid = match u.id.clone() {
+        Option.Some(j) => j.clone(),
+        Option.None => return Option.None,
+    }
+    if user_jid.is_lid_family() {
+        return match u.pn_jid.clone() {
+            Option.Some(pn) => {
+                if pn.is_pn_family() {
+                    Option.Some(UsyncLidMapping { phone_number: pn.user.clone(), lid: user_jid.user.clone() })
+                } else {
+                    Option.None
+                }
+            },
+            Option.None => Option.None,
+        }
+    }
+    if !user_jid.is_pn_family() {
+        return Option.None
+    }
+    match usync_user_result_protocol(u.clone(), UsyncProtocolKind.Lid) {
+        Option.Some(UsyncProtocolResult.LidValue(Option.Some(lid))) => Option.Some(UsyncLidMapping { phone_number: user_jid.user.clone(), lid: lid.user.clone() }),
+        _ => Option.None,
+    }
+}
+
+pub struct IsOnWhatsAppUser {
+    pub jid: Jid,
+    pub known_lid: Option<str>,
+}
+
+@derive(Copy, Eq)
+pub enum IsOnWhatsAppQueryType {
+    Pn
+    Lid
+}
+
+pub struct IsOnWhatsAppResult {
+    pub jid: Jid,
+    pub lid: Option<Jid>,
+    pub pn_jid: Option<Jid>,
+    pub is_registered: bool,
+    pub contact_error: Option<UsyncSubprotocolError>,
+    pub lid_error: Option<UsyncSubprotocolError>,
+    pub is_business: bool,
+    pub business_error: Option<UsyncSubprotocolError>,
+    pub verified_name: Option<VerifiedName>,
+    pub username: Option<str>,
+    pub username_error: Option<UsyncSubprotocolError>,
+}
+
+pub struct IsOnWhatsAppSpec {
+    pub users: Vec<IsOnWhatsAppUser>,
+    pub sid: str,
+    pub query_type: IsOnWhatsAppQueryType,
+}
+
+pub fn is_on_whatsapp_new(users: Vec<IsOnWhatsAppUser>, sid: str, query_type: IsOnWhatsAppQueryType) -> IsOnWhatsAppSpec {
+    IsOnWhatsAppSpec { users: users.clone(), sid: sid.clone(), query_type: query_type.clone() }
+}
+
+pub fn is_on_whatsapp_build(spec: IsOnWhatsAppSpec) -> InfoQuery {
+    let protocols: Vec<UsyncProtocol> = []
+    match spec.query_type.clone() {
+        IsOnWhatsAppQueryType.Pn => protocols.push(UsyncProtocol.Contact { addressing_mode: UsyncAddressingMode.Pn }),
+        IsOnWhatsAppQueryType.Lid => {}
+    }
+    protocols.push(UsyncProtocol.Lid)
+    protocols.push(UsyncProtocol.BusinessVerifiedName)
+    protocols.push(UsyncProtocol.Username)
+    let users: Vec<UsyncUser> = []
+    for u in spec.users.clone() {
+        let converted: UsyncUser = match u.jid.server.clone() {
+            Server.Pn => {
+                let base = usync_user_from_phone(u.jid.user.clone())
+                match u.known_lid.clone() {
+                    Option.Some(s) => {
+                        let lid_jid = Jid { user: s.clone(), server: Server.Lid, agent: 0, device: 0, integrator: 0 }
+                        base = usync_user_with_known_lid(base.clone(), lid_jid.clone())
+                    },
+                    Option.None => {}
+                }
+                base.clone()
+            },
+            _ => usync_user_from_jid(jid_to_non_ad(u.jid.clone())),
+        }
+        users.push(converted.clone())
+    }
+    let q = UsyncQuery { mode: UsyncMode.Query, context: UsyncContext.Interactive, protocols: protocols.clone(), users: users.clone() }
+    usync_query_build_info_query(q.clone(), spec.sid.clone())
+}
+
+pub fn is_on_whatsapp_parse(spec: IsOnWhatsAppSpec, node: Node) -> Vec<IsOnWhatsAppResult> fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    usync_reject_wrapped(response.clone(), usync_legacy_kinds())?
+    let results: Vec<IsOnWhatsAppResult> = []
+    for user in response.users.clone() {
+        let jid: Jid = match user.id.clone() {
+            Option.Some(j) => j.clone(),
+            Option.None => continue,
+        }
+        let (is_registered, contact_error): (bool, Option<UsyncSubprotocolError>) = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Contact) {
+            Option.Some(UsyncProtocolResult.ContactValue(c)) => (c.contact_type.clone() == "in", Option.None),
+            Option.Some(UsyncProtocolResult.ContactError(e)) => (false, Option.Some(e.clone())),
+            _ => (jid.is_lid_family(), Option.None),
+        }
+        let (lid, lid_error) = usync_project_lid(user.clone())
+        let (is_business, verified_name, business_error, business_pn) = usync_project_business(user.clone())
+        let pn_jid = usync_project_pn(user.clone(), business_pn.clone())
+        let (username, username_error) = usync_project_username(user.clone())
+        results.push(IsOnWhatsAppResult {
+            jid: jid.clone(),
+            lid: lid.clone(),
+            pn_jid: pn_jid.clone(),
+            is_registered,
+            contact_error: contact_error.clone(),
+            lid_error: lid_error.clone(),
+            is_business,
+            business_error: business_error.clone(),
+            verified_name: verified_name.clone(),
+            username: username.clone(),
+            username_error: username_error.clone(),
+        })
+    }
+    results.clone()
+}
+
+pub const USERNAME_MIN_LENGTH: u64 = 3
+pub const USERNAME_MAX_LENGTH: u64 = 35
+
+pub struct UsernameLookupUser {
+    pub jid: Jid,
+    pub pn_jid: Option<Jid>,
+    pub username: Option<str>,
+    pub is_business: bool,
+    pub verified_name: Option<VerifiedName>,
+}
+
+pub enum UsernameLookup {
+    NotFound
+    KeyRequired { username: Option<str> }
+    Found(UsernameLookupUser)
+}
+
+pub struct UsernameLookupSpec {
+    pub query: UsyncQuery,
+    pub sid: str,
+}
+
+pub fn username_lookup_new(username: str, username_pin: Option<str>, sid: str) -> UsernameLookupSpec fails { UsernameLookupError } {
+    let length: u64 = 0
+    for _c in username.chars() {
+        length += 1
+    }
+    if length < USERNAME_MIN_LENGTH || length > USERNAME_MAX_LENGTH {
+        fail UsernameLookupError.InvalidLength { length }
+    }
+    let user = usync_user_from_username(username.clone())
+    match username_pin.clone() {
+        Option.Some(pin) => user = usync_user_with_username_pin(user.clone(), pin.clone()),
+        Option.None => {}
+    }
+    let query = try { usync_query_new(UsyncMode.Query, UsyncContext.Interactive, [UsyncProtocol.Contact { addressing_mode: UsyncAddressingMode.Lid }, UsyncProtocol.BusinessVerifiedName], [user.clone()])? } catch { e => fail UsernameLookupError.Query(e) }
+    UsernameLookupSpec { query: query.clone(), sid: sid.clone() }
+}
+
+pub fn username_lookup_build(spec: UsernameLookupSpec) -> InfoQuery {
+    usync_query_build_info_query(spec.query.clone(), spec.sid.clone())
+}
+
+pub fn username_lookup_parse(spec: UsernameLookupSpec, node: Node) -> UsernameLookup fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    usync_reject_wrapped(response.clone(), usync_legacy_kinds())?
+    if response.users.is_empty() {
+        return UsernameLookup.NotFound
+    }
+    let user = response.users[0].clone()
+    let contact: UsyncContactResult = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Contact) {
+        Option.Some(UsyncProtocolResult.ContactValue(c)) => c.clone(),
+        Option.Some(UsyncProtocolResult.ContactError(e)) => fail UsyncResponseError.Projection(UsyncProjectionError.Subprotocol { protocol: UsyncProtocolKind.Contact, error: e.clone() }),
+        _ => fail UsyncResponseError.Projection(UsyncProjectionError.MissingContact),
+    }
+    if contact.contact_type.clone() == "out" {
+        return UsernameLookup.NotFound
+    }
+    if contact.contact_type.clone() != "in" {
+        fail UsyncResponseError.Projection(UsyncProjectionError.UnknownContactType(contact.contact_type.clone()))
+    }
+    let username: Option<str> = match contact.username.clone() {
+        Option.Some(s) => {
+            if s.clone().is_empty() {
+                Option.None
+            } else {
+                Option.Some(s.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+    let (is_business, verified_name, _bz_err, _bz_pn) = usync_project_business(user.clone())
+    let pn_jid: Option<Jid> = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Business) {
+        Option.Some(UsyncProtocolResult.BusinessValue(b)) => b.pn_jid.clone(),
+        _ => Option.None,
+    }
+    match user.id.clone() {
+        Option.None => UsernameLookup.KeyRequired { username: username.clone() },
+        Option.Some(jid) => UsernameLookup.Found(UsernameLookupUser {
+            jid: jid.clone(),
+            pn_jid: pn_jid.clone(),
+            username: username.clone(),
+            is_business,
+            verified_name: verified_name.clone(),
+        }),
+    }
+}
+
+pub struct UsyncTcTokenEntry {
+    pub key: str,
+    pub token: Vec<u8>,
+}
+
+pub struct UserInfo {
+    pub jid: Jid,
+    pub pn_jid: Option<Jid>,
+    pub lid: Option<Jid>,
+    pub lid_error: Option<UsyncSubprotocolError>,
+    pub status: Option<str>,
+    pub status_error: Option<UsyncSubprotocolError>,
+    pub picture_id: Option<str>,
+    pub picture_error: Option<UsyncSubprotocolError>,
+    pub is_business: bool,
+    pub business_error: Option<UsyncSubprotocolError>,
+    pub verified_name: Option<VerifiedName>,
+    pub devices: Vec<u16>,
+    pub devices_error: Option<UsyncSubprotocolError>,
+    pub username: Option<str>,
+    pub username_error: Option<UsyncSubprotocolError>,
+}
+
+pub struct UserInfoSpec {
+    pub jids: Vec<Jid>,
+    pub sid: str,
+    pub tc_tokens: Vec<UsyncTcTokenEntry>,
+}
+
+pub fn user_info_new(jids: Vec<Jid>, sid: str) -> UserInfoSpec {
+    UserInfoSpec { jids: jids.clone(), sid: sid.clone(), tc_tokens: [] }
+}
+
+pub fn user_info_with_tc_tokens(spec: UserInfoSpec, tc_tokens: Vec<UsyncTcTokenEntry>) -> UserInfoSpec {
+    let out = spec.clone()
+    out.tc_tokens = tc_tokens.clone()
+    out
+}
+
+pub fn user_info_build(spec: UserInfoSpec) -> InfoQuery {
+    let protocols: Vec<UsyncProtocol> = [UsyncProtocol.BusinessVerifiedName, UsyncProtocol.Status, UsyncProtocol.Picture, UsyncProtocol.DevicesV2, UsyncProtocol.Lid, UsyncProtocol.Username]
+    let users: Vec<UsyncUser> = []
+    for j in spec.jids.clone() {
+        let bare = jid_to_non_ad(j.clone())
+        let u = usync_user_from_jid(bare.clone())
+        let found_token: Option<Vec<u8>> = Option.None
+        for e in spec.tc_tokens.clone() {
+            match found_token.clone() {
+                Option.Some(_) => {}
+                Option.None => {
+                    if e.key.clone() == bare.render() {
+                        found_token = Option.Some(e.token.clone())
+                    }
+                },
+            }
+        }
+        match found_token.clone() {
+            Option.Some(t) => u = usync_user_with_tc_token(u.clone(), t.clone()),
+            Option.None => {}
+        }
+        users.push(u.clone())
+    }
+    let q = UsyncQuery { mode: UsyncMode.Full, context: UsyncContext.Background, protocols: protocols.clone(), users: users.clone() }
+    usync_query_build_info_query(q.clone(), spec.sid.clone())
+}
+
+pub fn user_info_parse(spec: UserInfoSpec, node: Node) -> Vec<UserInfo> fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    usync_reject_wrapped(response.clone(), usync_legacy_kinds())?
+    let results: Vec<UserInfo> = []
+    for user in response.users.clone() {
+        let jid: Jid = match user.id.clone() {
+            Option.Some(j) => j.clone(),
+            Option.None => continue,
+        }
+        let (lid, lid_error) = usync_project_lid(user.clone())
+        let (status, status_error): (Option<str>, Option<UsyncSubprotocolError>) = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Status) {
+            Option.Some(UsyncProtocolResult.StatusValue(s)) => (s.status.clone(), Option.None),
+            Option.Some(UsyncProtocolResult.StatusError(e)) => (Option.None, Option.Some(e.clone())),
+            _ => (Option.None, Option.None),
+        }
+        let (picture_id, picture_error): (Option<str>, Option<UsyncSubprotocolError>) = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Picture) {
+            Option.Some(UsyncProtocolResult.PictureValue(v)) => (Option.Some("${v}"), Option.None),
+            Option.Some(UsyncProtocolResult.PictureError(e)) => (Option.None, Option.Some(e.clone())),
+            _ => (Option.None, Option.None),
+        }
+        let (is_business, verified_name, business_error, business_pn) = usync_project_business(user.clone())
+        let pn_jid = usync_project_pn(user.clone(), business_pn.clone())
+        let (username, username_error) = usync_project_username(user.clone())
+        let (devices, devices_error): (Vec<u16>, Option<UsyncSubprotocolError>) = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Devices) {
+            Option.Some(UsyncProtocolResult.DevicesValue(d)) => {
+                let ids: Vec<u16> = []
+                match d.device_list.clone() {
+                    Option.Some(list) => {
+                        for dev in list.devices.clone() {
+                            ids.push(dev.id)
+                        }
+                    },
+                    Option.None => {}
+                }
+                (ids.clone(), Option.None)
+            },
+            Option.Some(UsyncProtocolResult.DevicesError(e)) => ([], Option.Some(e.clone())),
+            _ => ([], Option.None),
+        }
+        let info = UserInfo {
+            jid: jid.clone(),
+            pn_jid: pn_jid.clone(),
+            lid: lid.clone(),
+            lid_error: lid_error.clone(),
+            status: status.clone(),
+            status_error: status_error.clone(),
+            picture_id: picture_id.clone(),
+            picture_error: picture_error.clone(),
+            is_business,
+            business_error: business_error.clone(),
+            verified_name: verified_name.clone(),
+            devices: devices.clone(),
+            devices_error: devices_error.clone(),
+            username: username.clone(),
+            username_error: username_error.clone(),
+        }
+        let replaced = false
+        for i in 0..results.len() {
+            if jid_eq(results[i].jid.clone(), jid.clone()) {
+                results[i] = info.clone()
+                replaced = true
+            }
+        }
+        if !replaced {
+            results.push(info.clone())
+        }
+    }
+    results.clone()
+}

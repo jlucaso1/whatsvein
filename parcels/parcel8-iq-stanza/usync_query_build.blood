@@ -1,0 +1,381 @@
+namespace parcel8_iq_stanza
+
+priv fn usync_has_protocol(protocols: Vec<UsyncProtocol>, kind: UsyncProtocolKind) -> bool {
+    for p in protocols.clone() {
+        if usync_protocol_kind(p.clone()) == kind {
+            return true
+        }
+    }
+    false
+}
+
+priv fn usync_validate_jid(j: Jid, index: u64) -> () fails { UsyncValidationError } {
+    let supported: bool = match j.server.clone() {
+        Server.Pn => true,
+        Server.Lid => true,
+        Server.Hosted => true,
+        Server.HostedLid => true,
+        Server.Messenger => true,
+        Server.Interop => true,
+        Server.Bot => true,
+        _ => false,
+    }
+    if !supported || j.user.clone().is_empty() || j.agent != 0 {
+        fail UsyncValidationError.InvalidUserJid { index, jid: j.render() }
+    }
+}
+
+priv fn usync_is_canonical_phone(phone: str) -> bool {
+    if !phone.starts_with("+") {
+        return false
+    }
+    let digits = phone[1..phone.len()]
+    if digits.is_empty() || digits.len() > 15 {
+        return false
+    }
+    let first = digits.byte(0)
+    if first < 49 || first > 57 {
+        return false
+    }
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn usync_user_validate(u: UsyncUser, index: u64, protocols: Vec<UsyncProtocol>) -> () fails { UsyncValidationError } {
+    let has_identity: bool = match u.id.clone() {
+        Option.Some(_) => true,
+        Option.None => match u.pn_jid.clone() {
+            Option.Some(_) => true,
+            Option.None => match u.phone.clone() {
+                Option.Some(_) => true,
+                Option.None => match u.username.clone() {
+                    Option.Some(_) => true,
+                    Option.None => false,
+                },
+            },
+        },
+    }
+    if !has_identity {
+        fail UsyncValidationError.MissingUserIdentity { index }
+    }
+    match u.id.clone() {
+        Option.Some(j) => usync_validate_jid(j.clone(), index)?,
+        Option.None => {}
+    }
+    match u.pn_jid.clone() {
+        Option.Some(j) => {
+            usync_validate_jid(j.clone(), index)?
+            let ok_pn: bool = match j.server.clone() {
+                Server.Pn => true,
+                Server.Hosted => true,
+                _ => false,
+            }
+            if !ok_pn {
+                fail UsyncValidationError.InvalidPnJid { index }
+            }
+        },
+        Option.None => {}
+    }
+    match u.phone.clone() {
+        Option.Some(p) => {
+            if p.clone().is_empty() {
+                fail UsyncValidationError.EmptyPhone { index }
+            }
+            if !usync_is_canonical_phone(p.clone()) {
+                fail UsyncValidationError.InvalidPhone { index }
+            }
+        },
+        Option.None => {}
+    }
+    match u.username.clone() {
+        Option.Some(s) => {
+            if s.clone().is_empty() {
+                fail UsyncValidationError.EmptyUsername { index }
+            }
+        },
+        Option.None => {}
+    }
+    let pin_without: bool = match u.username_pin.clone() {
+        Option.Some(_) => match u.username.clone() {
+            Option.Some(_) => false,
+            Option.None => true,
+        },
+        Option.None => false,
+    }
+    if pin_without {
+        fail UsyncValidationError.UsernamePinWithoutUsername { index }
+    }
+    match u.known_lid.clone() {
+        Option.Some(l) => {
+            let ok_lid: bool = match l.server.clone() {
+                Server.Lid => true,
+                Server.HostedLid => true,
+                _ => false,
+            }
+            if l.user.clone().is_empty() || !ok_lid {
+                fail UsyncValidationError.InvalidKnownLid { index }
+            }
+        },
+        Option.None => {}
+    }
+    match u.device_sync.clone() {
+        Option.Some(h) => match h.device_hash.clone() {
+            Option.Some(s) => {
+                if s.clone().is_empty() {
+                    fail UsyncValidationError.EmptyDeviceHash { index }
+                }
+            },
+            Option.None => {}
+        },
+        Option.None => {}
+    }
+    let contact_inputs: u64 = (if match u.phone.clone() { Option.Some(_) => true, Option.None => false } { 1 } else { 0 }) + (if match u.username.clone() { Option.Some(_) => true, Option.None => false } { 1 } else { 0 }) + (if match u.contact_type.clone() { Option.Some(_) => true, Option.None => false } { 1 } else { 0 })
+    if contact_inputs > 1 {
+        fail UsyncValidationError.ConflictingContactInputs { index }
+    }
+    if contact_inputs != 0 && !usync_has_protocol(protocols.clone(), UsyncProtocolKind.Contact) {
+        fail UsyncValidationError.ContactInputWithoutProtocol { index }
+    }
+    let hint_active: bool = match u.device_sync.clone() {
+        Option.Some(h) => !usync_device_sync_hint_is_empty(h.clone()),
+        Option.None => false,
+    }
+    if hint_active && !usync_has_protocol(protocols.clone(), UsyncProtocolKind.Devices) {
+        fail UsyncValidationError.DeviceSyncWithoutProtocol { index }
+    }
+    let has_token: bool = match u.tc_token.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if has_token && !usync_has_protocol(protocols.clone(), UsyncProtocolKind.Status) {
+        fail UsyncValidationError.TcTokenWithoutProtocol { index }
+    }
+    let has_persona: bool = match u.persona_id.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if has_persona && !usync_has_protocol(protocols.clone(), UsyncProtocolKind.Bot) {
+        fail UsyncValidationError.PersonaIdWithoutProtocol { index }
+    }
+    match u.known_lid.clone() {
+        Option.Some(_) => {
+            let used_by_lid: bool = usync_has_protocol(protocols.clone(), UsyncProtocolKind.Lid)
+            let used_by_username: bool = usync_has_protocol(protocols.clone(), UsyncProtocolKind.Contact) && match u.username.clone() {
+                Option.Some(_) => true,
+                Option.None => false,
+            }
+            if !used_by_lid && !used_by_username {
+                fail UsyncValidationError.KnownLidWithoutProtocol { index }
+            }
+        },
+        Option.None => {}
+    }
+}
+
+pub struct UsyncQuery {
+    pub mode: UsyncMode,
+    pub context: UsyncContext,
+    pub protocols: Vec<UsyncProtocol>,
+    pub users: Vec<UsyncUser>,
+}
+
+pub fn usync_query_new(mode: UsyncMode, context: UsyncContext, protocols: Vec<UsyncProtocol>, users: Vec<UsyncUser>) -> UsyncQuery fails { UsyncValidationError } {
+    if protocols.is_empty() {
+        fail UsyncValidationError.EmptyProtocols
+    }
+    if users.is_empty() {
+        fail UsyncValidationError.EmptyUsers
+    }
+    let seen: Vec<UsyncProtocolKind> = []
+    for p in protocols.clone() {
+        match p.clone() {
+            UsyncProtocol.Features(list) => {
+                if list.is_empty() {
+                    fail UsyncValidationError.EmptyFeatureSet
+                }
+            },
+            _ => {}
+        }
+        let kind = usync_protocol_kind(p.clone())
+        let dup = false
+        for sk in seen.clone() {
+            if sk == kind {
+                dup = true
+            }
+        }
+        if dup {
+            fail UsyncValidationError.DuplicateProtocol(kind.clone())
+        }
+        seen.push(kind.clone())
+    }
+    let idx: u64 = 0
+    for u in users.clone() {
+        usync_user_validate(u.clone(), idx, protocols.clone())?
+        idx += 1
+    }
+    UsyncQuery { mode: mode.clone(), context: context.clone(), protocols: protocols.clone(), users: users.clone() }
+}
+
+priv fn usync_protocol_query_node(p: UsyncProtocol) -> Node {
+    match p.clone() {
+        UsyncProtocol.Contact { addressing_mode } => {
+            match addressing_mode.clone() {
+                UsyncAddressingMode.Lid => Node { tag: "contact", attrs: [Attr { key: "addressing_mode", value: "lid" }], content: NodeContent.Empty },
+                UsyncAddressingMode.Pn => Node { tag: "contact", attrs: [], content: NodeContent.Empty },
+            }
+        },
+        UsyncProtocol.DevicesV2 => Node { tag: "devices", attrs: [Attr { key: "version", value: "2" }], content: NodeContent.Empty },
+        UsyncProtocol.BusinessVerifiedName => Node { tag: "business", attrs: [], content: NodeContent.Nodes([Node { tag: "verified_name", attrs: [], content: NodeContent.Empty }]) },
+        UsyncProtocol.BotProfileV1 => Node { tag: "bot", attrs: [], content: NodeContent.Nodes([Node { tag: "profile", attrs: [Attr { key: "v", value: "1" }], content: NodeContent.Empty }]) },
+        UsyncProtocol.Features(list) => {
+            let kids: Vec<Node> = []
+            for f in list.clone() {
+                kids.push(Node { tag: f.wire(), attrs: [], content: NodeContent.Empty })
+            }
+            Node { tag: "feature", attrs: [], content: NodeContent.Nodes(kids.clone()) }
+        },
+        UsyncProtocol.Status => Node { tag: "status", attrs: [], content: NodeContent.Empty },
+        UsyncProtocol.TextStatus => Node { tag: "text_status", attrs: [], content: NodeContent.Empty },
+        UsyncProtocol.DisappearingMode => Node { tag: "disappearing_mode", attrs: [], content: NodeContent.Empty },
+        UsyncProtocol.Picture => Node { tag: "picture", attrs: [], content: NodeContent.Empty },
+        UsyncProtocol.Lid => Node { tag: "lid", attrs: [], content: NodeContent.Empty },
+        UsyncProtocol.Username => Node { tag: "username", attrs: [], content: NodeContent.Empty },
+    }
+}
+
+priv fn usync_protocol_user_node(p: UsyncProtocol, u: UsyncUser) -> Option<Node> {
+    match p.clone() {
+        UsyncProtocol.Contact { addressing_mode: _ } => {
+            match u.phone.clone() {
+                Option.Some(phone) => Option.Some(Node { tag: "contact", attrs: [], content: NodeContent.String(phone.clone()) }),
+                Option.None => match u.username.clone() {
+                    Option.Some(name) => {
+                        let attrs: Vec<Attr> = [Attr { key: "username", value: name.clone() }]
+                        match u.username_pin.clone() {
+                            Option.Some(pin) => attrs.push(Attr { key: "pin", value: pin.clone() }),
+                            Option.None => {}
+                        }
+                        match u.known_lid.clone() {
+                            Option.Some(lid) => attrs.push(Attr { key: "lid", value: lid.render() }),
+                            Option.None => {}
+                        }
+                        Option.Some(Node { tag: "contact", attrs: attrs.clone(), content: NodeContent.Empty })
+                    },
+                    Option.None => match u.contact_type.clone() {
+                        Option.Some(ct) => Option.Some(Node { tag: "contact", attrs: [Attr { key: "type", value: ct.clone() }], content: NodeContent.Empty }),
+                        Option.None => Option.None,
+                    },
+                },
+            }
+        },
+        UsyncProtocol.DevicesV2 => match u.device_sync.clone() {
+            Option.Some(hint) => {
+                if usync_device_sync_hint_is_empty(hint.clone()) {
+                    Option.None
+                } else {
+                    let attrs: Vec<Attr> = []
+                    match hint.device_hash.clone() {
+                        Option.Some(h) => attrs.push(Attr { key: "device_hash", value: h.clone() }),
+                        Option.None => {}
+                    }
+                    match hint.timestamp.clone() {
+                        Option.Some(t) => attrs.push(Attr { key: "ts", value: "${t}" }),
+                        Option.None => {}
+                    }
+                    match hint.expected_timestamp.clone() {
+                        Option.Some(t) => attrs.push(Attr { key: "expected_ts", value: "${t}" }),
+                        Option.None => {}
+                    }
+                    Option.Some(Node { tag: "devices", attrs: attrs.clone(), content: NodeContent.Empty })
+                }
+            },
+            Option.None => Option.None,
+        },
+        UsyncProtocol.Status => match u.tc_token.clone() {
+            Option.Some(token) => Option.Some(build_tc_token_node(token.clone())),
+            Option.None => Option.None,
+        },
+        UsyncProtocol.Lid => match u.known_lid.clone() {
+            Option.Some(lid) => Option.Some(Node { tag: "lid", attrs: [Attr { key: "jid", value: lid.render() }], content: NodeContent.Empty }),
+            Option.None => Option.None,
+        },
+        UsyncProtocol.BotProfileV1 => {
+            let pattrs: Vec<Attr> = []
+            match u.persona_id.clone() {
+                Option.Some(pid) => pattrs.push(Attr { key: "persona_id", value: pid.clone() }),
+                Option.None => {}
+            }
+            Option.Some(Node { tag: "bot", attrs: [], content: NodeContent.Nodes([Node { tag: "profile", attrs: pattrs.clone(), content: NodeContent.Empty }]) })
+        },
+        _ => Option.None,
+    }
+}
+
+pub fn usync_query_build_node(q: UsyncQuery, sid: str) -> Node {
+    let qkids: Vec<Node> = []
+    for p in q.protocols.clone() {
+        qkids.push(usync_protocol_query_node(p.clone()))
+    }
+    let query_node = Node { tag: "query", attrs: [], content: NodeContent.Nodes(qkids.clone()) }
+    let ukids: Vec<Node> = []
+    for u in q.users.clone() {
+        let attrs: Vec<Attr> = []
+        match u.id.clone() {
+            Option.Some(j) => attrs.push(Attr { key: "jid", value: j.render() }),
+            Option.None => {}
+        }
+        match u.pn_jid.clone() {
+            Option.Some(j) => attrs.push(Attr { key: "pn_jid", value: j.render() }),
+            Option.None => {}
+        }
+        let kids: Vec<Node> = []
+        for p in q.protocols.clone() {
+            match usync_protocol_user_node(p.clone(), u.clone()) {
+                Option.Some(n) => kids.push(n.clone()),
+                Option.None => {}
+            }
+        }
+        ukids.push(Node { tag: "user", attrs: attrs.clone(), content: NodeContent.Nodes(kids.clone()) })
+    }
+    let list_node = Node { tag: "list", attrs: [], content: NodeContent.Nodes(ukids.clone()) }
+    Node {
+        tag: "usync",
+        attrs: [
+            Attr { key: "sid", value: sid.clone() },
+            Attr { key: "mode", value: q.mode.wire() },
+            Attr { key: "context", value: q.context.wire() },
+            Attr { key: "index", value: "0" },
+            Attr { key: "last", value: "true" },
+        ],
+        content: NodeContent.Nodes([query_node.clone(), list_node.clone()]),
+    }
+}
+
+pub fn usync_query_build_info_query(q: UsyncQuery, sid: str) -> InfoQuery {
+    iq_get("usync", empty_jid(Server.Pn), NodeContent.Nodes([usync_query_build_node(q.clone(), sid.clone())]))
+}
+
+pub struct UsyncQuerySpec {
+    pub query: UsyncQuery,
+    pub sid: str,
+}
+
+pub fn usync_query_spec_new(query: UsyncQuery, sid: str) -> UsyncQuerySpec fails { UsyncValidationError } {
+    if sid.is_empty() {
+        fail UsyncValidationError.EmptySid
+    }
+    UsyncQuerySpec { query: query.clone(), sid: sid.clone() }
+}
+
+pub fn usync_query_spec_build(spec: UsyncQuerySpec) -> InfoQuery {
+    usync_query_build_info_query(spec.query.clone(), spec.sid.clone())
+}
+
+pub fn usync_query_spec_parse(spec: UsyncQuerySpec, node: Node) -> UsyncResponse fails { UsyncParseError } {
+    parse_usync_response(node.clone())?
+}

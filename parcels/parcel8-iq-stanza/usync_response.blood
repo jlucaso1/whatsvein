@@ -1,0 +1,724 @@
+namespace parcel8_iq_stanza
+
+pub enum UsyncBinaryError {
+    MissingAttr(str)
+    AttrList(Vec<str>)
+}
+
+pub fn UsyncBinaryError.code(e: UsyncBinaryError) -> str {
+    match e {
+        UsyncBinaryError.MissingAttr(_) => "MissingAttr",
+        UsyncBinaryError.AttrList(_) => "AttrList",
+    }
+}
+
+pub fn UsyncBinaryError.message(e: UsyncBinaryError) -> str {
+    match e {
+        UsyncBinaryError.MissingAttr(k) => "Missing required attribute: ${k}",
+        UsyncBinaryError.AttrList(items) => {
+            let parts = ""
+            for it in items.clone() {
+                if !parts.is_empty() {
+                    parts.push(", ")
+                }
+                parts.push("AttrParse(${quote_debug_str(it)})")
+            }
+            "Multiple attribute parsing errors: [${parts}]"
+        },
+    }
+}
+
+pub fn UsyncBinaryError.debug(e: UsyncBinaryError) -> str {
+    e.message()
+}
+
+pub enum UsyncParseError {
+    Binary(UsyncBinaryError)
+    MissingResponse(str)
+    MissingDeviceId
+    MissingTimestamp
+    NonBinaryKeyIndex
+    MissingSettingTime
+    MissingChild { node: str, tag: str }
+    MissingText(str)
+    MissingAttribute { node: str, key: str }
+    NonLid { node: str, key: str }
+    OutOfRange { attribute: str, value: u64, width: str }
+}
+
+pub fn UsyncParseError.code(e: UsyncParseError) -> str {
+    match e {
+        UsyncParseError.Binary(_) => "Binary",
+        UsyncParseError.MissingResponse(_) => "MissingResponse",
+        UsyncParseError.MissingDeviceId => "MissingDeviceId",
+        UsyncParseError.MissingTimestamp => "MissingTimestamp",
+        UsyncParseError.NonBinaryKeyIndex => "NonBinaryKeyIndex",
+        UsyncParseError.MissingSettingTime => "MissingSettingTime",
+        UsyncParseError.MissingChild { node: _, tag: _ } => "MissingChild",
+        UsyncParseError.MissingText(_) => "MissingText",
+        UsyncParseError.MissingAttribute { node: _, key: _ } => "MissingAttribute",
+        UsyncParseError.NonLid { node: _, key: _ } => "NonLid",
+        UsyncParseError.OutOfRange { attribute: _, value: _, width: _ } => "OutOfRange",
+    }
+}
+
+pub fn UsyncParseError.message(e: UsyncParseError) -> str {
+    match e {
+        UsyncParseError.Binary(inner) => inner.message(),
+        UsyncParseError.MissingResponse(tag) => "USync response is missing <${tag}>",
+        UsyncParseError.MissingDeviceId => "USync device is missing 'id'",
+        UsyncParseError.MissingTimestamp => "USync key-index-list is missing 'ts'",
+        UsyncParseError.NonBinaryKeyIndex => "USync key-index-list contains non-binary signed key bytes",
+        UsyncParseError.MissingSettingTime => "USync disappearing mode is missing 't'",
+        UsyncParseError.MissingChild { node, tag } => "<${node}> is missing required <${tag}> child",
+        UsyncParseError.MissingText(tag) => "<${tag}> is missing text content",
+        UsyncParseError.MissingAttribute { node, key } => "<${node}> is missing required '${key}' attribute",
+        UsyncParseError.NonLid { node, key } => "<${node}> contains a non-LID '${key}' attribute",
+        UsyncParseError.OutOfRange { attribute, value, width } => "'${attribute}' value ${value} exceeds ${width}",
+    }
+}
+
+pub fn UsyncParseError.debug(e: UsyncParseError) -> str {
+    e.message()
+}
+
+pub struct UsyncProtocolState {
+    pub protocol: UsyncProtocolKind,
+    pub refresh_seconds: Option<u32>,
+    pub error: Option<UsyncSubprotocolError>,
+}
+
+pub struct UsyncContactResult {
+    pub contact_type: str,
+    pub username: Option<str>,
+    pub content: Option<str>,
+}
+
+pub struct UsyncDeviceResult {
+    pub id: u16,
+    pub key_index: Option<u32>,
+    pub is_hosted: bool,
+}
+
+pub struct UsyncDeviceListResult {
+    pub hash: Option<str>,
+    pub devices: Vec<UsyncDeviceResult>,
+}
+
+pub struct UsyncKeyIndexResult {
+    pub timestamp: i64,
+    pub signed_key_index_bytes: Option<Vec<u8>>,
+    pub expected_timestamp: Option<i64>,
+}
+
+pub struct UsyncDevicesResult {
+    pub device_list: Option<UsyncDeviceListResult>,
+    pub key_index: Option<UsyncKeyIndexResult>,
+}
+
+pub struct UsyncStatusResult {
+    pub status: Option<str>,
+    pub timestamp: Option<i64>,
+}
+
+pub struct UsyncTextStatusResult {
+    pub text: Option<str>,
+    pub emoji: Option<str>,
+    pub ephemeral_duration_seconds: Option<u32>,
+    pub last_update_time: Option<str>,
+}
+
+pub struct UsyncDisappearingModeResult {
+    pub duration_seconds: u32,
+    pub setting_timestamp: i64,
+    pub ephemerality_disabled: bool,
+}
+
+pub struct UsyncBusinessResult {
+    pub verified_name: Option<VerifiedName>,
+    pub pn_jid: Option<Jid>,
+}
+
+pub struct UsyncFeatureResult {
+    pub feature: UsyncFeature,
+    pub value: str,
+}
+
+pub enum UsyncProtocolResult {
+    ContactValue(UsyncContactResult)
+    ContactError(UsyncSubprotocolError)
+    DevicesValue(UsyncDevicesResult)
+    DevicesError(UsyncSubprotocolError)
+    StatusValue(UsyncStatusResult)
+    StatusError(UsyncSubprotocolError)
+    TextStatusValue(UsyncTextStatusResult)
+    TextStatusError(UsyncSubprotocolError)
+    DisappearingModeValue(UsyncDisappearingModeResult)
+    DisappearingModeError(UsyncSubprotocolError)
+    BusinessValue(UsyncBusinessResult)
+    BusinessError(UsyncSubprotocolError)
+    PictureValue(u64)
+    PictureError(UsyncSubprotocolError)
+    LidValue(Option<Jid>)
+    LidError(UsyncSubprotocolError)
+    UsernameValue(Option<str>)
+    UsernameError(UsyncSubprotocolError)
+    BotValue(UsyncBotProfileResult)
+    BotError(UsyncSubprotocolError)
+    FeaturesValue(Vec<UsyncFeatureResult>)
+    FeaturesError(UsyncSubprotocolError)
+}
+
+pub fn usync_protocol_result_kind(r: UsyncProtocolResult) -> UsyncProtocolKind {
+    match r {
+        UsyncProtocolResult.ContactValue(_) => UsyncProtocolKind.Contact,
+        UsyncProtocolResult.ContactError(_) => UsyncProtocolKind.Contact,
+        UsyncProtocolResult.DevicesValue(_) => UsyncProtocolKind.Devices,
+        UsyncProtocolResult.DevicesError(_) => UsyncProtocolKind.Devices,
+        UsyncProtocolResult.StatusValue(_) => UsyncProtocolKind.Status,
+        UsyncProtocolResult.StatusError(_) => UsyncProtocolKind.Status,
+        UsyncProtocolResult.TextStatusValue(_) => UsyncProtocolKind.TextStatus,
+        UsyncProtocolResult.TextStatusError(_) => UsyncProtocolKind.TextStatus,
+        UsyncProtocolResult.DisappearingModeValue(_) => UsyncProtocolKind.DisappearingMode,
+        UsyncProtocolResult.DisappearingModeError(_) => UsyncProtocolKind.DisappearingMode,
+        UsyncProtocolResult.BusinessValue(_) => UsyncProtocolKind.Business,
+        UsyncProtocolResult.BusinessError(_) => UsyncProtocolKind.Business,
+        UsyncProtocolResult.PictureValue(_) => UsyncProtocolKind.Picture,
+        UsyncProtocolResult.PictureError(_) => UsyncProtocolKind.Picture,
+        UsyncProtocolResult.LidValue(_) => UsyncProtocolKind.Lid,
+        UsyncProtocolResult.LidError(_) => UsyncProtocolKind.Lid,
+        UsyncProtocolResult.UsernameValue(_) => UsyncProtocolKind.Username,
+        UsyncProtocolResult.UsernameError(_) => UsyncProtocolKind.Username,
+        UsyncProtocolResult.BotValue(_) => UsyncProtocolKind.Bot,
+        UsyncProtocolResult.BotError(_) => UsyncProtocolKind.Bot,
+        UsyncProtocolResult.FeaturesValue(_) => UsyncProtocolKind.Feature,
+        UsyncProtocolResult.FeaturesError(_) => UsyncProtocolKind.Feature,
+    }
+}
+
+pub struct UsyncUserResult {
+    pub id: Option<Jid>,
+    pub pn_jid: Option<Jid>,
+    pub protocols: Vec<UsyncProtocolResult>,
+}
+
+pub fn usync_user_result_protocol(u: UsyncUserResult, kind: UsyncProtocolKind) -> Option<UsyncProtocolResult> {
+    for p in u.protocols.clone() {
+        if usync_protocol_result_kind(p.clone()) == kind {
+            return Option.Some(p.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct UsyncResponse {
+    pub protocol_states: Vec<UsyncProtocolState>,
+    pub users: Vec<UsyncUserResult>,
+}
+
+pub fn usync_response_protocol_state(r: UsyncResponse, kind: UsyncProtocolKind) -> Option<UsyncProtocolState> {
+    for s in r.protocol_states.clone() {
+        if s.protocol == kind {
+            return Option.Some(s.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn usync_content_string(n: Node) -> Option<str> {
+    match n.content.clone() {
+        NodeContent.String(s) => Option.Some(s.clone()),
+        NodeContent.Bytes(b) => {
+            try { Option.Some(std.text.from_utf8(b.clone())?) } catch { _ => Option.None }
+        },
+        _ => Option.None,
+    }
+}
+
+priv fn usync_coerce_bool(s: str) -> Option<bool> {
+    match s {
+        "1" => Option.Some(true),
+        "true" => Option.Some(true),
+        "True" => Option.Some(true),
+        "t" => Option.Some(true),
+        "T" => Option.Some(true),
+        "TRUE" => Option.Some(true),
+        "0" => Option.Some(false),
+        "false" => Option.Some(false),
+        "False" => Option.Some(false),
+        "f" => Option.Some(false),
+        "F" => Option.Some(false),
+        "FALSE" => Option.Some(false),
+        _ => Option.None,
+    }
+}
+
+priv fn usync_read_u64(n: Node, key: str) -> (Option<u64>, Option<str>) {
+    match node_attr(n.clone(), key.clone()) {
+        Option.Some(s) => match rust_parse_u64_opt(s.clone()) {
+            Option.Some(v) => (Option.Some(v), Option.None),
+            Option.None => (Option.None, Option.Some("Failed to parse u64 for key ${key} (${s.len()} bytes): ${parse_int_kind_message(u64_parse_kind(s.clone()))}")),
+        },
+        Option.None => (Option.None, Option.None),
+    }
+}
+
+priv fn usync_read_i64(n: Node, key: str) -> (Option<i64>, Option<str>) {
+    match node_attr(n.clone(), key.clone()) {
+        Option.Some(s) => match rust_parse_i64_opt(s.clone()) {
+            Option.Some(v) => (Option.Some(v), Option.None),
+            Option.None => (Option.None, Option.Some("Failed to parse i64 for key ${key} (${s.len()} bytes): ${parse_int_kind_message(i64_parse_kind(s.clone()))}")),
+        },
+        Option.None => (Option.None, Option.None),
+    }
+}
+
+priv fn usync_read_bool(n: Node, key: str) -> (Option<bool>, Option<str>) {
+    match node_attr(n.clone(), key.clone()) {
+        Option.Some(s) => match usync_coerce_bool(s.clone()) {
+            Option.Some(b) => (Option.Some(b), Option.None),
+            Option.None => (Option.None, Option.Some("Failed to parse bool for key ${key} (${s.len()} bytes)")),
+        },
+        Option.None => (Option.None, Option.None),
+    }
+}
+
+priv fn usync_read_jid(n: Node, key: str) -> (Option<Jid>, Option<str>) {
+    match node_attr(n.clone(), key.clone()) {
+        Option.Some(s) => {
+            try { (Option.Some(parse_jid(s.clone())?), Option.None) } catch { _ => (Option.None, Option.Some("Invalid JID for key ${key} (${s.len()} bytes)")) }
+        },
+        Option.None => (Option.None, Option.None),
+    }
+}
+
+priv fn usync_finish(errors: Vec<str>) -> () fails { UsyncParseError } {
+    if !errors.is_empty() {
+        fail UsyncParseError.Binary(UsyncBinaryError.AttrList(errors.clone()))
+    }
+}
+
+priv fn usync_checked_u32(v: u64, attr: str) -> u32 fails { UsyncParseError } {
+    if v > 4294967295 {
+        fail UsyncParseError.OutOfRange { attribute: attr.clone(), value: v, width: "u32" }
+    }
+    v.to_u32()
+}
+
+priv fn usync_checked_u16(v: u64, attr: str) -> u16 fails { UsyncParseError } {
+    if v > 65535 {
+        fail UsyncParseError.OutOfRange { attribute: attr.clone(), value: v, width: "u16" }
+    }
+    v.to_u16()
+}
+
+priv fn usync_required_string(n: Node, key: str) -> str fails { UsyncParseError } {
+    match node_attr(n.clone(), key.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => fail UsyncParseError.Binary(UsyncBinaryError.MissingAttr(key.clone())),
+    }
+}
+
+priv fn usync_parse_subprotocol_error(n: Node) -> Option<UsyncSubprotocolError> fails { UsyncParseError } {
+    let err_node = match optional_child(n.clone(), "error") {
+        Option.Some(c) => c,
+        Option.None => return Option.None,
+    }
+    let (code_raw, e1) = usync_read_u64(err_node.clone(), "code")
+    let code: Option<u16> = match code_raw.clone() {
+        Option.Some(v) => Option.Some(usync_checked_u16(v, "code")?),
+        Option.None => Option.None,
+    }
+    let text: Option<str> = node_attr(err_node.clone(), "text")
+    let (back_raw, e2) = usync_read_u64(err_node.clone(), "backoff")
+    let backoff: Option<u32> = match back_raw.clone() {
+        Option.Some(v) => Option.Some(usync_checked_u32(v, "backoff")?),
+        Option.None => Option.None,
+    }
+    let errors: Vec<str> = []
+    match e1.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    match e2.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    Option.Some(UsyncSubprotocolError { code: code.clone(), text: text.clone(), backoff: backoff.clone() })
+}
+
+priv fn usync_parse_contact(n: Node) -> UsyncContactResult fails { UsyncParseError } {
+    let contact_type = usync_required_string(n.clone(), "type")?
+    let username: Option<str> = node_attr(n.clone(), "username")
+    UsyncContactResult { contact_type: contact_type.clone(), username: username.clone(), content: usync_content_string(n.clone()) }
+}
+
+priv fn usync_parse_device(n: Node) -> UsyncDeviceResult fails { UsyncParseError } {
+    let (raw_id, _eid) = usync_read_u64(n.clone(), "id")
+    let id_raw: u64 = match raw_id.clone() {
+        Option.Some(v) => v,
+        Option.None => fail UsyncParseError.MissingDeviceId,
+    }
+    let id = usync_checked_u16(id_raw, "id")?
+    let (ki_raw, eki) = usync_read_u64(n.clone(), "key-index")
+    let key_index: Option<u32> = match ki_raw.clone() {
+        Option.Some(v) => Option.Some(usync_checked_u32(v, "key-index")?),
+        Option.None => Option.None,
+    }
+    let (hosted_opt, ebool) = usync_read_bool(n.clone(), "is_hosted")
+    let errors: Vec<str> = []
+    match eki.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    match ebool.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let is_hosted: bool = match hosted_opt.clone() {
+        Option.Some(b) => b,
+        Option.None => false,
+    }
+    UsyncDeviceResult { id, key_index: key_index.clone(), is_hosted }
+}
+
+priv fn usync_parse_device_list(n: Node) -> UsyncDeviceListResult fails { UsyncParseError } {
+    let hash: Option<str> = node_attr(n.clone(), "hash")
+    let devices: Vec<UsyncDeviceResult> = []
+    for d in node_children_by_tag(n.clone(), "device") {
+        devices.push(usync_parse_device(d.clone())?)
+    }
+    UsyncDeviceListResult { hash: hash.clone(), devices: devices.clone() }
+}
+
+priv fn usync_parse_key_index(n: Node) -> UsyncKeyIndexResult fails { UsyncParseError } {
+    let (ts_raw, _ets) = usync_read_i64(n.clone(), "ts")
+    let timestamp: i64 = match ts_raw.clone() {
+        Option.Some(v) => v,
+        Option.None => fail UsyncParseError.MissingTimestamp,
+    }
+    let (exp_raw, eexp) = usync_read_i64(n.clone(), "expected_ts")
+    let errors: Vec<str> = []
+    match eexp.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let signed: Option<Vec<u8>> = match n.content.clone() {
+        NodeContent.Bytes(b) => Option.Some(b.clone()),
+        NodeContent.Empty => Option.None,
+        _ => fail UsyncParseError.NonBinaryKeyIndex,
+    }
+    UsyncKeyIndexResult { timestamp, signed_key_index_bytes: signed.clone(), expected_timestamp: exp_raw.clone() }
+}
+
+priv fn usync_parse_devices(n: Node) -> UsyncDevicesResult fails { UsyncParseError } {
+    let device_list: Option<UsyncDeviceListResult> = match optional_child(n.clone(), "device-list") {
+        Option.Some(c) => Option.Some(usync_parse_device_list(c.clone())?),
+        Option.None => Option.None,
+    }
+    let key_index: Option<UsyncKeyIndexResult> = match optional_child(n.clone(), "key-index-list") {
+        Option.Some(c) => Option.Some(usync_parse_key_index(c.clone())?),
+        Option.None => Option.None,
+    }
+    UsyncDevicesResult { device_list: device_list.clone(), key_index: key_index.clone() }
+}
+
+priv fn usync_parse_status(n: Node) -> UsyncStatusResult fails { UsyncParseError } {
+    let (code_opt, ecode) = usync_read_u64(n.clone(), "code")
+    let (t_opt, et) = usync_read_i64(n.clone(), "t")
+    let errors: Vec<str> = []
+    match ecode.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    match et.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let status: Option<str> = match usync_content_string(n.clone()) {
+        Option.Some(s) => {
+            if s.clone().is_empty() {
+                Option.None
+            } else {
+                Option.Some(s.clone())
+            }
+        },
+        Option.None => match code_opt.clone() {
+            Option.Some(401) => Option.Some("".clone()),
+            _ => Option.None,
+        },
+    }
+    UsyncStatusResult { status: status.clone(), timestamp: t_opt.clone() }
+}
+
+priv fn usync_parse_text_status(n: Node) -> UsyncTextStatusResult fails { UsyncParseError } {
+    let text: Option<str> = node_attr(n.clone(), "text")
+    let (dur_raw, edur) = usync_read_u64(n.clone(), "ephemeral_duration_sec")
+    let dur: Option<u32> = match dur_raw.clone() {
+        Option.Some(v) => Option.Some(usync_checked_u32(v, "ephemeral_duration_sec")?),
+        Option.None => Option.None,
+    }
+    let last: Option<str> = node_attr(n.clone(), "last_update_time")
+    let errors: Vec<str> = []
+    match edur.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let emoji: Option<str> = match optional_child(n.clone(), "emoji") {
+        Option.Some(c) => node_attr(c.clone(), "content"),
+        Option.None => Option.None,
+    }
+    UsyncTextStatusResult { text: text.clone(), emoji: emoji.clone(), ephemeral_duration_seconds: dur.clone(), last_update_time: last.clone() }
+}
+
+priv fn usync_parse_disappearing(n: Node) -> UsyncDisappearingModeResult fails { UsyncParseError } {
+    let (dur_raw, edur) = usync_read_u64(n.clone(), "duration")
+    let dur: u32 = match dur_raw.clone() {
+        Option.Some(v) => usync_checked_u32(v, "duration")?,
+        Option.None => 0,
+    }
+    let (t_opt, _et) = usync_read_i64(n.clone(), "t")
+    let setting: i64 = match t_opt.clone() {
+        Option.Some(v) => v,
+        Option.None => fail UsyncParseError.MissingSettingTime,
+    }
+    let (dis_opt, ebool) = usync_read_bool(n.clone(), "ephemerality_disabled")
+    let errors: Vec<str> = []
+    match edur.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    match ebool.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let disabled: bool = match dis_opt.clone() {
+        Option.Some(b) => b,
+        Option.None => false,
+    }
+    UsyncDisappearingModeResult { duration_seconds: dur, setting_timestamp: setting, ephemerality_disabled: disabled }
+}
+
+priv fn usync_parse_business(n: Node) -> UsyncBusinessResult fails { UsyncParseError } {
+    let verified_name: Option<VerifiedName> = match optional_child(n.clone(), "verified_name") {
+        Option.Some(vn) => {
+            match optional_child(vn.clone(), "error") {
+                Option.Some(_) => Option.None,
+                Option.None => {
+                    let parsed = parse_verified_name(vn.clone())
+                    let any: bool = match parsed.name.clone() {
+                        Option.Some(_) => true,
+                        Option.None => match parsed.serial.clone() {
+                            Option.Some(_) => true,
+                            Option.None => match parsed.issuer.clone() {
+                                Option.Some(_) => true,
+                                Option.None => match parsed.verified_level.clone() {
+                                    Option.Some(_) => true,
+                                    Option.None => match parsed.certificate.clone() {
+                                        Option.Some(_) => true,
+                                        Option.None => false,
+                                    },
+                                },
+                            },
+                        },
+                    }
+                    if any {
+                        Option.Some(parsed.clone())
+                    } else {
+                        Option.None
+                    }
+                },
+            }
+        },
+        Option.None => Option.None,
+    }
+    let (pn_raw, _epn) = usync_read_jid(n.clone(), "pn_jid")
+    let pn_jid: Option<Jid> = match pn_raw.clone() {
+        Option.Some(j) => Option.Some(jid_to_non_ad(j.clone())),
+        Option.None => Option.None,
+    }
+    UsyncBusinessResult { verified_name: verified_name.clone(), pn_jid: pn_jid.clone() }
+}
+
+priv fn usync_parse_picture(n: Node) -> u64 fails { UsyncParseError } {
+    let (raw, _e) = usync_read_u64(n.clone(), "id")
+    match raw.clone() {
+        Option.Some(v) => v,
+        Option.None => fail UsyncParseError.MissingAttribute { node: "picture", key: "id" },
+    }
+}
+
+priv fn usync_parse_lid(n: Node) -> Option<Jid> fails { UsyncParseError } {
+    let (raw, e) = usync_read_jid(n.clone(), "val")
+    let errors: Vec<str> = []
+    match e.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let val: Option<Jid> = match raw.clone() {
+        Option.Some(j) => Option.Some(jid_to_non_ad(j.clone())),
+        Option.None => Option.None,
+    }
+    match val.clone() {
+        Option.Some(j) => {
+            if !j.is_lid_family() {
+                fail UsyncParseError.NonLid { node: "lid", key: "val" }
+            }
+        },
+        Option.None => {}
+    }
+    val.clone()
+}
+
+priv fn usync_parse_features_list(n: Node) -> Vec<UsyncFeatureResult> fails { UsyncParseError } {
+    let out: Vec<UsyncFeatureResult> = []
+    for c in node_children(n.clone()) {
+        match usync_feature_from_wire_opt(c.tag.clone()) {
+            Option.Some(f) => {
+                let value = usync_required_string(c.clone(), "value")?
+                out.push(UsyncFeatureResult { feature: f.clone(), value: value.clone() })
+            },
+            Option.None => {}
+        }
+    }
+    out.clone()
+}
+
+priv fn usync_parse_protocol_result(kind: UsyncProtocolKind, n: Node) -> UsyncProtocolResult fails { UsyncParseError } {
+    let err: Option<UsyncSubprotocolError> = usync_parse_subprotocol_error(n.clone())?
+    match err.clone() {
+        Option.Some(e) => {
+            match kind.clone() {
+                UsyncProtocolKind.Contact => UsyncProtocolResult.ContactError(e.clone()),
+                UsyncProtocolKind.Devices => UsyncProtocolResult.DevicesError(e.clone()),
+                UsyncProtocolKind.Status => UsyncProtocolResult.StatusError(e.clone()),
+                UsyncProtocolKind.TextStatus => UsyncProtocolResult.TextStatusError(e.clone()),
+                UsyncProtocolKind.DisappearingMode => UsyncProtocolResult.DisappearingModeError(e.clone()),
+                UsyncProtocolKind.Business => UsyncProtocolResult.BusinessError(e.clone()),
+                UsyncProtocolKind.Picture => UsyncProtocolResult.PictureError(e.clone()),
+                UsyncProtocolKind.Lid => UsyncProtocolResult.LidError(e.clone()),
+                UsyncProtocolKind.Username => UsyncProtocolResult.UsernameError(e.clone()),
+                UsyncProtocolKind.Bot => UsyncProtocolResult.BotError(e.clone()),
+                UsyncProtocolKind.Feature => UsyncProtocolResult.FeaturesError(e.clone()),
+            }
+        },
+        Option.None => {
+            match kind.clone() {
+                UsyncProtocolKind.Contact => UsyncProtocolResult.ContactValue(usync_parse_contact(n.clone())?),
+                UsyncProtocolKind.Devices => UsyncProtocolResult.DevicesValue(usync_parse_devices(n.clone())?),
+                UsyncProtocolKind.Status => UsyncProtocolResult.StatusValue(usync_parse_status(n.clone())?),
+                UsyncProtocolKind.TextStatus => UsyncProtocolResult.TextStatusValue(usync_parse_text_status(n.clone())?),
+                UsyncProtocolKind.DisappearingMode => UsyncProtocolResult.DisappearingModeValue(usync_parse_disappearing(n.clone())?),
+                UsyncProtocolKind.Business => UsyncProtocolResult.BusinessValue(usync_parse_business(n.clone())?),
+                UsyncProtocolKind.Picture => UsyncProtocolResult.PictureValue(usync_parse_picture(n.clone())?),
+                UsyncProtocolKind.Lid => UsyncProtocolResult.LidValue(usync_parse_lid(n.clone())?),
+                UsyncProtocolKind.Username => UsyncProtocolResult.UsernameValue(usync_content_string(n.clone())),
+                UsyncProtocolKind.Bot => UsyncProtocolResult.BotValue(usync_parse_bot(n.clone())?),
+                UsyncProtocolKind.Feature => UsyncProtocolResult.FeaturesValue(usync_parse_features_list(n.clone())?),
+            }
+        },
+    }
+}
+
+priv fn usync_parse_user_result(user: Node) -> Option<UsyncUserResult> fails { UsyncParseError } {
+    let (id_raw, e1) = usync_read_jid(user.clone(), "jid")
+    let (pn_raw, e2) = usync_read_jid(user.clone(), "pn_jid")
+    let errors: Vec<str> = []
+    match e1.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    match e2.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    let id: Option<Jid> = match id_raw.clone() {
+        Option.Some(j) => Option.Some(usync_normalize_jid(j.clone())),
+        Option.None => Option.None,
+    }
+    let pn_jid: Option<Jid> = match pn_raw.clone() {
+        Option.Some(j) => Option.Some(usync_normalize_jid(j.clone())),
+        Option.None => Option.None,
+    }
+    let protocols: Vec<UsyncProtocolResult> = []
+    let has_contact = false
+    for child in node_children(user.clone()) {
+        match usync_protocol_kind_from_wire_opt(child.tag.clone()) {
+            Option.Some(kind) => {
+                if kind == UsyncProtocolKind.Contact {
+                    has_contact = true
+                }
+                protocols.push(usync_parse_protocol_result(kind.clone(), child.clone())?)
+            },
+            Option.None => {}
+        }
+    }
+    let id_present: bool = match id.clone() {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if !id_present && !has_contact {
+        Option.None
+    } else {
+        Option.Some(UsyncUserResult { id: id.clone(), pn_jid: pn_jid.clone(), protocols: protocols.clone() })
+    }
+}
+
+priv fn usync_parse_protocol_state(n: Node) -> Option<UsyncProtocolState> fails { UsyncParseError } {
+    let kind: UsyncProtocolKind = match usync_protocol_kind_from_wire_opt(n.tag.clone()) {
+        Option.Some(k) => k.clone(),
+        Option.None => return Option.None,
+    }
+    let error: Option<UsyncSubprotocolError> = usync_parse_subprotocol_error(n.clone())?
+    let (ref_raw, eref) = usync_read_u64(n.clone(), "refresh")
+    let refresh: Option<u32> = match ref_raw.clone() {
+        Option.Some(v) => Option.Some(usync_checked_u32(v, "refresh")?),
+        Option.None => Option.None,
+    }
+    let errors: Vec<str> = []
+    match eref.clone() {
+        Option.Some(s) => errors.push(s.clone()),
+        Option.None => {}
+    }
+    usync_finish(errors.clone())?
+    Option.Some(UsyncProtocolState { protocol: kind.clone(), refresh_seconds: refresh.clone(), error: error.clone() })
+}
+
+pub fn parse_usync_response(node: Node) -> UsyncResponse fails { UsyncParseError } {
+    let usync: Node = match optional_child(node.clone(), "usync") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail UsyncParseError.MissingResponse("usync"),
+    }
+    let protocol_states: Vec<UsyncProtocolState> = []
+    match optional_child(usync.clone(), "result") {
+        Option.Some(result) => {
+            for child in node_children(result.clone()) {
+                match usync_parse_protocol_state(child.clone())? {
+                    Option.Some(s) => protocol_states.push(s.clone()),
+                    Option.None => {}
+                }
+            }
+        },
+        Option.None => {}
+    }
+    let list: Node = match optional_child(usync.clone(), "list") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail UsyncParseError.MissingResponse("list"),
+    }
+    let users: Vec<UsyncUserResult> = []
+    for child in node_children_by_tag(list.clone(), "user") {
+        match usync_parse_user_result(child.clone())? {
+            Option.Some(u) => users.push(u.clone()),
+            Option.None => {}
+        }
+    }
+    UsyncResponse { protocol_states: protocol_states.clone(), users: users.clone() }
+}

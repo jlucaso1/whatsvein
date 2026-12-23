@@ -1,0 +1,288 @@
+namespace parcel8_iq_stanza
+
+pub struct UsyncDevice {
+    pub device: u16,
+    pub key_index: Option<u32>,
+    pub is_hosted: bool,
+}
+
+pub fn usync_device_new(device: u16, key_index: Option<u32>) -> UsyncDevice {
+    UsyncDevice { device, key_index: key_index.clone(), is_hosted: false }
+}
+
+pub struct UserDeviceList {
+    pub user: Jid,
+    pub devices: Vec<UsyncDevice>,
+    pub phash: Option<str>,
+    pub key_index_bytes: Option<Vec<u8>>,
+}
+
+pub struct DeviceListResponse {
+    pub device_lists: Vec<UserDeviceList>,
+    pub lid_mappings: Vec<UsyncLidMapping>,
+}
+
+pub struct UsyncDeviceHashEntry {
+    pub jid: Jid,
+    pub device_hash: str,
+    pub timestamp: i64,
+}
+
+pub struct DeviceListSpec {
+    pub jids: Vec<Jid>,
+    pub sid: str,
+    pub hashes: Vec<UsyncDeviceHashEntry>,
+}
+
+pub fn device_list_new(jids: Vec<Jid>, sid: str) -> DeviceListSpec {
+    DeviceListSpec { jids: jids.clone(), sid: sid.clone(), hashes: [] }
+}
+
+pub fn device_list_with_hashes(jids: Vec<Jid>, sid: str, hashes: Vec<UsyncDeviceHashEntry>) -> DeviceListSpec {
+    DeviceListSpec { jids: jids.clone(), sid: sid.clone(), hashes: hashes.clone() }
+}
+
+priv fn usync_subject_server(s: Server) -> Server {
+    match s.clone() {
+        Server.Hosted => Server.Pn,
+        Server.HostedLid => Server.Lid,
+        other => other.clone(),
+    }
+}
+
+priv fn usync_device_list_account_subject(j: Jid) -> Jid {
+    let server = usync_subject_server(j.server.clone())
+    let out = j.clone()
+    out.server = server.clone()
+    out.device = 0
+    if !server.renders_agent() {
+        out.agent = 0
+    }
+    out
+}
+
+pub fn device_list_build(spec: DeviceListSpec) -> InfoQuery {
+    let protocols: Vec<UsyncProtocol> = [UsyncProtocol.DevicesV2]
+    let users: Vec<UsyncUser> = []
+    for j in spec.jids.clone() {
+        let bare = jid_to_non_ad(j.clone())
+        let u = usync_user_from_jid(usync_device_list_account_subject(bare.clone()))
+        let found: Option<UsyncDeviceHashEntry> = Option.None
+        for e in spec.hashes.clone() {
+            match found.clone() {
+                Option.Some(_) => {}
+                Option.None => {
+                    if jid_eq(e.jid.clone(), bare.clone()) {
+                        found = Option.Some(e.clone())
+                    }
+                },
+            }
+        }
+        match found.clone() {
+            Option.Some(entry) => {
+                let hint = usync_device_sync_hint_with_timestamp(usync_device_sync_hint_with_device_hash(usync_device_sync_hint_new(), entry.device_hash.clone()), entry.timestamp)
+                u = usync_user_with_device_sync(u.clone(), hint.clone())
+            },
+            Option.None => {}
+        }
+        users.push(u.clone())
+    }
+    let q = UsyncQuery { mode: UsyncMode.Query, context: UsyncContext.Message, protocols: protocols.clone(), users: users.clone() }
+    usync_query_build_info_query(q.clone(), spec.sid.clone())
+}
+
+priv fn usync_project_device_lists(r: UsyncResponse, require_complete: bool) -> DeviceListResponse fails { UsyncProjectionError } {
+    usync_reject_core(r.clone(), usync_non_device_kinds())?
+    let device_lists: Vec<UserDeviceList> = []
+    let lid_mappings: Vec<UsyncLidMapping> = []
+    for user in r.users.clone() {
+        match usync_project_lid_mapping(user.clone()) {
+            Option.Some(m) => lid_mappings.push(m.clone()),
+            Option.None => {}
+        }
+        let user_jid: Jid = match user.id.clone() {
+            Option.Some(j) => usync_device_list_account_subject(j.clone()),
+            Option.None => continue,
+        }
+        let devices_result: UsyncDevicesResult = match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Devices) {
+            Option.Some(UsyncProtocolResult.DevicesValue(d)) => d.clone(),
+            _ => continue,
+        }
+        let device_list: UsyncDeviceListResult = match devices_result.device_list.clone() {
+            Option.Some(l) => l.clone(),
+            Option.None => continue,
+        }
+        let key_index_bytes: Option<Vec<u8>> = match devices_result.key_index.clone() {
+            Option.Some(k) => match k.signed_key_index_bytes.clone() {
+                Option.Some(b) => {
+                    if b.is_empty() {
+                        Option.None
+                    } else {
+                        Option.Some(b.clone())
+                    }
+                },
+                Option.None => Option.None,
+            },
+            Option.None => Option.None,
+        }
+        let parsed_devices: Vec<UsyncDevice> = []
+        for d in device_list.devices.clone() {
+            parsed_devices.push(UsyncDevice { device: d.id, key_index: d.key_index.clone(), is_hosted: d.is_hosted })
+        }
+        let has_companion = false
+        for d in parsed_devices.clone() {
+            if d.device != 0 {
+                has_companion = true
+            }
+        }
+        let phash: Option<str> = device_list.hash.clone()
+        let ki_absent: bool = match key_index_bytes.clone() {
+            Option.Some(_) => false,
+            Option.None => true,
+        }
+        if has_companion && ki_absent {
+            if require_complete {
+                fail UsyncProjectionError.UnvalidatedCompanions(user_jid.clone())
+            }
+            let kept: Vec<UsyncDevice> = []
+            for d in parsed_devices.clone() {
+                if d.device == 0 {
+                    kept.push(d.clone())
+                }
+            }
+            if kept.is_empty() {
+                continue
+            }
+            phash = Option.None
+            device_lists.push(UserDeviceList { user: user_jid.clone(), devices: kept.clone(), phash: phash.clone(), key_index_bytes: key_index_bytes.clone() })
+            continue
+        }
+        device_lists.push(UserDeviceList { user: user_jid.clone(), devices: parsed_devices.clone(), phash: phash.clone(), key_index_bytes: key_index_bytes.clone() })
+    }
+    DeviceListResponse { device_lists: device_lists.clone(), lid_mappings: lid_mappings.clone() }
+}
+
+pub fn device_list_parse(spec: DeviceListSpec, node: Node) -> DeviceListResponse fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    try { usync_project_device_lists(response.clone(), false)? } catch { e => fail UsyncResponseError.Projection(e) }
+}
+
+priv fn usync_identity_matches(returned: Jid, expected: Jid, mappings: Vec<UsyncLidMapping>) -> bool {
+    if returned.user.clone() == expected.user.clone() && usync_subject_server(returned.server.clone()) == usync_subject_server(expected.server.clone()) {
+        return true
+    }
+    for m in mappings.clone() {
+        let forward: bool = returned.is_lid_family() && expected.is_pn_family() && returned.user.clone() == m.lid.clone() && expected.user.clone() == m.phone_number.clone()
+        let backward: bool = returned.is_pn_family() && expected.is_lid_family() && returned.user.clone() == m.phone_number.clone() && expected.user.clone() == m.lid.clone()
+        if forward || backward {
+            return true
+        }
+    }
+    false
+}
+
+pub fn complete_device_list_parse(spec: DeviceListSpec, node: Node) -> DeviceListResponse fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    let parsed: DeviceListResponse = try { usync_project_device_lists(response.clone(), true)? } catch { e => fail UsyncResponseError.Projection(e) }
+    for expected in spec.jids.clone() {
+        let found: Option<UserDeviceList> = Option.None
+        for returned in parsed.device_lists.clone() {
+            match found.clone() {
+                Option.Some(_) => {}
+                Option.None => {
+                    if usync_identity_matches(returned.user.clone(), expected.clone(), parsed.lid_mappings.clone()) {
+                        found = Option.Some(returned.clone())
+                    }
+                },
+            }
+        }
+        match found.clone() {
+            Option.None => fail UsyncResponseError.Projection(UsyncProjectionError.MissingUser(expected.clone())),
+            Option.Some(list) => {
+                if list.devices.is_empty() {
+                    fail UsyncResponseError.Projection(UsyncProjectionError.NoDevices(expected.clone()))
+                }
+            },
+        }
+    }
+    parsed.clone()
+}
+
+pub struct LidQueryResponse {
+    pub lid_mappings: Vec<UsyncLidMapping>,
+    pub errored_jids: Vec<Jid>,
+}
+
+pub struct LidQuerySpec {
+    pub jids: Vec<Jid>,
+    pub sid: str,
+}
+
+pub fn lid_query_new(jids: Vec<Jid>, sid: str) -> LidQuerySpec {
+    LidQuerySpec { jids: jids.clone(), sid: sid.clone() }
+}
+
+pub fn lid_query_build(spec: LidQuerySpec) -> InfoQuery {
+    let protocols: Vec<UsyncProtocol> = [UsyncProtocol.Lid]
+    let users: Vec<UsyncUser> = []
+    for j in spec.jids.clone() {
+        users.push(usync_user_from_jid(jid_to_non_ad(j.clone())))
+    }
+    let q = UsyncQuery { mode: UsyncMode.Query, context: UsyncContext.Background, protocols: protocols.clone(), users: users.clone() }
+    usync_query_build_info_query(q.clone(), spec.sid.clone())
+}
+
+pub fn lid_query_parse(spec: LidQuerySpec, node: Node) -> LidQueryResponse fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    usync_reject_wrapped(response.clone(), usync_legacy_kinds())?
+    let lid_mappings: Vec<UsyncLidMapping> = []
+    let errored_jids: Vec<Jid> = []
+    for user in response.users.clone() {
+        let user_jid: Jid = match user.id.clone() {
+            Option.Some(j) => j.clone(),
+            Option.None => continue,
+        }
+        match usync_user_result_protocol(user.clone(), UsyncProtocolKind.Lid) {
+            Option.Some(UsyncProtocolResult.LidError(_)) => errored_jids.push(user_jid.clone()),
+            _ => {
+                match usync_project_lid_mapping(user.clone()) {
+                    Option.Some(m) => lid_mappings.push(m.clone()),
+                    Option.None => {}
+                }
+            },
+        }
+    }
+    LidQueryResponse { lid_mappings: lid_mappings.clone(), errored_jids: errored_jids.clone() }
+}
+
+priv fn usync_jid_with_device_hosting(j: Jid, device: u16, is_hosted: bool) -> Jid {
+    let server = match (j.server.clone(), is_hosted) {
+        (Server.Pn, true) => Server.Hosted,
+        (Server.Hosted, true) => Server.Hosted,
+        (Server.Pn, false) => Server.Pn,
+        (Server.Hosted, false) => Server.Pn,
+        (Server.Lid, true) => Server.HostedLid,
+        (Server.HostedLid, true) => Server.HostedLid,
+        (Server.Lid, false) => Server.Lid,
+        (Server.HostedLid, false) => Server.Lid,
+        (other, _) => other.clone(),
+    }
+    Jid { user: j.user.clone(), server: server.clone(), agent: j.agent, device, integrator: j.integrator }
+}
+
+pub fn usync_device_lists_from_response(node: Node) -> Vec<UserDeviceList> fails { UsyncResponseError } {
+    let response = usync_wrapped_parse(node.clone())?
+    let parsed: DeviceListResponse = try { usync_project_device_lists(response.clone(), false)? } catch { e => fail UsyncResponseError.Projection(e) }
+    parsed.device_lists.clone()
+}
+
+pub fn usync_device_jids_from_response(node: Node) -> Vec<Jid> fails { UsyncResponseError } {
+    let lists = usync_device_lists_from_response(node.clone())?
+    let out: Vec<Jid> = []
+    for list in lists.clone() {
+        for d in list.devices.clone() {
+            out.push(usync_jid_with_device_hosting(list.user.clone(), d.device, d.is_hosted))
+        }
+    }
+    out.clone()
+}

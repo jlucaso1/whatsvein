@@ -8,7 +8,7 @@ participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
-prekeys),
+prekeys, usync),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -60,6 +60,12 @@ Std and official Blood packages only. No third-party dependencies.
 - `prekeys_specs.blood` - fetch spec build, upload and rotate specs, Kyber node build and parse, PQ set and add specs.
 - `prekeys_nodes.blood` - signed and one-time prekey protocol nodes, bundle user node build and parse.
 - `prekeys_fetch.blood` - lenient fetch outcome parse with rejected devices, identity keys spec build and parse.
+- `usync_query.blood` - usync wire enums, validation error, device sync hint, user input model and protocol kinds.
+- `usync_query_build.blood` - typed query validation, query node build, query spec build and parse.
+- `usync_response.blood` - subprotocol errors, neutral response parse and per protocol value parses.
+- `usync_bot.blood` - bot profile result types and parse.
+- `usync_specs.blood` - projection errors, is-on-WhatsApp spec, username lookup spec, user info spec.
+- `usync_devices.blood` - device list and complete specs, LID query spec, flat device forms.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

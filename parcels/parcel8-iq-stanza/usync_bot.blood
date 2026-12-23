@@ -1,0 +1,133 @@
+namespace parcel8_iq_stanza
+
+pub struct UsyncBotPrompt {
+    pub emoji: str,
+    pub text: str,
+}
+
+pub struct UsyncBotCommand {
+    pub name: str,
+    pub description: str,
+}
+
+pub struct UsyncBotProfileResult {
+    pub name: str,
+    pub attributes: str,
+    pub description: str,
+    pub category: str,
+    pub is_default: bool,
+    pub prompts: Vec<UsyncBotPrompt>,
+    pub persona_id: str,
+    pub commands: Vec<UsyncBotCommand>,
+    pub commands_description: str,
+    pub is_meta_created: Option<bool>,
+    pub creator_name: Option<str>,
+    pub creator_profile_url: Option<str>,
+    pub posing_as_professional: Option<UsyncBotProfessionalType>,
+}
+
+priv fn usync_required_child_text(n: Node, tag: str) -> str fails { UsyncParseError } {
+    let child: Node = match optional_child(n.clone(), tag.clone()) {
+        Option.Some(c) => c.clone(),
+        Option.None => fail UsyncParseError.MissingChild { node: n.tag.clone(), tag: tag.clone() },
+    }
+    match usync_content_string(child.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => fail UsyncParseError.MissingText(tag.clone()),
+    }
+}
+
+priv fn usync_optional_child_text(n: Node, tag: str) -> Option<str> {
+    match optional_child(n.clone(), tag.clone()) {
+        Option.Some(c) => usync_content_string(c.clone()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn usync_parse_bot(n: Node) -> UsyncBotProfileResult fails { UsyncParseError } {
+    let profile: Node = match optional_child(n.clone(), "profile") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail UsyncParseError.MissingChild { node: "bot", tag: "profile" },
+    }
+    let name = usync_required_child_text(profile.clone(), "name")?
+    let attributes = usync_required_child_text(profile.clone(), "attributes")?
+    let description = usync_required_child_text(profile.clone(), "description")?
+    let category = usync_required_child_text(profile.clone(), "category")?
+    let is_default: bool = match usync_optional_child_text(profile.clone(), "default") {
+        Option.Some(s) => s == "true",
+        Option.None => false,
+    }
+    let persona_id: str = match node_attr(profile.clone(), "persona_id") {
+        Option.Some(s) => s.clone(),
+        Option.None => "".clone(),
+    }
+    let prompts: Vec<UsyncBotPrompt> = []
+    match optional_child(profile.clone(), "prompts") {
+        Option.Some(pnode) => {
+            for pr in node_children_by_tag(pnode.clone(), "prompt") {
+                let emoji: str = match usync_optional_child_text(pr.clone(), "emoji") {
+                    Option.Some(s) => s.clone(),
+                    Option.None => "".clone(),
+                }
+                let text: str = match usync_optional_child_text(pr.clone(), "text") {
+                    Option.Some(s) => s.clone(),
+                    Option.None => "".clone(),
+                }
+                prompts.push(UsyncBotPrompt { emoji: emoji.clone(), text: text.clone() })
+            }
+        },
+        Option.None => {}
+    }
+    let commands: Vec<UsyncBotCommand> = []
+    let commands_description: str = match optional_child(profile.clone(), "commands") {
+        Option.Some(cnode) => {
+            for cm in node_children_by_tag(cnode.clone(), "command") {
+                let cname: str = match usync_optional_child_text(cm.clone(), "name") {
+                    Option.Some(s) => s.clone(),
+                    Option.None => "".clone(),
+                }
+                let cdesc: str = match usync_optional_child_text(cm.clone(), "description") {
+                    Option.Some(s) => s.clone(),
+                    Option.None => "".clone(),
+                }
+                commands.push(UsyncBotCommand { name: cname.clone(), description: cdesc.clone() })
+            }
+            match usync_optional_child_text(cnode.clone(), "description") {
+                Option.Some(s) => s.clone(),
+                Option.None => "".clone(),
+            }
+        },
+        Option.None => "".clone(),
+    }
+    let is_meta_created: Option<bool> = match usync_optional_child_text(profile.clone(), "is_meta_created") {
+        Option.Some(s) => Option.Some(s == "true"),
+        Option.None => Option.None,
+    }
+    let (creator_name, creator_url): (Option<str>, Option<str>) = match optional_child(profile.clone(), "creator") {
+        Option.Some(cnode) => (usync_optional_child_text(cnode.clone(), "name"), usync_optional_child_text(cnode.clone(), "profile_url")),
+        Option.None => (Option.None, Option.None),
+    }
+    let posing: Option<UsyncBotProfessionalType> = match optional_child(profile.clone(), "posing_as_professional") {
+        Option.Some(pnode) => {
+            let t = usync_required_string(pnode.clone(), "type")?
+            Option.Some(usync_bot_professional_type_from_wire(t.clone()))
+        },
+        Option.None => Option.None,
+    }
+    UsyncBotProfileResult {
+        name: name.clone(),
+        attributes: attributes.clone(),
+        description: description.clone(),
+        category: category.clone(),
+        is_default,
+        prompts: prompts.clone(),
+        persona_id: persona_id.clone(),
+        commands: commands.clone(),
+        commands_description: commands_description.clone(),
+        is_meta_created: is_meta_created.clone(),
+        creator_name: creator_name.clone(),
+        creator_profile_url: creator_url.clone(),
+        posing_as_professional: posing.clone(),
+    }
+}
+

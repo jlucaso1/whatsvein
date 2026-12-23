@@ -416,3 +416,98 @@ test "prekeys fetch and node forms" {
     let has_one_time = match roundtrip.one_time_pre_key.clone() { Option.Some(_) => true, Option.None => false }
     assert !has_one_time
 }
+
+test "usync validation and build" {
+    let no_identity = UsyncUser { id: Option.None, pn_jid: Option.None, phone: Option.None, known_lid: Option.None, device_sync: Option.None, persona_id: Option.None, username: Option.None, username_pin: Option.None, contact_type: Option.None, tc_token: Option.None }
+    let bad = try { usync_query_new(UsyncMode.Query, UsyncContext.Interactive, [UsyncProtocol.Status], [no_identity.clone()])?; "ok" } catch { e => e.debug() }
+    assert bad == "MissingUserIdentity { index: 0 }"
+    let q = usync_query_new(UsyncMode.Query, UsyncContext.Interactive, [UsyncProtocol.Contact { addressing_mode: UsyncAddressingMode.Pn }], [usync_user_from_phone("1234567890")])?
+    let iq = usync_query_build_info_query(q.clone(), "sid")
+    assert iq.xmlns == "usync"
+    let kids = match iq.content.clone() { NodeContent.Nodes(n) => n.clone(), _ => [] }
+    assert node_attr(kids[0].clone(), "sid") == Option.Some("sid")
+    let short = try { username_lookup_new("👋👋", Option.None, "sid")?; "ok" } catch { e => e.debug() }
+    assert short == "InvalidLength { length: 2 }"
+}
+
+test "usync parse projections" {
+    let node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "usync",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "list",
+                        attrs: [],
+                        content: NodeContent.Nodes([
+                            Node {
+                                tag: "user",
+                                attrs: [Attr { key: "jid", value: "1234567890@s.whatsapp.net" }],
+                                content: NodeContent.Nodes([
+                                    Node { tag: "contact", attrs: [Attr { key: "type", value: "in" }], content: NodeContent.Empty },
+                                    Node { tag: "lid", attrs: [Attr { key: "val", value: "100000001@lid" }], content: NodeContent.Empty },
+                                ]),
+                            },
+                        ]),
+                    },
+                ]),
+            },
+        ]),
+    }
+    let results = is_on_whatsapp_parse(is_on_whatsapp_new([], "sid", IsOnWhatsAppQueryType.Pn), node.clone())?
+    assert results.len() == 1
+    assert results[0].is_registered
+    let mappings = lid_query_parse(lid_query_new([], "sid"), node.clone())?
+    assert mappings.lid_mappings.len() == 1
+    assert mappings.lid_mappings[0].phone_number == "1234567890"
+    assert mappings.lid_mappings[0].lid == "100000001"
+    let dl_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "usync",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "list",
+                        attrs: [],
+                        content: NodeContent.Nodes([
+                            Node {
+                                tag: "user",
+                                attrs: [Attr { key: "jid", value: "1234567890@s.whatsapp.net" }],
+                                content: NodeContent.Nodes([
+                                    Node {
+                                        tag: "devices",
+                                        attrs: [],
+                                        content: NodeContent.Nodes([
+                                            Node {
+                                                tag: "device-list",
+                                                attrs: [Attr { key: "hash", value: "2:h" }],
+                                                content: NodeContent.Nodes([
+                                                    Node { tag: "device", attrs: [Attr { key: "id", value: "0" }], content: NodeContent.Empty },
+                                                    Node { tag: "device", attrs: [Attr { key: "id", value: "9" }], content: NodeContent.Empty },
+                                                ]),
+                                            },
+                                        ]),
+                                    },
+                                ]),
+                            },
+                        ]),
+                    },
+                ]),
+            },
+        ]),
+    }
+    let lists = device_list_parse(device_list_new([], "sid"), dl_node)?
+    assert lists.device_lists.len() == 1
+    assert lists.device_lists[0].devices.len() == 1
+    assert lists.device_lists[0].devices[0].device == 0
+    match lists.device_lists[0].phash.clone() {
+        Option.None => {},
+        Option.Some(_) => assert false,
+    }
+}
