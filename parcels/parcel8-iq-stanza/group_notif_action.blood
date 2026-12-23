@@ -1,0 +1,334 @@
+namespace parcel8_iq_stanza
+
+priv fn na_fail_field(field: str) -> GroupActionParseError {
+    GroupActionParseError.Parse(GroupParseError.Field(field.clone()))
+}
+
+priv fn na_text(n: Node, key: str) -> str fails { GroupActionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail na_fail_field(key.clone()),
+    }
+}
+
+priv fn na_maybe_text(n: Node, key: str) -> Option<str> {
+    optional_attr(n.clone(), key.clone())
+}
+
+priv fn na_integer(n: Node, key: str) -> i64 fails { GroupActionParseError } {
+    let raw = na_text(n.clone(), key.clone())?
+    try { parse_js_integer(raw.clone())? } catch { e => fail match e.clone() { JsIntegerError.NotInteger => na_fail_field(key.clone()), JsIntegerError.OutsideExactRange => GroupActionParseError.Parse(GroupParseError.NumericRange(key.clone())) } }
+}
+
+priv fn na_maybe_integer(n: Node, key: str) -> Option<i64> fails { GroupActionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(_) => Option.Some(na_integer(n.clone(), key.clone())?),
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_maybe_time(n: Node, key: str) -> Option<i64> fails { GroupActionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(raw) => {
+            let value: i64 = try { parse_js_time(raw.clone())? } catch { e => fail match e.clone() { JsIntegerError.NotInteger => na_fail_field(key.clone()), JsIntegerError.OutsideExactRange => GroupActionParseError.Parse(GroupParseError.NumericRange(key.clone())) } }
+            Option.Some(value)
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_user_required(n: Node, key: str) -> Jid fails { GroupActionParseError } {
+    let raw = na_text(n.clone(), key.clone())?
+    match qualified_user_jid(raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail na_fail_field(key.clone()),
+    }
+}
+
+priv fn na_maybe_user(n: Node, key: str) -> Option<Jid> fails { GroupActionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(raw) => {
+            match qualified_user_jid(raw.clone()) {
+                Option.Some(j) => Option.Some(j.clone()),
+                Option.None => fail na_fail_field(key.clone()),
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_maybe_group(n: Node, key: str) -> Option<Jid> fails { GroupActionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(raw) => {
+            match qualified_group_jid(raw.clone()) {
+                Option.Some(j) => Option.Some(j.clone()),
+                Option.None => fail na_fail_field(key.clone()),
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_has_content(n: Node) -> bool {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(s) => !s.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn na_content(n: Node, field: str) -> str fails { GroupActionParseError } {
+    if !na_has_content(n.clone()) {
+        fail na_fail_field(field.clone())
+    }
+    match node_content_as_string(n.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => fail na_fail_field(field.clone()),
+    }
+}
+
+priv fn na_mapped_children(n: Node) -> bool fails { GroupActionParseError } {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => fail na_fail_field("children"),
+        NodeContent.String(_) => fail na_fail_field("children"),
+        _ => true,
+    }
+}
+
+priv fn na_participants(n: Node, ctx: GroupParseContext) -> Vec<CreateParticipant> fails { GroupActionParseError } {
+    try { parse_create_participants(n.clone(), ctx.clone())? } catch { e => fail GroupActionParseError.Create(e.clone()) }
+}
+
+priv fn na_add_reason(value: Option<str>) -> Option<GroupAddReason> {
+    match value.clone() {
+        Option.Some(s) => {
+            if s == "default_sub_group_admin_add" {
+                Option.Some(GroupAddReason.DefaultSubgroupAdminAdd)
+            } else {
+                match group_add_reason_from_wire(s.clone()) {
+                    Option.Some(GroupAddReason.DefaultSubgroupAdminAdd) => Option.None,
+                    other => other.clone(),
+                }
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_delete_reason(value: Option<str>) -> Option<GroupDeleteReason> {
+    match value.clone() {
+        Option.Some(s) => group_delete_reason_from_wire(s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_remove_reason(value: Option<str>) -> Option<GroupRemoveReason> {
+    match value.clone() {
+        Option.Some(s) => group_remove_reason_from_wire(s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn na_request_method(n: Node) -> (NormalizedMembershipRequestMethod, Option<GroupParseError>) fails { GroupActionParseError } {
+    let raw = na_text(n.clone(), "request_method")?
+    if group_prototype_key(raw.clone()) {
+        (NormalizedMembershipRequestMethod.InviteLink, Option.Some(GroupParseError.UnsupportedActionType("request_method")))
+    } else {
+        let legacy: MembershipRequestMethod = match membership_request_method_from_wire(raw.clone()) {
+            Option.Some(m) => m,
+            Option.None => MembershipRequestMethod.InviteLink,
+        }
+        (normalized_membership_request_method_from_legacy(legacy.clone()), Option.None)
+    }
+}
+
+priv fn na_apply_deferred(deferred: Option<GroupParseError>) -> bool fails { GroupActionParseError } {
+    match deferred.clone() {
+        Option.Some(e) => fail GroupActionParseError.Parse(e.clone()),
+        Option.None => true,
+    }
+}
+
+pub fn parse_group_action(node: Node, ctx: GroupParseContext, facts: GroupActionFacts) -> Option<NormalizedGroupAction> fails { GroupActionParseError } {
+    if node.tag == "missing_participant_identification" {
+        return Option.None
+    }
+    match node.tag.clone() {
+        "create" => {
+            let data: NormalizedGroupCreate = try { parse_group_create(node.clone(), ctx.clone(), facts.author.clone())? } catch { e => fail GroupActionParseError.Create(e.clone()) }
+            Option.Some(NormalizedGroupAction.Create { data })
+        },
+        "add" => {
+            let participants = na_participants(node.clone(), ctx.clone())?
+            let reason = na_add_reason(optional_attr(node.clone(), "reason"))
+            Option.Some(NormalizedGroupAction.Add { participants: participants.clone(), reason: reason.clone(), is_lid_addressing_mode: facts.is_lid_addressing_mode.clone() })
+        },
+        "delete" => {
+            let reason = na_delete_reason(optional_attr(node.clone(), "reason"))
+            Option.Some(NormalizedGroupAction.Delete { reason: reason.clone(), group_datas: [DeletedGroup { id: facts.group_jid.clone(), subject: "" }] })
+        },
+        "remove" => {
+            let participants = na_participants(node.clone(), ctx.clone())?
+            let reason = na_remove_reason(optional_attr(node.clone(), "reason"))
+            Option.Some(NormalizedGroupAction.Remove { participants: participants.clone(), reason: reason.clone(), is_lid_addressing_mode: facts.is_lid_addressing_mode.clone() })
+        },
+        "promote" => Option.Some(NormalizedGroupAction.Promote { participants: na_participants(node.clone(), ctx.clone())? }),
+        "demote" => Option.Some(NormalizedGroupAction.Demote { participants: na_participants(node.clone(), ctx.clone())? }),
+        "linked_group_promote" => {
+            let participants = na_participants(node.clone(), ctx.clone())?
+            let jid = na_maybe_group(node.clone(), "jid")?
+            Option.Some(NormalizedGroupAction.LinkedGroupPromote { participants: participants.clone(), jid: jid.clone() })
+        },
+        "linked_group_demote" => {
+            let participants = na_participants(node.clone(), ctx.clone())?
+            let jid = na_maybe_group(node.clone(), "jid")?
+            Option.Some(NormalizedGroupAction.LinkedGroupDemote { participants: participants.clone(), jid: jid.clone() })
+        },
+        "modify" => Option.Some(NormalizedGroupAction.Modify { participants: na_participants(node.clone(), ctx.clone())? }),
+        "subject" => {
+            let subject = na_text(node.clone(), "subject")?
+            let owner = na_maybe_user(node.clone(), "s_o")?
+            let owner_pn = na_maybe_user(node.clone(), "s_o_pn")?
+            let owner_username = na_maybe_text(node.clone(), "s_o_username")
+            let subject_time = na_maybe_time(node.clone(), "s_t")?
+            Option.Some(NormalizedGroupAction.Subject { subject: subject.clone(), owner: owner.clone(), owner_pn: owner_pn.clone(), owner_username: owner_username.clone(), subject_time })
+        },
+        "description" => {
+            let id = na_text(node.clone(), "id")?
+            match node_first_child(node.clone(), "delete") {
+                Option.Some(_) => Option.Some(NormalizedGroupAction.DescriptionRemoved { id: id.clone() }),
+                Option.None => {
+                    let description: Option<str> = match node_first_child(node.clone(), "body") {
+                        Option.Some(body) => Option.Some(na_content(body.clone(), "body")?),
+                        Option.None => Option.None,
+                    }
+                    Option.Some(NormalizedGroupAction.DescriptionAdded { id: id.clone(), description: description.clone(), timestamp: facts.timestamp.clone() })
+                },
+            }
+        },
+        "suspended" => Option.Some(NormalizedGroupAction.Suspend { value: true }),
+        "unsuspended" => Option.Some(NormalizedGroupAction.Suspend { value: false }),
+        "locked" => Option.Some(NormalizedGroupAction.Restrict { value: true, threshold: na_maybe_text(node.clone(), "threshold") }),
+        "unlocked" => Option.Some(NormalizedGroupAction.Restrict { value: false, threshold: Option.None }),
+        "announcement" => Option.Some(NormalizedGroupAction.Announce { value: true }),
+        "not_announcement" => Option.Some(NormalizedGroupAction.Announce { value: false }),
+        "no_frequently_forwarded" => Option.Some(NormalizedGroupAction.NoFrequentlyForwarded { value: true }),
+        "frequently_forwarded_ok" => Option.Some(NormalizedGroupAction.NoFrequentlyForwarded { value: false }),
+        "invite" => Option.Some(NormalizedGroupAction.Invite { code: na_text(node.clone(), "code")? }),
+        "ephemeral" => {
+            let duration = na_integer(node.clone(), "expiration")?
+            let trigger = na_maybe_integer(node.clone(), "trigger")?
+            let initiated_by_me: bool = match facts.author.clone() {
+                Option.Some(author) => group_context_is_me(ctx.clone(), author.clone()),
+                Option.None => false,
+            }
+            Option.Some(NormalizedGroupAction.Ephemeral { duration, trigger, initiated_by_me: Option.Some(initiated_by_me) })
+        },
+        "not_ephemeral" => Option.Some(NormalizedGroupAction.Ephemeral { duration: 0, trigger: Option.None, initiated_by_me: Option.None }),
+        "revoke" => {
+            let _checked = na_mapped_children(node.clone())?
+            let participants: Vec<RevokedInviteParticipant> = []
+            for child in node_children_by_tag(node.clone(), "participant") {
+                let id = na_user_required(child.clone(), "jid")?
+                let expiration = na_integer(child.clone(), "expiration")?
+                participants.push(RevokedInviteParticipant { id: id.clone(), expiration })
+            }
+            Option.Some(NormalizedGroupAction.RevokeInvite { participants: participants.clone() })
+        },
+        "growth_unlocked" => Option.Some(NormalizedGroupAction.GrowthUnlocked),
+        "growth_locked" => {
+            let expiration = na_integer(node.clone(), "expiration")?
+            let lock_type = na_text(node.clone(), "type")?
+            Option.Some(NormalizedGroupAction.GrowthLocked { expiration, lock_type: lock_type.clone() })
+        },
+        "link" => {
+            let data: NormalizedLink = try { parse_link(node.clone())? } catch { e => fail GroupActionParseError.Parse(e.clone()) }
+            match data.kind.clone() {
+                Option.None => Option.None,
+                Option.Some(_) => Option.Some(NormalizedGroupAction.Link { data }),
+            }
+        },
+        "unlink" => {
+            let data: NormalizedUnlink = try { parse_unlink(node.clone())? } catch { e => fail GroupActionParseError.Parse(e.clone()) }
+            match data.kind.clone() {
+                Option.None => Option.None,
+                Option.Some(_) => Option.Some(NormalizedGroupAction.Unlink { data }),
+            }
+        },
+        "membership_approval_mode" => {
+            let group_join: Node = match node_first_child(node.clone(), "group_join") {
+                Option.Some(c) => c.clone(),
+                Option.None => fail na_fail_field("group_join"),
+            }
+            let state = na_text(group_join.clone(), "state")?
+            let triggered = na_maybe_text(node.clone(), "triggered")
+            Option.Some(NormalizedGroupAction.MembershipApprovalMode { value: state == "on", triggered: triggered.clone() })
+        },
+        "membership_approval_request" => {
+            let method = na_request_method(node.clone())?
+            let parent_group_id = na_maybe_group(node.clone(), "parent_group_jid")?
+            let _applied = na_apply_deferred(method.1.clone())?
+            Option.Some(NormalizedGroupAction.MembershipApprovalRequest { request_method: method.0.clone(), parent_group_id: parent_group_id.clone() })
+        },
+        "allow_admin_reports" => Option.Some(NormalizedGroupAction.AllowAdminReports { value: true, should_skip_generation: false, author: facts.author.clone(), triggered: na_maybe_text(node.clone(), "triggered") }),
+        "not_allow_admin_reports" => Option.Some(NormalizedGroupAction.AllowAdminReports { value: false, should_skip_generation: false, author: facts.author.clone(), triggered: na_maybe_text(node.clone(), "triggered") }),
+        "reports" => Option.Some(NormalizedGroupAction.AdminReportReceived { should_skip_generation: true, timestamp: facts.timestamp.clone() }),
+        "created_membership_requests" => {
+            let method = na_request_method(node.clone())?
+            let parent_group_id = na_maybe_group(node.clone(), "parent_group_jid")?
+            let requests: Vec<RequestedUser> = []
+            match node.content.clone() {
+                NodeContent.Nodes(_) => {
+                    for child in node_children_by_tag(node.clone(), "requested_user") {
+                        let wid = na_user_required(child.clone(), "jid")?
+                        let username: Option<str> = if ctx.username_displayed.clone() {
+                            na_maybe_text(child.clone(), "username")
+                        } else {
+                            Option.None
+                        }
+                        let phone_number = na_maybe_user(child.clone(), "phone_number")?
+                        requests.push(RequestedUser { wid: wid.clone(), username: username.clone(), phone_number: phone_number.clone() })
+                    }
+                },
+                _ => {
+                    match facts.author.clone() {
+                        Option.Some(author) => requests.push(RequestedUser { wid: author.clone(), username: Option.None, phone_number: Option.None }),
+                        Option.None => fail GroupActionParseError.MissingRequestFallbackAuthor,
+                    }
+                },
+            }
+            let skip_generation: bool = optional_attr(node.clone(), "suppress_sys_msg") == Option.Some("true")
+            let _applied = na_apply_deferred(method.1.clone())?
+            Option.Some(NormalizedGroupAction.CreatedMembershipRequests { request_method: method.0.clone(), parent_group_id: parent_group_id.clone(), requests: requests.clone(), skip_generation })
+        },
+        "revoked_membership_requests" => {
+            let _checked = na_mapped_children(node.clone())?
+            let requests: Vec<Jid> = []
+            for child in node_children_by_tag(node.clone(), "participant") {
+                requests.push(na_user_required(child.clone(), "jid")?)
+            }
+            Option.Some(NormalizedGroupAction.RevokedMembershipRequests { requests: requests.clone() })
+        },
+        "allow_non_admin_sub_group_creation" => Option.Some(NormalizedGroupAction.AllowNonAdminSubgroupCreation { value: true }),
+        "not_allow_non_admin_sub_group_creation" => Option.Some(NormalizedGroupAction.AllowNonAdminSubgroupCreation { value: false }),
+        "created_sub_group_suggestion" => {
+            let data: CreatedSubgroupSuggestion = try { parse_created_suggestion(node.clone(), facts.group_jid.clone())? } catch { e => fail GroupActionParseError.Suggestion(e.clone()) }
+            Option.Some(NormalizedGroupAction.CreatedSubgroupSuggestion { data })
+        },
+        "revoked_sub_group_suggestions" => {
+            let data: RevokedSubgroupSuggestions = try { parse_revoked_suggestions(node.clone(), facts.group_jid.clone())? } catch { e => fail GroupActionParseError.Suggestion(e.clone()) }
+            Option.Some(NormalizedGroupAction.RevokedSubgroupSuggestions { data })
+        },
+        "change_number" => {
+            let data: SubgroupSuggestionsOwnerChanged = try { parse_suggestions_change_number(node.clone(), facts.group_jid.clone(), facts.author.clone())? } catch { e => fail GroupActionParseError.Suggestion(e.clone()) }
+            Option.Some(NormalizedGroupAction.SubgroupSuggestionsOwnerChanged { data })
+        },
+        "member_add_mode" => {
+            let raw = na_content(node.clone(), "member_add_mode")?
+            Option.Some(NormalizedGroupAction.MemberAddMode { mode: member_add_mode_from_wire(raw.clone()) })
+        },
+        "auto_add_disabled" => Option.Some(NormalizedGroupAction.GeneralChatAutoAddDisabled),
+        "group_safety_check" => Option.Some(NormalizedGroupAction.GroupSafetyCheck { value: true }),
+        _ => fail GroupActionParseError.Parse(GroupParseError.UnknownAction(node.tag.clone())),
+    }
+}

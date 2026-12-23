@@ -1,0 +1,279 @@
+namespace parcel8_iq_stanza
+
+priv fn legacy_role(n: Node) -> GroupParticipantRole {
+    match optional_attr(n.clone(), "type") {
+        Option.Some(s) => {
+            match group_participant_role_from_wire(s.clone()) {
+                Option.Some(r) => r,
+                Option.None => GroupParticipantRole.Participant,
+            }
+        },
+        Option.None => GroupParticipantRole.Participant,
+    }
+}
+
+priv fn legacy_username(n: Node) -> Option<str> {
+    match optional_attr(n.clone(), "username") {
+        Option.Some(u) => Option.Some(u),
+        Option.None => optional_attr(n.clone(), "participant_username"),
+    }
+}
+
+priv fn legacy_history_state(n: Node) -> Option<GroupHistorySentState> {
+    match optional_attr(n.clone(), "group_history_sent_state") {
+        Option.Some(s) => group_history_sent_state_from_wire(s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn legacy_participants(n: Node) -> Vec<GroupParticipantInfo> {
+    let out: Vec<GroupParticipantInfo> = []
+    for child in node_children(n.clone()) {
+        if child.tag == "participant" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => {
+                    out.push(GroupParticipantInfo {
+                        jid: jid.clone(),
+                        phone_number: optional_attr_jid(child.clone(), "phone_number"),
+                        display_name: optional_attr(child.clone(), "display_name"),
+                        role: Option.Some(legacy_role(child.clone())),
+                        lid: optional_attr_jid(child.clone(), "lid"),
+                        username: legacy_username(child.clone()),
+                        join_time: optional_attr_u64(child.clone(), "join_time"),
+                        group_history_sent_state: legacy_history_state(child.clone()),
+                    })
+                },
+                Option.None => {}
+            }
+        }
+    }
+    out.clone()
+}
+
+priv fn legacy_requested_users(n: Node) -> Vec<GroupParticipantInfo> {
+    let out: Vec<GroupParticipantInfo> = []
+    for child in node_children(n.clone()) {
+        if child.tag == "requested_user" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => {
+                    out.push(GroupParticipantInfo {
+                        jid: jid.clone(),
+                        phone_number: optional_attr_jid(child.clone(), "phone_number"),
+                        display_name: Option.None,
+                        role: Option.None,
+                        lid: Option.None,
+                        username: optional_attr(child.clone(), "username"),
+                        join_time: Option.None,
+                        group_history_sent_state: Option.None,
+                    })
+                },
+                Option.None => {}
+            }
+        }
+    }
+    out.clone()
+}
+
+priv fn legacy_participant_jids(n: Node) -> Vec<Jid> {
+    let out: Vec<Jid> = []
+    for child in node_children(n.clone()) {
+        if child.tag == "participant" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => out.push(jid.clone()),
+                Option.None => {}
+            }
+        }
+    }
+    out.clone()
+}
+
+priv fn legacy_suggestion_jids(n: Node) -> Vec<Jid> {
+    let out: Vec<Jid> = []
+    for child in node_children(n.clone()) {
+        if child.tag == "sub_group_suggestion" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => out.push(jid.clone()),
+                Option.None => {}
+            }
+        }
+    }
+    out.clone()
+}
+
+priv fn legacy_request_method(n: Node) -> MembershipRequestMethod {
+    match optional_attr(n.clone(), "request_method") {
+        Option.Some(s) => {
+            match membership_request_method_from_wire(s.clone()) {
+                Option.Some(m) => m,
+                Option.None => MembershipRequestMethod.InviteLink,
+            }
+        },
+        Option.None => MembershipRequestMethod.InviteLink,
+    }
+}
+
+priv fn legacy_u32_or(v: Option<u64>, fallback: u32) -> u32 {
+    match v {
+        Option.Some(n) => {
+            if n <= 4294967295 {
+                n.to_u32()
+            } else {
+                fallback
+            }
+        },
+        Option.None => fallback,
+    }
+}
+
+priv fn legacy_u32_opt(v: Option<u64>) -> Option<u32> {
+    match v {
+        Option.Some(n) => {
+            if n <= 4294967295 {
+                Option.Some(n.to_u32())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn legacy_attr_or_empty(n: Node, key: str) -> str {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => "",
+    }
+}
+
+priv fn legacy_member_add_mode(n: Node) -> str {
+    match node_content_as_string(n.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => "",
+    }
+}
+
+priv fn legacy_description(n: Node) -> Option<str> {
+    match node_first_child(n.clone(), "delete") {
+        Option.Some(_) => Option.None,
+        Option.None => {
+            match node_first_child(n.clone(), "body") {
+                Option.Some(body) => node_content_as_string(body.clone()),
+                Option.None => Option.None,
+            }
+        },
+    }
+}
+
+priv fn legacy_action(n: Node) -> GroupNotificationAction {
+    match n.tag.clone() {
+        "add" => GroupNotificationAction.Add { participants: legacy_participants(n.clone()), reason: optional_attr(n.clone(), "reason") },
+        "remove" => GroupNotificationAction.Remove { participants: legacy_participants(n.clone()), reason: optional_attr(n.clone(), "reason") },
+        "promote" => GroupNotificationAction.Promote { participants: legacy_participants(n.clone()) },
+        "demote" => GroupNotificationAction.Demote { participants: legacy_participants(n.clone()) },
+        "modify" => GroupNotificationAction.Modify { participants: legacy_participants(n.clone()) },
+        "subject" => GroupNotificationAction.Subject {
+            subject: legacy_attr_or_empty(n.clone(), "subject"),
+            subject_owner: optional_attr_jid(n.clone(), "s_o"),
+            subject_owner_pn: optional_attr_jid(n.clone(), "s_o_pn"),
+            subject_owner_username: optional_attr(n.clone(), "s_o_username"),
+            subject_time: optional_attr_u64(n.clone(), "s_t"),
+        },
+        "description" => GroupNotificationAction.Description { id: legacy_attr_or_empty(n.clone(), "id"), description: legacy_description(n.clone()) },
+        "locked" => GroupNotificationAction.Locked { threshold: optional_attr(n.clone(), "threshold") },
+        "unlocked" => GroupNotificationAction.Unlocked,
+        "announcement" => GroupNotificationAction.Announce,
+        "not_announcement" => GroupNotificationAction.NotAnnounce,
+        "ephemeral" => GroupNotificationAction.Ephemeral { expiration: legacy_u32_or(optional_attr_u64(n.clone(), "expiration"), 0), trigger: legacy_u32_opt(optional_attr_u64(n.clone(), "trigger")) },
+        "not_ephemeral" => GroupNotificationAction.Ephemeral { expiration: legacy_u32_or(optional_attr_u64(n.clone(), "expiration"), 0), trigger: legacy_u32_opt(optional_attr_u64(n.clone(), "trigger")) },
+        "membership_approval_mode" => {
+            let enabled: bool = match node_first_child(n.clone(), "group_join") {
+                Option.Some(gj) => optional_attr(gj.clone(), "state") == Option.Some("on"),
+                Option.None => false,
+            }
+            GroupNotificationAction.MembershipApprovalMode { enabled }
+        },
+        "membership_approval_request" => GroupNotificationAction.MembershipApprovalRequest { request_method: legacy_request_method(n.clone()), parent_group_jid: optional_attr_jid(n.clone(), "parent_group_jid") },
+        "created_membership_requests" => GroupNotificationAction.CreatedMembershipRequests { request_method: legacy_request_method(n.clone()), parent_group_jid: optional_attr_jid(n.clone(), "parent_group_jid"), requests: legacy_requested_users(n.clone()) },
+        "revoked_membership_requests" => GroupNotificationAction.RevokedMembershipRequests { participants: legacy_participant_jids(n.clone()) },
+        "member_add_mode" => GroupNotificationAction.MemberAddMode { mode: legacy_member_add_mode(n.clone()) },
+        "no_frequently_forwarded" => GroupNotificationAction.NoFrequentlyForwarded,
+        "frequently_forwarded_ok" => GroupNotificationAction.FrequentlyForwardedOk,
+        "invite" => GroupNotificationAction.Invite { code: legacy_attr_or_empty(n.clone(), "code") },
+        "revoke" => GroupNotificationAction.RevokeInvite,
+        "growth_locked" => GroupNotificationAction.GrowthLocked { expiration: legacy_u32_or(optional_attr_u64(n.clone(), "expiration"), 0), lock_type: legacy_attr_or_empty(n.clone(), "type") },
+        "growth_unlocked" => GroupNotificationAction.GrowthUnlocked,
+        "create" => GroupNotificationAction.Create { raw: n.clone() },
+        "delete" => GroupNotificationAction.Delete { reason: optional_attr(n.clone(), "reason") },
+        "link" => GroupNotificationAction.Link { link_type: legacy_attr_or_empty(n.clone(), "link_type"), raw: n.clone() },
+        "unlink" => GroupNotificationAction.Unlink { unlink_type: legacy_attr_or_empty(n.clone(), "unlink_type"), unlink_reason: optional_attr(n.clone(), "unlink_reason"), raw: n.clone() },
+        "linked_group_promote" => GroupNotificationAction.LinkedGroupPromote { participants: legacy_participants(n.clone()) },
+        "linked_group_demote" => GroupNotificationAction.LinkedGroupDemote { participants: legacy_participants(n.clone()) },
+        "suspended" => GroupNotificationAction.Suspended,
+        "unsuspended" => GroupNotificationAction.Unsuspended,
+        "auto_add_disabled" => GroupNotificationAction.AutoAddDisabled,
+        "is_capi_hosted_group" => GroupNotificationAction.IsCapiHostedGroup,
+        "group_safety_check" => GroupNotificationAction.GroupSafetyCheck,
+        "limit_sharing_enabled" => GroupNotificationAction.LimitSharingEnabled { trigger: legacy_u32_opt(optional_attr_u64(n.clone(), "trigger")) },
+        "allow_admin_reports" => GroupNotificationAction.AllowAdminReports,
+        "not_allow_admin_reports" => GroupNotificationAction.NotAllowAdminReports,
+        "reports" => GroupNotificationAction.Reports,
+        "allow_non_admin_sub_group_creation" => GroupNotificationAction.AllowNonAdminSubGroupCreation,
+        "not_allow_non_admin_sub_group_creation" => GroupNotificationAction.NotAllowNonAdminSubGroupCreation,
+        "created_sub_group_suggestion" => GroupNotificationAction.CreatedSubGroupSuggestion { raw: n.clone() },
+        "revoked_sub_group_suggestions" => GroupNotificationAction.RevokedSubGroupSuggestions { raw: n.clone() },
+        "change_number" => GroupNotificationAction.ChangeNumber { new_owner: optional_attr_jid(n.clone(), "jid"), sub_group_suggestions: legacy_suggestion_jids(n.clone()) },
+        _ => GroupNotificationAction.Unknown { tag: n.tag.clone() },
+    }
+}
+
+pub fn parse_group_notification(node: Node) -> Option<GroupNotification> {
+    match optional_attr_jid(node.clone(), "from") {
+        Option.Some(group_jid) => {
+            let actions: Vec<GroupNotificationAction> = []
+            let incomplete: bool = false
+            for child in node_children(node.clone()) {
+                if child.tag == "missing_participant_identification" {
+                    incomplete = true
+                } else {
+                    actions.push(legacy_action(child.clone()))
+                }
+            }
+            Option.Some(GroupNotification {
+                group_jid: group_jid.clone(),
+                notification_id: optional_attr(node.clone(), "id"),
+                notify: optional_attr(node.clone(), "notify"),
+                offline: optional_attr(node.clone(), "offline"),
+                participant: optional_attr_jid(node.clone(), "participant"),
+                participant_pn: optional_attr_jid(node.clone(), "participant_pn"),
+                participant_username: optional_attr(node.clone(), "participant_username"),
+                participant_country_code: optional_attr(node.clone(), "participant_country_code"),
+                timestamp: match optional_attr_u64(node.clone(), "t") { Option.Some(v) => v, Option.None => 0 },
+                is_lid_addressing_mode: optional_attr(node.clone(), "addressing_mode") == Option.Some("lid"),
+                has_incomplete_participant_information: incomplete.clone(),
+                actions: actions.clone(),
+            })
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_groups_dirty(node: Node) -> Option<Vec<Jid>> {
+    let children = node_children(node.clone())
+    if children.is_empty() {
+        return Option.None
+    }
+    let first = children[0].clone()
+    if first.tag != "groups_dirty" {
+        return Option.None
+    }
+    let out: Vec<Jid> = []
+    for child in node_children(first.clone()) {
+        if child.tag == "group" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => out.push(jid.clone()),
+                Option.None => {}
+            }
+        }
+    }
+    Option.Some(out.clone())
+}

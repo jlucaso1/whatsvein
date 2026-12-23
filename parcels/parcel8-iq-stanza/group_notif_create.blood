@@ -1,0 +1,508 @@
+namespace parcel8_iq_stanza
+
+@derive(Copy, Eq)
+pub enum CreateDisappearingTrigger {
+    ChatSettings,
+    AccountSettings,
+    BulkChange,
+    UnknownGroups,
+}
+
+pub fn CreateDisappearingTrigger.wire(t: CreateDisappearingTrigger) -> str {
+    match t {
+        CreateDisappearingTrigger.ChatSettings => "chat_settings",
+        CreateDisappearingTrigger.AccountSettings => "account_settings",
+        CreateDisappearingTrigger.BulkChange => "bulk_change",
+        CreateDisappearingTrigger.UnknownGroups => "unknown_groups",
+    }
+}
+
+pub fn create_disappearing_trigger_from_wire(s: str) -> Option<CreateDisappearingTrigger> {
+    match s {
+        "chat_settings" => Option.Some(CreateDisappearingTrigger.ChatSettings),
+        "account_settings" => Option.Some(CreateDisappearingTrigger.AccountSettings),
+        "bulk_change" => Option.Some(CreateDisappearingTrigger.BulkChange),
+        "unknown_groups" => Option.Some(CreateDisappearingTrigger.UnknownGroups),
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GroupCreateReason {
+    Invite,
+    LinkedGroupJoin,
+    AutoAdd,
+    DefaultSubgroupAdminAdd,
+    DefaultSubgroupPromote,
+    InviteAutoAdd,
+    GeneralChatAutoAdd,
+}
+
+pub fn GroupCreateReason.wire(r: GroupCreateReason) -> str {
+    match r {
+        GroupCreateReason.Invite => "invite",
+        GroupCreateReason.LinkedGroupJoin => "linked_group_join",
+        GroupCreateReason.AutoAdd => "auto_add",
+        GroupCreateReason.DefaultSubgroupAdminAdd => "default_subgroup_admin_add",
+        GroupCreateReason.DefaultSubgroupPromote => "default_sub_group_promote",
+        GroupCreateReason.InviteAutoAdd => "invite_auto_add",
+        GroupCreateReason.GeneralChatAutoAdd => "general_chat_auto_add",
+    }
+}
+
+pub fn group_create_reason_from_wire(s: str) -> Option<GroupCreateReason> {
+    match s {
+        "invite" => Option.Some(GroupCreateReason.Invite),
+        "linked_group_join" => Option.Some(GroupCreateReason.LinkedGroupJoin),
+        "auto_add" => Option.Some(GroupCreateReason.AutoAdd),
+        "default_subgroup_admin_add" => Option.Some(GroupCreateReason.DefaultSubgroupAdminAdd),
+        "default_sub_group_promote" => Option.Some(GroupCreateReason.DefaultSubgroupPromote),
+        "invite_auto_add" => Option.Some(GroupCreateReason.InviteAutoAdd),
+        "general_chat_auto_add" => Option.Some(GroupCreateReason.GeneralChatAutoAdd),
+        _ => Option.None,
+    }
+}
+
+pub fn group_create_reason_normalized_value(r: GroupCreateReason) -> str {
+    r.wire()
+}
+
+pub struct CreateParticipant {
+    pub id: Jid,
+    pub display_name: Option<str>,
+    pub role: GroupParticipantRole,
+    pub is_super_admin: bool,
+    pub is_admin: bool,
+    pub lid: Option<Jid>,
+    pub phone_number: Option<Jid>,
+    pub username: Option<str>,
+    pub join_time: Option<i64>,
+    pub group_history_sent_state: Option<GroupHistorySentState>,
+}
+
+pub fn create_participant_history_code(p: CreateParticipant) -> Option<u8> {
+    group_history_sent_state_code(p.group_history_sent_state.clone())
+}
+
+pub struct CreateDescription {
+    pub content: str,
+    pub description_id: str,
+}
+
+pub struct CreateEphemerality {
+    pub duration: i64,
+    pub trigger: Option<CreateDisappearingTrigger>,
+    pub initiated_by_me: bool,
+}
+
+pub struct CreatedGroupInfo {
+    pub subject: str,
+    pub restrict: bool,
+    pub announce: bool,
+    pub no_frequently_forwarded: bool,
+    pub ephemerality: Option<CreateEphemerality>,
+    pub owner: Option<Jid>,
+    pub creator_pn: Option<Jid>,
+    pub creator_country_code: Option<str>,
+    pub creator_username: Option<str>,
+    pub creation: i64,
+    pub participants: Vec<CreateParticipant>,
+    pub description: Option<CreateDescription>,
+    pub subject_owner: Option<Jid>,
+    pub subject_owner_pn: Option<Jid>,
+    pub subject_owner_username: Option<str>,
+    pub subject_time: Option<i64>,
+    pub support: bool,
+    pub is_parent_group: bool,
+    pub is_parent_group_closed: bool,
+    pub parent_group: Option<Jid>,
+    pub default_subgroup: bool,
+    pub general_subgroup: bool,
+    pub size: Option<i64>,
+    pub membership_approval_mode: bool,
+    pub allow_non_admin_subgroup_creation: bool,
+    pub general_chat_auto_add_disabled: bool,
+    pub hidden_subgroup: bool,
+    pub group_safety_check: bool,
+    pub group_adder: Option<Jid>,
+    pub has_capi: bool,
+    pub limit_sharing_enabled: bool,
+    pub member_link_mode: Option<MemberLinkMode>,
+    pub member_add_mode: Option<MemberAddMode>,
+    pub member_share_history_mode: Option<MemberShareHistoryMode>,
+}
+
+pub struct NormalizedGroupCreate {
+    pub is_new_group: bool,
+    pub reason: Option<GroupCreateReason>,
+    pub context_group_id: Option<Jid>,
+    pub group_info: CreatedGroupInfo,
+}
+
+priv fn cn_text(n: Node, key: str) -> str fails { CreateParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail CreateParseError.Field(key.clone()),
+    }
+}
+
+priv fn cn_js_error(field: str, e: JsIntegerError) -> CreateParseError {
+    match e {
+        JsIntegerError.NotInteger => CreateParseError.Field(field.clone()),
+        JsIntegerError.OutsideExactRange => CreateParseError.NumericRange(field.clone()),
+    }
+}
+
+priv fn cn_integer(n: Node, key: str) -> i64 fails { CreateParseError } {
+    let raw = cn_text(n.clone(), key.clone())?
+    try { parse_js_integer(raw.clone())? } catch { e => fail cn_js_error(key.clone(), e.clone()) }
+}
+
+priv fn cn_time(n: Node, key: str) -> i64 fails { CreateParseError } {
+    let raw = cn_text(n.clone(), key.clone())?
+    try { parse_js_time(raw.clone())? } catch { e => fail cn_js_error(key.clone(), e.clone()) }
+}
+
+priv fn cn_maybe_time(n: Node, key: str) -> Option<i64> fails { CreateParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(_) => Option.Some(cn_time(n.clone(), key.clone())?),
+        Option.None => Option.None,
+    }
+}
+
+priv fn cn_maybe_integer(n: Node, key: str) -> Option<i64> fails { CreateParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(_) => Option.Some(cn_integer(n.clone(), key.clone())?),
+        Option.None => Option.None,
+    }
+}
+
+priv fn cn_maybe_jid(n: Node, key: str, picked: Option<Jid>) -> Option<Jid> fails { CreateParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(_) => {
+            match picked.clone() {
+                Option.Some(j) => Option.Some(j.clone()),
+                Option.None => fail CreateParseError.Field(key.clone()),
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn cn_maybe_user(n: Node, key: str) -> Option<Jid> fails { CreateParseError } {
+    let picked: Option<Jid> = match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => qualified_user_jid(v.clone()),
+        Option.None => Option.None,
+    }
+    cn_maybe_jid(n.clone(), key.clone(), picked.clone())?
+}
+
+priv fn cn_maybe_phone(n: Node, key: str) -> Option<Jid> fails { CreateParseError } {
+    let picked: Option<Jid> = match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => qualified_phone_jid(v.clone()),
+        Option.None => Option.None,
+    }
+    cn_maybe_jid(n.clone(), key.clone(), picked.clone())?
+}
+
+priv fn cn_maybe_lid(n: Node, key: str) -> Option<Jid> fails { CreateParseError } {
+    let picked: Option<Jid> = match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => qualified_lid_jid(v.clone()),
+        Option.None => Option.None,
+    }
+    cn_maybe_jid(n.clone(), key.clone(), picked.clone())?
+}
+
+priv fn cn_maybe_group(n: Node, key: str) -> Option<Jid> fails { CreateParseError } {
+    let picked: Option<Jid> = match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => qualified_group_jid(v.clone()),
+        Option.None => Option.None,
+    }
+    cn_maybe_jid(n.clone(), key.clone(), picked.clone())?
+}
+
+priv fn cn_user(n: Node, key: str) -> Jid fails { CreateParseError } {
+    let raw = cn_text(n.clone(), key.clone())?
+    match qualified_user_jid(raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail CreateParseError.Field(key.clone()),
+    }
+}
+
+priv fn cn_child(n: Node, tag: str) -> Node fails { CreateParseError } {
+    match node_first_child(n.clone(), tag.clone()) {
+        Option.Some(c) => c.clone(),
+        Option.None => fail CreateParseError.Field(tag.clone()),
+    }
+}
+
+priv fn cn_has(n: Node, tag: str) -> bool {
+    match node_first_child(n.clone(), tag.clone()) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+priv fn cn_has_content(n: Node) -> bool {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(s) => !s.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn cn_content(n: Node, field: str) -> str fails { CreateParseError } {
+    if !cn_has_content(n.clone()) {
+        fail CreateParseError.Field(field.clone())
+    }
+    match node_content_as_string(n.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => fail CreateParseError.Field(field.clone()),
+    }
+}
+
+priv fn cn_bad_content(n: Node) -> bool {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(_) => true,
+        _ => false,
+    }
+}
+
+pub fn parse_create_participants(node: Node, ctx: GroupParseContext) -> Vec<CreateParticipant> fails { CreateParseError } {
+    if cn_bad_content(node.clone()) {
+        fail CreateParseError.Field("children")
+    }
+    let out: Vec<CreateParticipant> = []
+    for child in node_children_by_tag(node.clone(), "participant") {
+        let role: GroupParticipantRole = match optional_attr(child.clone(), "type") {
+            Option.Some(v) => {
+                match group_participant_role_from_wire(v.clone()) {
+                    Option.Some(r) => r,
+                    Option.None => fail CreateParseError.Field("type"),
+                }
+            },
+            Option.None => GroupParticipantRole.Participant,
+        }
+        let lid = cn_maybe_lid(child.clone(), "lid")?
+        let phone_number = cn_maybe_phone(child.clone(), "phone_number")?
+        let display_name = optional_attr(child.clone(), "display_name")
+        let id = cn_user(child.clone(), "jid")?
+        let username = optional_attr(child.clone(), "username")
+        let join_time = cn_maybe_time(child.clone(), "join_time")?
+        let group_history_sent_state: Option<GroupHistorySentState> = match optional_attr(child.clone(), "group_history_sent_state") {
+            Option.Some(v) => group_history_sent_state_from_wire(v.clone()),
+            Option.None => Option.None,
+        }
+        out.push(CreateParticipant {
+            id: id.clone(),
+            display_name: display_name.clone(),
+            role: role.clone(),
+            is_super_admin: group_participant_role_is_super_admin(role.clone()),
+            is_admin: group_participant_role_is_admin(role.clone()),
+            lid: lid.clone(),
+            phone_number: phone_number.clone(),
+            username: username.clone(),
+            join_time,
+            group_history_sent_state: group_history_sent_state.clone(),
+        })
+    }
+    out.clone()
+}
+
+priv fn cn_description(group: Node) -> Option<CreateDescription> fails { CreateParseError } {
+    match node_first_child(group.clone(), "description") {
+        Option.Some(desc) => {
+            match node_first_child(desc.clone(), "body") {
+                Option.Some(body) => {
+                    if cn_has_content(body.clone()) {
+                        let content = cn_content(body.clone(), "body")?
+                        let description_id = cn_text(desc.clone(), "id")?
+                        Option.Some(CreateDescription { content: content.clone(), description_id: description_id.clone() })
+                    } else {
+                        Option.None
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn cn_ephemerality(group: Node, is_new: bool, ctx: GroupParseContext) -> Option<CreateEphemerality> fails { CreateParseError } {
+    let creator = cn_maybe_user(group.clone(), "creator")?
+    match node_first_child(group.clone(), "ephemeral") {
+        Option.Some(eph) => {
+            let duration = cn_integer(eph.clone(), "expiration")?
+            let trigger_text = optional_attr(eph.clone(), "trigger")
+            let trigger: Option<CreateDisappearingTrigger> = match trigger_text.clone() {
+                Option.Some(t) => {
+                    match t.clone() {
+                        "1" => Option.Some(CreateDisappearingTrigger.ChatSettings),
+                        "2" => Option.Some(CreateDisappearingTrigger.AccountSettings),
+                        "3" => Option.Some(CreateDisappearingTrigger.BulkChange),
+                        _ => {
+                            if !is_new.clone() {
+                                Option.Some(CreateDisappearingTrigger.UnknownGroups)
+                            } else {
+                                Option.None
+                            }
+                        },
+                    }
+                },
+                Option.None => {
+                    if !is_new.clone() {
+                        Option.Some(CreateDisappearingTrigger.UnknownGroups)
+                    } else {
+                        Option.None
+                    }
+                },
+            }
+            let initiated_by_me: bool = match creator.clone() {
+                Option.Some(c) => group_context_is_me(ctx.clone(), c.clone()),
+                Option.None => false,
+            }
+            Option.Some(CreateEphemerality { duration, trigger: trigger.clone(), initiated_by_me })
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn cn_create_reason(value: Option<str>) -> Option<GroupCreateReason> {
+    match value.clone() {
+        Option.Some(s) => {
+            if s == "default_sub_group_admin_add" {
+                Option.Some(GroupCreateReason.DefaultSubgroupAdminAdd)
+            } else {
+                match group_create_reason_from_wire(s.clone()) {
+                    Option.Some(GroupCreateReason.DefaultSubgroupAdminAdd) => Option.None,
+                    other => other.clone(),
+                }
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_group_create(node: Node, ctx: GroupParseContext, envelope_author: Option<Jid>) -> NormalizedGroupCreate fails { CreateParseError } {
+    if node.tag != "create" {
+        fail CreateParseError.Field("create")
+    }
+    let group = cn_child(node.clone(), "group")?
+    let is_new: bool = optional_attr(node.clone(), "type") == Option.Some("new")
+    let participants = parse_create_participants(group.clone(), ctx.clone())?
+    let description = cn_description(group.clone())?
+    let ephemerality = cn_ephemerality(group.clone(), is_new.clone(), ctx.clone())?
+    let parent_group: Option<Jid> = match node_first_child(group.clone(), "linked_parent") {
+        Option.Some(parent) => cn_maybe_group(parent.clone(), "jid")?,
+        Option.None => Option.None,
+    }
+    let subject = cn_text(group.clone(), "subject")?
+    let restrict = cn_has(group.clone(), "locked")
+    let announce = cn_has(group.clone(), "announcement")
+    let no_frequently_forwarded = cn_has(group.clone(), "no_frequently_forwarded")
+    let owner = cn_maybe_user(group.clone(), "creator")?
+    let creator_pn = cn_maybe_user(group.clone(), "creator_pn")?
+    let creator_country_code: Option<str> = if ctx.username_displayed.clone() {
+        match optional_attr(group.clone(), "creator_country_code") {
+            Option.Some(v) => group_context_country_code(ctx.clone(), v.clone()),
+            Option.None => Option.None,
+        }
+    } else {
+        Option.None
+    }
+    let creator_username: Option<str> = if ctx.username_displayed.clone() {
+        optional_attr(group.clone(), "creator_username")
+    } else {
+        Option.None
+    }
+    let creation = cn_time(group.clone(), "creation")?
+    let subject_owner = cn_maybe_user(group.clone(), "s_o")?
+    let subject_owner_pn = cn_maybe_user(group.clone(), "s_o_pn")?
+    let subject_owner_username: Option<str> = if ctx.username_displayed.clone() {
+        optional_attr(group.clone(), "s_o_username")
+    } else {
+        Option.None
+    }
+    let subject_time = cn_maybe_time(group.clone(), "s_t")?
+    let support = cn_has(group.clone(), "support")
+    let is_parent_group = cn_has(group.clone(), "parent")
+    let is_parent_group_closed: bool = match node_first_child(group.clone(), "parent") {
+        Option.Some(parent) => optional_attr(parent.clone(), "default_membership_approval_mode") == Option.Some("request_required"),
+        Option.None => false,
+    }
+    let default_subgroup = cn_has(group.clone(), "default_sub_group")
+    let general_subgroup = cn_has(group.clone(), "general_chat")
+    let size = cn_maybe_integer(group.clone(), "size")?
+    let membership_approval_mode: bool = match node_first_child(group.clone(), "membership_approval_mode") {
+        Option.Some(mode_node) => {
+            match node_first_child(mode_node.clone(), "group_join") {
+                Option.Some(join_node) => optional_attr(join_node.clone(), "state") == Option.Some("on"),
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+    let allow_non_admin_subgroup_creation = cn_has(group.clone(), "allow_non_admin_sub_group_creation")
+    let general_chat_auto_add_disabled = cn_has(node.clone(), "auto_add_disabled")
+    let hidden_subgroup = cn_has(group.clone(), "hidden_group")
+    let group_safety_check = cn_has(group.clone(), "group_safety_check")
+    let has_capi = cn_has(group.clone(), "capi")
+    let limit_sharing_enabled: bool = !ctx.opus_enabled.clone() && cn_has(group.clone(), "limit_sharing_enabled")
+    let member_link_mode: Option<MemberLinkMode> = match node_first_child(group.clone(), "member_link_mode") {
+        Option.Some(child) => member_link_mode_from_wire(cn_content(child.clone(), "member_link_mode")?),
+        Option.None => Option.None,
+    }
+    let member_add_mode: Option<MemberAddMode> = match node_first_child(group.clone(), "member_add_mode") {
+        Option.Some(child) => member_add_mode_from_wire(cn_content(child.clone(), "member_add_mode")?),
+        Option.None => Option.None,
+    }
+    let member_share_history_mode: Option<MemberShareHistoryMode> = match node_first_child(group.clone(), "member_share_group_history_mode") {
+        Option.Some(child) => member_share_history_mode_from_wire(cn_content(child.clone(), "member_share_group_history_mode")?),
+        Option.None => Option.None,
+    }
+    let reason = cn_create_reason(optional_attr(node.clone(), "reason"))
+    let context_group_id = cn_maybe_group(node.clone(), "context_group_jid")?
+    NormalizedGroupCreate {
+        is_new_group: is_new.clone(),
+        reason: reason.clone(),
+        context_group_id: context_group_id.clone(),
+        group_info: CreatedGroupInfo {
+            subject: subject.clone(),
+            restrict,
+            announce,
+            no_frequently_forwarded,
+            ephemerality: ephemerality.clone(),
+            owner: owner.clone(),
+            creator_pn: creator_pn.clone(),
+            creator_country_code: creator_country_code.clone(),
+            creator_username: creator_username.clone(),
+            creation,
+            participants: participants.clone(),
+            description: description.clone(),
+            subject_owner: subject_owner.clone(),
+            subject_owner_pn: subject_owner_pn.clone(),
+            subject_owner_username: subject_owner_username.clone(),
+            subject_time,
+            support,
+            is_parent_group,
+            is_parent_group_closed,
+            parent_group: parent_group.clone(),
+            default_subgroup,
+            general_subgroup,
+            size,
+            membership_approval_mode,
+            allow_non_admin_subgroup_creation,
+            general_chat_auto_add_disabled,
+            hidden_subgroup,
+            group_safety_check,
+            group_adder: envelope_author.clone(),
+            has_capi,
+            limit_sharing_enabled,
+            member_link_mode: member_link_mode.clone(),
+            member_add_mode: member_add_mode.clone(),
+            member_share_history_mode: member_share_history_mode.clone(),
+        },
+    }
+}

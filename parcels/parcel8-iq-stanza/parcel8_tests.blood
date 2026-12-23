@@ -83,6 +83,62 @@ test "group query batch and join" {
     assert join_group_result_jid(joined.clone()).render() == "120363000000000001@g.us"
 }
 
+test "group notification identity and js integers" {
+    assert qualified_user_jid("200002.2@s.whatsapp.net").is_some()
+    assert !qualified_user_jid("100002@s.whatsapp.net").is_some()
+    assert !qualified_user_jid("200002:2@s.whatsapp.net").is_some()
+    assert qualified_group_jid("200002-1234567890@g.us").is_some()
+    assert !qualified_group_jid("100002-1234567890@g.us").is_some()
+    assert parse_js_integer("  +12seconds")? == 12
+    assert parse_js_integer("-2.9")? == -2
+    assert parse_js_integer("0x20")? == 0
+    assert parse_js_integer("\u{feff}3")? == 3
+    let not_integer = try { parse_js_integer("future")?; "ok" } catch { e => e.code() }
+    assert not_integer == "NotInteger"
+    let out_of_range = try { parse_js_integer("9007199254740992")?; "ok" } catch { e => e.code() }
+    assert out_of_range == "OutsideExactRange"
+    assert parse_js_time("4294967297")? == 1
+    assert parse_js_time("2147483648")? == -2147483647
+    assert parse_js_time("-2147483649")? == 2147483647
+}
+
+test "group notification legacy and normalized parse" {
+    let node = Node {
+        tag: "notification",
+        attrs: [
+            Attr { key: "type", value: "w:gp2" },
+            Attr { key: "from", value: "120363012345678901@g.us" },
+            Attr { key: "participant", value: "5511888888888@s.whatsapp.net" },
+            Attr { key: "id", value: "GP-TEST-1" },
+            Attr { key: "t", value: "1704067200" },
+        ],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "add",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node { tag: "participant", attrs: [Attr { key: "jid", value: "5511999999999@s.whatsapp.net" }], content: NodeContent.Empty },
+                ]),
+            },
+            Node { tag: "missing_participant_identification", attrs: [], content: NodeContent.Empty },
+        ]),
+    }
+    match parse_group_notification(node.clone()) {
+        Option.Some(legacy) => {
+            assert legacy.actions.len() == 1
+            assert legacy.has_incomplete_participant_information
+        },
+        Option.None => assert false,
+    }
+    let ctx = group_parse_context_new(Option.None, Option.None, false, false)
+    let normalized = parse_normalized_group_notification(node.clone(), ctx.clone())?
+    assert normalized.actions.len() == 1
+    assert normalized_action_type(normalized.actions[0].clone()) == Option.Some(NormalizedGroupActionType.Add)
+    let with_context = parse_group_notification_with_context(node, ctx)?
+    assert with_context.actions.len() == 1
+    assert with_context.timestamp == 1704067200
+}
+
 test "receipt helpers" {
     let node = Node {
         tag: "receipt",

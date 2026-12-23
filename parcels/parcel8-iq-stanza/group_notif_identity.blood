@@ -1,0 +1,226 @@
+namespace parcel8_iq_stanza
+
+pub enum JsIntegerError {
+    NotInteger,
+    OutsideExactRange,
+}
+
+pub fn JsIntegerError.code(e: JsIntegerError) -> str {
+    match e {
+        JsIntegerError.NotInteger => "NotInteger",
+        JsIntegerError.OutsideExactRange => "OutsideExactRange",
+    }
+}
+
+priv fn decimal_len(s: str, min: u64, max: u64) -> bool {
+    let n = s.len()
+    if n < min || n > max {
+        return false
+    }
+    if n == 0 {
+        return false
+    }
+    let first = s.byte(0)
+    if first < 49 || first > 57 {
+        return false
+    }
+    for i in 0..n {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn digits_len(s: str, min: u64, max: u64) -> bool {
+    s.len() >= min && s.len() <= max && all_digits(s.clone())
+}
+
+priv fn split_once(s: str, sep: str) -> Option<(str, str)> {
+    try { Option.Some((s[0..s.find(sep)?].clone(), s[s.find(sep)? + sep.len()..s.len()].clone())) } catch {
+        _ => Option.None
+    }
+}
+
+priv fn split_at(s: str) -> Option<(str, str)> {
+    match split_once(s.clone(), "@") {
+        Option.Some(pair) => {
+            if pair.1.clone().contains("@") {
+                Option.None
+            } else {
+                Option.Some(pair.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn phone_user(user: str) -> bool {
+    if user == "0" {
+        return true
+    }
+    let pair = split_once(user.clone(), ".")
+    let number: str = match pair.clone() {
+        Option.Some(p) => p.0.clone(),
+        Option.None => user.clone(),
+    }
+    let agent: Option<str> = match pair.clone() {
+        Option.Some(p) => Option.Some(p.1.clone()),
+        Option.None => Option.None,
+    }
+    if number.starts_with("10") {
+        return false
+    }
+    if !decimal_len(number.clone(), 5, 20) {
+        return false
+    }
+    match agent.clone() {
+        Option.Some(a) => digits_len(a.clone(), 1, 2),
+        Option.None => true,
+    }
+}
+
+priv fn strip_zero_suffix(user: str) -> str {
+    if user.ends_with(":0") {
+        user[0..user.len() - 2].clone()
+    } else {
+        user.clone()
+    }
+}
+
+priv fn parse_qualified(s: str, valid: bool) -> Option<Jid> {
+    if !valid {
+        return Option.None
+    }
+    try { Option.Some(parse_jid(s.clone())?) } catch { _ => Option.None }
+}
+
+pub fn qualified_user_jid(s: str) -> Option<Jid> {
+    match split_at(s.clone()) {
+        Option.Some(pair) => {
+            let user = pair.0.clone()
+            let server = pair.1.clone()
+            let valid: bool = match server.clone() {
+                "s.whatsapp.net" => phone_user(user.clone()),
+                "lid" => decimal_len(user.clone(), 1, 15),
+                "msgr" => decimal_len(strip_zero_suffix(user.clone()), 1, 20),
+                "bot" => decimal_len(strip_zero_suffix(user.clone()), 1, 20),
+                "interop" => {
+                    match split_once(strip_zero_suffix(user.clone()), "-") {
+                        Option.Some(parts) => decimal_len(parts.0.clone(), 1, 3) && decimal_len(parts.1.clone(), 1, 15),
+                        Option.None => false,
+                    }
+                },
+                _ => false,
+            }
+            parse_qualified(s.clone(), valid.clone())
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn qualified_phone_jid(s: str) -> Option<Jid> {
+    match split_at(s.clone()) {
+        Option.Some(pair) => parse_qualified(s.clone(), pair.1.clone() == "s.whatsapp.net" && phone_user(pair.0.clone())),
+        Option.None => Option.None,
+    }
+}
+
+pub fn qualified_lid_jid(s: str) -> Option<Jid> {
+    match split_at(s.clone()) {
+        Option.Some(pair) => parse_qualified(s.clone(), pair.1.clone() == "lid" && decimal_len(pair.0.clone(), 1, 15)),
+        Option.None => Option.None,
+    }
+}
+
+pub fn qualified_group_jid(s: str) -> Option<Jid> {
+    match split_at(s.clone()) {
+        Option.Some(pair) => {
+            let user = pair.0.clone()
+            let valid: bool = if decimal_len(user.clone(), 1, 20) {
+                true
+            } else {
+                match split_once(user.clone(), "-") {
+                    Option.Some(parts) => !parts.0.clone().starts_with("10") && decimal_len(parts.0.clone(), 5, 20) && decimal_len(parts.1.clone(), 10, 10),
+                    Option.None => false,
+                }
+            }
+            parse_qualified(s.clone(), pair.1.clone() == "g.us" && valid.clone())
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn js_whitespace_prefix_len(s: str) -> u64 {
+    let marks: Vec<str> = ["\t", "\n", "\u{b}", "\u{c}", "\r", " ", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}", "\u{feff}"]
+    for mark in marks.clone() {
+        if s.starts_with(mark.clone()) {
+            return mark.len()
+        }
+    }
+    0
+}
+
+priv fn trim_js_leading(s: str) -> str {
+    let take = js_whitespace_prefix_len(s.clone())
+    if take == 0 {
+        s.clone()
+    } else {
+        trim_js_leading(s[take..s.len()].clone())
+    }
+}
+
+pub fn parse_js_integer(s: str) -> i64 fails { JsIntegerError } {
+    let rest = trim_js_leading(s.clone())
+    let signed: (bool, str) = if rest.starts_with("-") {
+        (true, rest[1..rest.len()].clone())
+    } else if rest.starts_with("+") {
+        (false, rest[1..rest.len()].clone())
+    } else {
+        (false, rest.clone())
+    }
+    let negative = signed.0
+    let digits = signed.1.clone()
+    let acc: i64 = 0
+    let count: u64 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < 48 || c > 57 {
+            break
+        }
+        acc = acc * 10 + (c - 48).to_i64()
+        if acc > 9007199254740991 {
+            fail JsIntegerError.OutsideExactRange
+        }
+        count = count + 1
+    }
+    if count == 0 {
+        fail JsIntegerError.NotInteger
+    }
+    if negative {
+        -acc
+    } else {
+        acc
+    }
+}
+
+pub fn parse_js_time(s: str) -> i64 fails { JsIntegerError } {
+    let value = parse_js_integer(s.clone())?
+    let wrapped = value.to_i32().to_i64()
+    if wrapped < -2147483647 {
+        -2147483647
+    } else {
+        wrapped
+    }
+}

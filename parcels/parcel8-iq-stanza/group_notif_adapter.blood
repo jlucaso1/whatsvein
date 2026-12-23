@@ -1,0 +1,220 @@
+namespace parcel8_iq_stanza
+
+priv fn ad_u64_opt(v: Option<i64>, field: str) -> Option<u64> fails { GroupParseError } {
+    match v.clone() {
+        Option.Some(n) => {
+            if n < 0 {
+                fail GroupParseError.NumericRange(field.clone())
+            } else {
+                Option.Some(n.to_u64())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn ad_u32(v: i64, field: str) -> u32 fails { GroupParseError } {
+    if v < 0 || v > 4294967295 {
+        fail GroupParseError.NumericRange(field.clone())
+    } else {
+        v.to_u32()
+    }
+}
+
+priv fn ad_u32_opt(v: Option<i64>, field: str) -> Option<u32> fails { GroupParseError } {
+    match v.clone() {
+        Option.Some(n) => Option.Some(ad_u32(n.clone(), field.clone())?),
+        Option.None => Option.None,
+    }
+}
+
+priv fn ad_participants(values: Vec<CreateParticipant>) -> Vec<GroupParticipantInfo> fails { GroupParseError } {
+    let out: Vec<GroupParticipantInfo> = []
+    for p in values.clone() {
+        out.push(GroupParticipantInfo {
+            jid: p.id.clone(),
+            phone_number: p.phone_number.clone(),
+            display_name: p.display_name.clone(),
+            role: Option.Some(p.role.clone()),
+            lid: p.lid.clone(),
+            username: p.username.clone(),
+            join_time: ad_u64_opt(p.join_time.clone(), "join_time")?,
+            group_history_sent_state: p.group_history_sent_state.clone(),
+        })
+    }
+    out.clone()
+}
+
+priv fn ad_requested_users(values: Vec<RequestedUser>) -> Vec<GroupParticipantInfo> {
+    let out: Vec<GroupParticipantInfo> = []
+    for p in values.clone() {
+        out.push(GroupParticipantInfo {
+            jid: p.wid.clone(),
+            phone_number: p.phone_number.clone(),
+            display_name: Option.None,
+            role: Option.None,
+            lid: Option.None,
+            username: p.username.clone(),
+            join_time: Option.None,
+            group_history_sent_state: Option.None,
+        })
+    }
+    out.clone()
+}
+
+priv fn ad_require_tag(wire: Node, expected: str) -> bool fails { GroupParseError } {
+    if wire.tag == expected.clone() {
+        true
+    } else {
+        fail GroupParseError.UnknownAction(wire.tag.clone())
+    }
+}
+
+priv fn ad_wire_text(wire: Node, field: str) -> str fails { GroupParseError } {
+    match optional_attr(wire.clone(), field.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail GroupParseError.Field(field.clone()),
+    }
+}
+
+priv fn ad_action(action: NormalizedGroupAction, wire: Node) -> GroupNotificationAction fails { GroupParseError } {
+    match action {
+        NormalizedGroupAction.Create { .. } => {
+            let _checked = ad_require_tag(wire.clone(), "create")?
+            GroupNotificationAction.Create { raw: wire.clone() }
+        },
+        NormalizedGroupAction.Add { participants, reason, .. } => GroupNotificationAction.Add {
+            participants: ad_participants(participants.clone())?,
+            reason: match reason.clone() { Option.Some(r) => Option.Some(r.wire()), Option.None => Option.None },
+        },
+        NormalizedGroupAction.Delete { reason, .. } => GroupNotificationAction.Delete {
+            reason: match reason.clone() { Option.Some(r) => Option.Some(r.wire()), Option.None => Option.None },
+        },
+        NormalizedGroupAction.Remove { participants, reason, .. } => GroupNotificationAction.Remove {
+            participants: ad_participants(participants.clone())?,
+            reason: match reason.clone() { Option.Some(r) => Option.Some(r.wire()), Option.None => Option.None },
+        },
+        NormalizedGroupAction.Promote { participants } => GroupNotificationAction.Promote { participants: ad_participants(participants.clone())? },
+        NormalizedGroupAction.Demote { participants } => GroupNotificationAction.Demote { participants: ad_participants(participants.clone())? },
+        NormalizedGroupAction.LinkedGroupPromote { participants, .. } => GroupNotificationAction.LinkedGroupPromote { participants: ad_participants(participants.clone())? },
+        NormalizedGroupAction.LinkedGroupDemote { participants, .. } => GroupNotificationAction.LinkedGroupDemote { participants: ad_participants(participants.clone())? },
+        NormalizedGroupAction.Modify { participants } => GroupNotificationAction.Modify { participants: ad_participants(participants.clone())? },
+        NormalizedGroupAction.Subject { subject, owner, owner_pn, owner_username, subject_time } => GroupNotificationAction.Subject {
+            subject: subject.clone(),
+            subject_owner: owner.clone(),
+            subject_owner_pn: owner_pn.clone(),
+            subject_owner_username: owner_username.clone(),
+            subject_time: ad_u64_opt(subject_time.clone(), "s_t")?,
+        },
+        NormalizedGroupAction.DescriptionAdded { id, description, .. } => GroupNotificationAction.Description { id: id.clone(), description: description.clone() },
+        NormalizedGroupAction.DescriptionRemoved { id } => GroupNotificationAction.Description { id: id.clone(), description: Option.None },
+        NormalizedGroupAction.Suspend { value } => {
+            if value.clone() { GroupNotificationAction.Suspended } else { GroupNotificationAction.Unsuspended }
+        },
+        NormalizedGroupAction.Restrict { value, threshold } => {
+            if value.clone() { GroupNotificationAction.Locked { threshold: threshold.clone() } } else { GroupNotificationAction.Unlocked }
+        },
+        NormalizedGroupAction.Announce { value } => {
+            if value.clone() { GroupNotificationAction.Announce } else { GroupNotificationAction.NotAnnounce }
+        },
+        NormalizedGroupAction.NoFrequentlyForwarded { value } => {
+            if value.clone() { GroupNotificationAction.NoFrequentlyForwarded } else { GroupNotificationAction.FrequentlyForwardedOk }
+        },
+        NormalizedGroupAction.Invite { code } => GroupNotificationAction.Invite { code: code.clone() },
+        NormalizedGroupAction.Ephemeral { duration, trigger, .. } => GroupNotificationAction.Ephemeral {
+            expiration: ad_u32(duration.clone(), "expiration")?,
+            trigger: ad_u32_opt(trigger.clone(), "trigger")?,
+        },
+        NormalizedGroupAction.RevokeInvite { .. } => GroupNotificationAction.RevokeInvite,
+        NormalizedGroupAction.GrowthLocked { expiration, lock_type } => GroupNotificationAction.GrowthLocked {
+            expiration: ad_u32(expiration.clone(), "expiration")?,
+            lock_type: lock_type.clone(),
+        },
+        NormalizedGroupAction.GrowthUnlocked => GroupNotificationAction.GrowthUnlocked,
+        NormalizedGroupAction.Link { .. } => {
+            let _checked = ad_require_tag(wire.clone(), "link")?
+            let link_type = ad_wire_text(wire.clone(), "link_type")?
+            GroupNotificationAction.Link { link_type: link_type.clone(), raw: wire.clone() }
+        },
+        NormalizedGroupAction.Unlink { .. } => {
+            let _checked = ad_require_tag(wire.clone(), "unlink")?
+            let unlink_type = ad_wire_text(wire.clone(), "unlink_type")?
+            GroupNotificationAction.Unlink { unlink_type: unlink_type.clone(), unlink_reason: optional_attr(wire.clone(), "unlink_reason"), raw: wire.clone() }
+        },
+        NormalizedGroupAction.MembershipApprovalMode { value, .. } => GroupNotificationAction.MembershipApprovalMode { enabled: value.clone() },
+        NormalizedGroupAction.MembershipApprovalRequest { request_method, parent_group_id } => GroupNotificationAction.MembershipApprovalRequest {
+            request_method: legacy_membership_request_method_from_normalized(request_method.clone()),
+            parent_group_jid: parent_group_id.clone(),
+        },
+        NormalizedGroupAction.AllowAdminReports { value, .. } => {
+            if value.clone() { GroupNotificationAction.AllowAdminReports } else { GroupNotificationAction.NotAllowAdminReports }
+        },
+        NormalizedGroupAction.AdminReportReceived { .. } => GroupNotificationAction.Reports,
+        NormalizedGroupAction.CreatedMembershipRequests { request_method, parent_group_id, requests, .. } => GroupNotificationAction.CreatedMembershipRequests {
+            request_method: legacy_membership_request_method_from_normalized(request_method.clone()),
+            parent_group_jid: parent_group_id.clone(),
+            requests: ad_requested_users(requests.clone()),
+        },
+        NormalizedGroupAction.RevokedMembershipRequests { requests } => GroupNotificationAction.RevokedMembershipRequests { participants: requests.clone() },
+        NormalizedGroupAction.AllowNonAdminSubgroupCreation { value } => {
+            if value.clone() { GroupNotificationAction.AllowNonAdminSubGroupCreation } else { GroupNotificationAction.NotAllowNonAdminSubGroupCreation }
+        },
+        NormalizedGroupAction.CreatedSubgroupSuggestion { .. } => {
+            let _checked = ad_require_tag(wire.clone(), "created_sub_group_suggestion")?
+            GroupNotificationAction.CreatedSubGroupSuggestion { raw: wire.clone() }
+        },
+        NormalizedGroupAction.RevokedSubgroupSuggestions { .. } => {
+            let _checked = ad_require_tag(wire.clone(), "revoked_sub_group_suggestions")?
+            GroupNotificationAction.RevokedSubGroupSuggestions { raw: wire.clone() }
+        },
+        NormalizedGroupAction.SubgroupSuggestionsOwnerChanged { data } => GroupNotificationAction.ChangeNumber {
+            new_owner: Option.Some(data.new_owner.clone()),
+            sub_group_suggestions: data.suggestions.clone(),
+        },
+        NormalizedGroupAction.MemberAddMode { mode } => {
+            match mode.clone() {
+                Option.Some(m) => GroupNotificationAction.MemberAddMode { mode: m.wire() },
+                Option.None => fail GroupParseError.UnsupportedActionType("member_add_mode"),
+            }
+        },
+        NormalizedGroupAction.GeneralChatAutoAddDisabled => GroupNotificationAction.AutoAddDisabled,
+        NormalizedGroupAction.GroupSafetyCheck { value } => {
+            if value.clone() {
+                GroupNotificationAction.GroupSafetyCheck
+            } else {
+                fail GroupParseError.UnsupportedActionType("group_safety_check=false")
+            }
+        },
+    }
+}
+
+pub fn parse_group_notification_with_context(node: Node, ctx: GroupParseContext) -> GroupNotification fails { GroupParseError } {
+    let parsed = parse_normalized_group_notification_indexed(node.clone(), ctx.clone())?
+    let notification = parsed.0.clone()
+    let indices = parsed.1.clone()
+    let children = node_children(node.clone())
+    let actions: Vec<GroupNotificationAction> = []
+    for i in 0..notification.actions.len() {
+        let wire = children[indices[i]].clone()
+        actions.push(ad_action(notification.actions[i].clone(), wire.clone())?)
+    }
+    let timestamp: u64 = if notification.timestamp.clone() < 0 {
+        fail GroupParseError.NumericRange("t")
+    } else {
+        notification.timestamp.clone().to_u64()
+    }
+    GroupNotification {
+        group_jid: notification.chat_id.clone(),
+        notification_id: Option.Some(notification.external_id.clone()),
+        notify: notification.pushname.clone(),
+        offline: notification.offline.clone(),
+        participant: notification.author.clone(),
+        participant_pn: notification.author_phone_number.clone(),
+        participant_username: notification.author_username.clone(),
+        participant_country_code: notification.author_username_country_code.clone(),
+        timestamp,
+        is_lid_addressing_mode: notification.is_lid_addressing_mode.clone(),
+        has_incomplete_participant_information: notification.has_incomplete_participant_information.clone(),
+        actions: actions.clone(),
+    }
+}

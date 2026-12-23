@@ -1,0 +1,154 @@
+namespace parcel8_iq_stanza
+
+priv fn env_text(n: Node, key: str) -> str fails { GroupParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail GroupParseError.Field(key.clone()),
+    }
+}
+
+priv fn env_js_time(n: Node, key: str) -> i64 fails { GroupParseError } {
+    let raw = env_text(n.clone(), key.clone())?
+    try { parse_js_time(raw.clone())? } catch { e => fail match e.clone() { JsIntegerError.NotInteger => GroupParseError.Field(key.clone()), JsIntegerError.OutsideExactRange => GroupParseError.NumericRange(key.clone()) } }
+}
+
+priv fn env_action_error(e: GroupActionParseError) -> GroupParseError {
+    match e {
+        GroupActionParseError.Parse(inner) => inner.clone(),
+        GroupActionParseError.Create(inner) => {
+            match inner.clone() {
+                CreateParseError.Field(f) => GroupParseError.Field(f.clone()),
+                CreateParseError.NumericRange(f) => GroupParseError.NumericRange(f.clone()),
+            }
+        },
+        GroupActionParseError.Suggestion(inner) => {
+            match inner.clone() {
+                SuggestionParseError.Field(f) => GroupParseError.Field(f.clone()),
+                SuggestionParseError.NumericRange(f) => GroupParseError.NumericRange(f.clone()),
+                SuggestionParseError.InheritedReason(_) => GroupParseError.Action(GroupActionParseError.Suggestion(inner.clone())),
+            }
+        },
+        GroupActionParseError.MissingRequestFallbackAuthor => GroupParseError.Action(GroupActionParseError.MissingRequestFallbackAuthor),
+    }
+}
+
+pub fn parse_normalized_group_notification(node: Node, ctx: GroupParseContext) -> NormalizedGroupNotification fails { GroupParseError } {
+    let parsed = parse_normalized_group_notification_indexed(node.clone(), ctx.clone())?
+    parsed.0.clone()
+}
+
+pub fn parse_normalized_group_notification_indexed(node: Node, ctx: GroupParseContext) -> (NormalizedGroupNotification, Vec<u64>) fails { GroupParseError } {
+    if node.tag != "notification" {
+        fail GroupParseError.Tag
+    }
+    match optional_attr(node.clone(), "to") {
+        Option.Some(to_str) => {
+            let me_lid: Jid = match ctx.me_device_lid.clone() {
+                Option.Some(j) => j.clone(),
+                Option.None => fail GroupParseError.MissingContext("me_device_lid"),
+            }
+            let pn_ok: bool = match ctx.me_device_pn.clone() {
+                Option.Some(pn) => to_str.clone() == pn.render(),
+                Option.None => false,
+            }
+            if to_str.clone() != me_lid.render() && !pn_ok.clone() {
+                fail GroupParseError.Destination
+            }
+        },
+        Option.None => {}
+    }
+    let from_raw = env_text(node.clone(), "from")?
+    let chat_id: Jid = match qualified_group_jid(from_raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail GroupParseError.Field("from"),
+    }
+    let author: Option<Jid> = match optional_attr(node.clone(), "participant") {
+        Option.Some(raw) => {
+            match qualified_user_jid(raw.clone()) {
+                Option.Some(j) => Option.Some(j.clone()),
+                Option.None => fail GroupParseError.Field("participant"),
+            }
+        },
+        Option.None => Option.None,
+    }
+    let diagnostics: Vec<GroupNotificationDiagnostic> = []
+    let author_phone_number: Option<Jid> = match optional_attr(node.clone(), "participant_pn") {
+        Option.Some(raw) => {
+            match qualified_phone_jid(raw.clone()) {
+                Option.Some(j) => Option.Some(j.clone()),
+                Option.None => {
+                    diagnostics.push(GroupNotificationDiagnostic {
+                        message_parts: ["Known error T150827746: ", ""],
+                        error: GroupParseError.Field("participant_pn"),
+                    })
+                    Option.None
+                },
+            }
+        },
+        Option.None => Option.None,
+    }
+    let timestamp_value = env_js_time(node.clone(), "t")?
+    let is_lid: bool = optional_attr(node.clone(), "addressing_mode") == Option.Some("lid")
+    let author_username: Option<str> = if ctx.username_displayed.clone() {
+        optional_attr(node.clone(), "participant_username")
+    } else {
+        Option.None
+    }
+    let author_country: Option<str> = if ctx.username_displayed.clone() {
+        match optional_attr(node.clone(), "participant_country_code") {
+            Option.Some(code) => group_context_country_code(ctx.clone(), code.clone()),
+            Option.None => Option.None,
+        }
+    } else {
+        Option.None
+    }
+    match node.content.clone() {
+        NodeContent.Bytes(_) => fail GroupParseError.Field("children"),
+        NodeContent.String(_) => fail GroupParseError.Field("children"),
+        _ => {}
+    }
+    let facts = GroupActionFacts {
+        group_jid: chat_id.clone(),
+        author: author.clone(),
+        timestamp: timestamp_value.clone(),
+        is_lid_addressing_mode: is_lid.clone(),
+    }
+    let actions: Vec<NormalizedGroupAction> = []
+    let indices: Vec<u64> = []
+    let marker_seen: bool = false
+    let index: u64 = 0
+    for child in node_children(node.clone()) {
+        if child.tag == "missing_participant_identification" {
+            marker_seen = true
+        } else {
+            let parsed: Option<NormalizedGroupAction> = try { parse_group_action(child.clone(), ctx.clone(), facts.clone())? } catch { e => fail env_action_error(e.clone()) }
+            match parsed.clone() {
+                Option.Some(action) => {
+                    actions.push(action)
+                    indices.push(index.clone())
+                },
+                Option.None => {}
+            }
+        }
+        index = index + 1
+    }
+    let external_id = env_text(node.clone(), "id")?
+    let timestamp = env_js_time(node.clone(), "t")?
+    let incomplete: bool = marker_seen.clone() && ctx.username_displayed.clone()
+    let notification = NormalizedGroupNotification {
+        external_id: external_id.clone(),
+        chat_id: chat_id.clone(),
+        is_lid_addressing_mode: is_lid.clone(),
+        author: author.clone(),
+        author_phone_number: author_phone_number.clone(),
+        author_username: author_username.clone(),
+        author_username_country_code: author_country.clone(),
+        timestamp,
+        pushname: optional_attr(node.clone(), "notify"),
+        offline: optional_attr(node.clone(), "offline"),
+        actions: actions.clone(),
+        has_incomplete_participant_information: incomplete.clone(),
+        diagnostics: diagnostics.clone(),
+    }
+    (notification, indices.clone())
+}

@@ -1,0 +1,461 @@
+namespace parcel8_iq_stanza
+
+pub fn group_prototype_key(s: str) -> bool {
+    match s {
+        "constructor" => true,
+        "__defineGetter__" => true,
+        "__defineSetter__" => true,
+        "hasOwnProperty" => true,
+        "__lookupGetter__" => true,
+        "__lookupSetter__" => true,
+        "isPrototypeOf" => true,
+        "propertyIsEnumerable" => true,
+        "toLocaleString" => true,
+        "toString" => true,
+        "valueOf" => true,
+        "__proto__" => true,
+        _ => false,
+    }
+}
+
+priv fn gp_text(n: Node, key: str) -> str fails { GroupParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail GroupParseError.Field(key.clone()),
+    }
+}
+
+priv fn gp_js_integer(n: Node, key: str) -> i64 fails { GroupParseError } {
+    let raw = gp_text(n.clone(), key.clone())?
+    try { parse_js_integer(raw.clone())? } catch { e => fail match e.clone() { JsIntegerError.NotInteger => GroupParseError.Field(key.clone()), JsIntegerError.OutsideExactRange => GroupParseError.NumericRange(key.clone()) } }
+}
+
+priv fn gp_group_jid(n: Node, key: str) -> Jid fails { GroupParseError } {
+    let raw = gp_text(n.clone(), key.clone())?
+    match qualified_group_jid(raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail GroupParseError.Field(key.clone()),
+    }
+}
+
+priv fn gp_children_check(n: Node) -> bool fails { GroupParseError } {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => fail GroupParseError.Field("children"),
+        NodeContent.String(_) => fail GroupParseError.Field("children"),
+        _ => true,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GroupLinkKind {
+    SubGroup,
+    ParentGroup,
+    SiblingGroup,
+}
+
+pub fn GroupLinkKind.wire(k: GroupLinkKind) -> str {
+    match k {
+        GroupLinkKind.SubGroup => "sub_group_link",
+        GroupLinkKind.ParentGroup => "parent_group_link",
+        GroupLinkKind.SiblingGroup => "sibling_group_link",
+    }
+}
+
+pub fn group_link_kind_from_wire(s: str) -> Option<GroupLinkKind> {
+    match s {
+        "sub_group_link" => Option.Some(GroupLinkKind.SubGroup),
+        "parent_group_link" => Option.Some(GroupLinkKind.ParentGroup),
+        "sibling_group_link" => Option.Some(GroupLinkKind.SiblingGroup),
+        _ => Option.None,
+    }
+}
+
+pub struct LinkedGroup {
+    pub jid: Jid,
+    pub subject: str,
+    pub subject_time: i64,
+    pub hidden_subgroup: Option<bool>,
+}
+
+pub struct NormalizedLink {
+    pub kind: Option<GroupLinkKind>,
+    pub groups: Vec<LinkedGroup>,
+}
+
+pub fn parse_link(node: Node) -> NormalizedLink fails { GroupParseError } {
+    if node.tag != "link" {
+        fail GroupParseError.UnknownAction(node.tag.clone())
+    }
+    let kind_str = gp_text(node.clone(), "link_type")?
+    let prototype = group_prototype_key(kind_str.clone())
+    let action_kind: Option<GroupLinkKind> = match kind_str.clone() {
+        "parent_group" => Option.Some(GroupLinkKind.ParentGroup),
+        "sub_group" => Option.Some(GroupLinkKind.SubGroup),
+        "sibling_group" => Option.Some(GroupLinkKind.SiblingGroup),
+        _ => Option.None,
+    }
+    if !prototype.clone() {
+        match action_kind.clone() {
+            Option.None => return NormalizedLink { kind: Option.None, groups: [] },
+            Option.Some(_) => {}
+        }
+    }
+    let _checked = gp_children_check(node.clone())?
+    let groups: Vec<LinkedGroup> = []
+    for child in node_children_by_tag(node.clone(), "group") {
+        let jid = gp_group_jid(child.clone(), "jid")?
+        let subject = gp_text(child.clone(), "subject")?
+        let subject_time = gp_js_integer(child.clone(), "s_t")?
+        let hidden_subgroup: Option<bool> = if kind_str == "parent_group" {
+            Option.None
+        } else {
+            Option.Some(match node_first_child(child.clone(), "hidden_group") { Option.Some(_) => true, Option.None => false })
+        }
+        groups.push(LinkedGroup { jid: jid.clone(), subject: subject.clone(), subject_time, hidden_subgroup: hidden_subgroup.clone() })
+    }
+    if prototype.clone() {
+        fail GroupParseError.UnsupportedActionType("link_type")
+    }
+    NormalizedLink { kind: action_kind.clone(), groups: groups.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum GroupUnlinkKind {
+    SubGroup,
+    ParentGroup,
+    SiblingGroup,
+    DeleteParentGroup,
+    IntegrityParentGroup,
+    IntegritySubGroup,
+}
+
+pub fn GroupUnlinkKind.wire(k: GroupUnlinkKind) -> str {
+    match k {
+        GroupUnlinkKind.SubGroup => "sub_group_unlink",
+        GroupUnlinkKind.ParentGroup => "parent_group_unlink",
+        GroupUnlinkKind.SiblingGroup => "sibling_group_unlink",
+        GroupUnlinkKind.DeleteParentGroup => "delete_parent_group_unlink",
+        GroupUnlinkKind.IntegrityParentGroup => "integrity_parent_group_unlink",
+        GroupUnlinkKind.IntegritySubGroup => "integrity_sub_group_unlink",
+    }
+}
+
+pub fn group_unlink_kind_from_wire(s: str) -> Option<GroupUnlinkKind> {
+    match s {
+        "sub_group_unlink" => Option.Some(GroupUnlinkKind.SubGroup),
+        "parent_group_unlink" => Option.Some(GroupUnlinkKind.ParentGroup),
+        "sibling_group_unlink" => Option.Some(GroupUnlinkKind.SiblingGroup),
+        "delete_parent_group_unlink" => Option.Some(GroupUnlinkKind.DeleteParentGroup),
+        "integrity_parent_group_unlink" => Option.Some(GroupUnlinkKind.IntegrityParentGroup),
+        "integrity_sub_group_unlink" => Option.Some(GroupUnlinkKind.IntegritySubGroup),
+        _ => Option.None,
+    }
+}
+
+pub struct UnlinkedGroup {
+    pub jid: Jid,
+    pub subject: str,
+    pub subject_time: i64,
+}
+
+pub struct NormalizedUnlink {
+    pub kind: Option<GroupUnlinkKind>,
+    pub groups: Vec<UnlinkedGroup>,
+}
+
+pub fn parse_unlink(node: Node) -> NormalizedUnlink fails { GroupParseError } {
+    let kind_str = gp_text(node.clone(), "unlink_type")?
+    let reason = optional_attr(node.clone(), "unlink_reason")
+    let _checked = gp_children_check(node.clone())?
+    let groups: Vec<UnlinkedGroup> = []
+    for child in node_children_by_tag(node.clone(), "group") {
+        let jid = gp_group_jid(child.clone(), "jid")?
+        let subject = gp_text(child.clone(), "subject")?
+        let subject_time = gp_js_integer(child.clone(), "s_t")?
+        groups.push(UnlinkedGroup { jid: jid.clone(), subject: subject.clone(), subject_time })
+    }
+    if group_prototype_key(kind_str.clone()) {
+        fail GroupParseError.UnsupportedActionType("unlink_type")
+    }
+    let counted_reason: Option<str> = match reason.clone() {
+        Option.Some(r) => {
+            if r == "delete_parent" || r == "integrity_delete_parent" {
+                Option.Some(r.clone())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+    let kind: Option<GroupUnlinkKind> = match kind_str.clone() {
+        "parent_group" => {
+            match counted_reason.clone() {
+                Option.Some(r) => {
+                    if r == "delete_parent" {
+                        Option.Some(GroupUnlinkKind.DeleteParentGroup)
+                    } else {
+                        Option.Some(GroupUnlinkKind.IntegrityParentGroup)
+                    }
+                },
+                Option.None => Option.Some(GroupUnlinkKind.ParentGroup),
+            }
+        },
+        "sibling_group" => Option.Some(GroupUnlinkKind.SiblingGroup),
+        "sub_group" => {
+            match counted_reason.clone() {
+                Option.Some(r) => {
+                    if r == "delete_parent" {
+                        Option.Some(GroupUnlinkKind.DeleteParentGroup)
+                    } else {
+                        Option.Some(GroupUnlinkKind.IntegritySubGroup)
+                    }
+                },
+                Option.None => Option.Some(GroupUnlinkKind.SubGroup),
+            }
+        },
+        _ => Option.None,
+    }
+    match kind.clone() {
+        Option.Some(_) => NormalizedUnlink { kind: kind.clone(), groups: groups.clone() },
+        Option.None => NormalizedUnlink { kind: Option.None, groups: [] },
+    }
+}
+
+pub struct CreatedSubgroupSuggestion {
+    pub parent_group_id: Jid,
+    pub id: Jid,
+    pub owner: Jid,
+    pub subject: str,
+    pub description: Option<str>,
+    pub creation: i64,
+    pub is_existing_group: bool,
+    pub participant_count: Option<i64>,
+}
+
+@derive(Copy, Eq)
+pub enum RevokedSuggestionReason {
+    Approved,
+    Rejected,
+    Cancelled,
+}
+
+pub fn RevokedSuggestionReason.wire(r: RevokedSuggestionReason) -> str {
+    match r {
+        RevokedSuggestionReason.Approved => "approved",
+        RevokedSuggestionReason.Rejected => "rejected",
+        RevokedSuggestionReason.Cancelled => "cancelled",
+    }
+}
+
+pub fn revoked_suggestion_reason_from_wire(s: str) -> Option<RevokedSuggestionReason> {
+    match s {
+        "approved" => Option.Some(RevokedSuggestionReason.Approved),
+        "rejected" => Option.Some(RevokedSuggestionReason.Rejected),
+        "cancelled" => Option.Some(RevokedSuggestionReason.Cancelled),
+        _ => Option.None,
+    }
+}
+
+pub struct RevokedSubgroupSuggestion {
+    pub id: Jid,
+    pub owner: Jid,
+    pub reason: Option<RevokedSuggestionReason>,
+}
+
+pub struct RevokedSubgroupSuggestions {
+    pub parent_group_id: Jid,
+    pub suggestions: Vec<RevokedSubgroupSuggestion>,
+}
+
+pub struct SubgroupSuggestionsOwnerChanged {
+    pub parent_group_id: Jid,
+    pub suggestions: Vec<Jid>,
+    pub old_owner: Jid,
+    pub new_owner: Jid,
+}
+
+priv fn sg_parent(parent: Jid) -> Jid fails { SuggestionParseError } {
+    match qualified_group_jid(parent.render()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail SuggestionParseError.Field("from"),
+    }
+}
+
+priv fn sg_text(n: Node, key: str) -> str fails { SuggestionParseError } {
+    match optional_attr(n.clone(), key.clone()) {
+        Option.Some(v) => v.clone(),
+        Option.None => fail SuggestionParseError.Field(key.clone()),
+    }
+}
+
+priv fn sg_map(field: str, e: JsIntegerError) -> SuggestionParseError {
+    match e {
+        JsIntegerError.NotInteger => SuggestionParseError.Field(field.clone()),
+        JsIntegerError.OutsideExactRange => SuggestionParseError.NumericRange(field.clone()),
+    }
+}
+
+priv fn sg_group_jid(n: Node, key: str) -> Jid fails { SuggestionParseError } {
+    let raw = sg_text(n.clone(), key.clone())?
+    match qualified_group_jid(raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail SuggestionParseError.Field(key.clone()),
+    }
+}
+
+priv fn sg_user_jid(n: Node, key: str) -> Jid fails { SuggestionParseError } {
+    let raw = sg_text(n.clone(), key.clone())?
+    match qualified_user_jid(raw.clone()) {
+        Option.Some(j) => j.clone(),
+        Option.None => fail SuggestionParseError.Field(key.clone()),
+    }
+}
+
+priv fn sg_has_content(n: Node) -> bool {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(s) => !s.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn sg_content(n: Node, field: str) -> str fails { SuggestionParseError } {
+    if !sg_has_content(n.clone()) {
+        fail SuggestionParseError.Field(field.clone())
+    }
+    match node_content_as_string(n.clone()) {
+        Option.Some(s) => s.clone(),
+        Option.None => fail SuggestionParseError.Field(field.clone()),
+    }
+}
+
+priv fn sg_bad_content(n: Node) -> bool {
+    match n.content.clone() {
+        NodeContent.Bytes(_) => true,
+        NodeContent.String(_) => true,
+        _ => false,
+    }
+}
+
+pub fn parse_created_suggestion(node: Node, parent_group_id: Jid) -> CreatedSubgroupSuggestion fails { SuggestionParseError } {
+    if node.tag != "created_sub_group_suggestion" {
+        fail SuggestionParseError.Field("created_sub_group_suggestion")
+    }
+    let parent = sg_parent(parent_group_id.clone())?
+    let suggestion: Node = match node_first_child(node.clone(), "sub_group_suggestion") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail SuggestionParseError.Field("sub_group_suggestion"),
+    }
+    let id = sg_group_jid(suggestion.clone(), "jid")?
+    let owner = sg_user_jid(suggestion.clone(), "creator")?
+    let creation_raw = sg_text(suggestion.clone(), "creation")?
+    let creation: i64 = try { parse_js_time(creation_raw.clone())? } catch { e => fail sg_map("creation", e.clone()) }
+    let subject_node: Node = match node_first_child(suggestion.clone(), "subject") {
+        Option.Some(c) => c.clone(),
+        Option.None => fail SuggestionParseError.Field("subject"),
+    }
+    let subject = sg_content(subject_node.clone(), "subject")?
+    let description: Option<str> = match node_first_child(suggestion.clone(), "description") {
+        Option.Some(desc) => {
+            match node_first_child(desc.clone(), "body") {
+                Option.Some(body) => {
+                    if sg_has_content(body.clone()) {
+                        Option.Some(sg_content(body.clone(), "body")?)
+                    } else {
+                        Option.None
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+    let is_existing_group: bool = match node_first_child(suggestion.clone(), "is_existing_group") {
+        Option.Some(child) => {
+            if sg_has_content(child.clone()) {
+                sg_content(child.clone(), "is_existing_group")? == "true"
+            } else {
+                false
+            }
+        },
+        Option.None => false,
+    }
+    let participant_count: Option<i64> = match node_first_child(suggestion.clone(), "participant_count") {
+        Option.Some(child) => {
+            if sg_has_content(child.clone()) {
+                let raw = sg_content(child.clone(), "participant_count")?
+                Option.Some(try { parse_js_integer(raw.clone())? } catch { e => fail sg_map("participant_count", e.clone()) })
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+    CreatedSubgroupSuggestion {
+        parent_group_id: parent.clone(),
+        id: id.clone(),
+        owner: owner.clone(),
+        subject: subject.clone(),
+        description: description.clone(),
+        creation,
+        is_existing_group,
+        participant_count,
+    }
+}
+
+pub fn parse_revoked_suggestions(node: Node, parent_group_id: Jid) -> RevokedSubgroupSuggestions fails { SuggestionParseError } {
+    if node.tag != "revoked_sub_group_suggestions" {
+        fail SuggestionParseError.Field("revoked_sub_group_suggestions")
+    }
+    let parent = sg_parent(parent_group_id.clone())?
+    if sg_bad_content(node.clone()) {
+        fail SuggestionParseError.Field("children")
+    }
+    let suggestions: Vec<RevokedSubgroupSuggestion> = []
+    for child in node_children_by_tag(node.clone(), "sub_group_suggestion") {
+        let id = sg_group_jid(child.clone(), "jid")?
+        let owner = sg_user_jid(child.clone(), "creator")?
+        let reason: Option<RevokedSuggestionReason> = match optional_attr(child.clone(), "reason") {
+            Option.Some(v) => {
+                if group_prototype_key(v.clone()) {
+                    fail SuggestionParseError.InheritedReason(v.clone())
+                } else {
+                    revoked_suggestion_reason_from_wire(v.clone())
+                }
+            },
+            Option.None => Option.None,
+        }
+        suggestions.push(RevokedSubgroupSuggestion { id: id.clone(), owner: owner.clone(), reason: reason.clone() })
+    }
+    RevokedSubgroupSuggestions { parent_group_id: parent.clone(), suggestions: suggestions.clone() }
+}
+
+pub fn parse_suggestions_change_number(node: Node, parent_group_id: Jid, envelope_author: Option<Jid>) -> SubgroupSuggestionsOwnerChanged fails { SuggestionParseError } {
+    if node.tag != "change_number" {
+        fail SuggestionParseError.Field("change_number")
+    }
+    let parent = sg_parent(parent_group_id.clone())?
+    if sg_bad_content(node.clone()) {
+        fail SuggestionParseError.Field("children")
+    }
+    let suggestions: Vec<Jid> = []
+    for child in node_children_by_tag(node.clone(), "sub_group_suggestion") {
+        suggestions.push(sg_group_jid(child.clone(), "jid")?)
+    }
+    let old_owner: Jid = match envelope_author.clone() {
+        Option.Some(author) => {
+            match qualified_user_jid(author.render()) {
+                Option.Some(j) => j.clone(),
+                Option.None => fail SuggestionParseError.Field("participant"),
+            }
+        },
+        Option.None => fail SuggestionParseError.Field("participant"),
+    }
+    let new_owner = sg_user_jid(node.clone(), "jid")?
+    SubgroupSuggestionsOwnerChanged {
+        parent_group_id: parent.clone(),
+        suggestions: suggestions.clone(),
+        old_owner: old_owner.clone(),
+        new_owner: new_owner.clone(),
+    }
+}

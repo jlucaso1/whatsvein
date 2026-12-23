@@ -4,7 +4,9 @@ Typed IQ layer over the binary node model. `InfoQuery` build and response
 checks, the small IQ specs (keepalive, passive, dirty bits, media conn,
 spam report, newsletter my add-ons, remove companion device, set status
 text), the group IQ specs (create, query, participating, batch,
-participant actions, toggles, link and join flows, pictures, reports),
+participant actions, toggles, link and join flows, pictures, reports,
+group notifications in legacy and normalized forms with create, link,
+unlink and suggestion projections),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -37,6 +39,15 @@ Std and official Blood packages only. No third-party dependencies.
 - `group_query.blood` - group query, participating specs and refresh, batch specs.
 - `group_actions.blood` - participant actions, subject, description, leave, toggles.
 - `group_link_join.blood` - link and unlink, linked queries, join flows, pictures, reports.
+- `group_notif_identity.blood` - qualified JID classes, JS integer and time reads.
+- `group_notif_types.blood` - group notification errors, context data, legacy and role types.
+- `group_notif_legacy.blood` - legacy notification parse and groups dirty.
+- `group_notif_create.blood` - strict participants and normalized create parse.
+- `group_notif_link_suggest.blood` - normalized link, unlink and suggestion parses.
+- `group_notif_normalized_types.blood` - normalized action types and notification result.
+- `group_notif_action.blood` - normalized action parse.
+- `group_notif_envelope.blood` - normalized envelope parse.
+- `group_notif_adapter.blood` - legacy projection with context.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash
