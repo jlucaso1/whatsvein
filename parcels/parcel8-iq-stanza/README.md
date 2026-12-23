@@ -27,6 +27,7 @@ Std and official Blood packages only. No third-party dependencies.
 - `wire_tags.blood` - info bulletin, stanza tag and notification type vocabularies.
 - `message_stanza.blood` - typed message stanza attributes.
 - `tctoken.blood` - trusted contact token math, issue spec, notification parse, cs token.
+- `receipt.blood` - receipt participants, simple ids, delivery decision, downgrade.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

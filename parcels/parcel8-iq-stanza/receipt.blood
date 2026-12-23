@@ -1,0 +1,191 @@
+namespace parcel8_iq_stanza
+
+pub enum ReceiptType {
+    Delivered,
+    Sent,
+    Sender,
+    Retry,
+    EncRekeyRetry,
+    Read,
+    ReadSelf,
+    Played,
+    PlayedSelf,
+    ServerError,
+    Inactive,
+    PeerMsg,
+    HistorySync,
+    Other(str),
+}
+
+pub fn ReceiptType.wire(t: ReceiptType) -> str {
+    match t {
+        ReceiptType.Delivered => "delivery",
+        ReceiptType.Sent => "sent",
+        ReceiptType.Sender => "sender",
+        ReceiptType.Retry => "retry",
+        ReceiptType.EncRekeyRetry => "enc_rekey_retry",
+        ReceiptType.Read => "read",
+        ReceiptType.ReadSelf => "read-self",
+        ReceiptType.Played => "played",
+        ReceiptType.PlayedSelf => "played-self",
+        ReceiptType.ServerError => "server-error",
+        ReceiptType.Inactive => "inactive",
+        ReceiptType.PeerMsg => "peer_msg",
+        ReceiptType.HistorySync => "hist_sync",
+        ReceiptType.Other(s) => s.clone(),
+    }
+}
+
+pub fn ReceiptType.debug(t: ReceiptType) -> str {
+    match t {
+        ReceiptType.Delivered => "Delivered",
+        ReceiptType.Sent => "Sent",
+        ReceiptType.Sender => "Sender",
+        ReceiptType.Retry => "Retry",
+        ReceiptType.EncRekeyRetry => "EncRekeyRetry",
+        ReceiptType.Read => "Read",
+        ReceiptType.ReadSelf => "ReadSelf",
+        ReceiptType.Played => "Played",
+        ReceiptType.PlayedSelf => "PlayedSelf",
+        ReceiptType.ServerError => "ServerError",
+        ReceiptType.Inactive => "Inactive",
+        ReceiptType.PeerMsg => "PeerMsg",
+        ReceiptType.HistorySync => "HistorySync",
+        ReceiptType.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn receipt_type_from_wire(s: str) -> ReceiptType {
+    match s {
+        "" => ReceiptType.Delivered,
+        "delivery" => ReceiptType.Delivered,
+        "sent" => ReceiptType.Sent,
+        "sender" => ReceiptType.Sender,
+        "retry" => ReceiptType.Retry,
+        "enc_rekey_retry" => ReceiptType.EncRekeyRetry,
+        "read" => ReceiptType.Read,
+        "read-self" => ReceiptType.ReadSelf,
+        "played" => ReceiptType.Played,
+        "played-self" => ReceiptType.PlayedSelf,
+        "server-error" => ReceiptType.ServerError,
+        "inactive" => ReceiptType.Inactive,
+        "peer_msg" => ReceiptType.PeerMsg,
+        "hist_sync" => ReceiptType.HistorySync,
+        _ => ReceiptType.Other(s.clone()),
+    }
+}
+
+pub fn receipt_type_is_retry(t: ReceiptType) -> bool {
+    match t {
+        ReceiptType.Retry => true,
+        _ => false,
+    }
+}
+
+pub struct ReceiptUser {
+    pub jid: Jid,
+    pub timestamp: Option<u64>,
+    pub receipt_type: Option<str>,
+    pub participant_pn: Option<Jid>,
+    pub participant_username: Option<str>,
+}
+
+pub struct ReceiptParticipants {
+    pub message_id: Option<str>,
+    pub key: Option<str>,
+    pub users: Vec<ReceiptUser>,
+}
+
+pub fn parse_receipt_participants(node: Node) -> ReceiptParticipants {
+    let users: Vec<ReceiptUser> = []
+    for child in node_children(node.clone()) {
+        if child.tag == "user" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(j) => {
+                    users.push(ReceiptUser {
+                        jid: j.clone(),
+                        timestamp: optional_attr_u64(child.clone(), "t"),
+                        receipt_type: optional_attr(child.clone(), "type"),
+                        participant_pn: optional_attr_jid(child.clone(), "participant_pn"),
+                        participant_username: optional_attr(child.clone(), "participant_username"),
+                    })
+                },
+                Option.None => {}
+            }
+        }
+    }
+    ReceiptParticipants {
+        message_id: optional_attr(node.clone(), "message_id"),
+        key: optional_attr(node.clone(), "key"),
+        users: users.clone(),
+    }
+}
+
+pub fn collect_simple_message_ids(node: Node, stanza_id: str, is_view: bool) -> Vec<str> {
+    let id_attr = if is_view { "server_id" } else { "id" }
+    let out: Vec<str> = []
+    match node_first_child(node.clone(), "list") {
+        Option.Some(list) => {
+            for item in node_children(list.clone()) {
+                if item.tag == "item" {
+                    match optional_attr(item.clone(), id_attr.clone()) {
+                        Option.Some(v) => out.push(v.clone()),
+                        Option.None => {}
+                    }
+                }
+            }
+        },
+        Option.None => {}
+    }
+    if !is_view {
+        out.push(stanza_id.clone())
+    }
+    out
+}
+
+pub struct ReceiptMessageInfo {
+    pub id: str,
+    pub chat: Jid,
+    pub category_peer: bool,
+    pub is_from_me: bool,
+    pub recipient_present: bool,
+    pub is_group: bool,
+}
+
+pub fn receipt_is_self_fanout(info: ReceiptMessageInfo) -> bool {
+    info.is_from_me && info.recipient_present && !info.is_group && !info.chat.is_group() && !info.chat.is_status_broadcast() && !info.chat.is_newsletter()
+}
+
+pub fn should_send_delivery_receipt(info: ReceiptMessageInfo) -> bool {
+    if info.id.is_empty() || info.chat.user == "status" || info.chat.is_newsletter() {
+        return false
+    }
+    info.category_peer || !info.is_from_me || receipt_is_self_fanout(info.clone())
+}
+
+pub fn downgrade_for_feature_incapable(node: Node, parsed: ReceiptType) -> ReceiptType {
+    match parsed.clone() {
+        ReceiptType.Delivered => {
+            match node_first_child(node.clone(), "error") {
+                Option.Some(err) => {
+                    let reason = optional_attr(err.clone(), "reason")
+                    let err_type = optional_attr(err.clone(), "type")
+                    match reason.clone() {
+                        Option.Some(r) => {
+                            match err_type.clone() {
+                                Option.Some(t) => {
+                                    if r == "lid" && t == "feature-incapable" { return ReceiptType.Sent }
+                                },
+                                Option.None => {}
+                            }
+                        },
+                        Option.None => {}
+                    }
+                    parsed.clone()
+                },
+                Option.None => parsed.clone(),
+            }
+        },
+        _ => parsed.clone(),
+    }
+}
