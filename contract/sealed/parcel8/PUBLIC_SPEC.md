@@ -28,10 +28,10 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX response parse (`iq/mex.rs`) is slice 8b (section 26). Generated MEX operations, unlisted operations and debug shapes (`iq/mex_operations.rs`, `iq/mex_operations_unlisted.rs`, `iq/mex_debug_shapes.rs`) stay out.
-- Bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
+- Bot list IQ (`iq/bot.rs`) and business profile IQ (`iq/business.rs`) are slice 9a (section 27).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b (section 26). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b (section 26). Bot list and business profile are slice 9a (section 27). Contextual contracts stay out as slice 9b. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1630,3 +1630,156 @@ All in namespace `parcel8_iq_stanza`.
 - `mex_parse_response`, `mex_detailed_parse_response`, `mex_response_parse_json_bytes`.
 - `MexQuerySpec` with `mex_query_new`, `mex_query_build`, `mex_query_parse`. `MexDetailedQuerySpec` with `mex_detailed_new`, `mex_detailed_into_inner`, `mex_detailed_doc`, `mex_detailed_build`, `mex_detailed_parse`.
 - `mex_looks_like_stale_persisted_query`.
+
+## 27. Bot list and business profile slice 9a
+
+This section is slice 9a. It covers `iq/bot.rs` and `iq/business.rs`. Item 8 in coverage.md pairs bot list, business profile and contextual contracts. This slice covers the bot list and business profile halves. Contextual contracts (`iq/contextual.rs` and `iq/contextual_tests.rs`) are slice 9b. Client dispatch and the calls a client makes with a parsed result stay out. Nothing in this section needs a clock, randomness or a network call.
+
+Named out parts for this slice are the serde forms of the business profile records in section 27.6, the `Downloadable` trait itself in section 27.5, the `IqSpec` trait methods other than the two catalog attribute lists in section 27.8, the serde_json diagnostic text inside `InvalidJson` errors in section 27.1, number tokens past the f64 range inside a hatch payload in section 27.5, and the private valid URL helper in section 27.5 as a direct call. Each out part is named again where it would otherwise apply.
+
+### 27.1 Errors
+
+`BotBinaryError` has variants `MissingAttr(name)` and `Jid(JidError)`. Codes are the variant names. Messages are `Missing required attribute: {name}` and `JID parsing error: {inner message}`. Debug is `MissingAttr("...")` with the quoted string form from section 2 and `Jid(...)` with the section 2 JID debug form inside.
+
+`ProtocolNodeError` in section 22.1 gains the variant `Binary(BotBinaryError)` in this slice. Its code is `Binary`. Its message is the inner message. Its debug is `Binary(...)` with the `BotBinaryError` debug form inside. No parse in section 22 constructs it.
+
+`BotParseError` has variants `MissingAttribute { tag, attribute }`, `MissingDefault`, `MissingBhash`, `Structure(IqParseError)`, `Binary(BotBinaryError)` and `Node(ProtocolNodeError)`. Codes are the variant names. Messages are `<{tag}> is missing the {attribute} attribute` for `MissingAttribute`, `<bot v="2"> is missing its <default> child` for `MissingDefault`, `<bot v="3"> is missing the bhash attribute` for `MissingBhash`, and the inner message for the last three variants. Debug is the struct form with quoted strings for `MissingAttribute`, the bare variant name for `MissingDefault` and `MissingBhash`, and `Structure(...)`, `Binary(...)` and `Node(...)` with the inner debug form inside for the last three variants.
+
+`HatchMetadataError` has variants `InvalidJson(message)`, `NonObjectPayload`, `UnsupportedVersion(option i64)`, `InvalidPayload` and `MissingOpKey`. Codes are the variant names. Messages are `hatch metadata payload is not valid JSON: {message}` for `InvalidJson`, `hatch metadata payload root must be a JSON object` for `NonObjectPayload`, `unsupported hatch metadata version: {option debug}` for `UnsupportedVersion`, `hatch metadata event envelope is missing an object payload` for `InvalidPayload`, and `hatch metadata event envelope is missing a non-empty event name` for `MissingOpKey`. Debug is the bare variant name for `NonObjectPayload`, `InvalidPayload` and `MissingOpKey`, `UnsupportedVersion(Some({n}))` or `UnsupportedVersion(None)` for `UnsupportedVersion`, and `InvalidJson("...")` with the quoted payload for `InvalidJson`.
+
+The `InvalidJson` payload text is out of scope for this parcel, like the section 26.1 `Json` payload. The candidate payload is the `std.json` Bad format text for the failure. Sealed checks pin the `InvalidJson` code only for those cases. They do not pin the payload, the message or the debug text.
+
+`BusinessProfileUpdateError` has variants `Empty`, `TooManyWebsites { count }`, `InvalidBusinessHourTime { day, field, value }`, `MismatchedBusinessHourMode { day, mode, expectation }`, `IncompleteBusinessHourRange { day }` and `InvalidCoordinate { axis, value, limit }`. Codes are the variant names. Messages are `business profile update is empty` for `Empty`, `business profile accepts at most 2 websites, got {count}` for `TooManyWebsites`, `{day} {field} {value} is not a minute of the day (must be < 1440)` for `InvalidBusinessHourTime`, `{day} is {mode}, which {expectation}` for `MismatchedBusinessHourMode`, `{day} has only one of open_time and close_time` for `IncompleteBusinessHourRange`, and `{axis} {value} is not a finite coordinate within ±{limit}` for `InvalidCoordinate`. The day and mode in messages are wire strings. Coordinate values in messages render by the rule in section 27.7. Debug is the derived struct form with quoted strings and the section 27.7 debug rendering for the f64 fields.
+
+### 27.2 Bot and business wire enums
+
+`BotListVersion` wires are `2` for `V2` and `3` for `V3`. Any other string, empty string included, is kept in `Other(s)`. `bot_list_version_from_wire(s)` always succeeds. `wire()` returns the canonical wire for the named variants and the payload for `Other`. `debug()` is the variant name for the named variants and the tuple form with the quoted payload for `Other`.
+
+`BotSectionType` wires are `all`, `category` and `featured`. The fallback and accessors follow the version rules. The constructor is `bot_section_type_from_wire(s)`.
+
+`BotSectionDisplayType` wires are `hidden`, `hscroll`, `hscroll_icebreakers`, `hscroll_large`, `hscroll_small` and `listview`. The fallback and accessors follow the version rules. The constructor is `bot_section_display_type_from_wire(s)`.
+
+`BotThemeMode` wires are `dark` and `light`. The fallback and accessors follow the version rules. The constructor is `bot_theme_mode_from_wire(s)`.
+
+`DayOfWeek` wires are `sun`, `mon`, `tue`, `wed`, `thu`, `fri` and `sat` for `Sunday` through `Saturday`. Any other string, empty string included, is kept in `Other(s)`. The constructor is `day_of_week_from_wire(s)`. `wire()` and `debug()` follow the version rules.
+
+`BusinessHourMode` wires are `open_24h`, `specific_hours` and `appointment_only`. The fallback and accessors follow the version rules. The constructor is `business_hour_mode_from_wire(s)`.
+
+`CatalogNonceStatus` wires are `Success` and `RecoveryRequired`. There is no fallback variant. `catalog_nonce_status_from_wire(s)` returns an option, absent for unknown strings. `wire()` and `debug()` return the canonical wire and the variant name.
+
+`HatchSecureMediaType` wires are `image` and `video`. There is no fallback variant. `hatch_secure_media_type_from_wire(s)` returns an option, absent for unknown strings. `wire()` and `debug()` return the canonical wire and the variant name.
+
+Constants are `BOT_IQ_NAMESPACE` at `bot`, `BOT_LIST_REQUEST_VERSION` at `2`, `MUSE_BOT_USER` at `1807055946647697` and `BUSINESS_PROFILE_MAX_WEBSITES` at 2.
+
+### 27.3 Bot theme, entry, section, default and list nodes
+
+Text reads in this section follow one helper. String content gives its string. Bytes content gives its text when the bytes are valid UTF-8, and absent otherwise. Empty content and node content give absent. A text child read takes the first child with the tag, then that helper.
+
+`BotTheme` holds `mode`, `background` option, `primary_text` option and `secondary_text` option, in that order. `bot_theme_to_node(theme)` builds a `theme` node. Its only attribute is `mode`. Its content is a nodes content holding the present text fields in the order `background`, `primary_text`, `secondary_text`, each as a child with string content. The nodes list is present even when no field is present. `parse_bot_theme(node)` fails with `BotParseError`. It reads `mode` through the optional attribute helper. A missing attribute gives `MissingAttribute` with tag `theme` and attribute `mode`. The mode maps through section 27.2. The three text fields then read as text children. The parse does not check the node tag.
+
+`BotListEntry` holds `jid`, `persona_id`, `card_title` option, `count` option u64 and `themes` list, in that order. `bot_entry_new(jid, persona_id)` has the other fields absent or empty. `bot_entry_to_node(entry)` builds a `bot` node. Attributes in order are `jid` with the rendered JID, `persona_id`, then `card_title` when present, then `count` in decimal when present. Themes become children only when the list is non-empty. With no themes the node has no content. `parse_bot_entry(node)` fails with `BotParseError` and reads in this order. The `jid` attribute reads first as a required JID. A missing attribute gives `Binary` with `MissingAttr`. An unreadable value gives `Binary` with `Jid`. The `persona_id` attribute reads next as an optional string. A missing attribute gives `MissingAttribute` with tag `bot` and attribute `persona_id`. Then `card_title` reads as an optional string and `count` reads as an optional u64. A missing, bad or overflowing count gives absent. Then every `theme` child parses in order. The first theme failure fails the whole parse. The parse does not check the node tag.
+
+`BotListSection` holds `name` option, `section_type`, `display_type` option and `bots` list, in that order. `bot_section_to_node(section)` builds a `section` node. Attributes in order are `type`, then `name` when present, then `display_type` when present. Its content is a nodes content holding one `bot` node per entry. The nodes list is present even when the bot list is empty. `parse_bot_section(node)` fails with `BotParseError`. It reads `type` first through the optional attribute helper. A missing attribute gives `MissingAttribute` with tag `section` and attribute `type`. The name and display type then read as optionals. Every `bot` child then parses in order. The first entry failure fails the whole parse. The parse does not check the node tag.
+
+`BotDefault` holds `jid` and `persona_id`, in that order. `bot_default_new(jid, persona_id)` constructs it. `bot_default_to_node(entry)` builds a `default` node with attributes `jid` then `persona_id` and no content. `parse_bot_default(node)` fails with `ProtocolNodeError`. A wrong tag gives `UnexpectedTag` with expected `default` and the actual tag. The `jid` field then reads through the optional JID helper. Absent or unreadable gives `MissingAttribute` with name `jid`. The `persona_id` field then reads as a required string. A missing attribute gives `Binary` with `MissingAttr`.
+
+`BotList` holds `version`, `bhash` option, `default_bot` option and `sections` list, in that order. `bot_list_to_node(list)` builds a `bot` node. Attributes in order are `v` with the version wire, then `bhash` when present. Its content is a nodes content holding the default node first when present, then one `section` node per section. The nodes list is present even when there are no children. `parse_bot_list(node)` fails with `BotParseError` and reads in this order. The `v` attribute reads first through the optional attribute helper. A missing attribute gives `MissingAttribute` with tag `bot` and attribute `v`. The version maps through section 27.2. The first `default` child then parses when present. A default failure gives `Node` with the parse error. The `bhash` attribute then reads as an optional string. Then the version rule runs. Version `V2` with no default bot gives `MissingDefault`. Version `V3` with no bhash gives `MissingBhash`. Any other version passes this step with either field absent. Every `section` child then parses in order. The first section failure fails the whole parse. The parse does not check the node tag.
+
+`bot_list_flatten(list)` gives every section bot in section order. When a default bot is present and no section bot has an equal JID, a new entry from the default bot goes first. JID equality follows section 2. `bot_list_default_jid(list)` gives the default bot JID or absent.
+
+### 27.4 Bot list spec and Muse helpers
+
+`GetBotListSpec` holds no fields. `get_bot_list_new()` constructs it. `get_bot_list_build(spec)` is `iq_get(BOT_IQ_NAMESPACE, empty PN, Nodes([child]))`. The child has tag `bot`, one attribute `v` set to `BOT_LIST_REQUEST_VERSION`, and no content. `get_bot_list_parse(spec, response)` fails with `BotParseError`. It reads the required `bot` child of the given node through section 6. A missing child gives `Structure` with a missing child error for tag `bot`. It then parses that child by section 27.3.
+
+`muse_bot_jid()` gives the JID with user `MUSE_BOT_USER` on server `Bot`. `is_muse_bot_jid(jid)` is true only when the server is `Bot` and the user is `MUSE_BOT_USER`.
+
+### 27.5 Hatch profile and identity update
+
+`HatchBotProfile` holds `name` option and `profile_thumb` option. `hatch_bot_profile_parse_ab_prop(raw)` gives an option profile and never fails an option of its own. An empty raw string gives absent before any parse. The raw string then parses as one JSON document. A parse failure gives absent. A root that is not an object gives absent. Each field reads independently. A field with a string value whose trimmed form is non-empty keeps the value as sent. A missing field, a non-string field and a whitespace only string each give absent for that field. Both fields absent gives absent. Otherwise the profile is present.
+
+A JSON field read in this section takes the last value for a repeated key in an object. An integer read succeeds only for an integer token in range. A float token, a string token, a bool token, an array, an object and the token `-0` each give absent for an i64 or u64 read. The `-0` token reads as a float in the oracle, so its integer reads are absent on both sides.
+
+`HatchSecureMediaType` is section 27.2. `HatchSecureMedia` holds `media_type`, `direct_path`, `media_key`, `file_enc_sha256`, `file_sha256`, `mime_type` option, `sidecar_b64` option, `file_length` option u64 and `static_url` option, in that order. `HatchMediaKind` has variants `Image` and `Video`. `hatch_secure_media_app_info(media)` gives `Image` for an image media type and `Video` for a video media type. The `Downloadable` trait itself is out. These accessors pin the two values the trait returns for this type.
+
+`HatchSecureMediaVariant` holds `variant` string and `media`. `HatchIdentityUpdate` holds `name` option, `secure_image` option, `secure_video_variants` list, `timestamp_ms` option i64, `seq` option i64 and `session_id` option, in that order. The variant list keeps first seen order. A repeated variant name replaces the earlier media in place. The candidate `parse_hatch_secure_media` step is private. The valid URL helper is private in the oracle and stays private here. Its rule runs inside the media parse.
+
+`parse_hatch_identity_update(data, fallback_timestamp_ms)` fails with `HatchMetadataError` and otherwise gives an option update. The data parse to one JSON document runs first. A bad UTF-8 byte sequence, a syntax failure and trailing tokens after the document give `InvalidJson`. A number token past the f64 range anywhere in the payload is out as named in the section head. The candidate keeps such a token as a number and reads the fields around it. A root that is not an object gives `NonObjectPayload`. Then the envelope reads run in this order.
+
+1. A `payload` object whose `method` string is `ideas.execute.record` gives absent. This step runs before the version check.
+2. The `version` field reads as an i64. A value other than 1 gives `UnsupportedVersion` with that option.
+3. A `type` string of `req` or `res` gives absent.
+4. The `payload` field must be an object. Any other value gives `InvalidPayload`.
+5. The `event` field must be a non-empty string. Any other value gives `MissingOpKey`.
+6. An event other than `identity.updated` gives absent.
+7. The inner `payload` field of the envelope must be an object. Any other value gives absent.
+
+The name reads from the inner object. A string value whose trimmed form is non-empty keeps the value as sent. Any other value gives absent. The avatar reads from the inner `avatar` object. The secure image reads through the media parse. The variant list reads the `secure_video_variants` array. An entry that is not an object is skipped. An entry with a missing or empty `variant` string is skipped. An entry whose `media` fails the media parse is skipped. When the name is absent, the secure image is absent and the variant list is empty, the result is absent. Otherwise the timestamp reads from the envelope `ts_ms` field as an i64, or the fallback when that read is absent. The `seq` field reads from the envelope as an i64. The `session_id` field reads from the inner object as a non-empty string. A whitespace only session id is kept.
+
+The media parse reads one object. The `media_type` field must be a string that parses by section 27.2. Any other value gives absent for the whole media. The `direct_path` field must be a non-empty string. The three fields `media_key_b64`, `file_enc_sha256_b64` and `file_sha256_b64` must each be a non-empty string holding standard base64 with canonical padding. Standard alphabet only counts. A bad character, a missing pad and non-zero trailing bits each give absent for the whole media. Each decoded value must be exactly 32 bytes. Any other length gives absent for the whole media. The `mime_type` and `sidecar_b64` fields read as non-empty strings. Their text is kept as sent without a decode check. The `file_length` field reads as a u64. The `url` field reads as a non-empty string. It is kept as the static URL only when it passes this rule. The string starts with `https://`. The rest splits at the first `/` into a host and a path. The host ends with `.whatsapp.net`. The part before that suffix is non-empty and holds only lowercase letters, digits, `.` and `-`. Any other shape gives absent for the URL alone.
+
+### 27.6 Business profile read
+
+The serde forms of `BusinessProfile`, `BusinessHours`, `BusinessHoursConfig` and `BusinessCategory` are out. The structs and their node forms are pinned. No sealed case reads a serde form.
+
+`BusinessCategory` holds `id` and `name`. `BusinessHoursConfig` holds `day_of_week`, `mode`, `open_time` option u32 and `close_time` option u32, in that order. `business_hours_config_new(day_of_week, mode)` has both times absent. `business_hours_config_with_hours(day_of_week, mode, open_time, close_time)` has both times present. `BusinessHours` holds `timezone` option and `business_config` option list. `BusinessProfile` holds `wid` option JID, `description`, `email` option, `website` list, `categories` list, `address` option and `business_hours`, in that order.
+
+`BusinessProfileSpec` holds `jid`. `business_profile_new(jid)` constructs it. `business_profile_build(spec)` is `iq_get("w:biz", empty PN, Nodes([child]))`. The child has tag `business_profile` and one attribute `v` set to `244`. Its content is a nodes content holding one `profile` child. The `profile` child has one attribute `jid` with the rendered spec JID and no content.
+
+`business_profile_parse(spec, response)` gives an option profile and never fails. Reads run in this order. The first `business_profile` child of the given node is required for a present result. Absent gives absent. Its first `profile` child is then required. Absent gives absent. The `wid` reads from the `jid` attribute of the profile node. An absent or unreadable value gives absent. The `description` reads through the text child rule of section 27.3. An absent or unreadable child gives the empty string. The `address` and `email` fields read the same way as optionals. Every `website` child with a readable text joins the website list in order. Unreadable website children are skipped. The categories read from the first `categories` child. Absent gives an empty list. Each `category` child needs an `id` attribute. A category with no id is skipped whole. Its name reads through the text rule. An unreadable name gives the empty string. The business hours read from the first `business_hours` child. Absent gives both fields absent. Present reads `timezone` as an optional attribute. Each `business_hours_config` child needs both `day_of_week` and `mode` attributes. A config missing either attribute is skipped whole. The day and mode map through section 27.2. Each time reads as a Rust u32. A missing, bad or overflowing value gives absent for that time. The config list is present only when at least one config was kept. An empty kept list gives absent, not a present empty list.
+
+### 27.7 Business profile update
+
+`BusinessHoursUpdate` holds `timezone` option, `note` option and `config` list. `BusinessProfileUpdate` holds `address` option, `latitude` option f64, `longitude` option f64, `description` option, `email` option, `websites` option list, `categories` option list and `business_hours` option, in that order. Every field starts absent in the oracle default form. The candidate constructs the struct with fields directly.
+
+Coordinate text renders by the Rust f64 display rule. A finite value renders in plain decimal with no exponent. An integral value renders with no fraction part. The value `-0` renders for negative zero. NaN renders as `NaN`, positive infinity as `inf` and negative infinity as `-inf`. Coordinate debug text renders by the Rust f64 debug rule. An integral value carries `.0`. A value whose magnitude needs an exponent renders with one, such as `1e30` and `1e-7`.
+
+`business_profile_update_new(update)` fails with `BusinessProfileUpdateError`. Validation runs in this order, and the first failure wins.
+
+1. An update with every field absent gives `Empty`. A present business hours update counts as present even when its config list is empty.
+2. A websites list longer than `BUSINESS_PROFILE_MAX_WEBSITES` gives `TooManyWebsites` with the list length.
+3. A present latitude outside the closed range -90 to 90 gives `InvalidCoordinate` with axis `latitude` and limit 90. A NaN latitude fails this step.
+4. A present longitude outside the closed range -180 to 180 gives `InvalidCoordinate` with axis `longitude` and limit 180.
+5. Each hours config reads in list order. For one config, a present `open_time` at or past 1440 gives `InvalidBusinessHourTime` with field `open_time`. Then a present `close_time` at or past 1440 gives the same error with field `close_time`. Then the pairing rule runs.
+
+The pairing rule reads the two times first. Exactly one present gives `IncompleteBusinessHourRange` for that config day under every mode, known or unknown. With both present, mode `SpecificHours` passes, and modes `Open24H` and `AppointmentOnly` give `MismatchedBusinessHourMode` with expectation `carries no opening or closing time`. With both absent, mode `SpecificHours` gives `MismatchedBusinessHourMode` with expectation `needs an opening and closing time`, and the other two known modes pass. An unknown mode passes the pairing rule in both the ranged and unranged shapes.
+
+`BusinessProfileUpdateSpec` holds `nodes`. `business_profile_update_build(spec)` is `iq_set("w:biz", empty PN, Nodes([child]))`. The child has tag `business_profile` with attributes `v` set to `3` then `mutation_type` set to `delta`, in that order. Its content is a nodes content holding the validated update nodes in this order. Address, latitude, longitude, description and email come first, each as a child with string content when present. Latitude and longitude text renders by the display rule. Websites come next. A present empty list gives one childless `website` child. A present non-empty list gives one `website` child per entry with string content. Categories come next when present. The `categories` child holds one `category` child per id with an `id` attribute and no other attribute. The nodes list is present even when the id list is empty. Business hours come last when present. The `business_hours` child carries a `timezone` attribute only when present. Its content is a nodes content. A present note with non-empty text comes first as a `business_hours_note` child with string content. An absent or empty note gives no note child. Each config then follows as a `business_hours_config` child. Attributes in order are `day_of_week`, `mode`, then `open_time` in decimal when present, then `close_time` in decimal when present. The nodes list is present even when there is no note and no config. `business_profile_update_parse(spec, response)` always gives true.
+
+`CoverPhotoUpload` holds `id`, `token` and `timestamp` i64. `SetCoverPhotoSpec` holds `upload`. `set_cover_photo_new(upload)` constructs it. `remove_cover_photo_new(id)` constructs `RemoveCoverPhotoSpec` with `id`. Both builds use the mutation envelope of this section. The set build holds one `cover_photo` child with attributes `op` set to `update`, then `id`, then `ts` with the timestamp in decimal, then `token`, in that order, and no content. The remove build holds one `cover_photo` child with attributes `op` set to `delete`, then `id`, in that order, and no content. `set_cover_photo_parse(spec, response)` and `remove_cover_photo_parse(spec, response)` always give true.
+
+### 27.8 Catalog specs
+
+`CatalogNonceRequestSpec` holds no fields. `catalog_nonce_new()` constructs it. `catalog_nonce_build(spec)` is `iq_get("fb:thrift_iq", empty PN, Empty)`. `catalog_nonce_additional_attributes(spec)` gives one attribute pair, `smax_id` set to `118`. `catalog_nonce_parse(spec, response)` gives an option status and never fails. It reads the first `result` child, then its `status` attribute as an optional string, then parses it by section 27.2. Any missing step or an unknown status gives absent.
+
+`CatalogTokenExchangeSpec` holds `code`. `catalog_token_exchange_new(code)` constructs it. `catalog_token_exchange_build(spec)` is `iq_get("fb:thrift_iq", empty PN, Nodes([child]))`. The child has tag `parameters` with a nodes content holding one `code` child with string content. `catalog_token_exchange_additional_attributes(spec)` gives one attribute pair, `smax_id` set to `104`. `catalog_token_exchange_parse(spec, response)` gives an option string and never fails. It reads the first `access_token` child by the text rule of this section. String content gives its string. Bytes content gives its text when the bytes are valid UTF-8. Any other content gives absent. A value whose trimmed form is empty gives absent. Any other value is kept as sent, spaces included.
+
+`parse_catalog_nonce_notification(response)` gives the same read for the `wa_ad_account_nonce` child. It never fails.
+
+The `additional_iq_attributes` values are pinned as the two functions above. The rest of the `IqSpec` trait, its direct encode form and its contextual forms stay out, as in coverage.md for `iq/spec.rs`.
+
+### 27.9 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `BotBinaryError`, `BotParseError` and `HatchMetadataError` with `code()`, `message()` and `debug()`. `ProtocolNodeError` gains the `Binary` variant from section 27.1.
+- `BotListVersion`, `BotSectionType`, `BotSectionDisplayType` and `BotThemeMode` with `wire()` and `debug()`, and their `*_from_wire` constructors. Constants `BOT_IQ_NAMESPACE`, `BOT_LIST_REQUEST_VERSION` and `MUSE_BOT_USER`.
+- `BotTheme` with `parse_bot_theme` and `bot_theme_to_node`.
+- `BotListEntry` with `bot_entry_new`, `parse_bot_entry` and `bot_entry_to_node`.
+- `BotListSection` with `parse_bot_section` and `bot_section_to_node`.
+- `BotDefault` with `bot_default_new`, `parse_bot_default` and `bot_default_to_node`.
+- `BotList` with `parse_bot_list`, `bot_list_to_node`, `bot_list_flatten` and `bot_list_default_jid`.
+- `GetBotListSpec` with `get_bot_list_new`, `get_bot_list_build` and `get_bot_list_parse`.
+- `muse_bot_jid` and `is_muse_bot_jid`.
+- `HatchBotProfile` with `hatch_bot_profile_parse_ab_prop`.
+- `HatchSecureMediaType` with `wire()`, `debug()` and `hatch_secure_media_type_from_wire`. `HatchMediaKind` with `hatch_secure_media_app_info`.
+- `HatchSecureMedia`, `HatchSecureMediaVariant` and `HatchIdentityUpdate` with `parse_hatch_identity_update`.
+- `DayOfWeek` and `BusinessHourMode` with `wire()` and `debug()`, and their `*_from_wire` constructors. Constant `BUSINESS_PROFILE_MAX_WEBSITES`.
+- `BusinessCategory`, `BusinessHoursConfig` with `business_hours_config_new` and `business_hours_config_with_hours`, `BusinessHours` and `BusinessProfile`.
+- `BusinessProfileSpec` with `business_profile_new`, `business_profile_build` and `business_profile_parse`.
+- `BusinessHoursUpdate`, `BusinessProfileUpdate`, `BusinessProfileUpdateError` with `code()`, `message()` and `debug()`.
+- `BusinessProfileUpdateSpec` with `business_profile_update_new`, `business_profile_update_build` and `business_profile_update_parse`.
+- `CoverPhotoUpload`, `SetCoverPhotoSpec` with `set_cover_photo_new`, `set_cover_photo_build` and `set_cover_photo_parse`, and `RemoveCoverPhotoSpec` with `remove_cover_photo_new`, `remove_cover_photo_build` and `remove_cover_photo_parse`.
+- `CatalogNonceStatus` with `wire()`, `debug()` and `catalog_nonce_status_from_wire`.
+- `CatalogNonceRequestSpec` with `catalog_nonce_new`, `catalog_nonce_build`, `catalog_nonce_additional_attributes` and `catalog_nonce_parse`.
+- `CatalogTokenExchangeSpec` with `catalog_token_exchange_new`, `catalog_token_exchange_build`, `catalog_token_exchange_additional_attributes` and `catalog_token_exchange_parse`.
+- `parse_catalog_nonce_notification`.
