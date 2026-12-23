@@ -1,0 +1,273 @@
+namespace parcel4_waproto
+
+pub fn charge_unknown(mut ctx: DecodeCtx) -> () fails { DecodeError } {
+    if ctx.unknown_remaining == 0 {
+        fail .UnknownFieldLimitExceeded
+    }
+    ctx.unknown_remaining -= 1
+    ()
+}
+
+pub fn skip_value(
+    input: [u8],
+    mut pos: u64,
+    num: u64,
+    wire: u64,
+    mut ctx: DecodeCtx,
+    depth: u64,
+) -> () fails { DecodeError } {
+    match wire {
+        0 => {
+            read_varint(input, mut pos)?
+            ()
+        }
+        1 => {
+            read_take(input, mut pos, 8)?
+            ()
+        }
+        2 => {
+            read_len_bytes(input, mut pos)?
+            ()
+        }
+        5 => {
+            read_take(input, mut pos, 4)?
+            ()
+        }
+        3 => {
+            if depth == 0 {
+                fail .RecursionLimitExceeded
+            }
+            loop {
+                let (child_num, child_wire) = read_tag(input, mut pos)?
+                if child_wire == 4 {
+                    if child_num == num {
+                        break
+                    }
+                    fail .InvalidEndGroup(child_num)
+                }
+                charge_unknown(mut ctx)?
+                skip_value(input, mut pos, child_num, child_wire, mut ctx, depth - 1)?
+            }
+            ()
+        }
+        _ => {
+            read_varint(input, mut pos)?
+            ()
+        }
+    }
+}
+
+pub fn read_typed_value(
+    schemas: [MessageSpec],
+    input: [u8],
+    mut pos: u64,
+    fspec: FieldSpec,
+    mut ctx: DecodeCtx,
+    depth: u64,
+) -> Value fails { DecodeError } {
+    match fspec.kind {
+        Kind.Bool => Value.Bool(read_varint(input, mut pos)? != 0),
+        Kind.Enum => Value.Enum(varint_to_i32(read_varint(input, mut pos)?)),
+        Kind.Int32 => Value.Int32(varint_to_i32(read_varint(input, mut pos)?)),
+        Kind.Int64 => Value.Int64(read_varint(input, mut pos)?.to_i64()),
+        Kind.Sint32 => Value.Sint32(zigzag_decode32(read_varint(input, mut pos)?)),
+        Kind.Sint64 => Value.Sint64(zigzag_decode64(read_varint(input, mut pos)?)),
+        Kind.Uint32 => Value.Uint32(read_varint(input, mut pos)?.to_u32()),
+        Kind.Uint64 => Value.Uint64(read_varint(input, mut pos)?),
+        Kind.Sfixed32 => Value.Sfixed32(varint_to_i32(read_fixed32(input, mut pos)?.to_u64())),
+        Kind.Sfixed64 => Value.Sfixed64(read_fixed64(input, mut pos)?.to_i64()),
+        Kind.Fixed32 => Value.Fixed32(read_fixed32(input, mut pos)?),
+        Kind.Fixed64 => Value.Fixed64(read_fixed64(input, mut pos)?),
+        Kind.Float => Value.Float(read_fixed32(input, mut pos)?),
+        Kind.Double => Value.Double(read_fixed64(input, mut pos)?),
+        Kind.Str => Value.Str(validate_utf8(read_len_bytes(input, mut pos)?)?),
+        Kind.Bytes => Value.Bytes(read_len_bytes(input, mut pos)?),
+        Kind.Msg => {
+            let payload = read_len_bytes(input, mut pos)?
+            if depth == 0 {
+                fail .RecursionLimitExceeded
+            }
+            Value.Msg(decode_message_inner(schemas, fspec.msg_name.clone(), payload, mut ctx, depth - 1)?)
+        }
+    }
+}
+
+pub fn enum_known(fspec: FieldSpec, value: Value) -> bool {
+    if fspec.open_enum {
+        return true
+    }
+    match value {
+        Value.Enum(v) => fspec.enum_values.contains(v),
+        _ => true,
+    }
+}
+
+pub fn insert_field(move acc: Vec<Field>, fspec: FieldSpec, move value: Value) -> Vec<Field> {
+    if fspec.is_map {
+        return insert_map(acc, fspec, move value)
+    }
+    if fspec.repeated {
+        acc.push(Field { num: fspec.num, value })
+        return acc
+    }
+    if fspec.kind == Kind.Msg {
+        loop (i: u64 = 0) {
+            if i < acc.len() {
+                if acc[i].num == fspec.num {
+                    match acc[i].value.clone() {
+                        Value.Msg(existing) => {
+                            let merged = existing
+                            match value.clone() {
+                                Value.Msg(extra) => {
+                                    for f in extra {
+                                        merged.push(f.clone())
+                                    }
+                                }
+                                _ => {}
+                            }
+                            acc[i] = Field { num: fspec.num, value: Value.Msg(merged) }
+                            return acc
+                        }
+                        _ => {}
+                    }
+                }
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        acc.push(Field { num: fspec.num, value })
+        return acc
+    }
+    loop (i: u64 = 0) {
+        if i < acc.len() {
+            if acc[i].num == fspec.num {
+                acc[i] = Field { num: fspec.num, value }
+                return acc
+            }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    acc.push(Field { num: fspec.num, value })
+    acc
+}
+
+pub fn insert_map(acc: Vec<Field>, fspec: FieldSpec, move value: Value) -> Vec<Field> {
+    let key: Option<Value> = match value.clone() {
+        Value.Msg(fields) => map_key_of(fields),
+        _ => Option.None,
+    }
+    let out: Vec<Field> = []
+    let replaced = false
+    for existing in acc {
+        let same = if existing.num == fspec.num {
+            match existing.value.clone() {
+                Value.Msg(fields) => {
+                    let ekey = map_key_of(fields)
+                    match key.clone() {
+                        Option.Some(k) => match ekey {
+                            Option.Some(ek) => value_eq(k, ek),
+                            Option.None => false,
+                        },
+                        Option.None => ekey.is_none(),
+                    }
+                }
+                _ => false,
+            }
+        } else {
+            false
+        }
+        if same && !replaced {
+            out.push(Field { num: fspec.num, value: value.clone() })
+            replaced = true
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !replaced {
+        out.push(Field { num: fspec.num, value })
+    }
+    out
+}
+
+pub fn decode_message_inner(
+    schemas: [MessageSpec],
+    name: str,
+    input: [u8],
+    mut ctx: DecodeCtx,
+    depth: u64,
+) -> Vec<Field> fails { DecodeError } {
+    let idx = find_message(schemas, name.clone())
+    if idx >= schemas.len() {
+        fail .Custom("unknown message: ${name}")
+    }
+    let spec = schemas[idx].clone()
+    let pos: u64 = 0
+    let acc: Vec<Field> = []
+    while pos < input.len() {
+        let (num, wire) = read_tag(input, mut pos)?
+        if wire == 4 {
+            charge_unknown(mut ctx)?
+            fail .InvalidWireType(4)
+        }
+        let fspec_opt = find_field(spec.clone(), num)
+        match fspec_opt {
+            Option.None => {
+                charge_unknown(mut ctx)?
+                skip_value(input, mut pos, num, wire, mut ctx, depth)?
+            }
+            Option.Some(fspec) => {
+                let natural = kind_wire(fspec.kind)
+                if fspec.repeated && !fspec.is_map && kind_packable(fspec.kind) && wire == 2 {
+                    let payload = read_len_bytes(input, mut pos)?
+                    let ppos: u64 = 0
+                    while ppos < payload.len() {
+                        let v = read_typed_value(schemas, payload, mut ppos, fspec.clone(), mut ctx, depth)?
+                        if fspec.kind == Kind.Enum && !enum_known(fspec.clone(), v.clone()) {
+                            charge_unknown(mut ctx)?
+                        } else {
+                            acc = insert_field(move acc, fspec.clone(), move v)
+                        }
+                    }
+                } else if wire != natural {
+                    fail DecodeError.WireTypeMismatch { field_number: num, expected: natural, actual: wire }
+                } else {
+                    let v = read_typed_value(schemas, input, mut pos, fspec.clone(), mut ctx, depth)?
+                    if fspec.kind == Kind.Enum && !enum_known(fspec.clone(), v.clone()) {
+                        charge_unknown(mut ctx)?
+                    } else {
+                        acc = insert_field(move acc, fspec.clone(), move v)
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Field> = []
+    for fspec in spec.fields.clone() {
+        for f in acc.clone() {
+            if f.num == fspec.num {
+                out.push(f.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_with(
+    schemas: [MessageSpec],
+    name: str,
+    input: [u8],
+    opts: DecodeOptions,
+) -> Vec<Field> fails { DecodeError } {
+    if input.len() > effective_max_message_size(opts) {
+        fail .MessageTooLarge
+    }
+    let ctx = DecodeCtx { unknown_remaining: opts.unknown_field_limit }
+    decode_message_inner(schemas, name, input, mut ctx, opts.recursion_limit)?
+}
+
+pub fn decode_named(name: str, input: [u8], opts: DecodeOptions) -> Vec<Field> fails { DecodeError } {
+    decode_with(builtin_schemas(), name, input, opts)?
+}
