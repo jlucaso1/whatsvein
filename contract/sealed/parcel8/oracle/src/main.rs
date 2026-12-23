@@ -15,6 +15,7 @@ mod mediaconn;
 mod message_stanza;
 mod newsletter;
 mod prekeys;
+mod props;
 mod privacysettings;
 mod receipt;
 mod specs;
@@ -69,6 +70,7 @@ fn main() {
     contacts::gen(&out, &mut checks);
     prekeys::gen(&out, &mut checks);
     usync::gen(&out, &mut checks);
+    props::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

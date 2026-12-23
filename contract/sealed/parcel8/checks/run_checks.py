@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -4180,6 +4180,222 @@ def gen_slice7b(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice7b kind {kind}")
 
 
+S8A_HELPERS = r'''
+priv fn props_reg(w: str) -> parcel8_iq_stanza.AbRegistry {
+    match w {
+        "web" => parcel8_iq_stanza.AbRegistry.Web,
+        "group" => parcel8_iq_stanza.AbRegistry.Group,
+        "hybrid" => parcel8_iq_stanza.AbRegistry.Hybrid,
+        _ => parcel8_iq_stanza.AbRegistry.Stale,
+    }
+}
+
+priv fn props_list(name: str) -> Vec<parcel8_iq_stanza.AbCatalogEntry> {
+    match name {
+        "web_all" => parcel8_iq_stanza.ab_catalog_web_all(),
+        "group_all" => parcel8_iq_stanza.ab_catalog_group_all(),
+        "hybrid_all" => parcel8_iq_stanza.ab_catalog_hybrid_all(),
+        "all" => parcel8_iq_stanza.ab_catalog_all(),
+        "web_historical" => parcel8_iq_stanza.ab_catalog_web_historical(),
+        "group_historical" => parcel8_iq_stanza.ab_catalog_group_historical(),
+        "hybrid_historical" => parcel8_iq_stanza.ab_catalog_hybrid_historical(),
+        "historical" => parcel8_iq_stanza.ab_catalog_historical(),
+        "stale" => parcel8_iq_stanza.ab_props_stale(),
+        _ => parcel8_iq_stanza.ab_props_watched(),
+    }
+}
+
+priv fn props_entry_key_opt(v: Option<parcel8_iq_stanza.AbCatalogEntry>) -> str {
+    match v {
+        Option.Some(e) => parcel8_iq_stanza.ab_catalog_entry_key(e.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn props_entries_key(entries: Vec<parcel8_iq_stanza.PropsExperimentEntry>) -> str {
+    let parts = ""
+    for e in entries.clone() {
+        if !parts.is_empty() { parts.push(",") }
+        parts.push("${e.code}=${e.value}")
+    }
+    parts
+}
+
+priv fn props_response_key(r: parcel8_iq_stanza.PropsResponse) -> str {
+    "${ostr(r.ab_key.clone())}|${ostr(r.hash.clone())}|${ou32(r.refresh.clone())}|${ou32(r.refresh_id.clone())}|${bstr(r.delta_update)}|${props_entries_key(r.experiment_props.clone())}"
+}
+
+priv fn props_group_key(r: parcel8_iq_stanza.GroupPropsResponse) -> str {
+    "${ostr(r.hash.clone())}|${props_entries_key(r.experiment_props.clone())}"
+}
+
+priv fn props_exp_key(p: parcel8_iq_stanza.PropsExperimentProp) -> str {
+    let expo: str = match p.config_expo_key.clone() {
+        Option.Some(k) => "${k}",
+        Option.None => "null",
+    }
+    "${p.config_code}|${p.config_value}|${expo}"
+}
+
+priv fn props_samp_key(p: parcel8_iq_stanza.SamplingProp) -> str {
+    "${p.event_code}|${p.sampling_weight}"
+}
+
+priv fn props_config_key(c: parcel8_iq_stanza.AbPropConfig) -> str {
+    match c.clone() {
+        parcel8_iq_stanza.AbPropConfig.Experiment(p) => "Experiment:${props_exp_key(p.clone())}",
+        parcel8_iq_stanza.AbPropConfig.Sampling(p) => "Sampling:${props_samp_key(p.clone())}",
+    }
+}
+
+priv fn props_type_table_key() -> str {
+    "${parcel8_iq_stanza.ab_prop_type_debug(parcel8_iq_stanza.AbPropType.Bool)}|${parcel8_iq_stanza.ab_prop_type_debug(parcel8_iq_stanza.AbPropType.Int)}|${parcel8_iq_stanza.ab_prop_type_debug(parcel8_iq_stanza.AbPropType.Float)}|${parcel8_iq_stanza.ab_prop_type_debug(parcel8_iq_stanza.AbPropType.Str)}"
+}
+
+priv fn props_constants_key() -> str {
+    "${parcel8_iq_stanza.PROPS_NAMESPACE}|${parcel8_iq_stanza.PROPS_PROTOCOL_VERSION}|${parcel8_iq_stanza.AB_CATALOG_WEB_COUNT}|${parcel8_iq_stanza.AB_CATALOG_GROUP_COUNT}|${parcel8_iq_stanza.AB_CATALOG_HYBRID_COUNT}|${parcel8_iq_stanza.AB_CATALOG_ALL_COUNT}|${parcel8_iq_stanza.AB_CATALOG_HISTORICAL_COUNT}|${parcel8_iq_stanza.AB_PROPS_STALE_COUNT}|${parcel8_iq_stanza.AB_PROPS_WATCHED_COUNT}"
+}
+'''
+
+
+def gen_slice8a(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def key_lines(call: str, want: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    def want_lines(call: str, expect: dict) -> list[str]:
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        err = expect["error"]
+        if err.get("diagnostic"):
+            return [
+                f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+                f"assert got == {blood_str(err['code'])}",
+                f"let gotm = try {{ {call} }} catch {{ e => e.message() }}",
+                f"assert gotm.starts_with({blood_str(err['prefix'])})",
+            ]
+        return key_lines(call, err_key(err))
+
+    def opt_u32(v) -> str:
+        return "Option.None" if v is None else f"Option.Some({v})"
+
+    def spec_expr(inp: dict) -> str:
+        retain = inp.get("retain")
+        retain_expr = "Option.None" if retain is None else "Option.Some([" + ", ".join(str(c) for c in retain) + "])"
+        return (
+            f"{P}.PropsSpec {{ hash: {opt_blood_str(inp.get('hash'))}, "
+            f"refresh_id: {opt_u32(inp.get('refresh_id'))}, retain: {retain_expr} }}"
+        )
+
+    if kind == "props.catalog":
+        lst = case["input"]["list"]
+        return [
+            f"let entries = props_list({blood_str(lst)})",
+            f'assert "${{entries.len()}}:${{{P}.ab_catalog_fingerprint(entries.clone())}}" == {blood_str(case["expect"]["key"])}',
+        ]
+    if kind == "props.catalog_lookup":
+        inp = case["input"]
+        mode = inp["mode"]
+        if mode == "name":
+            call = f"{P}.ab_catalog_by_name(props_list({blood_str(inp['list'])}), {blood_str(inp['name'])})"
+        elif mode == "code":
+            call = f"{P}.ab_catalog_by_code(props_list({blood_str(inp['list'])}), {inp['code']})"
+        elif mode == "const_name":
+            call = f"{P}.ab_catalog_const(props_reg({blood_str(inp['registry'])}), {blood_str(inp['name'])})"
+        else:
+            call = f"{P}.ab_catalog_const_by_code(props_reg({blood_str(inp['registry'])}), {inp['code']})"
+        return [
+            f"let got = props_entry_key_opt({call})",
+            f"assert got == {blood_str(case['expect']['key'])}",
+        ]
+    if kind == "props.type_debug":
+        want = "|".join(row["debug"] for row in case["table"])
+        return [
+            "let got = props_type_table_key()",
+            f"assert got == {blood_str(want)}",
+        ]
+    if kind == "props.constants":
+        return [
+            "let got = props_constants_key()",
+            f"assert got == {blood_str(case['expect']['key'])}",
+        ]
+    if kind == "props.experiment_build":
+        inp = case["input"]
+        expr = (
+            f"{P}.PropsExperimentProp {{ config_code: {inp['code']}, "
+            f"config_value: {blood_str(inp['value'])}, config_expo_key: {opt_u32(inp.get('expo_key'))} }}"
+        )
+        return [f"assert node_key({P}.experiment_prop_to_node({expr})) == {blood_str(node_key_of(case['expect']))}"]
+    if kind == "props.experiment_parse":
+        return want_lines(f"props_exp_key({P}.parse_experiment_prop({blood_node(case['input'])})?)", case["expect"])
+    if kind == "props.sampling_build":
+        inp = case["input"]
+        expr = f"{P}.SamplingProp {{ event_code: {inp['event_code']}, sampling_weight: {inp['weight']} }}"
+        return [f"assert node_key({P}.sampling_prop_to_node({expr})) == {blood_str(node_key_of(case['expect']))}"]
+    if kind == "props.sampling_parse":
+        return want_lines(f"props_samp_key({P}.parse_sampling_prop({blood_node(case['input'])})?)", case["expect"])
+    if kind == "props.config_build":
+        inp = case["input"]
+        if inp["branch"] == "experiment":
+            inner = (
+                f"{P}.PropsExperimentProp {{ config_code: {inp['code']}, "
+                f"config_value: {blood_str(inp['value'])}, config_expo_key: {opt_u32(inp.get('expo_key'))} }}"
+            )
+            expr = f"{P}.AbPropConfig.Experiment({inner})"
+        else:
+            inner = f"{P}.SamplingProp {{ event_code: {inp['event_code']}, sampling_weight: {inp['weight']} }}"
+            expr = f"{P}.AbPropConfig.Sampling({inner})"
+        return [f"assert node_key({P}.ab_prop_config_to_node({expr})) == {blood_str(node_key_of(case['expect']))}"]
+    if kind == "props.config_parse":
+        return want_lines(f"props_config_key({P}.parse_ab_prop_config({blood_node(case['input'])})?)", case["expect"])
+    if kind == "props.response_build":
+        inp = case["input"]
+        entries = ", ".join(
+            f"{P}.PropsExperimentEntry {{ code: {int(e[0])}, value: {blood_str(str(e[1]))} }}"
+            for e in inp["entries"]
+        )
+        expr = (
+            f"{P}.PropsResponse {{ ab_key: {opt_blood_str(inp.get('ab_key'))}, "
+            f"hash: {opt_blood_str(inp.get('hash'))}, refresh: {opt_u32(inp.get('refresh'))}, "
+            f"refresh_id: {opt_u32(inp.get('refresh_id'))}, delta_update: {bstr(bool(inp.get('delta_update')))}, "
+            f"experiment_props: [{entries}] }}"
+        )
+        return [f"assert node_key({P}.props_response_to_node({expr})) == {blood_str(node_key_of(case['expect']))}"]
+    if kind == "props.response_parse":
+        return want_lines(f"props_response_key({P}.parse_props_response({blood_node(case['input'])})?)", case["expect"])
+    if kind == "props.spec_build":
+        return [f"assert query_key({P}.props_spec_build({spec_expr(case['input'])})) == {blood_str(query_key_of(case['expect']))}"]
+    if kind == "props.spec_parse":
+        inp = case["input"]
+        return want_lines(
+            f"props_response_key({P}.props_spec_parse({spec_expr(inp)}, {blood_node(inp['node'])})?)",
+            case["expect"],
+        )
+    if kind == "props.stream_consume":
+        inp = case["input"]
+        siblings = "[" + ", ".join(blood_node(s) for s in inp["siblings"]) + "]"
+        return want_lines(
+            f"props_response_key({P}.props_spec_consume({spec_expr(inp)}, {siblings})?)",
+            case["expect"],
+        )
+    if kind == "props.group_build":
+        expr = f"{P}.group_props_new(pj({blood_str(case['input']['group'])}))"
+        return [f"assert query_key({P}.group_props_build({expr})) == {blood_str(query_key_of(case['expect']))}"]
+    if kind == "props.group_parse":
+        spec = f"{P}.group_props_new(pj({blood_str('120363000000000001@g.us')}))"
+        return want_lines(
+            f"props_group_key({P}.group_props_parse({spec}, {blood_node(case['input'])})?)",
+            case["expect"],
+        )
+    raise ValueError(f"unknown slice8a kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -4216,6 +4432,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice7a(fx, check)
     elif kind.startswith("usync."):
         body = gen_slice7b(fx, check)
+    elif kind.startswith("props."):
+        body = gen_slice8a(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -4253,7 +4471,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
