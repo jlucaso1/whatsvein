@@ -28,10 +28,10 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`), MEX operations and debug shapes (`iq/mex*.rs`), usync (`iq/usync.rs`, `iq/usync/query.rs`).
-- Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
+- Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1015,3 +1015,138 @@ All in namespace `parcel8_iq_stanza`.
 - `VerifiedName` with `parse_verified_name`. `CertDetails` with `decode_verified_name_certificate`.
 - `BusinessSubscription`.
 - `BusinessNotification` with `parse_business_notification`, `business_notification_is_removed`, `business_notification_is_verified_name_update` and `business_notification_is_profile_update`.
+
+## 22. Privacy settings, blocklist and contacts slice 6
+
+This section is slice 6. It covers `iq/privacy.rs`, `iq/blocklist.rs` and `iq/contacts.rs`. Prekeys IQ and usync stay out. They are the next slice in `coverage.md`. Client dispatch and cache side effects stay out. Only parse and build forms are pinned. Nothing in this section needs randomness, a clock or a network call. Candidate constructors take the timeout, the hash and the picture bytes as arguments. One asymmetry runs through the section. A bad value in an optional read gives absent, and each parse decides what absent means.
+
+### 22.1 Errors
+
+`ProtocolNodeError` is the error of the derived node parses in section 22.5. It has variants `UnexpectedTag { expected, actual }`, `MissingAttribute { name }`, `AttributeOverflow { name }` and `UnknownWireValue { enum_name, value }`. Codes are the variant names. Messages are `expected <{expected}>, got <{actual}>`, `missing required attribute '{name}'`, `attribute '{name}' value exceeds u32::MAX` and `unknown {enum_name}: {value}`. Debug is the derived struct form for the first three variants. Debug for `UnknownWireValue` is `UnknownWireValue(unknown {enum_name}: {value})`. The oracle error also has a `Binary` variant. No field in this section reads through a required string attribute, so that variant never arises here. The candidate enum has no `Binary` variant.
+
+`PrivacySettingsParseError` has variants `Node(IqParseError)`, `MissingCategoryName` and `MissingCategoryValue`. Codes are the variant names. Messages are the inner message for `Node`, `missing name in category` and `missing value in category`. Debug is `Node({inner debug})` for `Node` and the variant name for the other two.
+
+`BlocklistResponseError` has variants `MissingList`, `Malformed(str)` and `IncompleteList { items, parsed }`. Codes are the variant names. Messages are `blocklist response has no <list> child and no dhash was sent`, `malformed blocklist response: {text}` and `blocklist response has {parsed} parseable entries out of {items} items`. Debug is the derived form. `Malformed` holds the quoted string. `IncompleteList` holds the named counts.
+
+`ProfilePictureError` has variants `Rejection(IqError)`, `Remote { code, text }`, `ServerError`, `NotAllowed`, `MissingPicture` and `MissingId`. Codes are the variant names. Messages are the inner message for `Rejection`, `Profile picture error {code}: {text}`, `Profile picture server error: status 500`, `Profile picture not allowed: status 405`, `Set picture response missing 'picture' child` and `Set picture response missing 'id' attribute`. Debug is `Rejection({inner debug})` for `Rejection`, the struct form with quoted strings for `Remote`, and the variant name for the rest. The `Rejection` value in section 22.7 wraps a server error. Its oracle message and debug text render the text and class through the diagnostic form from section 3. The candidate renders those fields plainly. Checks pin the structured fields for that case.
+
+### 22.2 Wire enums
+
+`PrivacyCategory` wires are `last`, `online`, `profile`, `status`, `groupadd`, `readreceipts`, `calladd`, `messages` and `defense`. Any other string, empty string included, is kept in `Other(s)`. `privacy_category_from_wire(s)` always succeeds and gives that result. `wire()` returns the canonical wire for the named variants and the payload for `Other`. `debug()` is the variant name for the named variants and the tuple form with the quoted payload for `Other`.
+
+`PrivacyValue` wires are `all`, `contacts`, `none`, `contact_blacklist`, `match_last_seen`, `known`, `off` and `on_standard`. Any other string, empty string included, is kept in `Other(s)`. `privacy_value_from_wire(s)` always succeeds. `wire()` and `debug()` follow the category rules.
+
+`DisallowedListAction` wires are `add` and `remove`. The default variant is `Add`. `disallowed_list_action_from_wire(s)` returns an option, absent for unknown strings. `disallowed_list_action_default()` is `Add`. `wire()` and `debug()` return the wire string and the variant name.
+
+`BlocklistAction` wires are `block` and `unblock`. There is no default variant. `blocklist_action_from_wire(s)` returns an option, absent for unknown strings. `wire()` and `debug()` return the wire string and the variant name.
+
+`ProfilePictureType` wires are `preview` and `image`. The variant for `image` is `Full`. There is no default variant. `profile_picture_type_from_wire(s)` returns an option, absent for unknown strings. `wire()` and `debug()` return the wire string and the variant name.
+
+### 22.3 Privacy validation and settings fetch
+
+`privacy_category_is_valid_value(category, value)` is true by this table. `Last`, `Profile`, `Status` and `GroupAdd` accept `All`, `Contacts`, `ContactBlacklist` and `None`. `ReadReceipts` accepts `All` and `None`. `Online` accepts `All` and `MatchLastSeen`. `CallAdd` accepts `All`, `Known` and `Contacts`. `Messages` accepts `All` and `Contacts`. `DefenseMode` accepts `Off` and `OnStandard`. `Other` accepts every value.
+
+`privacy_category_supports_disallowed_list(category)` is true only for `Last`, `Profile`, `Status` and `GroupAdd`.
+
+`PrivacySetting` holds `category` and `value`. `PrivacySettingsResponse` holds `settings` list. `privacy_settings_get(response, category)` returns the first setting with an equal category, or absent. Category equality compares the payload for `Other`. `privacy_settings_get_value(response, category)` returns that setting value, or absent.
+
+`PRIVACY_NAMESPACE` is `privacy`. `PrivacySettingsSpec` holds no fields. `privacy_settings_new()` constructs it. Build is `iq_get(PRIVACY_NAMESPACE, empty PN, Nodes([child]))`. The child has tag `privacy`, no attributes and no content.
+
+`privacy_settings_parse(spec, node)` fails with `PrivacySettingsParseError`. It reads the required `privacy` child of the given node. A missing child gives `Node` with a missing child error for tag `privacy`. It then walks the direct `category` children in order. Other tags are ignored. Each category reads `name` then `value` as optional strings. A missing name gives `MissingCategoryName`. A missing value gives `MissingCategoryValue`. The first bad category fails the whole parse. Name and value map through section 22.2, so unknown strings land in `Other`. A `privacy` child with no category children gives an empty list. That includes empty content, bytes content and string content.
+
+### 22.4 Set privacy and default disappearing mode
+
+`DisallowedListUserEntry` holds `action`, `jid` and `pn_jid` option. `DisallowedListUpdate` holds `dhash` string and `users` list.
+
+`SetPrivacySettingSpec` holds `category`, `value` and `disallowed_list` option. `set_privacy_setting_new(category, value)` has no disallowed list. `set_privacy_setting_with_disallowed_list(category, update)` sets the value to `ContactBlacklist` and holds the update. The oracle checks value validity and disallowed list support with a debug assertion only. A release build keeps an invalid pair. The candidate constructors never check. Both constructors keep any pair they are given.
+
+Build is `iq_set(PRIVACY_NAMESPACE, empty PN, Nodes([privacy child]))`. The category child has tag `category` and attributes `name` then `value` in that order. With no disallowed list the category child has no other attributes and no content, and the privacy child has no attributes. With a disallowed list the category child adds a `dhash` attribute after `value` and holds the user entries as children. Each user child has tag `user` and attributes `action`, `jid`, then `pn_jid` when present, in that order. The category content is a nodes content holding the user list, empty list included. The privacy child then has one attribute `addressing_mode` set to `lid`.
+
+`SetPrivacySettingResponse` holds `dhash` option. `set_privacy_setting_parse(spec, node)` never fails. It reads the first `privacy` child, then its first `category` child, then the `dhash` attribute of that category. Any missing step gives absent.
+
+`SetDefaultDisappearingModeSpec` holds `duration` u32. `set_default_disappearing_mode_new(duration)` constructs it. Build is `iq_set("disappearing_mode", empty PN, Nodes([child]))`. The child has tag `disappearing_mode`, one attribute `duration` set to the decimal value, and no content. `set_default_disappearing_mode_parse(spec, node)` always succeeds and gives true.
+
+### 22.5 Blocklist item and entry forms
+
+The two derived node types in this section share these parse rules. The tag check runs first. A wrong tag gives `UnexpectedTag` with expected `item` and the actual tag. Fields then read in declaration order and the first failure wins. A required JID field reads through `optional_jid`. Absent or unreadable gives `MissingAttribute` with the attribute name. A required enum field reads through the wire parse. Absent gives `MissingAttribute`. An unknown string gives `UnknownWireValue` with the enum name and the value. An optional JID field gives absent for a bad value. An optional u64 field gives absent for a missing, bad or overflowing value. An optional string field gives absent when missing. Builds write attributes in declaration order. An optional attribute appears only when its option is present. Built nodes have no content.
+
+`BLOCKLIST_IQ_NAMESPACE` is `blocklist`.
+
+`BlocklistItemRequest` holds `jid`, `action` and `pn_jid` option, in that order. Constructors are `blocklist_item_request_new(jid, action)` with absent `pn_jid`, `blocklist_item_request_block(jid)`, `blocklist_item_request_unblock(jid)` and `blocklist_item_request_block_with_pn(lid, pn_jid)`. `blocklist_item_request_to_node(request)` builds the item node. `parse_blocklist_item_request(node)` parses it and fails with `ProtocolNodeError`.
+
+`BlocklistEntry` holds `jid`, `timestamp` option u64 and `username` option, in that order. `blocklist_entry_to_node(entry)` builds the item node. `parse_blocklist_entry(node)` parses it and fails with `ProtocolNodeError`.
+
+`BlocklistResponse` holds `entries` list. `blocklist_response_to_node(response)` writes tag `list` with one item child per entry and no attributes. `parse_blocklist_response(node)` reads the first `list` child when one is present, else the given node. It then reads each direct `item` child in order. An entry that fails to parse is skipped. The parse never fails.
+
+`GetBlocklistSpec` holds no fields. `get_blocklist_new()` constructs it. Build is `iq_get(BLOCKLIST_IQ_NAMESPACE, empty PN, Empty)`. `get_blocklist_parse(spec, node)` reads entries by the response rule above and gives the entry list.
+
+`UpdateBlocklistSpec` holds `request`. Constructors are `update_blocklist_new(jid, action)`, `update_blocklist_block(jid)`, `update_blocklist_unblock(jid)` and `update_blocklist_block_with_pn(lid, pn_jid)`. Build is `iq_set(BLOCKLIST_IQ_NAMESPACE, empty PN, Nodes([item node]))` through the request build. `update_blocklist_parse(spec, node)` always succeeds and gives true.
+
+### 22.6 Conditional blocklist fetch
+
+`BLOCKLIST_MAX_ITEMS` is 64000.
+
+`BlocklistMismatch` holds `entries` list and `dhash` option. `GetBlocklistOutcome` is `Match` or `Mismatch(BlocklistMismatch)`.
+
+`GetBlocklistConditionalSpec` holds `dhash` option. `get_blocklist_conditional_new(dhash)` stores the hash only when it is present and non-empty. An empty string gives absent. `get_blocklist_conditional_unconditional()` has absent hash. Build is `iq_get(BLOCKLIST_IQ_NAMESPACE, empty PN, content)`. Content is `Nodes` holding one `item` child with a `dhash` attribute when the spec hash is present. Content is `Empty` when it is absent.
+
+`get_blocklist_conditional_parse(spec, node)` gives an outcome or fails with `BlocklistResponseError`. Reads run in this order.
+
+1. Count the direct `list` children. More than one gives `Malformed` with `multiple <list> children`.
+2. One list child. The given node must have exactly one child and it must be that list. Else `Malformed` with `children beside <list>`. A list with bytes content or string content gives `Malformed` with `<list> has text content`. A list child with a tag other than `item` gives `Malformed` with `non-<item> child in <list>`. An `addressing_mode` attribute other than `pn` or `lid` gives `Malformed` with `unknown addressing_mode on <list>`. Unknown attributes are otherwise tolerated. The list `dhash` attribute is kept when present and non-empty. An empty or absent attribute gives absent. The item reads below then run on the list. The result is `Mismatch` with that dhash.
+3. No list child and no children. A node with bytes content or string content gives `Malformed` with `text content instead of <list>`. Else a present spec hash gives `Match`. An absent spec hash gives `MissingList`.
+4. No list child with children. Any child with a tag other than `item` gives `Malformed` with `unexpected children alongside direct <item> children`. Else the item reads below run on the given node. The result is `Mismatch` with absent dhash.
+
+Item reads walk the `item` children of the chosen parent in order and count them. A count over `BLOCKLIST_MAX_ITEMS` gives `Malformed` with `too many <item> children` at that item, before it is read. An item is kept only when the entry parse succeeds and the timestamp rule holds. The timestamp is present, or there is no `t` attribute. A present `t` value that does not parse as u64 drops the entry. Missing `t` keeps it with absent timestamp. A valid `t`, zero included, keeps it. After the walk, a kept count below the item count gives `IncompleteList` with both counts. Equal counts give the entry list.
+
+### 22.7 Profile picture fetch
+
+`ProfilePicture` holds `id`, `url`, `direct_path` option and `hash` option. `ProfilePictureLookup` is `Found(ProfilePicture)`, `Unchanged`, `NotFound` or `NotAuthorized`. `profile_picture_found(lookup)` returns the picture for `Found` and absent otherwise. `profile_picture_into_found(lookup)` gives the same result. `profile_picture_is_found`, `profile_picture_is_unchanged`, `profile_picture_is_not_found` and `profile_picture_is_not_authorized` test the variant.
+
+`ProfilePictureSpec` holds `jid`, `picture_type`, `tc_token` option of bytes, `existing_id` option, `common_gid` option of JID, `invite` option, `persona_id` option, `is_community` bool and `timeout_secs` option u64. Constructors are `profile_picture_preview(jid)`, `profile_picture_full(jid)`, `profile_picture_new(jid, picture_type)` and `profile_picture_community(jid, picture_type)` with `is_community` true. Every other field starts absent or false. Setters take the spec and give a new spec. They are `profile_picture_with_existing_id(spec, id)`, `profile_picture_with_common_gid(spec, gid)`, `profile_picture_with_invite(spec, invite)`, `profile_picture_with_persona_id(spec, persona_id)`, `profile_picture_with_community(spec, flag)`, `profile_picture_with_tc_token(spec, token)` and `profile_picture_with_timeout(spec, secs)`. The timeout setter takes whole seconds. The oracle timeout is a duration. The candidate value is that duration in whole seconds with the sub-second part dropped, as in section 7.
+
+Build for a community spec ignores the token, the common group, the invite and the persona. It is `iq_get("w:g2", jid, Nodes([pictures child]))`. The pictures child holds one `picture` child. That child has attributes `parent_group_jid` rendered from the spec JID, `type`, `query` set to `url`, in that order, then `id` when an existing id is present. It has no content. The query has no target.
+
+Build for a regular spec is `iq_get("w:profile:picture", empty PN, Nodes([picture child]))` with the spec JID as target. The picture child has attributes `type`, `query` set to `url`, then `id`, `common_gid`, `invite` and `persona_id` when present, in that order. With a token its content is a nodes content holding the `tctoken` node built in section 7. With no token it has no content. A present timeout applies through `iq_with_timeout` in both branches.
+
+`profile_picture_parse(spec, node)` gives a lookup or fails with `ProfilePictureError`. Picture lookup runs first. When the given node has a `pictures` child, the picture node is the first `picture` child inside the first `pictures` child. There is no fallback to a direct `picture` child in that case. Else the picture node is the first `picture` child of the given node. No picture node gives `Unchanged` when the spec has an existing id and `NotFound` otherwise.
+
+An `error` child of the picture node takes the next branch. The first `error` child reads. Its `code` attribute is the code string, or `0` when absent. Code `404` gives `NotFound`. Code `401` or `403` gives `NotAuthorized`. Code `429` fails with `Rejection` wrapping a server error with code 429, text from the `text` attribute or empty string, class from the `type` attribute, and backoff from the `backoff` attribute parsed as a Rust u32. A bad or overflowing backoff gives absent. Any other code fails with `Remote` holding the code string and the `text` attribute, or `unknown error` when absent.
+
+The `status` attribute of the picture node reads next. Value `304` gives `Unchanged`. Value `204` gives `NotFound`. Value `500` fails with `ServerError`. Value `405` fails with `NotAllowed`. Any other value falls through.
+
+The `id` attribute reads next. Absent gives `Unchanged` with an existing id and `NotFound` without one. The `url` attribute reads last with the same rule. Both present give `Found` with `direct_path` and `hash` as options.
+
+### 22.8 Set profile picture
+
+`SetProfilePictureResponse` holds `id`. `SetProfilePictureSpec` holds `target` option of JID and `image_data` option of bytes.
+
+Constructors are `set_profile_picture_new(target, image_data)`, `set_profile_picture_for_own(image_data)`, `set_profile_picture_remove_own()`, `set_profile_picture_for_group(jid, image_data)` and `set_profile_picture_remove_group(jid)`. The `for_own` and `for_group` forms route empty bytes to removal. Non-empty bytes set the picture. The oracle `set_own` and `set_group` constructors panic on empty bytes. The candidate has no panicking constructor. `set_profile_picture_new` keeps the bytes it is given, empty included.
+
+Build is `iq_set("w:profile:picture", empty PN, content)` with the target applied when present. Content is `Nodes` holding one `picture` child when image data is present. That child has attribute `type` set to `image` and the bytes as bytes content. Content is `Empty` when image data is absent. A removal query for a group still carries the target.
+
+`set_profile_picture_parse(spec, node)` fails with `ProfilePictureError`. With image data present it reads the first `picture` child. A missing child gives `MissingPicture`. It then reads the `id` attribute of that child. A missing attribute gives `MissingId`. With no image data it never fails. The id is the `id` attribute of the first `picture` child, or empty string when the child or the attribute is absent.
+
+### 22.9 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `ProtocolNodeError`, `PrivacySettingsParseError`, `BlocklistResponseError` and `ProfilePictureError`, each with `code()`, `message()` and `debug()`.
+- `PrivacyCategory` with `wire()` and `debug()`. `privacy_category_from_wire`.
+- `PrivacyValue` with `wire()` and `debug()`. `privacy_value_from_wire`.
+- `DisallowedListAction` with `wire()` and `debug()`. `disallowed_list_action_from_wire`. `disallowed_list_action_default()`.
+- `BlocklistAction` with `wire()` and `debug()`. `blocklist_action_from_wire`.
+- `ProfilePictureType` with `wire()` and `debug()`. `profile_picture_type_from_wire`.
+- `privacy_category_is_valid_value`, `privacy_category_supports_disallowed_list`.
+- `PrivacySetting`, `PrivacySettingsResponse` with `privacy_settings_get` and `privacy_settings_get_value`.
+- `PrivacySettingsSpec`, `privacy_settings_new`, `privacy_settings_build`, `privacy_settings_parse`, constant `PRIVACY_NAMESPACE`.
+- `DisallowedListUserEntry`, `DisallowedListUpdate`, `SetPrivacySettingSpec`, `set_privacy_setting_new`, `set_privacy_setting_with_disallowed_list`, `set_privacy_setting_build`, `SetPrivacySettingResponse`, `set_privacy_setting_parse`.
+- `SetDefaultDisappearingModeSpec`, `set_default_disappearing_mode_new`, `set_default_disappearing_mode_build`, `set_default_disappearing_mode_parse`.
+- `BlocklistItemRequest` with `blocklist_item_request_new`, `blocklist_item_request_block`, `blocklist_item_request_unblock`, `blocklist_item_request_block_with_pn`, `blocklist_item_request_to_node`, `parse_blocklist_item_request`.
+- `BlocklistEntry` with `blocklist_entry_to_node`, `parse_blocklist_entry`. `BlocklistResponse` with `blocklist_response_to_node`, `parse_blocklist_response`.
+- `GetBlocklistSpec`, `get_blocklist_new`, `get_blocklist_build`, `get_blocklist_parse`. Constant `BLOCKLIST_IQ_NAMESPACE`.
+- `UpdateBlocklistSpec`, `update_blocklist_new`, `update_blocklist_block`, `update_blocklist_unblock`, `update_blocklist_block_with_pn`, `update_blocklist_build`, `update_blocklist_parse`.
+- `BlocklistMismatch`, `GetBlocklistOutcome`, `GetBlocklistConditionalSpec`, `get_blocklist_conditional_new`, `get_blocklist_conditional_unconditional`, `get_blocklist_conditional_build`, `get_blocklist_conditional_parse`, constant `BLOCKLIST_MAX_ITEMS`.
+- `ProfilePicture`, `ProfilePictureLookup` with `profile_picture_found`, `profile_picture_into_found`, `profile_picture_is_found`, `profile_picture_is_unchanged`, `profile_picture_is_not_found`, `profile_picture_is_not_authorized`.
+- `ProfilePictureSpec` with `profile_picture_preview`, `profile_picture_full`, `profile_picture_new`, `profile_picture_community`, `profile_picture_with_existing_id`, `profile_picture_with_common_gid`, `profile_picture_with_invite`, `profile_picture_with_persona_id`, `profile_picture_with_community`, `profile_picture_with_tc_token`, `profile_picture_with_timeout`, `profile_picture_build`, `profile_picture_parse`.
+- `SetProfilePictureResponse`, `SetProfilePictureSpec` with `set_profile_picture_new`, `set_profile_picture_for_own`, `set_profile_picture_remove_own`, `set_profile_picture_for_group`, `set_profile_picture_remove_group`, `set_profile_picture_build`, `set_profile_picture_parse`.
