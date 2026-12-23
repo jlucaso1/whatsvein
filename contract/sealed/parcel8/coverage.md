@@ -176,25 +176,25 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | F. Device notification parse. Later slice. |
 | `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
-| `stanza/groups.rs` | 2143 | 34 | F. Group notification parse. Slice 4b, sealed separately after slice 4a. |
-| `stanza/groups/actions_conformance.rs` | 2532 | 1 | F with group notifications. |
-| `stanza/groups/actions_normalized.rs` | 1080 | 7 | F with group notifications. |
-| `stanza/groups/actions_oracle_projection.rs` | 259 | 0 | F with group notifications. |
-| `stanza/groups/create_conformance.rs` | 2844 | 1 | F with group notifications. |
-| `stanza/groups/create_normalized.rs` | 648 | 8 | F with group notifications. |
-| `stanza/groups/envelope_conformance.rs` | 2077 | 1 | F with group notifications. |
-| `stanza/groups/envelope_generated.rs` | 234 | 0 | F with group notifications. |
-| `stanza/groups/envelope_runtime.rs` | 401 | 5 | F with group notifications. |
-| `stanza/groups/identity.rs` | 230 | 4 | F with group notifications. |
-| `stanza/groups/legacy_adapter.rs` | 390 | 5 | F with group notifications. |
-| `stanza/groups/link_generated.rs` | 54 | 0 | F with group notifications. |
-| `stanza/groups/link_normalized.rs` | 149 | 2 | F with group notifications. |
-| `stanza/groups/normalization_conformance.rs` | 752 | 1 | F with group notifications. |
-| `stanza/groups/normalization_warning.rs` | 164 | 3 | F with group notifications. |
-| `stanza/groups/normalized.rs` | 607 | 10 | F with group notifications. |
-| `stanza/groups/normalized_notification.rs` | 185 | 0 | F with group notifications. |
-| `stanza/groups/suggestions_normalized.rs` | 358 | 4 | F with group notifications. |
-| `stanza/groups/unlink_generated.rs` | 164 | 0 | F with group notifications. |
+| `stanza/groups.rs` | 2143 | 34 | F in slice 1 to 4a. Slice 4b in PUBLIC_SPEC section 19 covers the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
+| `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
+| `stanza/groups/actions_normalized.rs` | 1080 | 7 | F in slice 1 to 4a. Slice 4b section 19.8 covers the normalized action parse and its types. |
+| `stanza/groups/actions_oracle_projection.rs` | 259 | 0 | F. Test only JSON projection. No runtime behavior. |
+| `stanza/groups/create_conformance.rs` | 2844 | 1 | F. Generated conformance test harness. The create behaviors it exercises run through the create parse in slice 4b. |
+| `stanza/groups/create_normalized.rs` | 648 | 8 | F in slice 1 to 4a. Slice 4b section 19.9 covers the create parse and strict participants. |
+| `stanza/groups/envelope_conformance.rs` | 2077 | 1 | F. Generated conformance test harness. The envelope behaviors it exercises run through the envelope parse in slice 4b. |
+| `stanza/groups/envelope_generated.rs` | 234 | 0 | F in slice 1 to 4a. Slice 4b section 19.6 covers the generated envelope guard behavior as direct reads. |
+| `stanza/groups/envelope_runtime.rs` | 401 | 5 | F in slice 1 to 4a. Slice 4b section 19.6 covers the envelope behavior. The generated value program itself is not ported. |
+| `stanza/groups/identity.rs` | 230 | 4 | F in slice 1 to 4a. Slice 4b section 19.2 covers the qualified JID classes and the JS integer and time reads. |
+| `stanza/groups/legacy_adapter.rs` | 390 | 5 | F in slice 1 to 4a. Slice 4b section 19.12 covers the legacy projection with context. |
+| `stanza/groups/link_generated.rs` | 54 | 0 | F in slice 1 to 4a. Slice 4b section 19.10 covers the link decision rules. |
+| `stanza/groups/link_normalized.rs` | 149 | 2 | F in slice 1 to 4a. Slice 4b section 19.10 covers the link parse. |
+| `stanza/groups/normalization_conformance.rs` | 752 | 1 | F. Generated conformance test harness, warning sink cases included. Null results run through the ignore warnings forms in slice 4b. |
+| `stanza/groups/normalization_warning.rs` | 164 | 3 | P in slice 4b. Null result behavior is pinned. The warning sink calls and the with warnings forms stay out. |
+| `stanza/groups/normalized.rs` | 607 | 10 | F in slice 1 to 4a. Slice 4b sections 19.3, 19.10 and 19.12 cover the context, unlink parse, errors and the with context adapter. |
+| `stanza/groups/normalized_notification.rs` | 185 | 0 | F in slice 1 to 4a. Slice 4b section 19.6 covers the normalized notification parse. |
+| `stanza/groups/suggestions_normalized.rs` | 358 | 4 | F in slice 1 to 4a. Slice 4b section 19.11 covers the suggestion parses. |
+| `stanza/groups/unlink_generated.rs` | 164 | 0 | F in slice 1 to 4a. Slice 4b section 19.10 covers the unlink decision rules. |
 | `stanza/ib.rs` | 49 | 0 | C. Wire vocabulary and strict parse. |
 | `stanza/message.rs` | 60 | 0 | C. Typed attribute parse and build. |
 | `stanza/mod.rs` | 21 | 0 | F. Module list only. |
@@ -261,7 +261,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Declared gaps
 
-- Group notifications and normalized group actions. Slice 4b, sealed separately after group IQ slice 4a. Group IQ itself is PUBLIC_SPEC section 18.
+- Group notification conformance harnesses and the test only JSON projection. Their behaviors run through the public parses in PUBLIC_SPEC section 19. The warning sink forms stay out. Null link, unlink and action results are pinned through the ignore warnings forms.
 - Call and group call stanzas. VoIP surface.
 - AB props, props catalog and MEX operations. Generated tables plus the stream reader.
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
@@ -278,7 +278,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 ## Remaining slices in order
 
 1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
-2. Group notification stanzas (`stanza/groups.rs`), with normalization, conformance, create, link, unlink and suggestion siblings as needed. Slice 4b, sealed separately after slice 4a.
+2. Group notification stanzas (`stanza/groups.rs`) with normalization, create, link, unlink and suggestion siblings. Slice 4b, PUBLIC_SPEC section 19.
 3. Device notification, business notification and receipt stanzas.
 4. Privacy settings, blocklist, contacts profile picture.
 5. Prekeys IQ and usync.
@@ -288,4 +288,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b, group notifications, is declared next and stays out of slice 4a. The candidate in `parcels/parcel8-iq-stanza` passes all 520 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b, group notifications under PUBLIC_SPEC section 19, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 520 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
