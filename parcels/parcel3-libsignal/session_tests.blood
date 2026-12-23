@@ -1,0 +1,257 @@
+namespace parcel3_libsignal
+
+pub fn test_parties() -> (KeyPair, KeyPair, KeyPair, KeyPair, KeyPair) {
+    (
+        KeyPair.from_secret(filled32(0x11)),
+        KeyPair.from_secret(filled32(0x22)),
+        KeyPair.from_secret(filled32(0x33)),
+        KeyPair.from_secret(filled32(0x44)),
+        KeyPair.from_secret(filled32(0x55)),
+    )
+}
+
+pub fn make_initiator_params(with_opk: bool, signature: [u8; 64]) -> InitiatorParams {
+    let (alice_id, alice_base, bob_id, bob_spk, bob_opk) = test_parties()
+    InitiatorParams {
+        local_identity: alice_id,
+        local_registration: 1111,
+        remote_identity: bob_id.public,
+        remote_registration: 2222,
+        remote_signed_pre_key: bob_spk.public,
+        remote_signed_pre_key_id: 7,
+        remote_signed_pre_key_signature: signature,
+        remote_one_time_pre_key: if with_opk { .Some((9, bob_opk.public)) } else { .None },
+        base_key: alice_base,
+    }
+}
+
+pub fn make_responder_params(with_opk: bool) -> ResponderParams {
+    let (alice_id, alice_base, bob_id, bob_spk, bob_opk) = test_parties()
+    ResponderParams {
+        local_identity: bob_id,
+        local_registration: 2222,
+        local_signed_pre_key: bob_spk,
+        local_one_time_pre_key: if with_opk { .Some(bob_opk) } else { .None },
+        remote_identity: alice_id.public,
+        remote_base_key: alice_base.public,
+        remote_registration: 1111,
+    }
+}
+
+pub fn alice_base_pub() -> [u8; 32] {
+    test_parties().1.public
+}
+
+pub fn bob_signed_signature() -> [u8; 64] {
+    let (_a, _b, bob_id, bob_spk, _o) = test_parties()
+    xeddsa_sign(bob_id.secret, tagged_key(bob_spk.public), filled64(0xA1))
+}
+
+pub fn make_pair(with_opk: bool) -> (SessionRecord, SessionRecord) fails { SignalError } {
+    let alice_state = initialize_initiator(make_initiator_params(with_opk, bob_signed_signature()), filled32(0xC1))?
+    let bob_state = initialize_responder(make_responder_params(with_opk))?
+    let alice = session_record_new(alice_state)
+    reservation_waive(mut alice.reservation)
+    let bob = session_record_new(bob_state)
+    reservation_waive(mut bob.reservation)
+    (alice, bob)
+}
+
+pub fn cleared_pair(with_opk: bool) -> (SessionRecord, SessionRecord) fails { SignalError } {
+    let (alice, bob) = make_pair(with_opk)?
+    let alice2 = alice.clone()
+    match alice2.current.clone() {
+        .Some(sess) => {
+            alice2.current = .Some(Session { pending_pre_key: .None, ..sess })
+        }
+        .None => {}
+    }
+    (alice2, bob)
+}
+
+pub fn current_session(record: SessionRecord) -> Session {
+    match record.current.clone() {
+        .Some(sess) => sess,
+        .None => Session {
+            version: 0,
+            local_identity: filled32(0),
+            remote_identity: filled32(0),
+            root: filled32(0),
+            previous_counter: 0,
+            local_registration: 0,
+            remote_registration: 0,
+            alice_base_key: .None,
+            sender: .None,
+            receivers: [],
+            pending_pre_key: .None,
+        },
+    }
+}
+
+test "x3dh symmetry with and without opk" {
+    let (alice, bob) = make_pair(true)?
+    let a_sess = current_session(alice)
+    let b_sess = current_session(bob)
+    assert a_sess.version == 3
+    assert b_sess.version == 3
+    assert a_sess.receivers[0].key == (b_sess.sender ?? chain_new(filled32(0), .None, filled32(0))).key
+    assert (a_sess.alice_base_key ?? filled32(0)) == alice_base_pub()
+    let (alice2, bob2) = make_pair(false)?
+    let a2 = current_session(alice2)
+    let b2 = current_session(bob2)
+    assert a2.receivers[0].key == (b2.sender ?? chain_new(filled32(0), .None, filled32(0))).key
+}
+
+test "x3dh bad signature and noncanonical base" {
+    let bad_sig = bob_signed_signature()
+    bad_sig[10] ^= 1
+    let result = try { initialize_initiator(make_initiator_params(true, bad_sig), filled32(0xC1))?; "ok" } catch {
+        SignalError.Authentication => "authentication failed",
+        _ => "other",
+    }
+    assert result == "authentication failed"
+    let params = make_responder_params(true)
+    params.remote_base_key = [237, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    let result2 = try { initialize_responder(params)?; "ok" } catch {
+        SignalError.NonCanonicalBaseKey => "prekey message base key is not a canonical curve25519 point",
+        _ => "other",
+    }
+    assert result2 == "prekey message base key is not a canonical curve25519 point"
+}
+
+test "pairwise in order and reply ratchet" {
+    let (alice, bob) = cleared_pair(true)?
+    let bob_rand = filled32(0xC3)
+    let alice_rand = filled32(0xC2)
+    let c0 = session_encrypt(mut alice, b"one")?
+    assert session_decrypt(mut bob, c0, bob_rand)? == b"one"
+    let c1 = session_encrypt(mut alice, b"two")?
+    assert session_decrypt(mut bob, c1, bob_rand)? == b"two"
+    let r0 = session_encrypt(mut bob, b"reply zero")?
+    assert session_decrypt(mut alice, r0, alice_rand)? == b"reply zero"
+    let r1 = session_encrypt(mut bob, b"reply one")?
+    assert session_decrypt(mut alice, r1, alice_rand)? == b"reply one"
+    assert current_session(alice).previous_counter == 1
+    let a2 = session_encrypt(mut alice, b"again")?
+    assert session_decrypt(mut bob, a2, bob_rand)? == b"again"
+    assert current_session(bob).previous_counter == 1
+}
+
+test "pairwise out of order and duplicate" {
+    let (alice, bob) = cleared_pair(true)?
+    let bob_rand = filled32(0xC3)
+    let cts: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < 5 {
+        cts.push(session_encrypt(mut alice, b"message")?)
+        i += 1
+    }
+    assert session_decrypt(mut bob, cts[2], bob_rand)? == b"message"
+    assert session_decrypt(mut bob, cts[0], bob_rand)? == b"message"
+    assert session_decrypt(mut bob, cts[4], bob_rand)? == b"message"
+    let dup = try { session_decrypt(mut bob, cts[2], bob_rand)?; "ok" } catch {
+        SignalError.Duplicate => "message key already consumed or unavailable",
+        _ => "other",
+    }
+    assert dup == "message key already consumed or unavailable"
+    assert session_decrypt(mut bob, cts[1], bob_rand)? == b"message"
+    assert session_decrypt(mut bob, cts[3], bob_rand)? == b"message"
+}
+
+test "pairwise tamper leaves state unchanged" {
+    let (alice, bob) = cleared_pair(true)?
+    let bob_rand = filled32(0xC3)
+    let c0 = session_encrypt(mut alice, b"integrity")?
+    let tampered = {
+        let msg = SignalMessage.decode(c0)?
+        msg.ciphertext[0] ^= 255
+        msg.encode()
+    }
+    let result = try { session_decrypt(mut bob, tampered, bob_rand)?; "ok" } catch {
+        SignalError.Authentication => "authentication failed",
+        _ => "other",
+    }
+    assert result == "authentication failed"
+    assert session_decrypt(mut bob, c0, bob_rand)? == b"integrity"
+}
+
+test "reservation gate and prepare errors" {
+    let (alice, _bob) = cleared_pair(true)?
+    alice.reservation = reservation_new()
+    let blocked = try { session_encrypt(mut alice, b"reserved")?; "ok" } catch {
+        SignalError.ReservationRequired => "durable counter reservation is required",
+        _ => "other",
+    }
+    assert blocked == "durable counter reservation is required"
+    let ceiling = reservation_prepare(mut alice.reservation, 0, 2, filled16(0xAB))?
+    assert ceiling == 2
+    let still_blocked = try { session_encrypt(mut alice, b"reserved")?; "ok" } catch {
+        SignalError.ReservationRequired => "durable counter reservation is required",
+        _ => "other",
+    }
+    assert still_blocked == "durable counter reservation is required"
+    reservation_mark_committed(mut alice.reservation)
+    let _c0 = session_encrypt(mut alice, b"reserved zero")?
+    let _c1 = session_encrypt(mut alice, b"reserved one")?
+    let exhausted = try { session_encrypt(mut alice, b"reserved two")?; "ok" } catch {
+        SignalError.ReservationRequired => "durable counter reservation is required",
+        _ => "other",
+    }
+    assert exhausted == "durable counter reservation is required"
+    let count_zero = try { reservation_prepare(mut alice.reservation, 0, 0, filled16(0xAB))?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert count_zero == "invalid reservation size"
+    let decrease = try { reservation_prepare(mut alice.reservation, 0, 1, filled16(0xAB))?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert decrease == "reservation cannot decrease"
+}
+
+pub fn filled16(byte: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+test "prekey wrapper establishment and reply" {
+    let (alice, _bob) = make_pair(true)?
+    let bob = session_record_new(current_session(_bob))
+    bob.current = .None
+    let wrapper = session_encrypt(mut alice, b"prekey hello")?
+    let decoded = PreKeySignalMessage.decode(wrapper)?
+    assert decoded.pre_key_id == .Some(9)
+    let bob_rand = filled32(0xC3)
+    assert session_decrypt_prekey(mut bob, wrapper, make_responder_params(true), bob_rand)? == b"prekey hello"
+    assert current_session(bob).version == 3
+    reservation_waive(mut bob.reservation)
+    let reply = session_encrypt(mut bob, b"bob reply")?
+    assert session_decrypt(mut alice, reply, filled32(0xC2))? == b"bob reply"
+}
+
+test "prekey wrapper errors" {
+    let (alice, _bob) = make_pair(true)?
+    let wrapper = session_encrypt(mut alice, b"prekey hello")?
+    let bob = session_record_new(current_session(_bob))
+    bob.current = .None
+    let wrong_params = make_responder_params(true)
+    wrong_params.remote_identity = filled32(0x99)
+    let result = try { session_decrypt_prekey(mut bob, wrapper, wrong_params, filled32(0xC3))?; "ok" } catch {
+        SignalError.IdentityChanged => "identity key changed",
+        _ => "other",
+    }
+    assert result == "identity key changed"
+    let bob2 = session_record_new(current_session(_bob))
+    bob2.current = .None
+    let result2 = try { session_decrypt_prekey(mut bob2, wrapper, make_responder_params(false), filled32(0xC3))?; "ok" } catch {
+        SignalError.MissingKey => "required session or key is missing",
+        _ => "other",
+    }
+    assert result2 == "required session or key is missing"
+}

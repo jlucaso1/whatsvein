@@ -1,0 +1,620 @@
+namespace parcel3_libsignal
+
+pub const MAX_SKIPPED: u64 = 2000
+pub const MAX_RECEIVER_CHAINS: u64 = 5
+pub const PEER_FUTURE_LIMIT: u32 = 2000
+pub const SELF_FUTURE_LIMIT: u32 = 25000
+
+@derive(Copy, Eq)
+pub struct SkippedKey {
+    pub index: u32
+    pub seed: [u8; 32]
+}
+
+@derive(Eq)
+pub struct Chain {
+    pub ratchet: [u8; 32]
+    pub private: Option<[u8; 32]>
+    pub index: u32
+    pub key: [u8; 32]
+    pub exhausted: bool
+    pub skipped: Vec<SkippedKey>
+}
+
+pub fn chain_new(ratchet: [u8; 32], private: Option<[u8; 32]>, key: [u8; 32]) -> Chain {
+    Chain { ratchet, private, index: 0, key, exhausted: false, skipped: [] }
+}
+
+pub fn chain_push_skipped(mut chain: Chain, skipped_key: SkippedKey) {
+    if chain.skipped.len() > MAX_SKIPPED + 50 {
+        let drop_count = chain.skipped.len() - MAX_SKIPPED
+        let kept: Vec<SkippedKey> = []
+        let i: u64 = drop_count
+        while i < chain.skipped.len() {
+            kept.push(chain.skipped[i])
+            i += 1
+        }
+        chain.skipped = kept
+    }
+    chain.skipped.push(skipped_key)
+}
+
+pub fn chain_step_message(mut chain: Chain) -> SkippedKey fails { SignalError } {
+    if chain.exhausted {
+        fail .MissingKey
+    }
+    if chain.index == 4294967295 {
+        fail .CounterExhausted
+    }
+    let (seed, next_key) = chain_step(chain.key)
+    let message = SkippedKey { index: chain.index, seed }
+    chain.key = next_key
+    chain.index += 1
+    message
+}
+
+@derive(Eq)
+pub struct ChainPlan {
+    pub seed: [u8; 32]
+    pub consume_pos: Option<u64>
+    pub advance_index: u32
+    pub advance_key: [u8; 32]
+    pub new_skipped: Vec<SkippedKey>
+}
+
+pub fn chain_plan(chain: Chain, counter: u32, future_limit: u32) -> ChainPlan fails { SignalError } {
+    if chain.exhausted && counter >= chain.index {
+        fail .ClosedChain
+    }
+    if counter < chain.index {
+        let pos: u64 = 0
+        let found = false
+        while pos < chain.skipped.len() {
+            if chain.skipped[pos].index == counter {
+                found = true
+                break
+            }
+            pos += 1
+        }
+        if !found {
+            fail .Duplicate
+        }
+        return ChainPlan {
+            seed: chain.skipped[pos].seed,
+            consume_pos: .Some(pos),
+            advance_index: chain.index,
+            advance_key: chain.key,
+            new_skipped: [],
+        }
+    }
+    if counter - chain.index > future_limit {
+        fail .FutureMessage
+    }
+    if counter == 4294967295 {
+        fail .CounterExhausted
+    }
+    let key = chain.key
+    let new_skipped: Vec<SkippedKey> = []
+    let c = chain.index
+    while c < counter {
+        let (seed, next_key) = chain_step(key)
+        new_skipped.push(SkippedKey { index: c, seed })
+        key = next_key
+        c += 1
+    }
+    let (seed, next_key) = chain_step(key)
+    ChainPlan {
+        seed,
+        consume_pos: .None,
+        advance_index: counter + 1,
+        advance_key: next_key,
+        new_skipped,
+    }
+}
+
+pub fn chain_apply_plan(mut chain: Chain, plan: ChainPlan) {
+    match plan.consume_pos {
+        .Some(pos) => {
+            let kept: Vec<SkippedKey> = []
+            let i: u64 = 0
+            while i < chain.skipped.len() {
+                if i != pos {
+                    kept.push(chain.skipped[i])
+                }
+                i += 1
+            }
+            chain.skipped = kept
+        }
+        .None => {
+            chain.index = plan.advance_index
+            chain.key = plan.advance_key
+            let i: u64 = 0
+            while i < plan.new_skipped.len() {
+                chain_push_skipped(mut chain, plan.new_skipped[i])
+                i += 1
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PendingPreKey {
+    pub pre_key_id: Option<u32>
+    pub signed_pre_key_id: Option<u32>
+    pub base_key: [u8; 32]
+    pub kyber_pre_key_id: Option<u32>
+    pub kyber_ciphertext_present: bool
+}
+
+@derive(Eq)
+pub struct Session {
+    pub version: u32
+    pub local_identity: [u8; 32]
+    pub remote_identity: [u8; 32]
+    pub root: [u8; 32]
+    pub previous_counter: u32
+    pub local_registration: u32
+    pub remote_registration: u32
+    pub alice_base_key: Option<[u8; 32]>
+    pub sender: Option<Chain>
+    pub receivers: Vec<Chain>
+    pub pending_pre_key: Option<PendingPreKey>
+}
+
+@derive(Copy, Eq)
+pub struct Reservation {
+    pub ceiling: Option<u32>
+    pub incarnation: Option<[u8; 16]>
+    pub committed: bool
+    pub waived: bool
+}
+
+pub fn reservation_new() -> Reservation {
+    Reservation { ceiling: .None, incarnation: .None, committed: false, waived: false }
+}
+
+pub fn reservation_prepare(mut r: Reservation, next_counter: u32, count: u32, incarnation: [u8; 16]) -> u32 fails { SignalError } {
+    if count == 0 || count > 2000 {
+        fail .Encoding("invalid reservation size")
+    }
+    let ceiling64 = next_counter.to_u64() + count.to_u64()
+    if ceiling64 > 4294967295 {
+        fail .CounterExhausted
+    }
+    let ceiling = ceiling64.to_u32()
+    match r.ceiling {
+        .Some(old) => {
+            if ceiling < old {
+                fail .Encoding("reservation cannot decrease")
+            }
+        }
+        .None => {}
+    }
+    r.ceiling = .Some(ceiling)
+    r.incarnation = .Some(incarnation)
+    r.committed = false
+    r.waived = false
+    ceiling
+}
+
+pub fn reservation_permits(r: Reservation, index: u32) -> bool {
+    if r.waived {
+        return true
+    }
+    if !r.committed {
+        return false
+    }
+    match r.ceiling {
+        .Some(ceiling) => index < ceiling,
+        .None => false,
+    }
+}
+
+pub fn reservation_mark_committed(mut r: Reservation) {
+    r.committed = true
+}
+
+pub fn reservation_waive(mut r: Reservation) {
+    r.ceiling = .None
+    r.incarnation = .None
+    r.committed = false
+    r.waived = true
+}
+
+pub fn reservation_reset(mut r: Reservation) {
+    r.ceiling = .None
+    r.incarnation = .None
+    r.committed = false
+    r.waived = false
+}
+
+pub fn reservation_rebase(mut r: Reservation) {
+    match r.ceiling {
+        .Some(ceiling) => {
+            if ceiling > 64 {
+                r.ceiling = .Some(64)
+            }
+        }
+        .None => {}
+    }
+    r.committed = false
+    r.incarnation = .None
+}
+
+pub fn reservation_requires_durable_commit(r: Reservation) -> bool {
+    !r.waived && r.ceiling.is_some() && !r.committed
+}
+
+@derive(Eq)
+pub struct SessionRecord {
+    pub current: Option<Session>
+    pub reservation: Reservation
+}
+
+pub fn session_record_new(session: Session) -> SessionRecord {
+    SessionRecord { current: .Some(session.clone()), reservation: reservation_new() }
+}
+
+pub fn agreement_signal(secret: [u8; 32], peer_public: [u8; 32]) -> [u8; 32] fails { SignalError } {
+    try { agreement(secret, peer_public)? } catch {
+        _ => fail .Crypto
+    }
+}
+
+pub fn initial_secrets(pairs: Vec<([u8; 32], [u8; 32])>) -> ([u8; 32], [u8; 32]) fails { SignalError } {
+    let transcript = std.bytes.Bytes.new()
+    let p: u64 = 0
+    while p < 32 {
+        transcript.push_byte(255)
+        p += 1
+    }
+    let i: u64 = 0
+    while i < pairs.len() {
+        let (priv_key, pub_key) = pairs[i]
+        transcript.push_bytes(agreement_signal(priv_key, pub_key)?)
+        i += 1
+    }
+    let material = hkdf_sha256_zero_salt(transcript.view_of(), b"WhisperText", 64)?
+    (slice32(material, 0), slice32(material, 32))
+}
+
+pub fn fresh_root_step(root: [u8; 32], remote_public: [u8; 32], random32: [u8; 32]) -> (KeyPair, [u8; 32], [u8; 32]) fails { SignalError } {
+    let fresh = KeyPair.generate(random32)
+    let shared = agreement_signal(fresh.secret, remote_public)?
+    let (next_root, chain) = root_step(root, shared)?
+    (fresh, next_root, chain)
+}
+
+@derive(Copy, Eq)
+pub struct InitiatorParams {
+    pub local_identity: KeyPair
+    pub local_registration: u32
+    pub remote_identity: [u8; 32]
+    pub remote_registration: u32
+    pub remote_signed_pre_key: [u8; 32]
+    pub remote_signed_pre_key_id: u32
+    pub remote_signed_pre_key_signature: [u8; 64]
+    pub remote_one_time_pre_key: Option<(u32, [u8; 32])>
+    pub base_key: KeyPair
+}
+
+@derive(Copy, Eq)
+pub struct ResponderParams {
+    pub local_identity: KeyPair
+    pub local_registration: u32
+    pub local_signed_pre_key: KeyPair
+    pub local_one_time_pre_key: Option<KeyPair>
+    pub remote_identity: [u8; 32]
+    pub remote_base_key: [u8; 32]
+    pub remote_registration: u32
+}
+
+pub fn initialize_initiator(params: InitiatorParams, ratchet_random32: [u8; 32]) -> Session fails { SignalError } {
+    if !xeddsa_verify(params.remote_identity, tagged_key(params.remote_signed_pre_key), params.remote_signed_pre_key_signature) {
+        fail .Authentication
+    }
+    let pairs: Vec<([u8; 32], [u8; 32])> = [
+        (params.local_identity.secret, params.remote_signed_pre_key),
+        (params.base_key.secret, params.remote_identity),
+        (params.base_key.secret, params.remote_signed_pre_key),
+    ]
+    let opk_id: Option<u32> = .None
+    match params.remote_one_time_pre_key {
+        .Some(pair) => {
+            pairs.push((params.base_key.secret, pair.1))
+            opk_id = .Some(pair.0)
+        }
+        .None => {}
+    }
+    let (root0, initial_chain) = initial_secrets(pairs)?
+    let (fresh, next_root, sending) = fresh_root_step(root0, params.remote_signed_pre_key, ratchet_random32)?
+    let receivers: Vec<Chain> = []
+    receivers.push(chain_new(params.remote_signed_pre_key, .None, initial_chain))
+    Session {
+        version: 3,
+        local_identity: params.local_identity.public,
+        remote_identity: params.remote_identity,
+        root: next_root,
+        previous_counter: 0,
+        local_registration: params.local_registration,
+        remote_registration: params.remote_registration,
+        alice_base_key: .Some(params.base_key.public),
+        sender: .Some(chain_new(fresh.public, .Some(fresh.secret), sending)),
+        receivers,
+        pending_pre_key: .Some(PendingPreKey {
+            pre_key_id: opk_id,
+            signed_pre_key_id: .Some(params.remote_signed_pre_key_id),
+            base_key: params.base_key.public,
+            kyber_pre_key_id: .None,
+            kyber_ciphertext_present: false,
+        }),
+    }
+}
+
+pub fn initialize_responder(params: ResponderParams) -> Session fails { SignalError } {
+    if !is_canonical_public_key(params.remote_base_key) {
+        fail .NonCanonicalBaseKey
+    }
+    let pairs: Vec<([u8; 32], [u8; 32])> = [
+        (params.local_signed_pre_key.secret, params.remote_identity),
+        (params.local_identity.secret, params.remote_base_key),
+        (params.local_signed_pre_key.secret, params.remote_base_key),
+    ]
+    match params.local_one_time_pre_key {
+        .Some(opk) => {
+            pairs.push((opk.secret, params.remote_base_key))
+        }
+        .None => {}
+    }
+    let (root, chain) = initial_secrets(pairs)?
+    Session {
+        version: 3,
+        local_identity: params.local_identity.public,
+        remote_identity: params.remote_identity,
+        root,
+        previous_counter: 0,
+        local_registration: params.local_registration,
+        remote_registration: params.remote_registration,
+        alice_base_key: .Some(params.remote_base_key),
+        sender: .Some(chain_new(params.local_signed_pre_key.public, .Some(params.local_signed_pre_key.secret), chain)),
+        receivers: [],
+        pending_pre_key: .None,
+    }
+}
+
+pub fn varint_len(value: u64) -> u64 {
+    let v = value
+    let len = 1u64
+    while v >= 128 {
+        v >>= 7
+        len += 1
+    }
+    len
+}
+
+pub fn signal_encoded_len(counter: u32, previous_counter: u32, ciphertext_len: u64) -> u64 {
+    1 + (varint_len((1 << 3) | 2) + varint_len(33) + 33)
+        + (varint_len(2 << 3) + varint_len(counter.to_u64()))
+        + (varint_len(3 << 3) + varint_len(previous_counter.to_u64()))
+        + (varint_len((4 << 3) | 2) + varint_len(ciphertext_len) + ciphertext_len)
+        + 8
+}
+
+pub fn session_encrypt(mut record: SessionRecord, plaintext: [u8]) -> Vec<u8> fails { SignalError } {
+    let session = match record.current.clone() {
+        .Some(sess) => sess,
+        .None => fail .MissingKey,
+    }
+    if session.version != 3 && session.version != 4 {
+        fail .Version
+    }
+    let sender = match session.sender.clone() {
+        .Some(chain) => chain,
+        .None => fail .MissingKey,
+    }
+    if !reservation_permits(record.reservation, sender.index) {
+        fail .ReservationRequired
+    }
+    let message_key = chain_step_message(mut sender)?
+    let expanded = expand_message_keys(message_key.seed)?
+    let ciphertext = aes256_cbc_encrypt(expanded.cipher, expanded.iv, plaintext)
+    let version = session.version.to_u8()
+    let wrapper: Option<PreKeySignalMessage> = match session.pending_pre_key.clone() {
+        .Some(pending) => .Some(PreKeySignalMessage {
+            registration: session.local_registration,
+            pre_key_id: pending.pre_key_id,
+            signed_pre_key_id: match pending.signed_pre_key_id { .Some(id) => id, .None => 0 },
+            base_key: pending.base_key,
+            identity: session.local_identity,
+            message: [],
+            kyber_pre_key_id: pending.kyber_pre_key_id,
+            kyber_ciphertext: if pending.kyber_ciphertext_present { .Some([]) } else { .None },
+        }),
+        .None => .None,
+    }
+    let has_wrapper = wrapper.is_some()
+    let out = std.bytes.Bytes.new()
+    match wrapper.clone() {
+        .Some(w) => {
+            out.push_bytes(w.encode_prefix(version, signal_encoded_len(message_key.index, session.previous_counter, ciphertext.len())))
+        }
+        .None => {}
+    }
+    let inner_start = out.len()
+    SignalMessage.write_prefix(mut out, version, sender.ratchet, message_key.index, session.previous_counter, ciphertext.len())
+    out.push_bytes(ciphertext)
+    let unsigned = bytes_range(out.view_of(), inner_start, out.len() - inner_start)
+    let mac = hmac_sha256_parts3(expanded.mac, tagged_key(session.local_identity), tagged_key(session.remote_identity), unsigned)
+    let mi: u64 = 0
+    while mi < 8 {
+        out.push_byte(mac[mi])
+        mi += 1
+    }
+    if out.len() - inner_start - 9 > MAX_MESSAGE_SIZE {
+        fail .Encoding("protobuf size limit")
+    }
+    if has_wrapper {
+        let pending = match session.pending_pre_key.clone() { .Some(p) => p, .None => fail .MissingKey }
+        if pending.kyber_pre_key_id.is_some() != pending.kyber_ciphertext_present {
+            fail .MissingKey
+        }
+        match pending.signed_pre_key_id {
+            .Some(_id) => {}
+            .None => fail .MissingKey,
+        }
+        match wrapper.clone() {
+            .Some(w) => {
+                out.push_bytes(w.encode_suffix())
+            }
+            .None => {}
+        }
+        if out.len() - 1 > MAX_MESSAGE_SIZE {
+            fail .Encoding("protobuf size limit")
+        }
+    }
+    session.sender = .Some(sender)
+    record.current = .Some(session)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn future_limit_for(session: Session) -> u32 {
+    if session.local_identity == session.remote_identity {
+        SELF_FUTURE_LIMIT
+    } else {
+        PEER_FUTURE_LIMIT
+    }
+}
+
+pub fn authenticate_and_decrypt(session: Session, chain: Chain, input: [u8], msg: SignalMessage, plan: ChainPlan) -> Vec<u8> fails { SignalError } {
+    let expanded = expand_message_keys(plan.seed)?
+    let unsigned = bytes_range(input, 0, input.len() - 8)
+    let mac = hmac_sha256_parts3(expanded.mac, tagged_key(session.remote_identity), tagged_key(session.local_identity), unsigned)
+    if slice8(mac, 0) != msg.mac {
+        fail .Authentication
+    }
+    aes256_cbc_decrypt(expanded.cipher, expanded.iv, msg.ciphertext)?
+}
+
+pub fn session_decrypt(mut record: SessionRecord, input: [u8], ratchet_random32: [u8; 32]) -> Vec<u8> fails { SignalError } {
+    let msg = SignalMessage.decode(input)?
+    let session = match record.current.clone() {
+        .Some(sess) => sess,
+        .None => fail .MissingKey,
+    }
+    if session.version != 3 && session.version != 4 {
+        fail .Version
+    }
+    let limit = future_limit_for(session)
+    let receiver_pos = session.receivers.len()
+    let find_i: u64 = 0
+    while find_i < session.receivers.len() {
+        if session.receivers[find_i].ratchet == msg.ratchet {
+            receiver_pos = find_i
+            break
+        }
+        find_i += 1
+    }
+    if receiver_pos < session.receivers.len() {
+        let chain = session.receivers[receiver_pos].clone()
+        let plan = chain_plan(chain.clone(), msg.counter, limit)?
+        let plaintext = authenticate_and_decrypt(session.clone(), chain.clone(), input, msg.clone(), plan.clone())?
+        let updated = chain
+        chain_apply_plan(mut updated, plan)
+        session.receivers[receiver_pos] = updated
+        session.pending_pre_key = .None
+        record.current = .Some(session)
+        return plaintext
+    }
+    let old_sender = match session.sender.clone() {
+        .Some(chain) => chain,
+        .None => fail .MissingKey,
+    }
+    let old_private = match old_sender.private.clone() {
+        .Some(priv_key) => priv_key,
+        .None => fail .MissingKey,
+    }
+    let shared_recv = agreement_signal(old_private, msg.ratchet)?
+    let (recv_root, recv_chain_key) = root_step(session.root, shared_recv)?
+    let recv_chain = chain_new(msg.ratchet, .None, recv_chain_key)
+    let plan = chain_plan(recv_chain.clone(), msg.counter, limit)?
+    let plaintext = authenticate_and_decrypt(session.clone(), recv_chain.clone(), input, msg.clone(), plan.clone())?
+    let fresh = KeyPair.generate(ratchet_random32)
+    let shared_send = agreement_signal(fresh.secret, msg.ratchet)?
+    let (next_root, sending_key) = root_step(recv_root, shared_send)?
+    let new_chain = recv_chain
+    chain_apply_plan(mut new_chain, plan)
+    if session.receivers.len() >= 5 {
+        let kept: Vec<Chain> = []
+        let i: u64 = 1
+        while i < session.receivers.len() {
+            kept.push(session.receivers[i].clone())
+            i += 1
+        }
+        session.receivers = kept
+    }
+    if session.receivers.len() == 4 {
+        // reserve_exact is an allocation property in the oracle; cap is 5.
+    }
+    session.receivers.push(new_chain)
+    session.previous_counter = if old_sender.index == 0 { 0 } else { old_sender.index - 1 }
+    session.root = next_root
+    session.sender = .Some(chain_new(fresh.public, .Some(fresh.secret), sending_key))
+    session.pending_pre_key = .None
+    record.current = .Some(session)
+    reservation_rebase(mut record.reservation)
+    plaintext
+}
+
+pub fn base_key_matches(stored: [u8; 32], candidate: [u8; 32]) -> bool {
+    fe_from_bytes(stored) == fe_from_bytes(candidate)
+}
+
+pub fn session_decrypt_prekey(mut record: SessionRecord, input: [u8], params: ResponderParams, ratchet_random32: [u8; 32]) -> Vec<u8> fails { SignalError } {
+    let wrapper = PreKeySignalMessage.decode(input)?
+    if wrapper.identity != params.remote_identity || wrapper.base_key != params.remote_base_key || wrapper.registration != params.remote_registration {
+        fail .IdentityChanged
+    }
+    let existing = false
+    match record.current.clone() {
+        .Some(sess) => {
+            if sess.remote_identity == wrapper.identity {
+                match sess.alice_base_key {
+                    .Some(stored) => {
+                        if base_key_matches(stored, wrapper.base_key) {
+                            existing = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
+    if existing {
+        return session_decrypt(mut record, wrapper.message, ratchet_random32)?
+    }
+    if wrapper.pre_key_id.is_some() != params.local_one_time_pre_key.is_some() {
+        fail .MissingKey
+    }
+    if wrapper.kyber_pre_key_id.is_some() || wrapper.kyber_ciphertext.is_some() {
+        fail .MissingKey
+    }
+    if !is_canonical_public_key(wrapper.base_key) {
+        fail .NonCanonicalBaseKey
+    }
+    match record.current.clone() {
+        .Some(sess) => {
+            if sess.remote_identity != wrapper.identity {
+                fail .IdentityChanged
+            }
+        }
+        .None => {}
+    }
+    let candidate_state = initialize_responder(params)?
+    candidate_state.version = (input[0] >> 4).to_u32()
+    let candidate = SessionRecord { current: .Some(candidate_state), reservation: record.reservation.clone() }
+    let plaintext = session_decrypt(mut candidate, wrapper.message, ratchet_random32)?
+    record.current = candidate.current
+    reservation_reset(mut record.reservation)
+    plaintext
+}
