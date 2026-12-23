@@ -1,0 +1,497 @@
+namespace parcel1_binary
+
+// JID (PUBLIC_SPEC section 3).
+
+pub const SERVER_PN: str = "s.whatsapp.net"
+pub const SERVER_LID: str = "lid"
+pub const SERVER_GROUP: str = "g.us"
+pub const SERVER_BROADCAST: str = "broadcast"
+pub const SERVER_NEWSLETTER: str = "newsletter"
+pub const SERVER_HOSTED: str = "hosted"
+pub const SERVER_HOSTED_LID: str = "hosted.lid"
+pub const SERVER_MSGR: str = "msgr"
+pub const SERVER_INTEROP: str = "interop"
+pub const SERVER_BOT: str = "bot"
+pub const SERVER_CALL: str = "call"
+pub const SERVER_PN_LEGACY: str = "c.us"
+pub const STATUS_BROADCAST_USER: str = "status"
+pub const PSA_USER: str = "0"
+
+@derive(Copy, Eq, Show)
+pub enum Server {
+    Pn, Lid, Group, Broadcast, Newsletter, Hosted, HostedLid, Messenger, Interop, Bot, Call,
+}
+
+pub fn Server.as_str(s: Server) -> str {
+    match s {
+        Server.Pn => SERVER_PN,
+        Server.Lid => SERVER_LID,
+        Server.Group => SERVER_GROUP,
+        Server.Broadcast => SERVER_BROADCAST,
+        Server.Newsletter => SERVER_NEWSLETTER,
+        Server.Hosted => SERVER_HOSTED,
+        Server.HostedLid => SERVER_HOSTED_LID,
+        Server.Messenger => SERVER_MSGR,
+        Server.Interop => SERVER_INTEROP,
+        Server.Bot => SERVER_BOT,
+        Server.Call => SERVER_CALL,
+    }
+}
+
+pub fn Server.display(s: Server) -> str { s.as_str() }
+
+pub fn Server.parse_known(text: str) -> Option<Server> {
+    match text {
+        "s.whatsapp.net" => Option.Some(Server.Pn),
+        "c.us" => Option.Some(Server.Pn),
+        "lid" => Option.Some(Server.Lid),
+        "g.us" => Option.Some(Server.Group),
+        "broadcast" => Option.Some(Server.Broadcast),
+        "newsletter" => Option.Some(Server.Newsletter),
+        "hosted" => Option.Some(Server.Hosted),
+        "hosted.lid" => Option.Some(Server.HostedLid),
+        "msgr" => Option.Some(Server.Messenger),
+        "interop" => Option.Some(Server.Interop),
+        "bot" => Option.Some(Server.Bot),
+        "call" => Option.Some(Server.Call),
+        _ => Option.None,
+    }
+}
+
+pub fn unknown_server_msg(text: str) -> str {
+    "unknown server (${text.len()} bytes)"
+}
+
+pub fn server_from_str(text: str) -> Server fails { JidError } {
+    match Server.parse_known(text) {
+        Option.Some(s) => s,
+        Option.None => fail JidError.InvalidFormat(unknown_server_msg(text)),
+    }
+}
+
+pub fn Server.user_server(s: Server) -> Server {
+    match s {
+        Server.Hosted => Server.Pn,
+        Server.HostedLid => Server.Lid,
+        _ => s,
+    }
+}
+
+pub fn Server.default() -> Server { Server.Pn }
+
+pub fn Server.with_hosting(s: Server, hosted: bool) -> Server {
+    if hosted {
+        match s {
+            Server.Pn => Server.Hosted,
+            Server.Lid => Server.HostedLid,
+            _ => s,
+        }
+    } else {
+        s.user_server()
+    }
+}
+
+pub fn Server.is_pn_family(s: Server) -> bool { s == Server.Pn || s == Server.Hosted }
+pub fn Server.is_lid_family(s: Server) -> bool { s == Server.Lid || s == Server.HostedLid }
+pub fn Server.is_ad(s: Server) -> bool { s.is_pn_family() || s.is_lid_family() }
+
+pub fn Server.renders_agent(s: Server) -> bool { !s.is_ad() }
+
+pub fn Server.carries_phone_number(s: Server) -> bool {
+    s == Server.Pn || s == Server.Hosted || s == Server.Messenger || s == Server.Interop
+}
+
+pub fn Server.eq_str(s: Server, text: str) -> bool { s.as_str() == text }
+
+pub struct Jid {
+    pub user: str,
+    pub server: Server,
+    pub agent: u64 = 0,
+    pub device: u64 = 0,
+    pub integrator: u64 = 0,
+}
+
+pub struct JidRef {
+    pub user: str,
+    pub server: Server,
+    pub agent: u64 = 0,
+    pub device: u64 = 0,
+    pub integrator: u64 = 0,
+}
+
+pub struct JidParts {
+    pub user: str,
+    pub agent: u64,
+    pub device: u64,
+    pub server: str,
+}
+
+pub struct DeviceKey {
+    pub user: str,
+    pub server: Server,
+    pub device: u64,
+}
+
+impl std.Eq for DeviceKey {
+    pub fn eq(a: DeviceKey, b: DeviceKey) -> bool {
+        a.user == b.user && a.server == b.server && a.device == b.device
+    }
+}
+
+// ---- constructors ----
+
+pub fn Jid.new(user: str, server: Server) -> Jid {
+    Jid { user: user.clone(), server }
+}
+pub fn Jid.pn(user: str) -> Jid { Jid.new(user, Server.Pn) }
+pub fn Jid.lid(user: str) -> Jid { Jid.new(user, Server.Lid) }
+pub fn Jid.group(user: str) -> Jid { Jid.new(user, Server.Group) }
+pub fn Jid.newsletter(user: str) -> Jid { Jid.new(user, Server.Newsletter) }
+pub fn Jid.pn_device(user: str, device: u64) -> Jid {
+    Jid { user: user.clone(), server: Server.Pn, device }
+}
+pub fn Jid.lid_device(user: str, device: u64) -> Jid {
+    Jid { user: user.clone(), server: Server.Lid, device }
+}
+pub fn Jid.status_broadcast() -> Jid {
+    Jid { user: STATUS_BROADCAST_USER, server: Server.Broadcast }
+}
+pub fn Jid.default() -> Jid { Jid { user: "", server: Server.Pn } }
+pub fn JidRef.default() -> JidRef { JidRef { user: "", server: Server.Pn } }
+
+pub fn Jid.as_ref(j: Jid) -> JidRef {
+    JidRef { user: j.user.clone(), server: j.server, agent: j.agent, device: j.device, integrator: j.integrator }
+}
+pub fn JidRef.to_owned(r: JidRef) -> Jid {
+    Jid { user: r.user.clone(), server: r.server, agent: r.agent, device: r.device, integrator: r.integrator }
+}
+pub fn JidRef.to_jid(r: JidRef) -> Jid { r.to_owned() }
+
+// ---- display ----
+
+pub fn jid_display(user: str, server: Server, agent: u64, device: u64) -> str {
+    if user.len() == 0 { return server.as_str() }
+    let out = user.clone()
+    if agent > 0 && server.renders_agent() {
+        out.push(".")
+        std.text.push_u64(mut out, agent)
+    }
+    if device > 0 {
+        out.push(":")
+        std.text.push_u64(mut out, device)
+    }
+    out.push("@")
+    out.push(server.as_str())
+    out
+}
+
+pub fn Jid.display(j: Jid) -> str { jid_display(j.user, j.server, j.agent, j.device) }
+pub fn JidRef.display(r: JidRef) -> str { jid_display(r.user, r.server, r.agent, r.device) }
+pub fn Jid.push_to(j: Jid, mut out: str) { out.push(j.display()) }
+pub fn Jid.write_display_to(j: Jid, mut out: str) { out.push(j.display()) }
+pub fn push_jid_to_string(j: Jid, mut out: str) { out.push(j.display()) }
+pub fn push_jid_to_compact(j: Jid, mut out: str) { out.push(j.display()) }
+pub fn jid_ref_to_compact(r: JidRef, mut out: str) { out.push(r.display()) }
+
+pub fn Jid.to_non_ad_string(j: Jid) -> str {
+    if j.user.len() == 0 { return j.server.as_str() }
+    "${j.user}@${j.server.as_str()}"
+}
+pub fn Jid.to_non_ad_arc_str(j: Jid) -> str { j.to_non_ad_string() }
+pub fn JidRef.to_non_ad_string(r: JidRef) -> str { r.to_owned().to_non_ad_string() }
+
+pub fn Jid.to_phash_form_string(j: Jid) -> str {
+    if j.user.len() == 0 { return j.server.as_str() }
+    "${j.user}.0:${j.device}@${j.server.as_str()}"
+}
+pub fn Jid.push_phash_form_to(j: Jid, mut out: str) { out.push(j.to_phash_form_string()) }
+pub fn JidRef.to_phash_form_string(r: JidRef) -> str { r.to_owned().to_phash_form_string() }
+
+// ---- parse ----
+
+// Numeric component with Rust grammar (+ optional, leading zeros).
+// Returns (ok, value); value saturates above the caller's range check by
+// reporting ok=false on overflow of u64 as well.
+pub fn parse_component(s: str) -> (bool, u64) {
+    let (v, err) = parse_rust_u64(s)
+    (err.len() == 0, v)
+}
+
+pub fn parse_jid_fast(text: str) -> Option<JidParts> {
+    let at = match str_find_byte(text, 64) {
+        Option.Some(i) => i,
+        Option.None => return Option.None,
+    }
+    if at == 0 { return Option.None }
+    let user_part = slice_str(text, 0, at)
+    let server = slice_str(text, at + 1, text.len())
+    if server == "lid" {
+        // dot belongs to the user; device after the last ':'
+        match str_rfind_byte(user_part, 58) {
+            Option.Some(c) => {
+                let (ok, v) = parse_component(slice_str(user_part, c + 1, user_part.len()))
+                let device = if ok && v <= 65535 { v } else { 0 }
+                Option.Some(JidParts { user: slice_str(user_part, 0, c), agent: 0, device, server })
+            },
+            Option.None => Option.Some(JidParts { user: user_part, agent: 0, device: 0, server }),
+        }
+    } else {
+        let rest = user_part
+        let device: u64 = 0
+        match str_rfind_byte(rest, 58) {
+            Option.Some(c) => {
+                let (ok, v) = parse_component(slice_str(rest, c + 1, rest.len()))
+                if ok && v <= 65535 { device = v }
+                rest = slice_str(rest, 0, c)
+            },
+            Option.None => {},
+        }
+        let agent: u64 = 0
+        match str_rfind_byte(rest, 46) {
+            Option.Some(d) => {
+                let (ok, v) = parse_component(slice_str(rest, d + 1, rest.len()))
+                if ok && v <= 255 {
+                    agent = v
+                    rest = slice_str(rest, 0, d)
+                }
+            },
+            Option.None => {},
+        }
+        Option.Some(JidParts { user: rest, agent, device, server })
+    }
+}
+
+pub fn parse_jid_ref(text: str) -> Option<JidRef> {
+    let parts = match parse_jid_fast(text) {
+        Option.Some(p) => p,
+        Option.None => return Option.None,
+    }
+    match Server.parse_known(parts.server) {
+        Option.Some(server) => Option.Some(JidRef {
+            user: parts.user.clone(), server, agent: parts.agent, device: parts.device, integrator: 0,
+        }),
+        Option.None => Option.None,
+    }
+}
+
+pub fn Jid.from_str(text: str) -> Jid fails { JidError } {
+    let at = match str_find_byte(text, 64) {
+        Option.Some(i) => i,
+        Option.None => {
+            // whole input is the server
+            let server = server_from_str(text)?
+            return Jid { user: "", server }
+        },
+    }
+    if at == 0 {
+        let server = server_from_str(slice_str(text, 1, text.len()))?
+        return Jid { user: "", server }
+    }
+    let parts = match parse_jid_fast(text) {
+        Option.Some(p) => p,
+        Option.None => fail JidError.InvalidFormat(unknown_server_msg(text)),
+    }
+    match Server.parse_known(parts.server) {
+        Option.Some(server) => Jid {
+            user: parts.user.clone(), server, agent: parts.agent, device: parts.device, integrator: 0,
+        },
+        Option.None => {
+            // Compatibility fallback: strict device (last ':'), then agent
+            // range, then server. Errors in that order.
+            let user_part = slice_str(text, 0, at)
+            let rest = user_part
+            match str_rfind_byte(rest, 58) {
+                Option.Some(c) => {
+                    let dev_text = slice_str(rest, c + 1, rest.len())
+                    let (v, err) = parse_rust_u64(dev_text)
+                    if err.len() > 0 { fail JidError.Parse(err) }
+                    if v > 65535 { fail JidError.Parse("number too large to fit in target type") }
+                    rest = slice_str(rest, 0, c)
+                },
+                Option.None => {},
+            }
+            match str_rfind_byte(rest, 46) {
+                Option.Some(d) => {
+                    let (ok, v) = parse_component(slice_str(rest, d + 1, rest.len()))
+                    if ok && v > 255 {
+                        fail JidError.InvalidFormat("Agent component out of range: ${v}")
+                    }
+                },
+                Option.None => {},
+            }
+            fail JidError.InvalidFormat(unknown_server_msg(parts.server))
+        },
+    }
+}
+
+pub fn jid_from_string(move text: str) -> Jid fails { JidError } { Jid.from_str(text)? }
+
+// ---- predicates and transforms (Jid; JidRef delegates) ----
+
+pub fn Jid.is_ad(j: Jid) -> bool { j.device > 0 && j.server.is_ad() }
+pub fn Jid.is_interop(j: Jid) -> bool { j.server == Server.Interop && j.integrator > 0 }
+pub fn Jid.is_messenger(j: Jid) -> bool { j.server == Server.Messenger && j.device > 0 }
+pub fn Jid.is_group(j: Jid) -> bool { j.server == Server.Group }
+pub fn Jid.is_status_broadcast(j: Jid) -> bool {
+    j.user == STATUS_BROADCAST_USER && j.server == Server.Broadcast
+}
+pub fn Jid.is_broadcast_list(j: Jid) -> bool {
+    j.server == Server.Broadcast && j.user != STATUS_BROADCAST_USER
+}
+pub fn Jid.is_psa(j: Jid) -> bool { j.user == PSA_USER && j.server == Server.Pn }
+pub fn Jid.is_bot(j: Jid) -> bool {
+    if j.server == Server.Bot { return true }
+    j.server == Server.Pn && j.device == 0 &&
+        (j.user.starts_with("1313555") || j.user.starts_with("131655500"))
+}
+pub fn Jid.is_newsletter(j: Jid) -> bool { j.server == Server.Newsletter }
+pub fn Jid.is_hosted(j: Jid) -> bool {
+    j.device == 99 || j.server == Server.Hosted || j.server == Server.HostedLid
+}
+pub fn Jid.is_empty(j: Jid) -> bool { j.user.len() == 0 }
+pub fn Jid.is_same_user_as(j: Jid, other: Jid) -> bool { j.user == other.user }
+pub fn Jid.is_pn(j: Jid) -> bool { j.server == Server.Pn }
+pub fn Jid.is_lid(j: Jid) -> bool { j.server == Server.Lid }
+pub fn Jid.user_base(j: Jid) -> str {
+    match str_find_byte(j.user, 58) {
+        Option.Some(c) => slice_str(j.user, 0, c),
+        Option.None => j.user.clone(),
+    }
+}
+
+pub fn Jid.with_device(j: Jid, device: u64) -> Jid {
+    Jid { user: j.user.clone(), server: j.server, agent: j.agent, device, integrator: j.integrator }
+}
+pub fn Jid.with_device_hosting(j: Jid, device: u64, hosted: bool) -> Jid {
+    let server = if j.server.is_ad() {
+        j.server.with_hosting(hosted)
+    } else {
+        j.server
+    }
+    Jid { user: j.user.clone(), server, agent: j.agent, device, integrator: j.integrator }
+}
+pub fn Jid.to_non_ad(j: Jid) -> Jid {
+    Jid { user: j.user.clone(), server: j.server, agent: 0, device: 0, integrator: j.integrator }
+}
+pub fn Jid.into_non_ad(move j: Jid) -> Jid { j.to_non_ad() }
+pub fn Jid.to_user_jid(j: Jid) -> Jid {
+    Jid { user: j.user.clone(), server: j.server.user_server(), agent: 0, device: 0, integrator: j.integrator }
+}
+pub fn Jid.identity_agent(j: Jid) -> u64 {
+    if j.server.renders_agent() { j.agent } else { 0 }
+}
+pub fn Jid.is_same_chat_as(j: Jid, other: Jid) -> bool {
+    j.user == other.user && j.server == other.server && j.integrator == other.integrator &&
+        j.identity_agent() == other.identity_agent()
+}
+pub fn Jid.matches_user_or_lid(j: Jid, other: Jid) -> bool { j.user == other.user }
+pub fn Jid.device_eq(j: Jid, other: Jid) -> bool {
+    j.user == other.user && j.server == other.server && j.device == other.device
+}
+pub fn Jid.device_key(j: Jid) -> DeviceKey {
+    DeviceKey { user: j.user.clone(), server: j.server, device: j.device }
+}
+pub fn Jid.display_eq(j: Jid, other: str) -> bool { j.display() == other }
+pub fn Jid.display_eq_jid(j: Jid, other: JidRef) -> bool { j.display() == other.display() }
+
+// Identity: agent normalized by identity_agent; integrator always counts.
+pub fn jid_identity_eq(a_user: str, a_server: Server, a_agent: u64, a_device: u64, a_integrator: u64,
+                       b_user: str, b_server: Server, b_agent: u64, b_device: u64, b_integrator: u64) -> bool {
+    let aa = if a_server.renders_agent() { a_agent } else { 0 }
+    let bb = if b_server.renders_agent() { b_agent } else { 0 }
+    a_user == b_user && a_server == b_server && a_device == b_device &&
+        a_integrator == b_integrator && aa == bb
+}
+
+impl std.Eq for Jid {
+    pub fn eq(a: Jid, b: Jid) -> bool {
+        jid_identity_eq(a.user, a.server, a.agent, a.device, a.integrator,
+                        b.user, b.server, b.agent, b.device, b.integrator)
+    }
+}
+impl std.Eq for JidRef {
+    pub fn eq(a: JidRef, b: JidRef) -> bool {
+        jid_identity_eq(a.user, a.server, a.agent, a.device, a.integrator,
+                        b.user, b.server, b.agent, b.device, b.integrator)
+    }
+}
+pub fn jid_eq_ref(j: Jid, r: JidRef) -> bool {
+    jid_identity_eq(j.user, j.server, j.agent, j.device, j.integrator,
+                    r.user, r.server, r.agent, r.device, r.integrator)
+}
+
+pub fn jid_hash(user: str, server: Server, agent: u64, device: u64, integrator: u64) -> u64 {
+    let h = std.hash.WyHash.new(0)
+    let aa = if server.renders_agent() { agent } else { 0 }
+    h.update(user)
+    let buf: Vec<u8> = []
+    buf.push(server.as_str().len().to_u8())
+    for i in 0..8 { buf.push(((aa >> (i * 8)) & 255).to_u8()) }
+    for i in 0..8 { buf.push(((device >> (i * 8)) & 255).to_u8()) }
+    for i in 0..8 { buf.push(((integrator >> (i * 8)) & 255).to_u8()) }
+    h.update(server.as_str())
+    h.update(buf)
+    h.finish()
+}
+pub fn Jid.hash_value(j: Jid) -> u64 { jid_hash(j.user, j.server, j.agent, j.device, j.integrator) }
+pub fn JidRef.hash_value(r: JidRef) -> u64 { jid_hash(r.user, r.server, r.agent, r.device, r.integrator) }
+
+// JidRef predicate delegates
+pub fn JidRef.is_ad(r: JidRef) -> bool { r.to_owned().is_ad() }
+pub fn JidRef.is_interop(r: JidRef) -> bool { r.to_owned().is_interop() }
+pub fn JidRef.is_messenger(r: JidRef) -> bool { r.to_owned().is_messenger() }
+pub fn JidRef.is_group(r: JidRef) -> bool { r.to_owned().is_group() }
+pub fn JidRef.is_status_broadcast(r: JidRef) -> bool { r.to_owned().is_status_broadcast() }
+pub fn JidRef.is_broadcast_list(r: JidRef) -> bool { r.to_owned().is_broadcast_list() }
+pub fn JidRef.is_psa(r: JidRef) -> bool { r.to_owned().is_psa() }
+pub fn JidRef.is_bot(r: JidRef) -> bool { r.to_owned().is_bot() }
+pub fn JidRef.is_newsletter(r: JidRef) -> bool { r.to_owned().is_newsletter() }
+pub fn JidRef.is_hosted(r: JidRef) -> bool { r.to_owned().is_hosted() }
+pub fn JidRef.is_empty(r: JidRef) -> bool { r.to_owned().is_empty() }
+pub fn JidRef.is_pn(r: JidRef) -> bool { r.to_owned().is_pn() }
+pub fn JidRef.is_lid(r: JidRef) -> bool { r.to_owned().is_lid() }
+pub fn JidRef.user_base(r: JidRef) -> str { r.to_owned().user_base() }
+pub fn JidRef.identity_agent(r: JidRef) -> u64 { r.to_owned().identity_agent() }
+pub fn JidRef.with_device(r: JidRef, device: u64) -> JidRef { r.to_owned().with_device(device).as_ref() }
+pub fn JidRef.to_non_ad(r: JidRef) -> JidRef { r.to_owned().to_non_ad().as_ref() }
+pub fn JidRef.to_user_jid(r: JidRef) -> JidRef { r.to_owned().to_user_jid().as_ref() }
+pub fn JidRef.display_eq(r: JidRef, other: str) -> bool { r.display() == other }
+
+pub fn Server.debug_name(s: Server) -> str {
+    match s {
+        Server.Pn => "Pn",
+        Server.Lid => "Lid",
+        Server.Group => "Group",
+        Server.Broadcast => "Broadcast",
+        Server.Newsletter => "Newsletter",
+        Server.Hosted => "Hosted",
+        Server.HostedLid => "HostedLid",
+        Server.Messenger => "Messenger",
+        Server.Interop => "Interop",
+        Server.Bot => "Bot",
+        Server.Call => "Call",
+    }
+}
+
+pub fn Jid.debug(j: Jid) -> str {
+    "Jid { user: ${quote_debug(j.user)}, server: ${j.server.debug_name()}, agent: ${j.agent}, device: ${j.device}, integrator: ${j.integrator} }"
+}
+
+pub fn JidRef.debug(j: JidRef) -> str {
+    "JidRef { user: ${quote_debug(j.user)}, server: ${j.server.debug_name()}, agent: ${j.agent}, device: ${j.device}, integrator: ${j.integrator} }"
+}
+
+pub fn DeviceKey.hash_value(k: DeviceKey) -> u64 {
+    std.hash.xxh64("${k.user}@${k.server.as_str()}:${k.device}", 0)
+}
+
+impl std.Eq for JidParts {
+    pub fn eq(a: JidParts, b: JidParts) -> bool {
+        a.user == b.user && a.agent == b.agent && a.device == b.device
+            && a.server == b.server
+    }
+}
+
+pub fn JidRef.display_eq_jid(r: JidRef, other: JidRef) -> bool {
+    r.display() == other.display()
+}

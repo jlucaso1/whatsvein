@@ -1,0 +1,1018 @@
+/// Minimal WhatsApp binary codec: node / token / JID encode+decode,
+/// wire-compatible with the Rust oracle `wacore/binary` (encoder.rs,
+/// decoder.rs, token.rs, jid.rs), including its error taxonomy and its
+/// deliberate asymmetries (depth cap on decode only, LIST_8,0 content
+/// decoding to an empty child list, interop outbound not round-tripping).
+namespace parcel0_spike.codec
+
+/// Oracle error taxonomy (`wacore/binary` BinaryError). Payloads mirror the
+/// oracle: InvalidToken carries the offending token/nibble, LeftoverData the
+/// trailing byte count, InvalidUtf8 (valid_up_to, error_len) with
+/// error_len = -1 for an unexpected end, AttrParse/Zlib the oracle message.
+@derive(Eq)
+pub enum CodecError {
+    InvalidToken(u8)
+    InvalidNode
+    NonStringKey
+    AttrParse(str)
+    InvalidUtf8(u64, i64)
+    Zlib(str)
+    UnexpectedEof
+    EmptyData
+    LeftoverData(u64)
+    MaxDepthExceeded
+    UnexpectedFormatByte(u8)
+}
+
+pub fn CodecError.code(e: CodecError) -> str {
+    match e {
+        .InvalidToken(_) => "InvalidToken"
+        .InvalidNode => "InvalidNode"
+        .NonStringKey => "NonStringKey"
+        .AttrParse(_) => "AttrParse"
+        .InvalidUtf8(_, _) => "InvalidUtf8"
+        .Zlib(_) => "Zlib"
+        .UnexpectedEof => "UnexpectedEof"
+        .EmptyData => "EmptyData"
+        .LeftoverData(_) => "LeftoverData"
+        .MaxDepthExceeded => "MaxDepthExceeded"
+        .UnexpectedFormatByte(_) => "UnexpectedFormatByte"
+    }
+}
+
+/// JID text-parse error; message mirrors the oracle's JidError display.
+@derive(Eq)
+pub enum JidError {
+    InvalidFormat(str)
+}
+
+pub fn JidError.message(e: JidError) -> str {
+    match e {
+        .InvalidFormat(m) => m.clone()
+    }
+}
+
+pub const FORMAT_PLAIN: u8 = 0
+pub const FORMAT_COMPRESSED: u8 = 2
+pub const LIST_EMPTY: u8 = 0
+pub const DICTIONARY_0: u8 = 236
+pub const DICTIONARY_1: u8 = 237
+pub const DICTIONARY_2: u8 = 238
+pub const DICTIONARY_3: u8 = 239
+pub const INTEROP_JID: u8 = 245
+pub const FB_JID: u8 = 246
+pub const AD_JID: u8 = 247
+pub const LIST_8: u8 = 248
+pub const LIST_16: u8 = 249
+pub const JID_PAIR: u8 = 250
+pub const HEX_8: u8 = 251
+pub const BINARY_8: u8 = 252
+pub const BINARY_20: u8 = 253
+pub const BINARY_32: u8 = 254
+pub const NIBBLE_8: u8 = 255
+pub const PACKED_MAX: u8 = 127
+
+@derive(Copy, Eq)
+pub enum Server {
+    Pn
+    Lid
+    Group
+    Broadcast
+    Newsletter
+    Hosted
+    HostedLid
+    Messenger
+    Interop
+    Bot
+    Call
+}
+
+pub fn Server.name(s: Server) -> str {
+    match s {
+        .Pn => "s.whatsapp.net"
+        .Lid => "lid"
+        .Group => "g.us"
+        .Broadcast => "broadcast"
+        .Newsletter => "newsletter"
+        .Hosted => "hosted"
+        .HostedLid => "hosted.lid"
+        .Messenger => "msgr"
+        .Interop => "interop"
+        .Bot => "bot"
+        .Call => "call"
+    }
+}
+
+/// Known servers only; `c.us` collapses to Pn so it can never be rendered back.
+pub fn Server.parse(s: str) -> Option<Server> {
+    match s {
+        "s.whatsapp.net" => .Some(.Pn)
+        "c.us" => .Some(.Pn)
+        "lid" => .Some(.Lid)
+        "g.us" => .Some(.Group)
+        "broadcast" => .Some(.Broadcast)
+        "newsletter" => .Some(.Newsletter)
+        "hosted" => .Some(.Hosted)
+        "hosted.lid" => .Some(.HostedLid)
+        "msgr" => .Some(.Messenger)
+        "interop" => .Some(.Interop)
+        "bot" => .Some(.Bot)
+        "call" => .Some(.Call)
+        _ => .None
+    }
+}
+
+priv fn Server.supports_ad(s: Server) -> bool {
+    s is .Pn | .Lid | .Hosted | .HostedLid
+}
+
+priv fn Server.domain_byte(s: Server) -> u8 {
+    match s {
+        .Pn => 0
+        .Lid => 1
+        .Hosted => 128
+        .HostedLid => 129
+        _ => 0
+    }
+}
+
+@derive(Eq)
+pub struct Jid {
+    pub user: str
+    pub server: Server
+    pub agent: u8 = 0
+    pub device: u16 = 0
+    pub integrator: u16 = 0
+}
+
+/// Oracle display: `user[.agent][:device]@server`; agent renders only
+/// outside Pn/Lid/Hosted/HostedLid, and an empty user renders as the
+/// bare server name.
+pub fn Jid.to_str(j: Jid) -> str {
+    if j.user.len() == 0 {
+        return j.server.name().clone()
+    }
+    let out = j.user.clone()
+    if j.agent > 0 && !(j.server is .Pn | .Lid | .Hosted | .HostedLid) {
+        out.push(".")
+        std.text.push_u64(mut out, j.agent.to_u64())
+    }
+    if j.device > 0 {
+        out.push(":")
+        std.text.push_u64(mut out, j.device.to_u64())
+    }
+    out.push("@")
+    out.push(j.server.name())
+    out
+}
+
+priv fn parse_u8(s: str) -> Option<u64> {
+    let b: [u8] = s
+    let start: u64 = if b.len() > 0 && b[0] == '+' { 1 } else { 0 }
+    if start >= b.len() {
+        .None
+    } else {
+        loop (i: u64 = start, acc: u64 = 0) {
+            if i >= b.len() {
+                break if acc <= 255 { .Some(acc) } else { .None }
+            } else if b[i] >= '0' && b[i] <= '9' {
+                continue(i + 1, acc * 10 + (b[i] - '0').to_u64())
+            } else {
+                break .None
+            }
+        }
+    }
+}
+
+priv fn find_byte(b: [u8], needle: u8, from: u64, to: u64) -> Option<u64> {
+    loop (i: u64 = from) {
+        if i >= to {
+            break .None
+        } else if b[i] == needle {
+            break .Some(i)
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+priv fn rfind_byte(b: [u8], needle: u8, to: u64) -> Option<u64> {
+    loop (i: u64 = to) {
+        if i == 0 {
+            break .None
+        } else if b[i - 1] == needle {
+            break .Some(i - 1)
+        } else {
+            continue(i - 1)
+        }
+    }
+}
+
+/// What the string classifier learned about a JID-shaped string: where the
+/// user ends, where the raw server starts, the AD device (only for servers
+/// whose domain byte round-trips) and the resolved server when known.
+@derive(Copy, Eq)
+priv struct JidMeta {
+    user_end: u64
+    server_start: u64
+    device: Option<u8>
+    server: Option<Server>
+}
+
+priv fn jid_meta(s: str) -> Option<JidMeta> {
+    let b: [u8] = s
+    let .Some(at) = find_byte(b, '@', 0, b.len()) else { return .None }
+    let server = Server.parse(s[at + 1..b.len()])
+    let colon = find_byte(b, ':', 0, at)
+    let device_raw: Option<u64> = match colon {
+        .Some(c) => parse_u8(s[c + 1..at])
+        .None => .None
+    }
+    let user_agent_end = match colon {
+        .Some(c) => if device_raw is .Some(_) { c } else { at }
+        .None => at
+    }
+    let underscore = find_byte(b, '_', 0, user_agent_end)
+    let user_end = match underscore {
+        .Some(u) => if parse_u8(s[u + 1..user_agent_end]) is .Some(_) { u } else { user_agent_end }
+        .None => user_agent_end
+    }
+    if server is .Some(.Pn) | .Some(.Hosted) | .Some(.HostedLid) {
+        if rfind_byte(b, '.', user_end) is .Some(dot) {
+            if parse_u8(s[dot + 1..user_end]) is .Some(_) {
+                user_end = dot
+            }
+        }
+    }
+    let device: Option<u8> = match server {
+        .Some(srv) => if srv.supports_ad() {
+            match device_raw {
+                .Some(d) => .Some(d.to_u8())
+                .None => .None
+            }
+        } else {
+            .None
+        }
+        .None => Option.None
+    }
+    .Some(JidMeta { user_end, server_start: at + 1, device, server })
+}
+
+priv fn parse_u16(s: str) -> Option<u64> {
+    let b: [u8] = s
+    let start: u64 = if b.len() > 0 && b[0] == '+' { 1 } else { 0 }
+    if start >= b.len() {
+        .None
+    } else {
+        loop (i: u64 = start, acc: u64 = 0) {
+            if i >= b.len() {
+                break if acc <= 65535 { .Some(acc) } else { .None }
+            } else if b[i] >= '0' && b[i] <= '9' && acc <= 65535 {
+                continue(i + 1, acc * 10 + (b[i] - '0').to_u64())
+            } else {
+                break .None
+            }
+        }
+    }
+}
+
+/// Oracle text parse: `user[.agent][:device]@server`, a bare known server
+/// parses as empty user, device/agent that do not fit u16/u8 fall back to
+/// 0 (device suffix still stripped; oversized agent stays in the user),
+/// `@lid` keeps dots in the user, unknown server is the only failure.
+pub fn Jid.parse_checked(s: str) -> Jid fails { JidError } {
+    let b: [u8] = s
+    let at = find_byte(b, '@', 0, b.len())
+    let server_start = match at {
+        .Some(i) => i + 1
+        .None => 0
+    }
+    let server_name = s[server_start..b.len()]
+    let server = match Server.parse(server_name) {
+        .Some(srv) => srv
+        .None => {
+            let msg = "Invalid JID format: unknown server ("
+            std.text.push_u64(mut msg, server_name.len())
+            msg.push(" bytes)")
+            fail .InvalidFormat(msg)
+        }
+    }
+    let user_end_all = match at {
+        .Some(i) => i
+        .None => 0
+    }
+    let colon = find_byte(b, ':', 0, user_end_all)
+    let device: u16 = match colon {
+        .Some(c) => match parse_u16(s[c + 1..user_end_all]) {
+            .Some(d) => d.to_u16()
+            .None => 0
+        }
+        .None => 0
+    }
+    let user_agent_end = match colon {
+        .Some(c) => c
+        .None => user_end_all
+    }
+    let agent: u8 = 0
+    let user_end = user_agent_end
+    if !(server is .Lid) {
+        if rfind_byte(b, '.', user_agent_end) is .Some(dot) {
+            if parse_u8(s[dot + 1..user_agent_end]) is .Some(a) {
+                agent = a.to_u8()
+                user_end = dot
+            }
+        }
+    }
+    Jid { user: s[0..user_end].clone(), server, agent, device }
+}
+
+/// Parse `user[:device]@server`; unknown server is `.None`.
+pub fn Jid.parse(s: str) -> Option<Jid> {
+    try { .Some(Jid.parse_checked(s)?) } catch { _ => .None }
+}
+
+@derive(Eq)
+pub enum Value {
+    Text(str)
+    Jid(Jid)
+}
+
+@derive(Eq)
+pub struct Attr {
+    pub key: str
+    pub value: Value
+}
+
+@derive(Eq)
+pub enum Content {
+    Text(str)
+    Bytes(Vec<u8>)
+    Children(Vec<Node>)
+}
+
+@derive(Eq)
+pub struct Node {
+    pub tag: str
+    pub attrs: Vec<Attr> = []
+    pub content: Option<Content> = .None
+}
+
+priv const MAX_DEPTH: u64 = 128
+
+// ---------- encode ----------
+
+priv fn write_binary(mut out: std.bytes.Bytes, data: [u8]) fails { CodecError } {
+    let n = data.len()
+    if n < 256 {
+        out.push_byte(BINARY_8)
+        out.push_byte(n.to_u8())
+    } else if n < 1048576 {
+        out.push_byte(BINARY_20)
+        out.push_byte(((n >> 16) & 15).to_u8())
+        out.push_byte(((n >> 8) & 255).to_u8())
+        out.push_byte((n & 255).to_u8())
+    } else if n <= 4294967295 {
+        out.push_byte(BINARY_32)
+        out.push_u32_be(n.to_u32())
+    } else {
+        fail .InvalidNode
+    }
+    out.push_bytes(data)
+}
+
+priv fn packed_kind(s: str) -> Option<u8> {
+    let b: [u8] = s
+    if b.len() == 0 || b.len() > 127 {
+        .None
+    } else {
+        let nibble = loop (i: u64 = 0) {
+            if i >= b.len() {
+                break true
+            } else if (b[i] >= '0' && b[i] <= '9') || b[i] == '-' || b[i] == '.' {
+                continue(i + 1)
+            } else {
+                break false
+            }
+        }
+        if nibble {
+            .Some(NIBBLE_8)
+        } else {
+            let hex = loop (i: u64 = 0) {
+                if i >= b.len() {
+                    break true
+                } else if (b[i] >= '0' && b[i] <= '9') || (b[i] >= 'A' && b[i] <= 'F') {
+                    continue(i + 1)
+                } else {
+                    break false
+                }
+            }
+            if hex { .Some(HEX_8) } else { .None }
+        }
+    }
+}
+
+priv fn nibble_of(c: u8, kind: u8) -> u8 {
+    if c >= '0' && c <= '9' {
+        c - '0'
+    } else if kind == NIBBLE_8 && c == '-' {
+        10
+    } else if kind == NIBBLE_8 && c == '.' {
+        11
+    } else {
+        10 + (c - 'A')
+    }
+}
+
+priv fn write_packed(mut out: std.bytes.Bytes, s: str, kind: u8) {
+    let b: [u8] = s
+    out.push_byte(kind)
+    let rounded = (b.len() + 1) / 2
+    out.push_byte(if b.len() % 2 == 1 { (rounded | 128).to_u8() } else { rounded.to_u8() })
+    loop (i: u64 = 0) {
+        if i < b.len() {
+            let hi = nibble_of(b[i], kind)
+            let lo = if i + 1 < b.len() { nibble_of(b[i + 1], kind) } else { 15 }
+            out.push_byte((hi << 4) | lo)
+            continue(i + 2)
+        } else {
+            break
+        }
+    }
+}
+
+priv fn write_jid_parts(
+    mut out: std.bytes.Bytes,
+    user: str,
+    server_name: str,
+    device: Option<u8>,
+    domain: u8,
+) fails { CodecError } {
+    match device {
+        .Some(d) => {
+            out.push_byte(AD_JID)
+            out.push_byte(domain)
+            out.push_byte(d)
+            write_string(mut out, user)?
+        }
+        .None => {
+            out.push_byte(JID_PAIR)
+            if user.len() == 0 {
+                out.push_byte(LIST_EMPTY)
+            } else {
+                write_string(mut out, user)?
+            }
+            write_string(mut out, server_name)?
+        }
+    }
+}
+
+priv fn write_jid(mut out: std.bytes.Bytes, j: Jid) fails { CodecError } {
+    if j.server is .Interop && j.integrator != 0 {
+        // Outbound form only (no server field); the decoder reads a server
+        // back, mirroring the oracle's deliberate direction asymmetry.
+        out.push_byte(INTEROP_JID)
+        write_string(mut out, j.user)?
+        out.push_u16_be(j.device)
+        out.push_u16_be(j.integrator)
+    } else if j.device > 0 && j.server.supports_ad() {
+        if j.device > 255 {
+            let msg = "AD_JID device id out of range: "
+            std.text.push_u64(mut msg, j.device.to_u64())
+            fail .AttrParse(msg)
+        }
+        write_jid_parts(mut out, j.user, j.server.name(), .Some(j.device.to_u8()), j.server.domain_byte())?
+    } else {
+        write_jid_parts(mut out, j.user, j.server.name(), .None, 0)?
+    }
+}
+
+/// String classification order mirrors the oracle: empty, token, packed
+/// nibble, packed hex, JID (<= 48 bytes), raw binary.
+priv fn write_string(mut out: std.bytes.Bytes, s: str) fails { CodecError } {
+    if s.len() == 0 {
+        out.push_byte(BINARY_8)
+        out.push_byte(0)
+    } else if parcel0_spike.tokens.lookup(s) is .Some(kind) {
+        match kind {
+            .Single(i) => out.push_byte(i)
+            .Double(dict, i) => {
+                out.push_byte(DICTIONARY_0 + dict)
+                out.push_byte(i)
+            }
+        }
+    } else if packed_kind(s) is .Some(kind) {
+        write_packed(mut out, s, kind)
+    } else if s.len() <= 48 {
+        match jid_meta(s) {
+            .Some(meta) => {
+                let server_name = match meta.server {
+                    .Some(srv) => srv.name()
+                    .None => s[meta.server_start..s.len()].clone()
+                }
+                let domain = match meta.server {
+                    .Some(srv) => srv.domain_byte()
+                    .None => 0
+                }
+                write_jid_parts(mut out, s[0..meta.user_end], server_name, meta.device, domain)?
+            }
+            .None => write_binary(mut out, s)?
+        }
+    } else {
+        write_binary(mut out, s)?
+    }
+}
+
+priv fn write_list_start(mut out: std.bytes.Bytes, n: u64) fails { CodecError } {
+    if n == 0 {
+        out.push_byte(LIST_EMPTY)
+    } else if n < 256 {
+        out.push_byte(LIST_8)
+        out.push_byte(n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(LIST_16)
+        out.push_u16_be(n.to_u16())
+    } else {
+        fail .InvalidNode
+    }
+}
+
+/// No depth cap on encode: the oracle encodes arbitrarily deep nodes and
+/// its own decoder then rejects them (pinned asymmetry).
+priv fn write_node(mut out: std.bytes.Bytes, node: Node, depth: u64) fails { CodecError } {
+    let list_len = 1 + node.attrs.len() * 2 + match node.content {
+        .Some(_) => 1
+        .None => 0
+    }
+    write_list_start(mut out, list_len)?
+    write_string(mut out, node.tag)?
+    for attr in node.attrs {
+        write_string(mut out, attr.key)?
+        match attr.value {
+            .Text(s) => write_string(mut out, s)?
+            .Jid(j) => write_jid(mut out, j)?
+        }
+    }
+    match node.content {
+        .Some(.Text(s)) => write_string(mut out, s)?
+        .Some(.Bytes(data)) => write_binary(mut out, data)?
+        .Some(.Children(children)) => {
+            write_list_start(mut out, children.len())?
+            for child in children {
+                write_node(mut out, child, depth + 1)?
+            }
+        }
+        .None => {}
+    }
+}
+
+/// Marshal: FORMAT_PLAIN prefix + node.
+pub fn encode(node: Node) -> Vec<u8> fails { CodecError } {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_byte(0)
+    write_node(mut out, node, 0)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// One string value on its own (no format prefix), for tests and benches.
+pub fn encode_str(s: str) -> Vec<u8> fails { CodecError } {
+    let out = std.bytes.Bytes.new()
+    write_string(mut out, s)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// ---------- decode ----------
+
+priv fn read_u8(data: [u8], mut pos: u64) -> u8 fails { CodecError } {
+    if pos >= data.len() {
+        fail .UnexpectedEof
+    }
+    let v = data[pos]
+    pos += 1
+    v
+}
+
+priv fn read_u16_be(data: [u8], mut pos: u64) -> u16 fails { CodecError } {
+    let hi = read_u8(data, mut pos)?.to_u16()
+    let lo = read_u8(data, mut pos)?.to_u16()
+    (hi << 8) | lo
+}
+
+priv fn read_u20_be(data: [u8], mut pos: u64) -> u64 fails { CodecError } {
+    let a = read_u8(data, mut pos)?.to_u64()
+    let b = read_u8(data, mut pos)?.to_u64()
+    let c = read_u8(data, mut pos)?.to_u64()
+    ((a & 15) << 16) | (b << 8) | c
+}
+
+priv fn read_u32_be(data: [u8], mut pos: u64) -> u64 fails { CodecError } {
+    let a = read_u8(data, mut pos)?.to_u64()
+    let b = read_u8(data, mut pos)?.to_u64()
+    let c = read_u8(data, mut pos)?.to_u64()
+    let d = read_u8(data, mut pos)?.to_u64()
+    (a << 24) | (b << 16) | (c << 8) | d
+}
+
+priv fn read_bytes(data: [u8], mut pos: u64, n: u64) -> Vec<u8> fails { CodecError } {
+    if pos + n > data.len() {
+        fail .UnexpectedEof
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(data[pos..pos + n])
+    pos += n
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Rust Utf8Error details: (valid_up_to, error_len), error_len -1 when the
+/// input ends mid-sequence. Ranges mirror the Unicode well-formed table.
+priv fn utf8_error(data: [u8]) -> (u64, i64) {
+    loop (i: u64 = 0) {
+        if i >= data.len() {
+            break (i, 0)
+        }
+        let b0 = data[i]
+        if b0 < 128 {
+            continue(i + 1)
+        }
+        let width: u64 = if b0 >= 194 && b0 <= 223 {
+            2
+        } else if b0 >= 224 && b0 <= 239 {
+            3
+        } else if b0 >= 240 && b0 <= 244 {
+            4
+        } else {
+            break (i, 1)
+        }
+        if i + 1 >= data.len() {
+            break (i, -1)
+        }
+        let b1 = data[i + 1]
+        let lo: u8 = match b0 {
+            224 => 160
+            240 => 144
+            _ => 128
+        }
+        let hi: u8 = match b0 {
+            237 => 159
+            244 => 143
+            _ => 191
+        }
+        if b1 < lo || b1 > hi {
+            break (i, 1)
+        }
+        let bad_at = loop (k: u64 = 2) {
+            if k >= width {
+                break 0
+            } else if i + k >= data.len() {
+                break 99
+            } else if data[i + k] < 128 || data[i + k] > 191 {
+                break k
+            } else {
+                continue(k + 1)
+            }
+        }
+        if bad_at == 99 {
+            break (i, -1)
+        } else if bad_at != 0 {
+            break (i, bad_at.to_i64())
+        } else {
+            continue(i + width)
+        }
+    }
+}
+
+priv fn read_text(data: [u8], mut pos: u64, n: u64) -> str fails { CodecError } {
+    if pos + n > data.len() {
+        fail .UnexpectedEof
+    }
+    let slice = data[pos..pos + n]
+    pos += n
+    try { std.text.from_utf8_slice(slice)? } catch {
+        std.Malformed { .. } => {
+            let (valid_up_to, error_len) = utf8_error(slice)
+            fail .InvalidUtf8(valid_up_to, error_len)
+        }
+    }
+}
+
+priv fn read_list_size(data: [u8], mut pos: u64, tag: u8) -> u64 fails { CodecError } {
+    match tag {
+        0 => 0
+        248 => read_u8(data, mut pos)?.to_u64()
+        249 => read_u16_be(data, mut pos)?.to_u64()
+        _ => fail .InvalidToken(tag)
+    }
+}
+
+priv fn unpack_nibble(v: u8) -> u8 fails { CodecError } {
+    match v {
+        0 => '0'
+        1 => '1'
+        2 => '2'
+        3 => '3'
+        4 => '4'
+        5 => '5'
+        6 => '6'
+        7 => '7'
+        8 => '8'
+        9 => '9'
+        10 => '-'
+        11 => '.'
+        15 => 0
+        _ => fail .InvalidToken(v)
+    }
+}
+
+priv fn read_packed(data: [u8], mut pos: u64, tag: u8) -> str fails { CodecError } {
+    let len_byte = read_u8(data, mut pos)?
+    let half = (len_byte & 128) != 0
+    let n = (len_byte & 127).to_u64()
+    let packed = read_bytes(data, mut pos, n)?
+    let out = std.bytes.Bytes.with_capacity(n * 2)
+    for byte in packed {
+        if tag == HEX_8 {
+            out.push_byte("0123456789ABCDEF".byte((byte >> 4).to_u64()))
+            out.push_byte("0123456789ABCDEF".byte((byte & 15).to_u64()))
+        } else {
+            out.push_byte(unpack_nibble(byte >> 4)?)
+            out.push_byte(unpack_nibble(byte & 15)?)
+        }
+    }
+    let text = try { out.to_str()? } catch { std.Malformed { .. } => fail .InvalidUtf8(0, -1) }
+    if half && text.len() > 0 {
+        text[0..text.len() - 1].clone()
+    } else {
+        text
+    }
+}
+
+priv fn read_jid_pair(data: [u8], mut pos: u64) -> Jid fails { CodecError } {
+    let user = read_value_string(data, mut pos)? ?? ""
+    let server_name = read_value_string(data, mut pos)? ?? ""
+    match Server.parse(server_name) {
+        .Some(server) => Jid { user, server }
+        .None => {
+            let msg = "JID_PAIR unknown server ("
+            std.text.push_u64(mut msg, server_name.len())
+            msg.push(" bytes)")
+            fail .AttrParse(msg)
+        }
+    }
+}
+
+priv fn read_ad_jid(data: [u8], mut pos: u64) -> Jid fails { CodecError } {
+    let domain = read_u8(data, mut pos)?
+    let device = read_u8(data, mut pos)?
+    let user = match read_value_string(data, mut pos)? {
+        .Some(u) => u
+        .None => fail .InvalidNode
+    }
+    let server = match domain {
+        0 => Server.Pn
+        1 => Server.Lid
+        128 => Server.Hosted
+        129 => Server.HostedLid
+        n => if (n & 128) != 0 && (n & 1) == 0 {
+            Server.Hosted
+        } else {
+            let msg = "read_ad_jid - Invalid domain type encoding "
+            std.text.push_u64(mut msg, n.to_u64())
+            fail .AttrParse(msg)
+        }
+    }
+    Jid { user, server, device: device.to_u16() }
+}
+
+priv fn read_interop_jid(data: [u8], mut pos: u64) -> Jid fails { CodecError } {
+    let user = match read_value_string(data, mut pos)? {
+        .Some(u) => u
+        .None => fail .InvalidNode
+    }
+    let device = read_u16_be(data, mut pos)?
+    let integrator = read_u16_be(data, mut pos)?
+    let server_name = read_value_string(data, mut pos)? ?? ""
+    if server_name != "interop" {
+        fail .InvalidNode
+    }
+    Jid { user, server: .Interop, device, integrator }
+}
+
+priv fn read_fb_jid(data: [u8], mut pos: u64) -> Jid fails { CodecError } {
+    let user = match read_value_string(data, mut pos)? {
+        .Some(u) => u
+        .None => fail .InvalidNode
+    }
+    let device = read_u16_be(data, mut pos)?
+    let server_name = read_value_string(data, mut pos)? ?? ""
+    if server_name != "msgr" {
+        fail .InvalidNode
+    }
+    Jid { user, server: .Messenger, device }
+}
+
+/// A value read as a string: JID forms render, LIST_EMPTY is `.None`.
+priv fn read_value_string_from(data: [u8], mut pos: u64, tag: u8) -> Option<str> fails { CodecError } {
+    match tag {
+        0 => .None
+        252 => { let n = read_u8(data, mut pos)?.to_u64()
+            .Some(read_text(data, mut pos, n)?) }
+        253 => { let n = read_u20_be(data, mut pos)?
+            .Some(read_text(data, mut pos, n)?) }
+        254 => { let n = read_u32_be(data, mut pos)?
+            .Some(read_text(data, mut pos, n)?) }
+        250 => .Some(read_jid_pair(data, mut pos)?.to_str())
+        247 => .Some(read_ad_jid(data, mut pos)?.to_str())
+        245 => .Some(read_interop_jid(data, mut pos)?.to_str())
+        246 => .Some(read_fb_jid(data, mut pos)?.to_str())
+        251 => .Some(read_packed(data, mut pos, tag)?)
+        255 => .Some(read_packed(data, mut pos, tag)?)
+        236 => dict_string(data, mut pos, 0)?
+        237 => dict_string(data, mut pos, 1)?
+        238 => dict_string(data, mut pos, 2)?
+        239 => dict_string(data, mut pos, 3)?
+        _ => match parcel0_spike.tokens.single(tag) {
+            .Some(s) => .Some(s.clone())
+            .None => fail .InvalidToken(tag)
+        }
+    }
+}
+
+priv fn dict_string(data: [u8], mut pos: u64, dict: u8) -> Option<str> fails { CodecError } {
+    let index = read_u8(data, mut pos)?
+    match parcel0_spike.tokens.double(dict, index) {
+        .Some(s) => .Some(s.clone())
+        .None => fail .InvalidToken(236 + dict)
+    }
+}
+
+priv fn read_value_string(data: [u8], mut pos: u64) -> Option<str> fails { CodecError } {
+    let tag = read_u8(data, mut pos)?
+    read_value_string_from(data, mut pos, tag)?
+}
+
+/// An attribute value: JID forms stay typed, LIST_EMPTY becomes empty text.
+priv fn read_value(data: [u8], mut pos: u64) -> Value fails { CodecError } {
+    let tag = read_u8(data, mut pos)?
+    match tag {
+        250 => .Jid(read_jid_pair(data, mut pos)?)
+        247 => .Jid(read_ad_jid(data, mut pos)?)
+        245 => .Jid(read_interop_jid(data, mut pos)?)
+        246 => .Jid(read_fb_jid(data, mut pos)?)
+        _ => .Text(read_value_string_from(data, mut pos, tag)? ?? "")
+    }
+}
+
+priv fn read_content(data: [u8], mut pos: u64, depth: u64) -> Option<Content> fails { CodecError } {
+    let tag = read_u8(data, mut pos)?
+    match tag {
+        0 => .None
+        248 => { let n = read_u8(data, mut pos)?.to_u64()
+            read_children(data, mut pos, n, depth)? }
+        249 => { let n = read_u16_be(data, mut pos)?.to_u64()
+            read_children(data, mut pos, n, depth)? }
+        252 => { let n = read_u8(data, mut pos)?.to_u64()
+            .Some(.Bytes(read_bytes(data, mut pos, n)?)) }
+        253 => { let n = read_u20_be(data, mut pos)?
+            .Some(.Bytes(read_bytes(data, mut pos, n)?)) }
+        254 => { let n = read_u32_be(data, mut pos)?
+            .Some(.Bytes(read_bytes(data, mut pos, n)?)) }
+        _ => match read_value_string_from(data, mut pos, tag)? {
+            .Some(s) => .Some(.Text(s))
+            .None => .None
+        }
+    }
+}
+
+priv fn read_children(
+    data: [u8],
+    mut pos: u64,
+    count: u64,
+    depth: u64,
+) -> Option<Content> fails { CodecError } {
+    if count == 0 {
+        .Some(.Children([]))
+    } else {
+        let children = Vec.with_capacity(count)
+        loop (i: u64 = 0) {
+            if i < count {
+                children.push(read_node(data, mut pos, depth + 1)?)
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        .Some(.Children(children))
+    }
+}
+
+priv fn read_node(data: [u8], mut pos: u64, depth: u64) -> Node fails { CodecError } {
+    if depth >= MAX_DEPTH {
+        fail .MaxDepthExceeded
+    }
+    let list_tag = read_u8(data, mut pos)?
+    let list_size = read_list_size(data, mut pos, list_tag)?
+    if list_size == 0 {
+        fail .InvalidNode
+    }
+    let tag = match read_value_string(data, mut pos)? {
+        .Some(t) => t
+        .None => fail .InvalidNode
+    }
+    let attr_count = (list_size - 1) / 2
+    let attrs = Vec.with_capacity(attr_count)
+    loop (i: u64 = 0) {
+        if i < attr_count {
+            let key = match read_value_string(data, mut pos)? {
+                .Some(k) => k
+                .None => fail .NonStringKey
+            }
+            let value = read_value(data, mut pos)?
+            attrs.push(Attr { key, value })
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let content: Option<Content> = if list_size % 2 == 0 {
+        read_content(data, mut pos, depth)?
+    } else {
+        Option.None
+    }
+    Node { tag, attrs, content }
+}
+
+/// Marshal: FORMAT_PLAIN prefix + node bytes.
+pub fn marshal(node: Node) -> Vec<u8> fails { CodecError } {
+    encode(node)?
+}
+
+/// Unmarshal node bytes (no format byte), exactly consumed.
+pub fn unmarshal_ref(data: [u8]) -> Node fails { CodecError } {
+    let pos: u64 = 0
+    let node = read_node(data, mut pos, 0)?
+    if pos != data.len() {
+        fail .LeftoverData(data.len() - pos)
+    }
+    node
+}
+
+/// Unmarshal a packed payload: format byte must be FORMAT_PLAIN and at
+/// least one node byte must follow.
+pub fn unmarshal_packed_ref(data: [u8]) -> Node fails { CodecError } {
+    if data.len() < 2 {
+        fail .EmptyData
+    }
+    if data[0] != FORMAT_PLAIN {
+        fail .UnexpectedFormatByte(data[0])
+    }
+    unmarshal_ref(data[1..data.len()])?
+}
+
+/// Packed payload entrypoint kept under the spike's original name.
+pub fn decode(data: [u8]) -> Node fails { CodecError } {
+    unmarshal_packed_ref(data)?
+}
+
+/// Validate a plain packed payload without decoding the node.
+pub fn check_plain_payload(data: [u8]) -> bool fails { CodecError } {
+    if data.len() < 2 {
+        fail .EmptyData
+    }
+    if data[0] != FORMAT_PLAIN {
+        fail .UnexpectedFormatByte(data[0])
+    }
+    true
+}
+
+/// Strip the format byte, inflating zlib when bit 2 is set (any other bit
+/// is ignored, as in the oracle); decompressed ceiling 16 MiB.
+pub fn unpack(data: [u8]) -> Vec<u8> fails { CodecError } {
+    if data.len() == 0 {
+        fail .EmptyData
+    }
+    if (data[0] & FORMAT_COMPRESSED) != 0 {
+        let options = std.compress.deflate.Options { max_out: 16777216 }
+        try { std.compress.deflate.inflate_zlib(data[1..data.len()], options)? } catch {
+            err => fail .Zlib(match err {
+                .Truncated => "zlib stream truncated (no progress)"
+                _ => "data error"
+            })
+        }
+    } else {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(data[1..data.len()])
+        std.bytes.Bytes.into_vec(move out)
+    }
+}
+
+/// One string value on its own, exactly consumed.
+pub fn decode_str(data: [u8]) -> str fails { CodecError } {
+    let pos: u64 = 0
+    let value = match read_value_string(data, mut pos)? {
+        .Some(s) => s
+        .None => fail .InvalidNode
+    }
+    if pos != data.len() {
+        fail .LeftoverData(data.len() - pos)
+    }
+    value
+}

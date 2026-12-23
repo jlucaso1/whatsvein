@@ -1,0 +1,443 @@
+namespace parcel1_binary
+
+// Decoding (PUBLIC_SPEC sections 2, 5).
+
+pub struct Decoder {
+    pub data: Vec<u8>,
+    pub pos: u64 = 0,
+}
+
+pub fn Decoder.new(data: Vec<u8>) -> Decoder { Decoder { data: data.clone(), pos: 0 } }
+pub fn Decoder.remaining(d: Decoder) -> u64 { d.data.len() - d.pos }
+pub fn Decoder.read_u8(mut d: Decoder) -> u8 fails { BinaryError } {
+    if d.pos >= d.data.len() { fail BinaryError.UnexpectedEof }
+    let b = d.data[d.pos]
+    d.pos += 1
+    b
+}
+pub fn Decoder.peek_u8(d: Decoder) -> u8 fails { BinaryError } {
+    if d.pos >= d.data.len() { fail BinaryError.UnexpectedEof }
+    d.data[d.pos]
+}
+pub fn Decoder.read_bytes(mut d: Decoder, n: u64) -> Vec<u8> fails { BinaryError } {
+    if n > d.data.len() - d.pos { fail BinaryError.UnexpectedEof }
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(d.data[d.pos + i]) }
+    d.pos += n
+    out
+}
+pub fn Decoder.read_u16_be(mut d: Decoder) -> u64 fails { BinaryError } {
+    let hi = d.read_u8()?.to_u64()
+    let lo = d.read_u8()?.to_u64()
+    hi * 256 + lo
+}
+
+// Decoded scalar in a position. ctx: 0 tag, 1 key, 2 attr value, 3 content.
+pub enum Decoded {
+    Absent,
+    Text(str),
+    JidVal(Jid),
+    BytesVal(Vec<u8>),
+    NodesVal(Vec<NodeRef>),
+}
+
+pub fn read_packed(mut d: Decoder, hex: bool) -> str fails { BinaryError } {
+    let header = d.read_u8()?
+    let count = (header & 127).to_u64()
+    let odd = (header & 128) != 0
+    let payload = d.read_bytes(count)?
+    let total = count * 2
+    let keep = if odd && total > 0 { total - 1 } else { total }
+    let out = ""
+    let i: u64 = 0
+    while i < keep {
+        let byte = payload[i / 2]
+        let nib = if i % 2 == 0 { byte >> 4 } else { byte & 15 }
+        if hex {
+            if nib < 10 {
+                out.push("${nib}")
+            } else {
+                let letters = "ABCDEF"
+                let idx = (nib - 10).to_u64()
+                out.push(letters[idx..idx + 1])
+            }
+        } else {
+            if nib < 10 {
+                out.push("${nib}")
+            } else if nib == 10 {
+                out.push("-")
+            } else if nib == 11 {
+                out.push(".")
+            } else if nib == 15 {
+                out.push("\u{0}")
+            } else {
+                fail BinaryError.InvalidToken(nib)
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+// Generic string position inside JID forms: absent -> None, JID forms render.
+pub fn read_opt_string(mut d: Decoder) -> Option<str> fails { BinaryError } {
+    let v = read_value(mut d, 2, 0)?
+    match v {
+        Decoded.Absent => Option.None,
+        Decoded.Text(s) => Option.Some(s.clone()),
+        Decoded.JidVal(j) => Option.Some(j.display()),
+        Decoded.BytesVal(b) => Option.Some(bytes_to_str(b)?),
+        Decoded.NodesVal(_) => fail BinaryError.InvalidNode,
+    }
+}
+
+pub fn read_jid_form(mut d: Decoder, token: u8) -> Jid fails { BinaryError } {
+    if token == AD_JID {
+        let domain = d.read_u8()?
+        let device = d.read_u8()?.to_u64()
+        let user = match read_opt_string(mut d)? {
+            Option.Some(u) => u,
+            Option.None => fail BinaryError.InvalidNode,
+        }
+        let server = if domain == 0 {
+            Server.Pn
+        } else if domain == 1 {
+            Server.Lid
+        } else if domain == 129 {
+            Server.HostedLid
+        } else if domain >= 128 && domain % 2 == 0 {
+            Server.Hosted
+        } else {
+            fail BinaryError.AttrParse("read_ad_jid - Invalid domain type encoding ${domain}")
+        }
+        return Jid { user, server, agent: 0, device, integrator: 0 }
+    }
+    if token == JID_PAIR {
+        let user = read_opt_string(mut d)? ?? ""
+        let server_text = read_opt_string(mut d)? ?? ""
+        let server = match Server.parse_known(server_text) {
+            Option.Some(s) => s,
+            Option.None => fail BinaryError.AttrParse(
+                "JID_PAIR unknown server (${server_text.len()} bytes)"),
+        }
+        return Jid { user, server, agent: 0, device: 0, integrator: 0 }
+    }
+    if token == FB_JID {
+        let user = match read_opt_string(mut d)? {
+            Option.Some(u) => u,
+            Option.None => fail BinaryError.InvalidNode,
+        }
+        let device = d.read_u16_be()?
+        let server_text = read_opt_string(mut d)? ?? ""
+        if server_text != "msgr" { fail BinaryError.InvalidNode }
+        return Jid { user, server: Server.Messenger, agent: 0, device, integrator: 0 }
+    }
+    // INTEROP_JID inbound: user + device + integrator + server
+    let user = match read_opt_string(mut d)? {
+        Option.Some(u) => u,
+        Option.None => fail BinaryError.InvalidNode,
+    }
+    let device = d.read_u16_be()?
+    let integrator = d.read_u16_be()?
+    let server_text = read_opt_string(mut d)? ?? ""
+    if server_text != "interop" { fail BinaryError.InvalidNode }
+    Jid { user, server: Server.Interop, agent: 0, device, integrator }
+}
+
+pub fn read_binary_payload(mut d: Decoder, token: u8) -> Vec<u8> fails { BinaryError } {
+    let len: u64 = 0
+    if token == BINARY_8 {
+        len = d.read_u8()?.to_u64()
+    } else if token == BINARY_20 {
+        let a = d.read_u8()?.to_u64() & 15
+        let b = d.read_u8()?.to_u64()
+        let c = d.read_u8()?.to_u64()
+        len = a * 65536 + b * 256 + c
+    } else {
+        let a = d.read_u8()?.to_u64()
+        let b = d.read_u8()?.to_u64()
+        let c = d.read_u8()?.to_u64()
+        let e = d.read_u8()?.to_u64()
+        len = a * 16777216 + b * 65536 + c * 256 + e
+    }
+    d.read_bytes(len)?
+}
+
+pub fn read_value(mut d: Decoder, ctx: u64, depth: u64) -> Decoded fails { BinaryError } {
+    let token = d.read_u8()?
+    if token == LIST_EMPTY {
+        return Decoded.Absent
+    }
+    if token >= 1 && token <= 235 {
+        return Decoded.Text(SINGLE_TOKENS[token.to_u64()])
+    }
+    if token >= DICTIONARY_0 && token <= DICTIONARY_3 {
+        let dict = (token - DICTIONARY_0).to_u64()
+        let index = d.read_u8()?.to_u64()
+        match get_double_token(dict, index) {
+            Option.Some(t) => return Decoded.Text(t),
+            Option.None => fail BinaryError.InvalidToken(token),
+        }
+    }
+    if token >= 240 && token <= 244 {
+        fail BinaryError.InvalidToken(token)
+    }
+    if token == INTEROP_JID || token == FB_JID || token == AD_JID || token == JID_PAIR {
+        let j = read_jid_form(mut d, token)?
+        return Decoded.JidVal(j)
+    }
+    if token == LIST_8 || token == LIST_16 {
+        let n = if token == LIST_8 { d.read_u8()?.to_u64() } else { d.read_u16_be()? }
+        if ctx != 3 {
+            if ctx == 1 { fail BinaryError.NonStringKey }
+            fail BinaryError.InvalidNode
+        }
+        if n == 0 { return Decoded.NodesVal([]) }
+        let children: Vec<NodeRef> = []
+        for _i in 0..n {
+            children.push(decode_node(mut d, depth + 1)?)
+        }
+        return Decoded.NodesVal(children)
+    }
+    if token == HEX_8 {
+        return Decoded.Text(read_packed(mut d, true)?)
+    }
+    if token == NIBBLE_8 {
+        return Decoded.Text(read_packed(mut d, false)?)
+    }
+    // BINARY_8 / BINARY_20 / BINARY_32
+    let payload = read_binary_payload(mut d, token)?
+    if ctx == 3 {
+        Decoded.BytesVal(payload)
+    } else {
+        Decoded.Text(bytes_to_str(payload)?)
+    }
+}
+
+pub fn decode_node(mut d: Decoder, depth: u64) -> NodeRef fails { BinaryError } {
+    if depth >= MAX_DEPTH { fail BinaryError.MaxDepthExceeded }
+    let token = d.read_u8()?
+    let size: u64 = 0
+    if token == LIST_8 {
+        size = d.read_u8()?.to_u64()
+    } else if token == LIST_16 {
+        size = d.read_u16_be()?
+    } else if token == LIST_EMPTY {
+        fail BinaryError.InvalidNode
+    } else {
+        fail BinaryError.InvalidToken(token)
+    }
+    if size == 0 { fail BinaryError.InvalidNode }
+    let tag = match read_value(mut d, 0, depth)? {
+        Decoded.Text(s) => s.clone(),
+        Decoded.JidVal(j) => j.display(),
+        _ => fail BinaryError.InvalidNode,
+    }
+    let attr_count = (size - 1) / 2
+    let has_content = size % 2 == 0
+    let pairs: Vec<RefPair> = []
+    for _i in 0..attr_count {
+        let key = match read_value(mut d, 1, depth)? {
+            Decoded.Text(s) => s.clone(),
+            Decoded.JidVal(j) => j.display(),
+            Decoded.Absent => fail BinaryError.NonStringKey,
+            _ => fail BinaryError.NonStringKey,
+        }
+        let value = match read_value(mut d, 2, depth)? {
+            Decoded.Absent => ValueRef.String(""),
+            Decoded.Text(s) => ValueRef.String(s.clone()),
+            Decoded.JidVal(j) => ValueRef.Jid(j.as_ref()),
+            _ => fail BinaryError.InvalidNode,
+        }
+        pairs.push(RefPair { key, value })
+    }
+    let content: Option<NodeContentRef> = Option.None
+    if has_content {
+        content = match read_value(mut d, 3, depth)? {
+            Decoded.Absent => Option.None,
+            Decoded.Text(s) => Option.Some(NodeContentRef.String(s.clone())),
+            Decoded.JidVal(j) => Option.Some(NodeContentRef.String(j.display())),
+            Decoded.BytesVal(b) => Option.Some(NodeContentRef.Bytes(b.clone())),
+            Decoded.NodesVal(ns) => Option.Some(NodeContentRef.Nodes(ns.clone())),
+        }
+    }
+    NodeRef { tag, attrs: AttrsRef.from_vec(pairs), content }
+}
+
+pub fn unmarshal_ref(node_bytes: [u8]) -> NodeRef fails { BinaryError } {
+    let d = Decoder.new(node_bytes.to_vec())
+    let node = decode_node(mut d, 0)?
+    if d.pos < d.data.len() {
+        fail BinaryError.LeftoverData(d.data.len() - d.pos)
+    }
+    node
+}
+
+pub fn unmarshal(node_bytes: [u8]) -> Node fails { BinaryError } {
+    unmarshal_ref(node_bytes)?.to_owned()
+}
+
+// ---- format byte ----
+
+pub fn pack(node_bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [FORMAT_PLAIN]
+    for i in 0..node_bytes.len() { out.push(node_bytes[i]) }
+    out
+}
+
+pub fn unpack(packed: [u8]) -> Vec<u8> fails { BinaryError } {
+    if packed.len() == 0 { fail BinaryError.EmptyData }
+    let format = packed[0]
+    let rest: Vec<u8> = []
+    for i in 1..packed.len() { rest.push(packed[i]) }
+    if (format & FORMAT_COMPRESSED) != 0 {
+        let out = try {
+            decompress_zlib_pooled(rest, MAX_INFLATED)?
+        } catch {
+            BinaryError.Io { message, .. } => {
+                fail BinaryError.Zlib(message.clone())
+            },
+            _ => ?,
+        }
+        return out
+    }
+    rest
+}
+
+pub fn unpack_bytes(move packed: Vec<u8>) -> Vec<u8> fails { BinaryError } {
+    unpack(packed)?
+}
+
+pub fn check_plain_payload(packed: [u8]) -> Vec<u8> fails { BinaryError } {
+    if packed.len() == 0 { fail BinaryError.EmptyData }
+    if packed[0] != FORMAT_PLAIN {
+        fail BinaryError.UnexpectedFormatByte(packed[0])
+    }
+    if packed.len() < 2 { fail BinaryError.EmptyData }
+    let out: Vec<u8> = []
+    for i in 1..packed.len() { out.push(packed[i]) }
+    out
+}
+
+pub fn unmarshal_packed_ref(packed: [u8]) -> NodeRef fails { BinaryError } {
+    let node_bytes = check_plain_payload(packed)?
+    unmarshal_ref(node_bytes)?
+}
+
+pub fn unmarshal_packed(packed: [u8]) -> Node fails { BinaryError } {
+    unmarshal_packed_ref(packed)?.to_owned()
+}
+
+// ---- OwnedNodeRef ----
+
+pub struct OwnedNodeRef {
+    pub bytes: Vec<u8>,
+    pub node: NodeRef,
+}
+
+pub fn OwnedNodeRef.new(node_bytes: Vec<u8>) -> OwnedNodeRef fails { BinaryError } {
+    let node = unmarshal_ref(node_bytes)?
+    OwnedNodeRef { bytes: node_bytes.clone(), node }
+}
+pub fn OwnedNodeRef.get(o: OwnedNodeRef) -> NodeRef { o.node.clone() }
+pub fn OwnedNodeRef.to_owned_node(o: OwnedNodeRef) -> Node { o.node.to_owned() }
+pub fn OwnedNodeRef.backing_bytes(o: OwnedNodeRef) -> Vec<u8> { o.bytes.clone() }
+pub fn OwnedNodeRef.slice_bytes(o: OwnedNodeRef, a: u64, b: u64) -> Vec<u8> fails { BinaryError } {
+    if a > b || b > o.bytes.len() { fail BinaryError.InvalidNode }
+    let out: Vec<u8> = []
+    for i in a..b { out.push(o.bytes[i]) }
+    out
+}
+pub fn OwnedNodeRef.tag(o: OwnedNodeRef) -> str { o.node.tag.clone() }
+pub fn OwnedNodeRef.children(o: OwnedNodeRef) -> Vec<NodeRef> { o.node.children() }
+pub fn OwnedNodeRef.get_optional_child(o: OwnedNodeRef, tag: str) -> Option<NodeRef> {
+    o.node.get_optional_child(tag)
+}
+pub fn OwnedNodeRef.get_children_by_tag(o: OwnedNodeRef, tag: str) -> Vec<NodeRef> {
+    o.node.get_children_by_tag(tag)
+}
+pub fn OwnedNodeRef.get_optional_child_by_tag(o: OwnedNodeRef, path: Vec<str>) -> Option<NodeRef> {
+    o.node.get_optional_child_by_tag(path)
+}
+pub fn OwnedNodeRef.content_as_string(o: OwnedNodeRef) -> Option<str> {
+    o.node.content_as_string()
+}
+pub fn OwnedNodeRef.content_bytes(o: OwnedNodeRef) -> Option<Vec<u8>> { o.node.content_bytes() }
+pub fn OwnedNodeRef.content_str(o: OwnedNodeRef) -> Option<str> { o.node.content_str() }
+pub fn OwnedNodeRef.content_nodes(o: OwnedNodeRef) -> Option<Vec<NodeRef>> { o.node.content_nodes() }
+pub fn OwnedNodeRef.get_attr(o: OwnedNodeRef, key: str) -> Option<ValueRef> { o.node.get_attr(key) }
+pub fn OwnedNodeRef.debug(o: OwnedNodeRef) -> str { node_ref_debug(o.node) }
+
+pub fn node_ref_debug(r: NodeRef) -> str {
+    let out = "NodeRef { tag: "
+    out.push(quote_debug(r.tag))
+    let pairs = r.attrs.as_slice()
+    if pairs.len() == 0 {
+        out.push(", attrs: Empty, content: ")
+    } else {
+        out.push(", attrs: Slice([")
+        for i in 0..pairs.len() {
+            if i > 0 { out.push(", ") }
+            out.push("(")
+            out.push(quote_debug(pairs[i].key))
+            out.push(", ")
+            out.push(value_ref_debug(pairs[i].value))
+            out.push(")")
+        }
+        out.push("]), content: ")
+    }
+    match r.content {
+        Option.None => out.push("None"),
+        Option.Some(NodeContentRef.Bytes(b)) => {
+            out.push("Some(Bytes([")
+            for i in 0..b.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${b[i]}")
+            }
+            out.push("]))")
+        },
+        Option.Some(NodeContentRef.String(s)) => {
+            out.push("Some(String(")
+            out.push(quote_debug(s))
+            out.push("))")
+        },
+        Option.Some(NodeContentRef.Nodes(ns)) => {
+            out.push("Some(Nodes([")
+            for i in 0..ns.len() {
+                if i > 0 { out.push(", ") }
+                out.push(node_ref_debug(ns[i]))
+            }
+            out.push("]))")
+        },
+    }
+    out.push(" }")
+    out
+}
+
+pub fn value_ref_debug(v: ValueRef) -> str {
+    match v {
+        ValueRef.String(s) => "String(${quote_debug(s)})",
+        ValueRef.Jid(j) => "Jid(${j.debug()})",
+    }
+}
+
+pub fn jid_debug(j: Jid) -> str { j.debug() }
+
+pub fn OwnedNodeRef.slice_bytes_of(o: OwnedNodeRef, content: Vec<u8>) -> Vec<u8> fails { BinaryError } {
+    if content.len() == 0 { return [] }
+    let limit = o.bytes.len() - content.len()
+    loop (i: u64 = 0) {
+        if i <= limit {
+            let matches = true
+            loop (k: u64 = 0) {
+                if k < content.len() {
+                    if o.bytes[i + k] != content[k] { matches = false }
+                    continue(k + 1)
+                } else { break }
+            }
+            if matches { return o.slice_bytes(i, i + content.len())? }
+            continue(i + 1)
+        } else { break }
+    }
+    fail BinaryError.InvalidNode
+}

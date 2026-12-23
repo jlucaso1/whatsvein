@@ -1,0 +1,324 @@
+namespace parcel0_spike.codec
+
+priv fn bytes_of(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn fails_with(data: [u8], want: CodecError) -> bool {
+    try {
+        let _node = decode(data)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+test "string vectors match the oracle wire forms" {
+    assert encode_str("")? == bytes_of(b"\xfc\x00")
+    assert encode_str("message")? == bytes_of(b"\x13")
+    assert encode_str("read-self")? == bytes_of(b"\xec\x00")
+    assert encode_str("12345")? == bytes_of(b"\xff\x83\x12\x34\x5f")
+    assert encode_str("12-34.5")? == bytes_of(b"\xff\x84\x12\xa3\x4b\x5f")
+    assert encode_str("AB12CD")? == bytes_of(b"\xfb\x03\xab\x12\xcd")
+    assert encode_str("hello world")? == bytes_of(b"\xfc\x0bhello world")
+    assert decode_str(b"\xff\x83\x12\x34\x5f")? == "12345"
+    assert decode_str(b"\xec\x00")? == "read-self"
+}
+
+test "jid string forms: pair, ad, group, legacy canonicalisation" {
+    assert encode_str("5511999998888@s.whatsapp.net")? ==
+        bytes_of(b"\xfa\xff\x87\x55\x11\x99\x99\x98\x88\x8f\x03")
+    assert encode_str("5511999998888:3@s.whatsapp.net")? ==
+        bytes_of(b"\xf7\x00\x03\xff\x87\x55\x11\x99\x99\x98\x88\x8f")
+    assert encode_str("5511999998888@c.us")? == encode_str("5511999998888@s.whatsapp.net")?
+    assert encode_str("5511999998888.2@c.us")? == encode_str("5511999998888@s.whatsapp.net")?
+    assert decode_str(b"\xfa\xff\x87\x55\x11\x99\x99\x98\x88\x8f\x03")? ==
+        "5511999998888@s.whatsapp.net"
+    assert decode_str(b"\xf7\x01\x02\xff\x83\x12\x34\x5f")? == "12345:2@lid"
+    let group = Jid.parse("120207000000000000@g.us") ?? Jid { user: "", server: .Pn }
+    assert group.server is .Group
+    assert group.to_str() == "120207000000000000@g.us"
+    assert Jid.parse("x@unknown.example") is .None
+}
+
+test "node round trip with attrs, jid value and children" {
+    let node = Node {
+        tag: "iq",
+        attrs: [
+            Attr { key: "id", value: .Text("12345") },
+            Attr { key: "type", value: .Text("get") },
+            Attr { key: "to", value: .Jid(Jid { user: "5511999998888", server: .Pn, device: 3 }) },
+        ],
+        content: .Some(.Children([Node { tag: "ping" }])),
+    }
+    let encoded = encode(node)?
+    assert encoded[0] == 0
+    assert encoded[1] == 248
+    assert encoded[2] == 8
+    assert encoded[3] == 25
+    assert decode(encoded)? == node
+    assert encode(decode(encoded)?)? == encoded
+}
+
+test "known-good success node from the oracle test suite" {
+    let raw = std.enc.hex_decode_vec(
+        "f80f4c1aff0517520218905cee043dfc0366726376f7012aff88100000000000001f4becb43cff051752020041ece6fc2c643559623557784c2b6b35554b5148564936627546524751456a30475a413565767a3862365632786b64773d",
+    )?
+    let framed = std.bytes.Bytes.new()
+    framed.push_byte(0)
+    framed.push_bytes(raw)
+    let node = decode(framed)?
+    assert node.tag == "success"
+    assert encode(node)? == std.bytes.Bytes.into_vec(move framed)
+}
+
+test "binary20 and list16 length forms" {
+    let payload = std.bytes.Bytes.zeroed(300)
+    let node = Node {
+        tag: "message",
+        content: .Some(.Bytes(std.bytes.Bytes.into_vec(move payload))),
+    }
+    let encoded = encode(node)?
+    assert encoded[1] == 248 && encoded[2] == 2 && encoded[3] == 19
+    assert encoded[4] == 253 && encoded[5] == 0 && encoded[6] == 1 && encoded[7] == 44
+    assert decode(encoded)? == node
+    let attrs: Vec<Attr> = []
+    loop (i: u64 = 0) {
+        if i < 200 {
+            attrs.push(Attr { key: "id", value: .Text("1") })
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let wide = Node { tag: "iq", attrs }
+    let wide_encoded = encode(wide)?
+    assert wide_encoded[1] == 249 && wide_encoded[2] == 1 && wide_encoded[3] == 145
+    assert decode(wide_encoded)? == wide
+}
+
+test "malformed inputs fail, never trap" {
+    assert fails_with(b"", .EmptyData)
+    assert fails_with(b"\x02\xf8\x01\x13", .UnexpectedFormatByte(2))
+    assert fails_with(b"\x00\xf8\x01", .UnexpectedEof)
+    assert fails_with(b"\x00\xf8\x01\xf0", .InvalidToken(240))
+    assert fails_with(b"\x00\x00", .InvalidNode)
+    assert fails_with(b"\x00\xf8\x01\x13\x13", .LeftoverData(1))
+    assert fails_with(b"\x00\xf8\x02\x13\xff\x01\xc1", .InvalidToken(12))
+    assert fails_with(b"\x00\xf8\x03\x13\x08\xfc\x02\xff\xfe", .InvalidUtf8(0, 1))
+    assert fails_with(b"\x00\xf8\x03\x19\x11\xfa\xff\x81\x12\xfc\x04nope",
+        .AttrParse("JID_PAIR unknown server (4 bytes)"))
+}
+
+test "depth cap on decode only, encode is uncapped (oracle asymmetry)" {
+    let node = Node { tag: "message" }
+    loop (i: u64 = 0) {
+        if i < 200 {
+            node = Node { tag: "message", content: .Some(.Children([node])) }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let deep_encoded = encode(node)?
+    assert deep_encoded.len() > 600
+    assert fails_with(deep_encoded, .MaxDepthExceeded)
+    let deep = std.bytes.Bytes.new()
+    deep.push_byte(0)
+    loop (i: u64 = 0) {
+        if i < 200 {
+            deep.push_bytes(b"\xf8\x02\x13\xf8\x01")
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    deep.push_bytes(b"\xf8\x01\x13")
+    assert fails_with(deep, .MaxDepthExceeded)
+}
+
+priv fn next_rand(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    state >> 33
+}
+
+priv fn pick(mut state: u64, n: u64) -> u64 {
+    next_rand(mut state) % n
+}
+
+priv fn gen_text(mut state: u64) -> str {
+    let pool: [str; 12] = [
+        "message", "get", "12345", "AB12CD34", "hello world", "", "text",
+        "5511999998888", "custom-value", "olá", "read-self", "0",
+    ]
+    pool[pick(mut state, 12)].clone()
+}
+
+priv fn gen_jid(mut state: u64) -> Jid {
+    match pick(mut state, 6) {
+        0 => Jid { user: "5511999998888", server: .Pn }
+        1 => Jid { user: "5511999998888", server: .Pn, device: 3 }
+        2 => Jid { user: "123456789012345", server: .Lid, device: 2 }
+        3 => Jid { user: "120207000000000000", server: .Group }
+        4 => Jid { user: "status", server: .Broadcast }
+        _ => Jid { user: "5511999998888", server: .Hosted, device: 1 }
+    }
+}
+
+priv fn gen_node(mut state: u64, depth: u64) -> Node {
+    let tags: [str; 6] = ["message", "iq", "receipt", "enc", "custom-tag", "ping"]
+    let keys: [str; 6] = ["id", "type", "to", "from", "t", "xmlns"]
+    let attrs: Vec<Attr> = []
+    let attr_count = pick(mut state, 4)
+    loop (i: u64 = 0) {
+        if i < attr_count {
+            let value = if pick(mut state, 3) == 0 {
+                Value.Jid(gen_jid(mut state))
+            } else {
+                Value.Text(gen_text(mut state))
+            }
+            attrs.push(Attr { key: keys[pick(mut state, 6)].clone(), value })
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let content: Option<Content> = match pick(mut state, 4) {
+        0 => Option.None
+        1 => {
+            let pool: [str; 6] = ["message", "get", "12345", "AB12CD34", "read-self", "0"]
+            .Some(.Text(pool[pick(mut state, 6)].clone()))
+        }
+        2 => {
+            let n = pick(mut state, 40)
+            let data = std.bytes.Bytes.zeroed(n)
+            .Some(.Bytes(std.bytes.Bytes.into_vec(move data)))
+        }
+        _ => if depth >= 3 {
+            .Some(.Text("ping"))
+        } else {
+            let count = 1 + pick(mut state, 3)
+            let children: Vec<Node> = []
+            loop (i: u64 = 0) {
+                if i < count {
+                    children.push(gen_node(mut state, depth + 1))
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            .Some(.Children(children))
+        }
+    }
+    Node { tag: tags[pick(mut state, 6)].clone(), attrs, content }
+}
+
+/// Property: generated canonical nodes round-trip exactly, and the encoding
+/// is a fixed point. Content Text pool is token/packed only, because raw
+/// binary content decodes as Bytes on this wire (oracle behaviour).
+test "property round trip" (seed: u64) {
+    let state = seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493)
+    loop (i: u64 = 0) {
+        if i < 50 {
+            let node = gen_node(mut state, 0)
+            let encoded = encode(node)?
+            assert decode(encoded)? == node
+            assert encode(decode(encoded)?)? == encoded
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+}
+
+test "property string round trip" (seed: u64) {
+    let state = seed.wrapping_add(88172645463325252)
+    loop (i: u64 = 0) {
+        if i < 100 {
+            let text = gen_text(mut state)
+            assert decode_str(encode_str(text)?)? == text
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+}
+
+
+test "every dictionary token resolves through the hash table" {
+    loop (i: u64 = 1) {
+        if i < parcel0_spike.tokens.SINGLE.len() {
+            assert parcel0_spike.tokens.lookup(parcel0_spike.tokens.SINGLE[i]) ==
+                .Some(.Single(i.to_u8()))
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let dicts = [
+        parcel0_spike.tokens.DICT0,
+        parcel0_spike.tokens.DICT1,
+        parcel0_spike.tokens.DICT2,
+        parcel0_spike.tokens.DICT3,
+    ]
+    loop (dict: u64 = 0) {
+        if dict < 4 {
+            loop (i: u64 = 0) {
+                if i < 256 {
+                    assert parcel0_spike.tokens.lookup(dicts[dict][i]) ==
+                        .Some(.Double(dict.to_u8(), i.to_u8()))
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            continue(dict + 1)
+        } else {
+            break
+        }
+    }
+    assert parcel0_spike.tokens.lookup("not-a-real-token") is .None
+    assert parcel0_spike.tokens.lookup("") is .None
+}
+
+test "entrypoints: marshal/unmarshal/unpack/check_plain and zlib" {
+    let node = Node { tag: "iq" }
+    assert marshal(node)? == bytes_of(b"\x00\xf8\x01\x19")
+    assert unmarshal_ref(b"\xf8\x01\x19")? == node
+    assert unmarshal_packed_ref(b"\x00\xf8\x01\x19")? == node
+    assert check_plain_payload(b"\x00\xf8\x01\x19")?
+    assert unpack(b"\x01\xf8\x01\x19")? == bytes_of(b"\xf8\x01\x19")
+    assert unpack(b"\x02\x78\x9c\xfb\xc1\x28\x09\x00\x03\x06\x01\x13")? ==
+        bytes_of(b"\xf8\x01\x19")
+    let zlib_failed = try {
+        let _out = unpack(b"\x02\x78\x9c\xff\xff\xff\xff")?
+        false
+    } catch {
+        err => err == CodecError.Zlib("data error")
+    }
+    assert zlib_failed
+}
+
+test "list8 zero content is empty children, list_empty content is absent" {
+    let empty_children = unmarshal_ref(b"\xf8\x02\x19\xf8\x00")?
+    assert empty_children.content == .Some(.Children([]))
+    let absent = unmarshal_ref(b"\xf8\x02\x19\x00")?
+    assert absent.content is .None
+}
+
+test "jid agent parse and display" {
+    let bot = Jid.parse_checked("123456789.1:2@bot")?
+    assert bot.agent == 1 && bot.device == 2
+    assert bot.to_str() == "123456789.1:2@bot"
+    let pn = Jid.parse_checked("5511000000001.2:3@s.whatsapp.net")?
+    assert pn.agent == 2
+    assert pn.to_str() == "5511000000001:3@s.whatsapp.net"
+    let lid = Jid.parse_checked("12345.678@lid")?
+    assert lid.user == "12345.678" && lid.agent == 0
+    let huge = Jid.parse_checked("5511000000001:70000@s.whatsapp.net")?
+    assert huge.device == 0 && huge.user == "5511000000001"
+    let bare = Jid.parse_checked("s.whatsapp.net")?
+    assert bare.user == "" && bare.to_str() == "s.whatsapp.net"
+}

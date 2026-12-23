@@ -1,0 +1,845 @@
+/// Noise XX (25519 / AES-256-GCM / SHA-256) as WhatsApp runs it, plus the
+/// minimal HandshakeMessage protobuf framing and a `Wire` effect so the
+/// handshake runs against a scripted or in-process peer in tests.
+/// Server cert-chain verification (XEdDSA) is parcel 2: the decrypted
+/// server payload is returned opaque in `XxDone.peer_payload`.
+namespace parcel0_spike.noise
+
+/// Oracle-flavoured taxonomy: category plus the exact message the oracle
+/// records where the contract pins one (see NoiseError.message).
+@derive(Eq)
+pub enum NoiseError {
+    DecryptFailed
+    CiphertextTooShort
+    CounterExhausted
+    BadKey
+    FrameTooLarge(str)
+    IncompleteResponse
+    InvalidLength(str)
+    ProtoDecode(str)
+    NoiseProtocol(str)
+    CertVerifyFailed(str)
+}
+
+pub fn NoiseError.message(e: NoiseError) -> str {
+    match e {
+        .DecryptFailed => "AES-GCM decryption failed"
+        .CiphertextTooShort => "ciphertext too short to contain authentication tag"
+        .CounterExhausted => "noise counter exhausted"
+        .BadKey => "invalid key length"
+        .FrameTooLarge(m) => m.clone()
+        .IncompleteResponse => "Handshake response is missing required parts"
+        .InvalidLength(m) => m.clone()
+        .ProtoDecode(m) => m.clone()
+        .NoiseProtocol(m) => {
+            let out = "Noise protocol error: "
+            out.push(m)
+            out
+        }
+        .CertVerifyFailed(m) => m.clone()
+    }
+}
+
+@derive(Copy, Eq)
+pub enum WireError {
+    Closed
+    Empty
+}
+
+/// WA connection header, also the XX prologue: 'W' 'A' magic 6, dict 3.
+pub const WA_HEADER: [u8; 4] = b"WA\x06\x03"
+
+pub const PATTERN_XX: str = "Noise_XX_25519_AESGCM_SHA256"
+pub const PATTERN_IK: str = "Noise_IK_25519_AESGCM_SHA256"
+pub const PATTERN_XXFALLBACK: str = "Noise_XXfallback_25519_AESGCM_SHA256"
+
+@derive(Copy, Eq)
+pub struct KeyPair {
+    pub secret: [u8; 32]
+    pub public: [u8; 32]
+}
+
+pub fn KeyPair.from_secret(secret: [u8; 32]) -> KeyPair {
+    KeyPair { secret, public: std.crypto.x25519_public(secret) }
+}
+
+pub fn KeyPair.shared(kp: KeyPair, peer: [u8; 32]) -> [u8; 32] fails { NoiseError } {
+    try { std.crypto.x25519_shared(kp.secret, peer)? } catch { _ => fail .BadKey }
+}
+
+priv fn to_key32(data: [u8]) -> [u8; 32] fails { NoiseError } {
+    if data.len() != 32 {
+        fail .BadKey
+    }
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = data[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn iv(counter: u32) -> [u8; 12] {
+    let out: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    out[8] = ((counter >> 24) & 255).to_u8()
+    out[9] = ((counter >> 16) & 255).to_u8()
+    out[10] = ((counter >> 8) & 255).to_u8()
+    out[11] = (counter & 255).to_u8()
+    out
+}
+
+/// Symmetric state. Typed by construction: only the XX drivers below
+/// advance it, in transcript order.
+pub struct State {
+    priv hash: [u8; 32]
+    priv salt: [u8; 32]
+    priv key: [u8; 32]
+    priv counter: u64
+}
+
+/// Pattern name folded to 32 bytes: zero-padded when <= 32, SHA-256 when
+/// longer (Noise spec / oracle init).
+pub fn padded_pattern(pattern: [u8]) -> [u8; 32] {
+    if pattern.len() > 32 {
+        std.crypto.sha256(pattern)
+    } else {
+        let h: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        loop (i: u64 = 0) {
+            if i < pattern.len() {
+                h[i] = pattern[i]
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        h
+    }
+}
+
+pub fn State.new_pattern(pattern: [u8], prologue: [u8]) -> State {
+    let h = padded_pattern(pattern)
+    let state = State { hash: h, salt: h, key: h, counter: 0 }
+    state.authenticate(prologue)
+    state
+}
+
+pub fn State.new(prologue: [u8]) -> State {
+    State.new_pattern(PATTERN_XX, prologue)
+}
+
+pub fn State.hash(s: State) -> [u8; 32] {
+    s.hash
+}
+
+pub fn State.salt(s: State) -> [u8; 32] {
+    s.salt
+}
+
+pub fn State.counter(s: State) -> u64 {
+    s.counter
+}
+
+pub fn State.authenticate(mut s: State, data: [u8]) {
+    let hasher = std.crypto.Sha256.new()
+    hasher.update(s.hash)
+    hasher.update(data)
+    s.hash = hasher.finish()
+}
+
+pub fn State.mix_key(mut s: State, ikm: [u8]) fails { NoiseError } {
+    let prk = std.crypto.hkdf_sha256_extract(s.salt, ikm)
+    let okm = std.bytes.Bytes.zeroed(64)
+    let view = okm.slice_mut(0, 64)
+    try { std.crypto.hkdf_sha256_expand_into(prk, b"", mut view)? } catch {
+        _ => fail .DecryptFailed
+    }
+    s.salt = to_key32(okm.view_of()[0..32])?
+    s.key = to_key32(okm.view_of()[32..64])?
+    s.counter = 0
+}
+
+priv fn State.mix_dh(mut s: State, secret: [u8; 32], peer: [u8; 32]) fails { NoiseError } {
+    let shared = try { std.crypto.x25519_shared(secret, peer)? } catch {
+        _ => fail .BadKey
+    }
+    s.mix_key(shared)?
+}
+
+/// Counter commits only after a successful seal/open, so a rejected
+/// ciphertext never desynchronises the peer (and never reuses a nonce).
+priv fn State.peek_counter(s: State) -> u32 fails { NoiseError } {
+    if s.counter >= 4294967296 {
+        fail .CounterExhausted
+    }
+    s.counter.to_u32()
+}
+
+pub fn State.encrypt(mut s: State, plain: [u8]) -> Vec<u8> fails { NoiseError } {
+    let counter = s.peek_counter()?
+    let out = std.bytes.Bytes.with_capacity(plain.len() + 16)
+    try { std.crypto.aes_gcm_seal(s.key, iv(counter), s.hash, plain, mut out)? } catch {
+        _ => fail .DecryptFailed
+    }
+    s.counter += 1
+    s.authenticate(out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn State.decrypt(mut s: State, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    if sealed.len() < 16 {
+        fail .DecryptFailed
+    }
+    let counter = s.peek_counter()?
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try { std.crypto.aes_gcm_open(s.key, iv(counter), s.hash, sealed, mut out)? } catch {
+        _ => fail .DecryptFailed
+    }
+    s.counter += 1
+    s.authenticate(sealed)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// In-place flavour: a ciphertext shorter than the tag is its own
+/// category in the oracle, unlike the allocating decrypt above.
+pub fn State.decrypt_into(mut s: State, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    if sealed.len() < 16 {
+        fail .CiphertextTooShort
+    }
+    s.decrypt(sealed)?
+}
+
+/// One direction of the post-handshake transport: AES-256-GCM, empty AAD,
+/// counter IV starting at 0 (the oracle's NoiseCipher). Deliberately not
+/// Copy despite the lint advice: copying would reuse counter nonces.
+pub struct Transport {
+    priv key: [u8; 32]
+    priv counter: u64
+}
+
+pub fn Transport.new(key: [u8; 32]) -> Transport {
+    Transport { key, counter: 0 }
+}
+
+pub fn Transport.with_counter(key: [u8; 32], counter: u32) -> Transport {
+    Transport { key, counter: counter.to_u64() }
+}
+
+pub fn Transport.counter(t: Transport) -> u64 {
+    t.counter
+}
+
+pub fn Transport.seal(mut t: Transport, plain: [u8]) -> Vec<u8> fails { NoiseError } {
+    if t.counter >= 4294967296 {
+        fail .CounterExhausted
+    }
+    let counter = t.counter.to_u32()
+    let out = std.bytes.Bytes.with_capacity(plain.len() + 16)
+    try { std.crypto.aes_gcm_seal(t.key, iv(counter), b"", plain, mut out)? } catch {
+        _ => fail .DecryptFailed
+    }
+    t.counter += 1
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn Transport.open(mut t: Transport, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    if sealed.len() < 16 {
+        fail .DecryptFailed
+    }
+    if t.counter >= 4294967296 {
+        fail .CounterExhausted
+    }
+    let counter = t.counter.to_u32()
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try { std.crypto.aes_gcm_open(t.key, iv(counter), b"", sealed, mut out)? } catch {
+        _ => fail .DecryptFailed
+    }
+    t.counter += 1
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn State.split(mut s: State) -> (Transport, Transport) fails { NoiseError } {
+    let prk = std.crypto.hkdf_sha256_extract(s.salt, b"")
+    let okm = std.bytes.Bytes.zeroed(64)
+    let view = okm.slice_mut(0, 64)
+    try { std.crypto.hkdf_sha256_expand_into(prk, b"", mut view)? } catch {
+        _ => fail .DecryptFailed
+    }
+    (
+        Transport { key: to_key32(okm.view_of()[0..32])?, counter: 0 },
+        Transport { key: to_key32(okm.view_of()[32..64])?, counter: 0 },
+    )
+}
+
+// ---------- XX drivers (typed states) ----------
+
+@derive(Copy, Eq)
+pub struct ClientHello {
+    pub ephemeral: [u8; 32]
+}
+
+@derive(Eq)
+pub struct ServerHello {
+    pub ephemeral: [u8; 32]
+    pub static_enc: Vec<u8>
+    pub payload_enc: Vec<u8>
+}
+
+@derive(Eq)
+pub struct ClientFinish {
+    pub static_enc: Vec<u8>
+    pub payload_enc: Vec<u8>
+}
+
+pub struct XxDone {
+    pub write: Transport
+    pub read: Transport
+    pub peer_static: [u8; 32]
+    pub peer_payload: Vec<u8>
+    pub handshake_ns: u64 = 0
+}
+
+pub struct XxAwaiting {
+    priv state: State
+    priv ephemeral: KeyPair
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+}
+
+/// `-> e`
+pub fn xx_client_start(
+    static_kp: KeyPair,
+    move payload: Vec<u8>,
+    prologue: [u8],
+    ephemeral_secret: [u8; 32],
+) -> (XxAwaiting, ClientHello) {
+    let ephemeral = KeyPair.from_secret(ephemeral_secret)
+    let state = State.new(prologue)
+    state.authenticate(ephemeral.public)
+    (
+        XxAwaiting { state, ephemeral, static_kp, payload },
+        ClientHello { ephemeral: ephemeral.public },
+    )
+}
+
+/// `<- e, ee, s, es` then `-> s, se` + payload.
+pub fn xx_client_finish(
+    move awaiting: XxAwaiting,
+    hello: ServerHello,
+) -> (XxDone, ClientFinish) fails { NoiseError } {
+    let state = awaiting.state
+    state.authenticate(hello.ephemeral)
+    state.mix_dh(awaiting.ephemeral.secret, hello.ephemeral)?
+    let server_static = to_key32(try { state.decrypt(hello.static_enc)? } catch {
+        err => fail .NoiseProtocol(err.message())
+    })?
+    state.mix_dh(awaiting.ephemeral.secret, server_static)?
+    let server_payload = try { state.decrypt(hello.payload_enc)? } catch {
+        err => fail .NoiseProtocol(err.message())
+    }
+    let static_enc = state.encrypt(awaiting.static_kp.public)?
+    state.mix_dh(awaiting.static_kp.secret, hello.ephemeral)?
+    let payload_enc = state.encrypt(awaiting.payload)?
+    let (write, read) = state.split()?
+    (
+        XxDone { write, read, peer_static: server_static, peer_payload: server_payload },
+        ClientFinish { static_enc, payload_enc },
+    )
+}
+
+pub struct XxServer {
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+    priv prologue: Vec<u8>
+}
+
+pub fn xx_server_new(static_kp: KeyPair, move payload: Vec<u8>, prologue: [u8]) -> XxServer {
+    let own = std.bytes.Bytes.new()
+    own.push_bytes(prologue)
+    XxServer { static_kp, payload, prologue: std.bytes.Bytes.into_vec(move own) }
+}
+
+pub struct XxServerAwaiting {
+    priv state: State
+    priv ephemeral: KeyPair
+    priv client_ephemeral: [u8; 32]
+}
+
+pub fn xx_server_respond(
+    move server: XxServer,
+    hello: ClientHello,
+    ephemeral_secret: [u8; 32],
+) -> (XxServerAwaiting, ServerHello) fails { NoiseError } {
+    let ephemeral = KeyPair.from_secret(ephemeral_secret)
+    let state = State.new(server.prologue)
+    state.authenticate(hello.ephemeral)
+    state.authenticate(ephemeral.public)
+    state.mix_dh(ephemeral.secret, hello.ephemeral)?
+    let static_enc = state.encrypt(server.static_kp.public)?
+    state.mix_dh(server.static_kp.secret, hello.ephemeral)?
+    let payload_enc = state.encrypt(server.payload)?
+    (
+        XxServerAwaiting { state, ephemeral, client_ephemeral: hello.ephemeral },
+        ServerHello { ephemeral: ephemeral.public, static_enc, payload_enc },
+    )
+}
+
+pub fn xx_server_finish(
+    move awaiting: XxServerAwaiting,
+    finish: ClientFinish,
+) -> XxDone fails { NoiseError } {
+    let state = awaiting.state
+    let client_static = to_key32(try { state.decrypt(finish.static_enc)? } catch {
+        err => fail .NoiseProtocol(err.message())
+    })?
+    state.mix_dh(awaiting.ephemeral.secret, client_static)?
+    let client_payload = try { state.decrypt(finish.payload_enc)? } catch {
+        err => fail .NoiseProtocol(err.message())
+    }
+    let (read, write) = state.split()?
+    XxDone { write, read, peer_static: client_static, peer_payload: client_payload }
+}
+
+// ---------- HandshakeMessage protobuf framing (fields per whatsapp.proto) ----------
+
+priv fn put_field(mut out: std.bytes.Bytes, field: u64, data: [u8]) {
+    put_varint(mut out, (field << 3) | 2)
+    put_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+priv fn put_varint(mut out: std.bytes.Bytes, value: u64) {
+    loop (v: u64 = value) {
+        if v < 128 {
+            out.push_byte(v.to_u8())
+            break
+        } else {
+            out.push_byte(((v & 127) | 128).to_u8())
+            continue(v >> 7)
+        }
+    }
+}
+
+priv fn wrap(field: u64, inner: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_field(mut out, field, inner)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_client_hello(hello: ClientHello) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_field(mut inner, 1, hello.ephemeral)
+    wrap(2, inner)
+}
+
+pub fn encode_server_hello(hello: ServerHello) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_field(mut inner, 1, hello.ephemeral)
+    put_field(mut inner, 2, hello.static_enc)
+    put_field(mut inner, 3, hello.payload_enc)
+    wrap(3, inner)
+}
+
+pub fn encode_client_finish(finish: ClientFinish) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_field(mut inner, 1, finish.static_enc)
+    put_field(mut inner, 2, finish.payload_enc)
+    wrap(4, inner)
+}
+
+priv fn get_varint(data: [u8], mut pos: u64) -> u64 fails { NoiseError } {
+    loop (shift: u64 = 0, acc: u64 = 0) {
+        if pos >= data.len() || shift >= 64 {
+            fail .ProtoDecode("Protobuf decoding error: unexpected end of buffer")
+        }
+        let byte = data[pos]
+        pos += 1
+        let next = acc | ((byte & 127).to_u64() << shift)
+        if (byte & 128) == 0 {
+            break next
+        } else {
+            continue(shift + 7, next)
+        }
+    }
+}
+
+/// Length-delimited fields of one message; unknown wire types 0/1/5 skipped.
+priv fn fields(data: [u8]) -> Vec<(u64, Vec<u8>)> fails { NoiseError } {
+    let out: Vec<(u64, Vec<u8>)> = []
+    let pos: u64 = 0
+    while pos < data.len() {
+        let tag = get_varint(data, mut pos)?
+        let field = tag >> 3
+        match tag & 7 {
+            2 => {
+                let n = get_varint(data, mut pos)?
+                if pos + n > data.len() {
+                    fail .ProtoDecode("Protobuf decoding error: unexpected end of buffer")
+                }
+                let value = std.bytes.Bytes.new()
+                value.push_bytes(data[pos..pos + n])
+                pos += n
+                out.push((field, std.bytes.Bytes.into_vec(move value)))
+            }
+            0 => {
+                let _skipped = get_varint(data, mut pos)?
+            }
+            5 => {
+                if pos + 4 > data.len() { fail .ProtoDecode("Protobuf decoding error: unexpected end of buffer") }
+                pos += 4
+            }
+            1 => {
+                if pos + 8 > data.len() { fail .ProtoDecode("Protobuf decoding error: unexpected end of buffer") }
+                pos += 8
+            }
+            _ => fail .ProtoDecode("Protobuf decoding error: unexpected end of buffer")
+        }
+    }
+    out
+}
+
+priv fn inner_fields(data: [u8], outer: u64) -> Vec<(u64, Vec<u8>)> fails { NoiseError } {
+    let found: Option<Vec<u8>> = Option.None
+    for entry in fields(data)? {
+        if entry.0 == outer {
+            found = .Some(entry.1.clone())
+        }
+    }
+    match found {
+        .Some(inner) => fields(inner)?
+        .None => fail .IncompleteResponse
+    }
+}
+
+priv fn field_bytes(entries: Vec<(u64, Vec<u8>)>, field: u64) -> Vec<u8> fails { NoiseError } {
+    let found: Option<Vec<u8>> = Option.None
+    for entry in entries {
+        if entry.0 == field {
+            found = .Some(entry.1.clone())
+        }
+    }
+    match found {
+        .Some(value) => value
+        .None => fail .IncompleteResponse
+    }
+}
+
+priv fn ephemeral_key(data: [u8], what: str) -> [u8; 32] fails { NoiseError } {
+    if data.len() != 32 {
+        let msg = "Unexpected data length: expected 32, got "
+        std.text.push_u64(mut msg, data.len())
+        msg.push(" for ")
+        msg.push(what)
+        fail .InvalidLength(msg)
+    }
+    to_key32(data)?
+}
+
+pub fn decode_client_hello(data: [u8]) -> ClientHello fails { NoiseError } {
+    let entries = inner_fields(data, 2)?
+    ClientHello { ephemeral: ephemeral_key(field_bytes(entries, 1)?, "client ephemeral key")? }
+}
+
+pub fn decode_server_hello(data: [u8]) -> ServerHello fails { NoiseError } {
+    let entries = inner_fields(data, 3)?
+    ServerHello {
+        ephemeral: ephemeral_key(field_bytes(entries, 1)?, "server ephemeral key")?,
+        static_enc: field_bytes(entries, 2)?,
+        payload_enc: field_bytes(entries, 3)?,
+    }
+}
+
+pub fn decode_client_finish(data: [u8]) -> ClientFinish fails { NoiseError } {
+    let entries = inner_fields(data, 4)?
+    ClientFinish {
+        static_enc: field_bytes(entries, 1)?,
+        payload_enc: field_bytes(entries, 2)?,
+    }
+}
+
+
+// ---------- framing + edge routing ----------
+
+/// Frame: optional header + u24 BE length + payload; payload >= 2^24 is
+/// FrameTooLarge with the oracle message.
+pub fn encode_frame(header: Option<Vec<u8>>, payload: [u8]) -> Vec<u8> fails { NoiseError } {
+    if payload.len() >= 16777216 {
+        let msg = "frame is too large (max: 16777216, got: "
+        std.text.push_u64(mut msg, payload.len())
+        msg.push(")")
+        fail .FrameTooLarge(msg)
+    }
+    let out = std.bytes.Bytes.new()
+    match header {
+        .Some(h) => out.push_bytes(h)
+        .None => {}
+    }
+    out.push_byte(((payload.len() >> 16) & 255).to_u8())
+    out.push_byte(((payload.len() >> 8) & 255).to_u8())
+    out.push_byte((payload.len() & 255).to_u8())
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Incremental frame decoder: feed fragments, query the pending frame
+/// length once 3 header bytes are in, take complete frames one by one.
+pub struct FrameDecoder {
+    priv buffer: Vec<u8>
+}
+
+pub fn FrameDecoder.new() -> FrameDecoder {
+    FrameDecoder { buffer: [] }
+}
+
+pub fn FrameDecoder.feed(mut d: FrameDecoder, data: [u8]) {
+    let joined = std.bytes.Bytes.new()
+    joined.push_bytes(d.buffer)
+    joined.push_bytes(data)
+    d.buffer = std.bytes.Bytes.into_vec(move joined)
+}
+
+pub fn FrameDecoder.pending_frame_len(d: FrameDecoder) -> Option<u64> {
+    if d.buffer.len() < 3 {
+        .None
+    } else {
+        .Some((d.buffer[0].to_u64() << 16) | (d.buffer[1].to_u64() << 8) |
+            d.buffer[2].to_u64())
+    }
+}
+
+pub fn FrameDecoder.next_frame(mut d: FrameDecoder) -> Option<Vec<u8>> {
+    match d.pending_frame_len() {
+        .None => .None
+        .Some(n) => {
+            if d.buffer.len() < 3 + n {
+                .None
+            } else {
+                let frame = std.bytes.Bytes.new()
+                frame.push_bytes(d.buffer[3..3 + n])
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(d.buffer[3 + n..d.buffer.len()])
+                d.buffer = std.bytes.Bytes.into_vec(move rest)
+                .Some(std.bytes.Bytes.into_vec(move frame))
+            }
+        }
+    }
+}
+
+/// Edge-routing preintro: `ED\0\1` + u24 BE length + data (max 0xFFFFFF).
+pub fn edge_preintro(data: [u8]) -> Vec<u8> fails { NoiseError } {
+    if data.len() > 16777215 {
+        fail .FrameTooLarge("edge routing info too large (max 16777215 bytes)")
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"ED\x00\x01")
+    out.push_byte(((data.len() >> 16) & 255).to_u8())
+    out.push_byte(((data.len() >> 8) & 255).to_u8())
+    out.push_byte((data.len() & 255).to_u8())
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Handshake header with edge routing when present and valid; absent or
+/// oversized routing falls back silently to the bare WA header. The bool
+/// reports whether routing was used.
+pub fn handshake_header(routing: Option<Vec<u8>>) -> (Vec<u8>, bool) {
+    let bare = std.bytes.Bytes.new()
+    bare.push_bytes(WA_HEADER)
+    match routing {
+        .None => (std.bytes.Bytes.into_vec(move bare), false)
+        .Some(data) => try {
+            let preintro = edge_preintro(data)?
+            let out = std.bytes.Bytes.new()
+            out.push_bytes(preintro)
+            out.push_bytes(WA_HEADER)
+            (std.bytes.Bytes.into_vec(move out), true)
+        } catch {
+            _ => (std.bytes.Bytes.into_vec(move bare), false)
+        }
+    }
+}
+
+// ---------- cert chain (structural; XEdDSA is parcel 2) ----------
+
+priv fn cert_details_key(cert: [u8]) -> [u8; 32] fails { NoiseError } {
+    let details = field_bytes(fields(cert)?, 1)?
+    ephemeral_key(field_bytes(fields(details)?, 3)?, "certificate key")?
+}
+
+/// Leaf public key from a decrypted CertChain protobuf.
+pub fn cert_chain_leaf_key(chain: [u8]) -> [u8; 32] fails { NoiseError } {
+    cert_details_key(field_bytes(fields(chain)?, 1)?)?
+}
+
+/// Strict verification fails closed in this parcel: signature checking
+/// (XEdDSA) is parcel 2, so no chain is ever reported trusted here. The
+/// zero-signed oracle fixture gets the oracle's exact failure message.
+pub fn verify_server_cert_strict(chain: [u8], server_static: [u8; 32]) -> bool fails { NoiseError } {
+    let leaf = field_bytes(fields(chain)?, 1)?
+    let intermediate = field_bytes(fields(chain)?, 2)?
+    if cert_details_key(leaf)? != server_static {
+        fail .CertVerifyFailed(
+            "Server certificate verification failed: leaf key does not match server static")
+    }
+    let signature = field_bytes(fields(intermediate)?, 2)?
+    let all_zero = loop (i: u64 = 0) {
+        if i >= signature.len() {
+            break true
+        } else if signature[i] != 0 {
+            break false
+        } else {
+            continue(i + 1)
+        }
+    }
+    if all_zero {
+        fail .CertVerifyFailed(
+            "Server certificate verification failed: intermediate signature failed XEdDSA verify")
+    }
+    fail .CertVerifyFailed(
+        "Server certificate verification failed: XEdDSA verification is parcel 2")
+}
+
+// ---------- effects: Wire + Random + Clock ----------
+
+/// One framed message each way; framing (length prefix, socket) is parcel 5.
+pub service Wire {
+    fn send(frame: [u8]) fails { WireError };
+    fn recv() -> Vec<u8> fails { WireError };
+}
+
+pub fn scripted_inbox(
+    move frames: Vec<Vec<u8>>,
+) -> std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>> {
+    std.sync.Shared.new(std.sync.Mutex.new(move frames))
+}
+
+/// Deterministic layer: `recv` replays queued frames, `send` only checks
+/// the frame is non-empty. Sent frames are not observable (spike limit).
+pub layer Wire.Scripted(
+    move queue: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>,
+): Wire {
+    fn send(frame: [u8]) fails { WireError } {
+        if frame.len() == 0 { fail .Closed }
+    }
+    fn recv() -> Vec<u8> fails { WireError } {
+        queue.with_mutex { mut q =>
+            if q.len() == 0 {
+                fail .Empty
+            } else {
+                q.remove(0) ?? []
+            }
+        }
+    }
+}
+
+priv enum PeerState {
+    Waiting(XxServer)
+    Answered(XxServerAwaiting, Vec<u8>)
+    Ready(XxDone)
+    AnsweredEcho(XxDone, Vec<u8>)
+    Failed
+}
+
+pub fn peer_state(
+    move server: XxServer,
+) -> std.sync.Shared<std.sync.Mutex<Option<PeerState>>> {
+    std.sync.Shared.new(std.sync.Mutex.new(.Some(.Waiting(move server))))
+}
+
+/// In-process XX responder behind the Wire effect. After the handshake it
+/// echoes one transport message back sealed, so tests prove both directions
+/// through the effect boundary. Its ephemeral is fixed: deterministic.
+pub layer Wire.Peer(
+    move cell: std.sync.Shared<std.sync.Mutex<Option<PeerState>>>,
+): Wire {
+    fn send(frame: [u8]) fails { WireError } {
+        let own = std.bytes.Bytes.new()
+        own.push_bytes(frame)
+        let frame_bytes = std.bytes.Bytes.into_vec(move own)
+        cell.with_mutex { mut slot =>
+            let current = std.mem.take(mut slot) ?? .Failed
+            let next: PeerState = match current {
+                .Waiting(server) => {
+                    let hello = try { decode_client_hello(frame_bytes)? } catch {
+                        _ => fail .Closed
+                    }
+                    let secret: [u8; 32] = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+                    let (awaiting, server_hello) = try {
+                        xx_server_respond(move server, hello, secret)?
+                    } catch {
+                        _ => fail .Closed
+                    }
+                    .Answered(awaiting, encode_server_hello(server_hello))
+                }
+                .Answered(awaiting, _queued) => {
+                    let finish = try { decode_client_finish(frame_bytes)? } catch {
+                        _ => fail .Closed
+                    }
+                    let done = try { xx_server_finish(move awaiting, finish)? } catch {
+                        _ => fail .Closed
+                    }
+                    .Ready(done)
+                }
+                .Ready(done) => {
+                    let plain = try { done.read.open(frame_bytes)? } catch {
+                        _ => fail .Closed
+                    }
+                    let echo = std.bytes.Bytes.new()
+                    echo.push_str("echo:")
+                    echo.push_bytes(plain)
+                    let sealed = try {
+                        done.write.seal(std.bytes.Bytes.into_vec(move echo))?
+                    } catch {
+                        _ => fail .Closed
+                    }
+                    .AnsweredEcho(done, sealed)
+                }
+                .AnsweredEcho(done, _sealed) => .Ready(done)
+                .Failed => fail .Closed
+            }
+            slot = .Some(next)
+        }
+    }
+    fn recv() -> Vec<u8> fails { WireError } {
+        cell.with_mutex { mut slot =>
+            let current = std.mem.take(mut slot) ?? .Failed
+            match current {
+                .Answered(awaiting, queued) => {
+                    slot = .Some(.Answered(awaiting, []))
+                    queued
+                }
+                .AnsweredEcho(done, sealed) => {
+                    slot = .Some(.Ready(done))
+                    sealed
+                }
+                other => {
+                    slot = .Some(other)
+                    fail .Empty
+                }
+            }
+        }
+    }
+}
+
+/// Full XX over the effects: ephemeral from `Random`, duration from
+/// `Clock`, frames through `Wire`. Swap layers to make it deterministic.
+pub fn xx_client_over_wire(
+    static_kp: KeyPair,
+    move payload: Vec<u8>,
+    prologue: [u8],
+) -> XxDone needs { Wire, std.sys.Random, std.sys.Clock } fails { NoiseError, WireError, std.os.Errno } {
+    let started = std.sys.Clock.now()
+    let secret_bytes = std.sys.Random.bytes(32)?
+    let secret = to_key32(secret_bytes)?
+    let (awaiting, hello) = xx_client_start(static_kp, move payload, prologue, secret)
+    Wire.send(encode_client_hello(hello))?
+    let reply = Wire.recv()?
+    let server_hello = decode_server_hello(reply)?
+    let (done, finish) = xx_client_finish(move awaiting, server_hello)?
+    Wire.send(encode_client_finish(finish))?
+    done.handshake_ns = std.sys.Clock.now() - started
+    done
+}

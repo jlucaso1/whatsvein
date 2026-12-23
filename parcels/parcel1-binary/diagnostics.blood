@@ -1,0 +1,214 @@
+namespace parcel1_binary
+
+// Diagnostics / redaction (PUBLIC_SPEC section 8). Observed tokens are
+// keyed hashes; the value is not pinned, stability and distinction are.
+
+pub fn observed_hex(input: str) -> str {
+    let digest = std.hash.blake3_derive_key("whatsapp-blood observed id v1", input)
+    let v: u64 = 0
+    for i in 0..8 {
+        v = (v << 8) | digest[i].to_u64()
+    }
+    hex16(v)
+}
+
+pub struct ObservedId { pub text: str }
+
+pub fn observe_token(input: str) -> ObservedId {
+    ObservedId { text: "id#${observed_hex(input)}" }
+}
+pub fn ObservedId.display(o: ObservedId) -> str { o.text.clone() }
+pub fn ObservedId.debug(o: ObservedId) -> str { o.text.clone() }
+
+pub fn is_protocol_atom(s: str) -> bool {
+    if s.len() > 128 { return false }
+    match s {
+        "s.whatsapp.net" => true,
+        "c.us" => true,
+        "lid" => true,
+        "g.us" => true,
+        "broadcast" => true,
+        "newsletter" => true,
+        "hosted" => true,
+        "hosted.lid" => true,
+        "msgr" => true,
+        "interop" => true,
+        "bot" => true,
+        "call" => true,
+        "status" => true,
+        "true" => true,
+        "false" => true,
+        _ => match index_of_token(s) {
+            Option.Some(_) => true,
+            Option.None => false,
+        },
+    }
+}
+
+pub struct ProtocolText { pub text: str }
+
+pub fn protocol_text(s: str) -> str {
+    if s.len() == 0 { return "empty" }
+    if s.len() <= 5 && all_digits(s) { return s.clone() }
+    if is_protocol_atom(s) { return s.clone() }
+    "other(len=${s.len()})"
+}
+pub fn ProtocolText.new(s: str) -> ProtocolText { ProtocolText { text: protocol_text(s) } }
+pub fn ProtocolText.display(p: ProtocolText) -> str { p.text.clone() }
+pub fn ProtocolText.debug(p: ProtocolText) -> str { p.text.clone() }
+
+pub fn Jid.observe(j: Jid) -> str {
+    if j.user.len() == 0 { return j.server.as_str() }
+    if j.server.carries_phone_number() {
+        let out = "pn#${observed_hex(j.user)}"
+        if j.agent > 0 && j.server.renders_agent() {
+            out.push(".${j.agent}")
+        }
+        if j.device > 0 {
+            out.push(":${j.device}")
+        }
+        out.push("@${j.server.as_str()}")
+        return out
+    }
+    if j.server == Server.Group || j.server == Server.Broadcast {
+        match str_find_byte(j.user, 45) {
+            Option.Some(dash) => {
+                let prefix = slice_str(j.user, 0, dash)
+                if all_digits(prefix) {
+                    let rest = slice_str(j.user, dash, j.user.len())
+                    let out = "pn#${observed_hex(prefix)}${rest}"
+                    if j.device > 0 {
+                        out.push(":${j.device}")
+                    }
+                    out.push("@${j.server.as_str()}")
+                    return out
+                }
+            },
+            Option.None => {},
+        }
+    }
+    j.display()
+}
+pub fn JidRef.observe(r: JidRef) -> str { r.to_owned().observe() }
+
+pub fn observe_str(s: str) -> str {
+    if !s.contains("@") {
+        match Server.parse_known(s) {
+            Option.Some(_) => return s.clone(),
+            Option.None => {},
+        }
+    }
+    let parsed = try { Jid.from_str(s)? } catch {
+        JidError.InvalidFormat(_) => return "?#${observed_hex(s)}",
+        JidError.Parse(_) => return "?#${observed_hex(s)}",
+    }
+    parsed.observe()
+}
+
+// ---- NodeSummary ----
+
+pub struct NodeSummary { pub text: str }
+
+pub fn NodeSummary.display(s: NodeSummary) -> str { s.text.clone() }
+pub fn NodeSummary.debug(s: NodeSummary) -> str { s.text.clone() }
+
+@derive(Copy)
+pub struct SummaryBudget { pub nodes_left: u64 }
+
+pub fn summary_tag(tag: str) -> str {
+    if is_protocol_atom(tag) { tag.clone() } else { "unknown" }
+}
+
+pub fn summary_attr_value(key: str, value: ValueRef) -> Option<str> {
+    let rendered = value.as_str()
+    match key {
+        "id" => Option.Some("id#${observed_hex(rendered)}"),
+        "stanza_id" => Option.Some("id#${observed_hex(rendered)}"),
+        "message_id" => Option.Some("id#${observed_hex(rendered)}"),
+        "from" => Option.Some(observe_value(value)),
+        "to" => Option.Some(observe_value(value)),
+        "participant" => Option.Some(observe_value(value)),
+        "recipient" => Option.Some(observe_value(value)),
+        "code" => Option.Some(numeric_or_other(rendered)),
+        "error_code" => Option.Some(numeric_or_other(rendered)),
+        "error" => Option.Some(numeric_or_other(rendered)),
+        "type" => Option.Some(protocol_text(rendered)),
+        "reason" => Option.Some(protocol_text(rendered)),
+        "status" => Option.Some(protocol_text(rendered)),
+        "stage" => Option.Some(protocol_text(rendered)),
+        "class" => Option.Some(protocol_text(rendered)),
+        "xmlns" => Option.Some(protocol_text(rendered)),
+        "text" => Option.Some(protocol_text(rendered)),
+        "backoff" => Option.Some(short_numeric_or_other(rendered)),
+        "retry" => Option.Some(short_numeric_or_other(rendered)),
+        "v" => Option.Some(short_numeric_or_other(rendered)),
+        _ => Option.None,
+    }
+}
+
+pub fn observe_value(value: ValueRef) -> str {
+    match value {
+        ValueRef.Jid(j) => j.observe(),
+        ValueRef.String(s) => observe_str(s),
+    }
+}
+
+pub fn numeric_or_other(s: str) -> str {
+    if all_digits(s) { s.clone() } else { protocol_text(s) }
+}
+pub fn short_numeric_or_other(s: str) -> str {
+    if s.len() <= 5 && all_digits(s) { s.clone() } else { protocol_text(s) }
+}
+
+pub fn summarize_ref(r: NodeRef, level: u64, mut budget: SummaryBudget) -> str {
+    if budget.nodes_left == 0 { return "..." }
+    budget.nodes_left -= 1
+    let pairs = r.attrs.as_slice()
+    let out = "<${summary_tag(r.tag)} attrs=${pairs.len()}"
+    let shown: u64 = 0
+    for p in pairs {
+        if shown >= 16 { break }
+        match summary_attr_value(p.key, p.value) {
+            Option.Some(v) => {
+                out.push(" ${p.key}=${v}")
+                shown += 1
+            },
+            Option.None => {},
+        }
+    }
+    match r.content {
+        Option.None => out.push(" body=none"),
+        Option.Some(NodeContentRef.Bytes(b)) => out.push(" body=bytes(${b.len()})"),
+        Option.Some(NodeContentRef.String(s)) => out.push(" body=text(${s.len()})"),
+        Option.Some(NodeContentRef.Nodes(ns)) => {
+            out.push(" body=children=${ns.len()}[")
+            if level >= 3 {
+                if ns.len() > 0 { out.push("...") }
+            } else {
+                let listed: u64 = 0
+                for child in ns {
+                    if listed >= 8 || budget.nodes_left == 0 {
+                        out.push(" ...")
+                        break
+                    }
+                    if listed > 0 { out.push(" ") }
+                    out.push(summarize_ref(child, level + 1, mut budget))
+                    listed += 1
+                }
+            }
+            out.push("]")
+        },
+    }
+    out.push(">")
+    out
+}
+
+pub fn NodeSummary.from_ref(r: NodeRef) -> NodeSummary {
+    let budget = SummaryBudget { nodes_left: 32 }
+    NodeSummary { text: summarize_ref(r, 1, mut budget) }
+}
+pub fn NodeSummary.from_node(n: Node) -> NodeSummary {
+    NodeSummary.from_ref(n.as_node_ref())
+}
+pub fn node_summary(n: Node) -> NodeSummary { NodeSummary.from_node(n) }
+pub fn node_ref_summary(r: NodeRef) -> NodeSummary { NodeSummary.from_ref(r) }

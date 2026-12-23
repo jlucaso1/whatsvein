@@ -1,0 +1,553 @@
+namespace parcel1_binary
+
+// Node model (PUBLIC_SPEC section 5). Ref types hold owned copies in this
+// port; observable behavior matches the borrowed oracle types.
+
+pub enum NodeValue {
+    String(str),
+    Jid(Jid),
+}
+
+pub enum ValueRef {
+    String(str),
+    Jid(JidRef),
+}
+
+pub enum NodeContent {
+    Bytes(Vec<u8>),
+    String(str),
+    Nodes(Vec<Node>),
+}
+
+pub enum NodeContentRef {
+    Bytes(Vec<u8>),
+    String(str),
+    Nodes(Vec<NodeRef>),
+}
+
+pub struct AttrPair { pub key: str, pub value: NodeValue }
+pub struct RefPair { pub key: str, pub value: ValueRef }
+
+pub struct Attrs { pub pairs: Vec<AttrPair> }
+
+pub enum AttrsRef {
+    Empty,
+    Slice(Vec<RefPair>),
+}
+
+pub struct Node {
+    pub tag: str,
+    pub attrs: Attrs,
+    pub content: Option<NodeContent>,
+}
+
+pub struct NodeRef {
+    pub tag: str,
+    pub attrs: AttrsRef,
+    pub content: Option<NodeContentRef>,
+}
+
+pub enum NodeStr {
+    Borrowed(str),
+    Owned(str),
+}
+
+// ---- NodeStr ----
+
+pub fn NodeStr.as_str(s: NodeStr) -> str {
+    match s {
+        NodeStr.Borrowed(v) => v.clone(),
+        NodeStr.Owned(v) => v.clone(),
+    }
+}
+pub fn NodeStr.display(s: NodeStr) -> str { s.as_str() }
+pub fn NodeStr.debug(s: NodeStr) -> str { quote_debug(s.as_str()) }
+pub fn NodeStr.default() -> NodeStr { NodeStr.Borrowed("") }
+pub fn NodeStr.len(s: NodeStr) -> u64 { s.as_str().len() }
+pub fn NodeStr.is_empty(s: NodeStr) -> bool { s.as_str().len() == 0 }
+impl std.Eq for NodeStr {
+    pub fn eq(a: NodeStr, b: NodeStr) -> bool { a.as_str() == b.as_str() }
+}
+pub fn NodeStr.hash_value(s: NodeStr) -> u64 { std.hash.xxh64(s.as_str(), 0) }
+
+// ---- NodeValue / ValueRef ----
+
+pub fn NodeValue.as_str(v: NodeValue) -> str {
+    match v {
+        NodeValue.String(s) => s.clone(),
+        NodeValue.Jid(j) => j.display(),
+    }
+}
+pub fn NodeValue.display(v: NodeValue) -> str { v.as_str() }
+pub fn NodeValue.to_jid(v: NodeValue) -> Jid fails { JidError } {
+    match v {
+        NodeValue.Jid(j) => j.clone(),
+        NodeValue.String(s) => Jid.from_str(s)?,
+    }
+}
+pub fn NodeValue.as_jid(v: NodeValue) -> Option<Jid> {
+    match v {
+        NodeValue.Jid(j) => Option.Some(j.clone()),
+        NodeValue.String(_) => Option.None,
+    }
+}
+pub fn NodeValue.eq_str(v: NodeValue, s: str) -> bool { v.as_str() == s }
+pub fn NodeValue.default() -> NodeValue { NodeValue.String("") }
+pub fn node_value_from_str(s: str) -> NodeValue { NodeValue.String(s.clone()) }
+pub fn node_value_from_jid(j: Jid) -> NodeValue { NodeValue.Jid(j.clone()) }
+pub fn node_value_from_bool(b: bool) -> NodeValue {
+    NodeValue.String(if b { "true" } else { "false" })
+}
+pub fn node_value_from_u64(n: u64) -> NodeValue { NodeValue.String(u64_str(n)) }
+pub fn node_value_from_i64(n: i64) -> NodeValue { NodeValue.String(i64_str(n)) }
+impl std.Eq for NodeValue {
+    pub fn eq(a: NodeValue, b: NodeValue) -> bool {
+        match a {
+            NodeValue.String(x) => match b {
+                NodeValue.String(y) => x == y,
+                NodeValue.Jid(_) => false,
+            },
+            NodeValue.Jid(x) => match b {
+                NodeValue.Jid(y) => x == y,
+                NodeValue.String(_) => false,
+            },
+        }
+    }
+}
+
+pub fn ValueRef.as_str(v: ValueRef) -> str {
+    match v {
+        ValueRef.String(s) => s.clone(),
+        ValueRef.Jid(j) => j.display(),
+    }
+}
+pub fn ValueRef.display(v: ValueRef) -> str { v.as_str() }
+pub fn ValueRef.as_jid(v: ValueRef) -> Option<JidRef> {
+    match v {
+        ValueRef.Jid(j) => Option.Some(j.clone()),
+        ValueRef.String(_) => Option.None,
+    }
+}
+pub fn ValueRef.to_jid(v: ValueRef) -> Jid fails { JidError } {
+    match v {
+        ValueRef.Jid(j) => j.to_owned(),
+        ValueRef.String(s) => Jid.from_str(s)?,
+    }
+}
+pub fn ValueRef.to_node_value(v: ValueRef) -> NodeValue {
+    match v {
+        ValueRef.String(s) => NodeValue.String(s.clone()),
+        ValueRef.Jid(j) => NodeValue.Jid(j.to_owned()),
+    }
+}
+pub fn ValueRef.eq_str(v: ValueRef, s: str) -> bool { v.as_str() == s }
+impl std.Eq for ValueRef {
+    pub fn eq(a: ValueRef, b: ValueRef) -> bool { a.to_node_value() == b.to_node_value() }
+}
+pub fn NodeValue.as_value_ref(v: NodeValue) -> ValueRef {
+    match v {
+        NodeValue.String(s) => ValueRef.String(s.clone()),
+        NodeValue.Jid(j) => ValueRef.Jid(j.as_ref()),
+    }
+}
+
+// ---- Attrs ----
+
+pub fn Attrs.new() -> Attrs { Attrs { pairs: [] } }
+pub fn Attrs.with_capacity(n: u64) -> Attrs {
+    Attrs { pairs: Vec.with_capacity<AttrPair>(n) }
+}
+pub fn Attrs.from_pairs(pairs: Vec<AttrPair>) -> Attrs { Attrs { pairs: pairs.clone() } }
+pub fn Attrs.len(a: Attrs) -> u64 { a.pairs.len() }
+pub fn Attrs.is_empty(a: Attrs) -> bool { a.pairs.len() == 0 }
+pub fn Attrs.insert(mut a: Attrs, key: str, value: NodeValue) {
+    for i in 0..a.pairs.len() {
+        if a.pairs[i].key == key {
+            a.pairs[i] = AttrPair { key: key.clone(), value: value.clone() }
+            return
+        }
+    }
+    a.pairs.push(AttrPair { key: key.clone(), value: value.clone() })
+}
+pub fn Attrs.push(mut a: Attrs, key: str, value: NodeValue) {
+    a.pairs.push(AttrPair { key: key.clone(), value: value.clone() })
+}
+pub fn Attrs.push_value(mut a: Attrs, key: str, value: NodeValue) { a.push(key, value) }
+pub fn Attrs.get(a: Attrs, key: str) -> Option<NodeValue> {
+    for p in a.pairs {
+        if p.key == key { return Option.Some(p.value.clone()) }
+    }
+    Option.None
+}
+pub fn Attrs.contains_key(a: Attrs, key: str) -> bool {
+    for p in a.pairs {
+        if p.key == key { return true }
+    }
+    false
+}
+pub fn Attrs.iter(a: Attrs) -> Vec<AttrPair> { a.pairs.clone() }
+pub fn Attrs.keys(a: Attrs) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in a.pairs { out.push(p.key.clone()) }
+    out
+}
+impl std.Eq for Attrs {
+    pub fn eq(a: Attrs, b: Attrs) -> bool {
+        if a.pairs.len() != b.pairs.len() { return false }
+        for i in 0..a.pairs.len() {
+            if a.pairs[i].key != b.pairs[i].key { return false }
+            if !(a.pairs[i].value == b.pairs[i].value) { return false }
+        }
+        true
+    }
+}
+
+// ---- AttrsRef ----
+
+pub fn AttrsRef.from_vec(pairs: Vec<RefPair>) -> AttrsRef {
+    if pairs.len() == 0 { AttrsRef.Empty } else { AttrsRef.Slice(pairs.clone()) }
+}
+pub fn AttrsRef.from_pairs(pairs: Vec<RefPair>) -> AttrsRef { AttrsRef.from_vec(pairs) }
+pub fn AttrsRef.len(a: AttrsRef) -> u64 {
+    match a {
+        AttrsRef.Empty => 0,
+        AttrsRef.Slice(p) => p.len(),
+    }
+}
+pub fn AttrsRef.is_empty(a: AttrsRef) -> bool { a.len() == 0 }
+pub fn AttrsRef.as_slice(a: AttrsRef) -> Vec<RefPair> {
+    match a {
+        AttrsRef.Empty => [],
+        AttrsRef.Slice(p) => p.clone(),
+    }
+}
+pub fn AttrsRef.iter(a: AttrsRef) -> Vec<RefPair> { a.as_slice() }
+pub fn AttrsRef.get(a: AttrsRef, key: str) -> Option<ValueRef> {
+    for p in a.as_slice() {
+        if p.key == key { return Option.Some(p.value.clone()) }
+    }
+    Option.None
+}
+impl std.Eq for AttrsRef {
+    pub fn eq(a: AttrsRef, b: AttrsRef) -> bool {
+        let x = a.as_slice()
+        let y = b.as_slice()
+        if x.len() != y.len() { return false }
+        for i in 0..x.len() {
+            if x[i].key != y[i].key { return false }
+            if !(x[i].value == y[i].value) { return false }
+        }
+        true
+    }
+}
+
+pub fn Attrs.as_ref(a: Attrs) -> AttrsRef {
+    let out: Vec<RefPair> = []
+    for p in a.pairs { out.push(RefPair { key: p.key.clone(), value: p.value.as_value_ref() }) }
+    AttrsRef.from_vec(out)
+}
+pub fn AttrsRef.to_owned(a: AttrsRef) -> Attrs {
+    let out: Vec<AttrPair> = []
+    for p in a.as_slice() { out.push(AttrPair { key: p.key.clone(), value: p.value.to_node_value() }) }
+    Attrs { pairs: out }
+}
+
+// ---- content conversion ----
+
+pub fn NodeContent.as_content_ref(c: NodeContent) -> NodeContentRef {
+    match c {
+        NodeContent.Bytes(b) => NodeContentRef.Bytes(b.clone()),
+        NodeContent.String(s) => NodeContentRef.String(s.clone()),
+        NodeContent.Nodes(ns) => {
+            let out: Vec<NodeRef> = []
+            for n in ns { out.push(n.as_node_ref()) }
+            NodeContentRef.Nodes(out)
+        },
+    }
+}
+pub fn NodeContentRef.to_owned(c: NodeContentRef) -> NodeContent {
+    match c {
+        NodeContentRef.Bytes(b) => NodeContent.Bytes(b.clone()),
+        NodeContentRef.String(s) => NodeContent.String(s.clone()),
+        NodeContentRef.Nodes(ns) => {
+            let out: Vec<Node> = []
+            for n in ns { out.push(n.to_owned()) }
+            NodeContent.Nodes(out)
+        },
+    }
+}
+impl std.Eq for NodeContent {
+    pub fn eq(a: NodeContent, b: NodeContent) -> bool {
+        match a {
+            NodeContent.Bytes(x) => match b {
+                NodeContent.Bytes(y) => x == y,
+                _ => false,
+            },
+            NodeContent.String(x) => match b {
+                NodeContent.String(y) => x == y,
+                _ => false,
+            },
+            NodeContent.Nodes(x) => match b {
+                NodeContent.Nodes(y) => {
+                    if x.len() != y.len() { return false }
+                    for i in 0..x.len() {
+                        if !(x[i] == y[i]) { return false }
+                    }
+                    true
+                },
+                _ => false,
+            },
+        }
+    }
+}
+
+// ---- Node ----
+
+pub fn Node.new(tag: str) -> Node {
+    Node { tag: tag.clone(), attrs: Attrs.new(), content: Option.None }
+}
+pub fn Node.default() -> Node { Node.new("") }
+pub fn Node.as_node_ref(n: Node) -> NodeRef {
+    let content: Option<NodeContentRef> = match n.content {
+        Option.Some(c) => Option.Some(c.as_content_ref()),
+        Option.None => Option.None,
+    }
+    NodeRef { tag: n.tag.clone(), attrs: n.attrs.as_ref(), content }
+}
+impl std.Eq for Node {
+    pub fn eq(a: Node, b: Node) -> bool {
+        if a.tag != b.tag { return false }
+        if !(a.attrs == b.attrs) { return false }
+        match a.content {
+            Option.None => match b.content {
+                Option.None => true,
+                Option.Some(_) => false,
+            },
+            Option.Some(x) => match b.content {
+                Option.Some(y) => x == y,
+                Option.None => false,
+            },
+        }
+    }
+}
+
+pub fn Node.children(n: Node) -> Vec<Node> {
+    match n.content {
+        Option.Some(NodeContent.Nodes(ns)) => ns.clone(),
+        _ => [],
+    }
+}
+pub fn Node.get_optional_child(n: Node, tag: str) -> Option<Node> {
+    for c in n.children() {
+        if c.tag == tag { return Option.Some(c.clone()) }
+    }
+    Option.None
+}
+pub fn Node.get_children_by_tag(n: Node, tag: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for c in n.children() {
+        if c.tag == tag { out.push(c.clone()) }
+    }
+    out
+}
+pub fn Node.get_optional_child_by_tag(n: Node, path: Vec<str>) -> Option<Node> {
+    let cur = n.clone()
+    for tag in path {
+        match cur.get_optional_child(tag) {
+            Option.Some(c) => cur = c,
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(cur)
+}
+pub fn Node.content_as_string(n: Node) -> Option<str> {
+    match n.content {
+        Option.Some(NodeContent.String(s)) => Option.Some(s.clone()),
+        Option.Some(NodeContent.Bytes(b)) => Option.Some(std.text.from_utf8_lossy(b)),
+        _ => Option.None,
+    }
+}
+
+// ---- NodeRef ----
+
+pub fn NodeRef.tag(r: NodeRef) -> str { r.tag.clone() }
+pub fn NodeRef.get_attr(r: NodeRef, key: str) -> Option<ValueRef> { r.attrs.get(key) }
+pub fn NodeRef.attrs_iter(r: NodeRef) -> Vec<RefPair> { r.attrs.iter() }
+pub fn NodeRef.content_bytes(r: NodeRef) -> Option<Vec<u8>> {
+    match r.content {
+        Option.Some(NodeContentRef.Bytes(b)) => Option.Some(b.clone()),
+        _ => Option.None,
+    }
+}
+pub fn NodeRef.content_str(r: NodeRef) -> Option<str> {
+    match r.content {
+        Option.Some(NodeContentRef.String(s)) => Option.Some(s.clone()),
+        _ => Option.None,
+    }
+}
+pub fn NodeRef.content_nodes(r: NodeRef) -> Option<Vec<NodeRef>> {
+    match r.content {
+        Option.Some(NodeContentRef.Nodes(ns)) => Option.Some(ns.clone()),
+        _ => Option.None,
+    }
+}
+pub fn NodeRef.to_owned(r: NodeRef) -> Node {
+    let content: Option<NodeContent> = match r.content {
+        Option.Some(c) => Option.Some(c.to_owned()),
+        Option.None => Option.None,
+    }
+    Node { tag: r.tag.clone(), attrs: r.attrs.to_owned(), content }
+}
+pub fn NodeRef.children(r: NodeRef) -> Vec<NodeRef> {
+    match r.content {
+        Option.Some(NodeContentRef.Nodes(ns)) => ns.clone(),
+        _ => [],
+    }
+}
+pub fn NodeRef.get_optional_child(r: NodeRef, tag: str) -> Option<NodeRef> {
+    for c in r.children() {
+        if c.tag == tag { return Option.Some(c.clone()) }
+    }
+    Option.None
+}
+pub fn NodeRef.get_children_by_tag(r: NodeRef, tag: str) -> Vec<NodeRef> {
+    let out: Vec<NodeRef> = []
+    for c in r.children() {
+        if c.tag == tag { out.push(c.clone()) }
+    }
+    out
+}
+pub fn NodeRef.get_optional_child_by_tag(r: NodeRef, path: Vec<str>) -> Option<NodeRef> {
+    let cur = r.clone()
+    for tag in path {
+        match cur.get_optional_child(tag) {
+            Option.Some(c) => cur = c,
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(cur)
+}
+pub fn NodeRef.content_as_string(r: NodeRef) -> Option<str> {
+    match r.content {
+        Option.Some(NodeContentRef.String(s)) => Option.Some(s.clone()),
+        Option.Some(NodeContentRef.Bytes(b)) => Option.Some(std.text.from_utf8_lossy(b)),
+        _ => Option.None,
+    }
+}
+impl std.Eq for NodeRef {
+    pub fn eq(a: NodeRef, b: NodeRef) -> bool { a.to_owned() == b.to_owned() }
+}
+
+// ---- builder ----
+
+pub struct NodeBuilder {
+    pub tag: str,
+    pub attrs: Attrs,
+    pub content: Option<NodeContent>,
+}
+
+pub fn NodeBuilder.new(tag: str) -> NodeBuilder {
+    NodeBuilder { tag: tag.clone(), attrs: Attrs.new(), content: Option.None }
+}
+pub fn NodeBuilder.new_dynamic(tag: str) -> NodeBuilder { NodeBuilder.new(tag) }
+pub fn NodeBuilder.default() -> NodeBuilder { NodeBuilder.new("") }
+pub fn NodeBuilder.attr(move b: NodeBuilder, key: str, value: NodeValue) -> NodeBuilder {
+    b.attrs.insert(key, value)
+    b
+}
+pub fn NodeBuilder.attrs(move b: NodeBuilder, pairs: Vec<AttrPair>) -> NodeBuilder {
+    for p in pairs { b.attrs.insert(p.key, p.value) }
+    b
+}
+pub fn NodeBuilder.children(move b: NodeBuilder, ns: Vec<Node>) -> NodeBuilder {
+    b.content = Option.Some(NodeContent.Nodes(ns.clone()))
+    b
+}
+pub fn NodeBuilder.children_vec(move b: NodeBuilder, ns: Vec<Node>) -> NodeBuilder {
+    b.children(ns)
+}
+pub fn NodeBuilder.bytes(move b: NodeBuilder, data: Vec<u8>) -> NodeBuilder {
+    b.content = Option.Some(NodeContent.Bytes(data.clone()))
+    b
+}
+pub fn NodeBuilder.string_content(move b: NodeBuilder, s: str) -> NodeBuilder {
+    b.content = Option.Some(NodeContent.String(s.clone()))
+    b
+}
+pub fn NodeBuilder.apply_content(move b: NodeBuilder, c: Option<NodeContent>) -> NodeBuilder {
+    b.content = c.clone()
+    b
+}
+pub fn NodeBuilder.build(b: NodeBuilder) -> Node {
+    Node { tag: b.tag.clone(), attrs: b.attrs.clone(), content: b.content.clone() }
+}
+
+pub fn NodeStr.eq_str(s: NodeStr, other: str) -> bool { s.as_str() == other }
+pub fn NodeStr.to_compact_string(s: NodeStr) -> str { s.as_str() }
+pub fn node_str_from_str(s: str) -> NodeStr { NodeStr.Owned(s.clone()) }
+
+pub fn NodeValue.debug(v: NodeValue) -> str {
+    match v {
+        NodeValue.String(s) => "String(${quote_debug(s)})",
+        NodeValue.Jid(j) => "Jid(${j.debug()})",
+    }
+}
+
+pub fn ValueRef.debug(v: ValueRef) -> str {
+    match v {
+        ValueRef.String(s) => "String(${quote_debug(s)})",
+        ValueRef.Jid(j) => "Jid(${j.debug()})",
+    }
+}
+
+pub fn Attrs.debug(a: Attrs) -> str {
+    let out = "Attrs(["
+    for i in 0..a.pairs.len() {
+        if i > 0 { out.push(", ") }
+        out.push("(${quote_debug(a.pairs[i].key)}, ${a.pairs[i].value.debug()})")
+    }
+    out.push("])")
+    out
+}
+
+pub fn node_content_debug(c: Option<NodeContent>) -> str {
+    match c {
+        Option.None => "None",
+        Option.Some(NodeContent.Bytes(b)) => {
+            let out = "Some(Bytes(["
+            for i in 0..b.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${b[i]}")
+            }
+            out.push("]))")
+            out
+        },
+        Option.Some(NodeContent.String(s)) => "Some(String(${quote_debug(s)}))",
+        Option.Some(NodeContent.Nodes(ns)) => {
+            let out = "Some(Nodes(["
+            for i in 0..ns.len() {
+                if i > 0 { out.push(", ") }
+                out.push(ns[i].debug())
+            }
+            out.push("]))")
+            out
+        },
+    }
+}
+
+pub fn Node.debug(n: Node) -> str {
+    "Node { tag: ${quote_debug(n.tag)}, attrs: ${n.attrs.debug()}, content: ${node_content_debug(n.content)} }"
+}
+
+pub fn NodeBuilder.debug(b: NodeBuilder) -> str {
+    "NodeBuilder { tag: ${quote_debug(b.tag)}, attrs: ${b.attrs.debug()}, content: ${node_content_debug(b.content)} }"
+}
+
+// u128/i128 extremes as NodeValue strings (Blood has no 128-bit ints; the
+// oracle conversion is exact decimal rendering).
+pub fn node_value_from_u128_max() -> NodeValue {
+    NodeValue.String("340282366920938463463374607431768211455")
+}
+pub fn node_value_from_i128_min() -> NodeValue {
+    NodeValue.String("-170141183460469231731687303715884105728")
+}

@@ -1,0 +1,310 @@
+namespace parcel1_binary
+
+// Stream decoder (PUBLIC_SPEC section 7).
+
+pub enum OpenContent {
+    None,
+    Children(u64),
+    Scalar(NodeContentRef),
+}
+
+pub struct OpenNode {
+    pub tag: str,
+    pub attrs: AttrsRef,
+    pub content: OpenContent,
+}
+
+pub fn OpenNode.get_attr(o: OpenNode, key: str) -> Option<ValueRef> { o.attrs.get(key) }
+pub fn OpenNode.attr_str(o: OpenNode, key: str) -> Option<str> {
+    match o.attrs.get(key) {
+        Option.Some(v) => Option.Some(v.as_str()),
+        Option.None => Option.None,
+    }
+}
+pub fn OpenNode.child_count(o: OpenNode) -> u64 {
+    match o.content {
+        OpenContent.Children(n) => n,
+        _ => 0,
+    }
+}
+
+@derive(Copy)
+pub struct StreamFrame {
+    pub remaining: u64,
+}
+
+pub struct NodeStream {
+    pub data: Vec<u8>,
+    pub compressed: bool,
+    pub reader: InflateReader,
+    pub pos: u64 = 0,
+    pub stack: Vec<StreamFrame>,
+    pub root_started: bool = false,
+    pub consumed_any: bool = false,
+    pub cache: Vec<u8>,
+}
+
+pub fn NodeStream.from_packed(packed: [u8]) -> NodeStream fails { BinaryError } {
+    if packed.len() == 0 { fail BinaryError.EmptyData }
+    let rest: Vec<u8> = []
+    for i in 1..packed.len() { rest.push(packed[i]) }
+    if (packed[0] & FORMAT_COMPRESSED) != 0 {
+        return NodeStream {
+            data: [], compressed: true,
+            reader: InflateReader.new(rest, MAX_INFLATED),
+            pos: 0, stack: [], root_started: false, consumed_any: false, cache: [],
+        }
+    }
+    NodeStream {
+        cache: rest.clone(), data: rest, compressed: false,
+        reader: InflateReader.new([], MAX_INFLATED),
+        pos: 0, stack: [], root_started: false, consumed_any: false,
+    }
+}
+
+pub fn NodeStream.from_node_bytes(bytes: [u8]) -> NodeStream {
+    NodeStream {
+        cache: bytes.to_vec(), data: bytes.to_vec(), compressed: false,
+        reader: InflateReader.new([], MAX_INFLATED),
+        pos: 0, stack: [], root_started: false, consumed_any: false,
+    }
+}
+
+pub fn NodeStream.is_compressed(s: NodeStream) -> bool { s.compressed }
+pub fn NodeStream.depth(s: NodeStream) -> u64 { s.stack.len() }
+
+// Ensure decompressed bytes up to end are available; returns available length.
+pub fn NodeStream.ensure_available(mut s: NodeStream, end: u64) -> u64 fails { BinaryError } {
+    if !s.compressed { return s.data.len() }
+    let ok = try { s.reader.ensure(end)? } catch {
+        BinaryError.Io { message, .. } => fail BinaryError.Zlib(message.clone()),
+        _ => ?,
+    }
+    let _ = ok
+    s.reader.buf.len()
+}
+
+pub fn NodeStream.available_bytes(mut s: NodeStream) -> Vec<u8> {
+    if s.compressed { s.reader.buf.clone() } else { s.data.clone() }
+}
+
+// Run a decode closure-equivalent: mode 0 = whole node, 1 = head.
+// Retries with more inflated input on UnexpectedEof for compressed streams.
+pub struct DecodeOutcome {
+    pub node: Option<NodeRef>,
+    pub head: Option<OpenNode>,
+    pub remaining: u64,
+    pub new_pos: u64,
+}
+
+pub fn NodeStream.decode_at(mut s: NodeStream, depth: u64, head_mode: bool) -> DecodeOutcome fails { BinaryError } {
+    let target = s.pos + 65536
+    while true {
+        let avail = s.ensure_available(target)?
+        if s.compressed && s.cache.len() != s.reader.buf.len() {
+            s.cache = s.reader.buf.clone()
+        }
+        let bytes = std.mem.take(mut s.cache)
+        let d = Decoder { data: bytes, pos: s.pos }
+        let result = try {
+            if head_mode {
+                let (open, remaining) = decode_head(mut d, depth)?
+                DecodeOutcome { node: Option.None, head: Option.Some(open), remaining, new_pos: d.pos }
+            } else {
+                let node = decode_node(mut d, depth)?
+                DecodeOutcome { node: Option.Some(node), head: Option.None, remaining: 0, new_pos: d.pos }
+            }
+        } catch {
+            BinaryError.UnexpectedEof => {
+                if s.compressed && !s.reader.ended && avail < MAX_INFLATED {
+                    target = target * 2 + 65536
+                    continue
+                }
+                s.pos = d.pos
+                s.cache = std.mem.take(mut d.data)
+                fail BinaryError.UnexpectedEof
+            },
+            BinaryError.InvalidToken(t) => { s.pos = d.pos; s.cache = std.mem.take(mut d.data); fail BinaryError.InvalidToken(t) },
+            BinaryError.InvalidNode => { s.pos = d.pos; s.cache = std.mem.take(mut d.data); fail BinaryError.InvalidNode },
+            BinaryError.NonStringKey => { s.pos = d.pos; s.cache = std.mem.take(mut d.data); fail BinaryError.NonStringKey },
+            BinaryError.AttrParse(m) => { s.pos = d.pos; s.cache = std.mem.take(mut d.data); fail BinaryError.AttrParse(m.clone()) },
+            BinaryError.InvalidUtf8 { valid_up_to, error_len } => {
+                s.pos = d.pos
+                s.cache = std.mem.take(mut d.data)
+                fail BinaryError.InvalidUtf8 { valid_up_to, error_len }
+            },
+            BinaryError.MaxDepthExceeded => { s.pos = d.pos; s.cache = std.mem.take(mut d.data); fail BinaryError.MaxDepthExceeded },
+            _ => ?,
+        }
+        s.pos = result.new_pos
+        s.cache = std.mem.take(mut d.data)
+        return result
+    }
+    fail BinaryError.UnexpectedEof
+}
+
+pub fn decode_head(mut d: Decoder, depth: u64) -> (OpenNode, u64) fails { BinaryError } {
+    if depth >= MAX_DEPTH { fail BinaryError.MaxDepthExceeded }
+    let token = d.read_u8()?
+    let size: u64 = 0
+    if token == LIST_8 {
+        size = d.read_u8()?.to_u64()
+    } else if token == LIST_16 {
+        size = d.read_u16_be()?
+    } else {
+        fail BinaryError.InvalidNode
+    }
+    if size == 0 { fail BinaryError.InvalidNode }
+    let tag = match read_value(mut d, 0, depth)? {
+        Decoded.Text(s) => s.clone(),
+        Decoded.JidVal(j) => j.display(),
+        _ => fail BinaryError.InvalidNode,
+    }
+    let attr_count = (size - 1) / 2
+    let has_content = size % 2 == 0
+    let pairs: Vec<RefPair> = []
+    for _i in 0..attr_count {
+        let key = match read_value(mut d, 1, depth)? {
+            Decoded.Text(s) => s.clone(),
+            Decoded.JidVal(j) => j.display(),
+            _ => fail BinaryError.NonStringKey,
+        }
+        let value = match read_value(mut d, 2, depth)? {
+            Decoded.Absent => ValueRef.String(""),
+            Decoded.Text(s) => ValueRef.String(s.clone()),
+            Decoded.JidVal(j) => ValueRef.Jid(j.as_ref()),
+            _ => fail BinaryError.InvalidNode,
+        }
+        pairs.push(RefPair { key, value })
+    }
+    let content = OpenContent.None
+    let remaining: u64 = 0
+    if has_content {
+        let peek = d.peek_u8()?
+        if peek == LIST_EMPTY {
+            let _ = d.read_u8()?
+            content = OpenContent.None
+        } else if peek == LIST_8 || peek == LIST_16 {
+            let _ = d.read_u8()?
+            let n = if peek == LIST_8 { d.read_u8()?.to_u64() } else { d.read_u16_be()? }
+            if n == 0 {
+                content = OpenContent.None
+            } else {
+                content = OpenContent.Children(n)
+                remaining = n
+            }
+        } else {
+            content = match read_value(mut d, 3, depth)? {
+                Decoded.Absent => OpenContent.None,
+                Decoded.Text(s) => OpenContent.Scalar(NodeContentRef.String(s.clone())),
+                Decoded.JidVal(j) => OpenContent.Scalar(NodeContentRef.String(j.display())),
+                Decoded.BytesVal(b) => OpenContent.Scalar(NodeContentRef.Bytes(b.clone())),
+                Decoded.NodesVal(_) => fail BinaryError.InvalidNode,
+            }
+        }
+    }
+    (OpenNode { tag, attrs: AttrsRef.from_vec(pairs), content }, remaining)
+}
+
+pub fn NodeStream.open(mut s: NodeStream) -> Option<OpenNode> fails { BinaryError } {
+    if s.stack.len() == 0 {
+        if s.root_started { return Option.None }
+        // empty plain input: no root
+        if !s.compressed && s.data.len() == 0 { return Option.None }
+        s.root_started = true
+        let outcome = s.decode_at(0, true)?
+        s.stack.push(StreamFrame { remaining: outcome.remaining })
+        return outcome.head
+    }
+    let top = s.stack.len() - 1
+    if s.stack[top].remaining == 0 { return Option.None }
+    s.stack[top].remaining -= 1
+    s.consumed_any = true
+    let depth = s.stack.len()
+    let outcome = s.decode_at(depth, true)?
+    s.stack.push(StreamFrame { remaining: outcome.remaining })
+    outcome.head
+}
+
+pub fn NodeStream.next_child(mut s: NodeStream) -> Option<NodeRef> fails { BinaryError } {
+    if s.stack.len() == 0 {
+        if s.root_started { return Option.None }
+        if !s.compressed && s.data.len() == 0 { return Option.None }
+        s.root_started = true
+        s.consumed_any = true
+        let outcome = s.decode_at(0, false)?
+        return outcome.node
+    }
+    let top = s.stack.len() - 1
+    if s.stack[top].remaining == 0 { return Option.None }
+    s.stack[top].remaining -= 1
+    s.consumed_any = true
+    let depth = s.stack.len()
+    let outcome = s.decode_at(depth, false)?
+    outcome.node
+}
+
+pub fn NodeStream.close(mut s: NodeStream) -> () fails { BinaryError } {
+    if s.stack.len() == 0 { return }
+    s.consumed_any = true
+    let frame = s.stack[s.stack.len() - 1].clone()
+    s.stack.truncate(s.stack.len() - 1)
+    let depth = s.stack.len() + 1
+    for _i in 0..frame.remaining {
+        let _ = s.decode_at(depth, false)?
+    }
+}
+
+pub fn NodeStream.finish(mut s: NodeStream) -> () fails { BinaryError } {
+    s.consumed_any = true
+    while s.stack.len() > 0 {
+        s.close()?
+    }
+    if !s.root_started {
+        let has_data = if s.compressed {
+            s.ensure_available(1)? > 0
+        } else {
+            s.data.len() > 0
+        }
+        if has_data {
+            s.root_started = true
+            let _ = s.decode_at(0, false)?
+        }
+    }
+    if s.compressed {
+        // Force full validation: terminator + adler, cap, leftover.
+        let full = try {
+            decompress_zlib_pooled(s.reader.input, MAX_INFLATED)?
+        } catch {
+            BinaryError.Io { message, .. } => {
+                if message.contains("truncated") {
+                    fail BinaryError.Zlib("zlib stream truncated")
+                }
+                fail BinaryError.Zlib(message.clone())
+            },
+            _ => ?,
+        }
+        if s.pos < full.len() {
+            fail BinaryError.LeftoverData(full.len() - s.pos)
+        }
+        s.reader.ended = true
+        return
+    }
+    if s.pos < s.data.len() {
+        fail BinaryError.LeftoverData(s.data.len() - s.pos)
+    }
+}
+
+pub fn NodeStream.into_inflated(mut s: NodeStream) -> Option<Vec<u8>> fails { BinaryError } {
+    if !s.compressed || s.consumed_any { return Option.None }
+    let full = try {
+        decompress_zlib_pooled(s.reader.input, MAX_INFLATED)?
+    } catch {
+        BinaryError.Io { message, .. } => fail BinaryError.Zlib(message.clone()),
+        _ => ?,
+    }
+    s.consumed_any = true
+    s.root_started = true
+    s.pos = full.len()
+    Option.Some(full)
+}

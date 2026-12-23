@@ -1,0 +1,132 @@
+/// Spike entry point and codec benches. The demo runs the XX handshake
+/// against the in-process peer with fixed Random/Clock, so its output is
+/// deterministic; a real socket layer is parcel 5.
+namespace parcel0_spike
+
+pub fn sample_node() -> parcel0_spike.codec.Node {
+    let enc_payload = std.bytes.Bytes.zeroed(64)
+    parcel0_spike.codec.Node {
+        tag: "message",
+        attrs: [
+            parcel0_spike.codec.Attr { key: "id", value: .Text("3EB0ABC123DEF456") },
+            parcel0_spike.codec.Attr { key: "type", value: .Text("text") },
+            parcel0_spike.codec.Attr {
+                key: "to",
+                value: .Jid(parcel0_spike.codec.Jid { user: "5511999998888", server: .Pn }),
+            },
+            parcel0_spike.codec.Attr {
+                key: "from",
+                value: .Jid(parcel0_spike.codec.Jid {
+                    user: "123456789012345",
+                    server: .Lid,
+                    device: 2,
+                }),
+            },
+            parcel0_spike.codec.Attr { key: "t", value: .Text("1735689600") },
+        ],
+        content: .Some(.Children([
+            parcel0_spike.codec.Node {
+                tag: "enc",
+                attrs: [
+                    parcel0_spike.codec.Attr { key: "v", value: .Text("2") },
+                    parcel0_spike.codec.Attr { key: "type", value: .Text("msg") },
+                ],
+                content: .Some(.Bytes(std.bytes.Bytes.into_vec(move enc_payload))),
+            },
+        ])),
+    }
+}
+
+pub fn bench_encode_node(mut b: std.perf.Bencher) -> u64 {
+    let node = sample_node()
+    let acc: u64 = 0
+    while b.step() {
+        let encoded = parcel0_spike.codec.encode(node) ?? []
+        acc = acc.wrapping_add(encoded.len())
+    }
+    acc
+}
+
+pub fn bench_decode_node(mut b: std.perf.Bencher) -> u64 {
+    let encoded = parcel0_spike.codec.encode(sample_node()) ?? []
+    let acc: u64 = 0
+    while b.step() {
+        let node = parcel0_spike.codec.decode(encoded) ?? parcel0_spike.codec.Node { tag: "" }
+        acc = acc.wrapping_add(node.attrs.len())
+    }
+    acc
+}
+
+pub fn bench_roundtrip_node(mut b: std.perf.Bencher) -> u64 {
+    let node = sample_node()
+    let acc: u64 = 0
+    while b.step() {
+        let encoded = parcel0_spike.codec.encode(node) ?? []
+        let decoded = parcel0_spike.codec.decode(encoded) ?? parcel0_spike.codec.Node { tag: "" }
+        acc = acc.wrapping_add(decoded.tag.len())
+    }
+    acc
+}
+
+pub fn bench_token_lookup_miss(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        let found = parcel0_spike.tokens.lookup("not-a-real-token")
+        acc = acc.wrapping_add(match found {
+            .Some(_) => 1
+            .None => 0
+        })
+    }
+    acc
+}
+
+priv fn secret(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = byte
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn demo_echo(
+    client_static: parcel0_spike.noise.KeyPair,
+) -> Option<str> needs { parcel0_spike.noise.Wire, std.sys.Random, std.sys.Clock } {
+    let done = parcel0_spike.noise.xx_client_over_wire(
+        client_static,
+        std.bytes.of_str("client-payload"),
+        parcel0_spike.noise.WA_HEADER,
+    ) ?? { return .None }
+    let sealed = done.write.seal(std.bytes.of_str("ping")) ?? { return .None }
+    parcel0_spike.noise.Wire.send(sealed) ?? { return .None }
+    let reply = parcel0_spike.noise.Wire.recv() ?? { return .None }
+    let plain = done.read.open(reply) ?? { return .None }
+    .Some(std.text.from_utf8_slice(plain) ?? "")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let encoded = parcel0_spike.codec.encode(sample_node()) ?? []
+    let decoded = parcel0_spike.codec.decode(encoded) ?? parcel0_spike.codec.Node { tag: "?" }
+    let peer = parcel0_spike.codec.Jid.parse("5511999998888:3@s.whatsapp.net") ?? parcel0_spike.codec.Jid { user: "?", server: .Pn }
+    let client_static = parcel0_spike.noise.KeyPair.from_secret(secret(11))
+    let server_static = parcel0_spike.noise.KeyPair.from_secret(secret(22))
+    let server = parcel0_spike.noise.xx_server_new(
+        server_static,
+        std.bytes.of_str("cert-chain"),
+        parcel0_spike.noise.WA_HEADER,
+    )
+    let echo = provide {
+        parcel0_spike.noise.Wire.Peer(parcel0_spike.noise.peer_state(move server)),
+        std.sys.Random.Fixed,
+        std.sys.Clock.Fixed,
+    } {
+        demo_echo(client_static) ?? "handshake failed"
+    }
+    std.sys.Stdio.write_out("sample node: ${encoded.len()} bytes, tag ${decoded.tag}, peer ${peer.to_str()}\n")?
+    std.sys.Stdio.write_out("xx echo: $echo\n")?
+    if echo == "echo:ping" { 0 } else { 1 }
+}

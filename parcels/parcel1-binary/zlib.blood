@@ -1,0 +1,186 @@
+namespace parcel1_binary
+
+// Zlib pool + InflateReader (PUBLIC_SPEC section 8). Blood has no globals,
+// so pool state is an explicit ZlibPool value with the same observable
+// operations; readers park into it on close().
+
+pub const ZLIB_CHUNK: u64 = 65536
+
+pub struct ZlibPool {
+    pub retention: u64 = 1,
+    pub parked: u64 = 0,
+}
+
+pub fn ZlibPool.new() -> ZlibPool { ZlibPool { retention: 1, parked: 0 } }
+pub fn ZlibPool.set_pool_retention(mut p: ZlibPool, n: u64) { p.retention = n }
+pub fn ZlibPool.warm_pool(mut p: ZlibPool) {
+    if p.retention > 0 && p.parked == 0 { p.parked = 1 }
+}
+pub fn ZlibPool.drain_pool(mut p: ZlibPool) { p.parked = 0 }
+pub fn ZlibPool.parked_states(p: ZlibPool) -> u64 { p.parked }
+pub fn ZlibPool.take_state(mut p: ZlibPool) {
+    if p.parked > 0 { p.parked -= 1 }
+}
+pub fn ZlibPool.park_state(mut p: ZlibPool) {
+    if p.parked < p.retention { p.parked += 1 }
+}
+
+pub fn zlib_io_error(message: str) -> BinaryError {
+    BinaryError.Io { kind: "InvalidData", message: message.clone() }
+}
+pub fn zlib_exceeds_msg(max: u64) -> str {
+    "decompressed payload exceeds ${max} bytes"
+}
+
+// One prefix inflation: decode up to cap bytes. Returns
+// (status, written, consumed) with status 0=complete 1=prefix 2=need-input,
+// or fails with the mapped io error for corrupt input.
+pub fn inflate_prefix(input: [u8], cap: u64, mut out: Vec<u8>) -> (u64, u64, u64) fails { BinaryError } {
+    let opts = std.compress.deflate.Options {
+        max_out: cap,
+        max_blocks: 4611686018427387904,
+        size_hint: if cap < 65536 { cap } else { 65536 },
+    }
+    let result = try {
+        std.compress.deflate.inflate_zlib_prefix_into(input, opts, mut out)?
+    } catch {
+        std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated | std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch | std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => {
+            fail zlib_io_error("data error")
+        },
+    }
+    match result {
+        std.compress.deflate.InflatePrefix.Complete { written, consumed } => (0, written, consumed),
+        std.compress.deflate.InflatePrefix.PrefixReached { written, consumed } => (1, written, consumed),
+        std.compress.deflate.InflatePrefix.NeedInput { written, consumed } => (2, written, consumed),
+    }
+}
+
+pub fn decompress_zlib_pooled(compressed: [u8], max: u64) -> Vec<u8> fails { BinaryError } {
+    let out: Vec<u8> = []
+    let (status, written, _) = inflate_prefix(compressed, max + 1, mut out)?
+    if written > max {
+        fail zlib_io_error(zlib_exceeds_msg(max))
+    }
+    if status == 2 {
+        fail zlib_io_error("zlib stream truncated (no progress)")
+    }
+    if status == 1 {
+        // Prefix reached at max+1 is handled above; reaching exactly the cap
+        // without finishing means more output exists.
+        fail zlib_io_error(zlib_exceeds_msg(max))
+    }
+    out
+}
+
+pub fn ZlibPool.decompress(mut p: ZlibPool, compressed: [u8], max: u64) -> Vec<u8> fails { BinaryError } {
+    p.take_state()
+    errdefer p.park_state()
+    let result = decompress_zlib_pooled(compressed, max)?
+    p.park_state()
+    result
+}
+
+pub struct InflateReader {
+    pub input: Vec<u8>,
+    pub max: u64,
+    pub chunk: u64,
+    pub buf: Vec<u8>,
+    pub consumed_total: u64 = 0,
+    pub total_out: u64 = 0,
+    pub ended: bool = false,
+    pub compressed_consumed: u64 = 0,
+    pub finished: bool = false,
+}
+
+pub fn InflateReader.new(input: Vec<u8>, max: u64) -> InflateReader {
+    InflateReader.with_chunk(input, max, ZLIB_CHUNK)
+}
+pub fn InflateReader.with_chunk(input: Vec<u8>, max: u64, chunk: u64) -> InflateReader {
+    InflateReader {
+        input: input.clone(), max, chunk: if chunk == 0 { 1 } else { chunk },
+        buf: [], consumed_total: 0, total_out: 0, ended: false,
+        compressed_consumed: 0, finished: false,
+    }
+}
+pub fn InflateReader.from_pool(mut p: ZlibPool, input: Vec<u8>, max: u64) -> InflateReader {
+    p.take_state()
+    InflateReader.new(input, max)
+}
+pub fn InflateReader.close(move r: InflateReader, mut p: ZlibPool) {
+    p.park_state()
+}
+
+pub fn InflateReader.available(r: InflateReader) -> u64 { r.buf.len() }
+pub fn InflateReader.is_done(r: InflateReader) -> bool { r.ended && r.buf.len() == 0 }
+pub fn InflateReader.total_out(r: InflateReader) -> u64 { r.total_out }
+pub fn InflateReader.compressed_progress(r: InflateReader) -> (u64, u64) {
+    (r.compressed_consumed, r.input.len())
+}
+pub fn InflateReader.stream_ended(r: InflateReader) -> bool { r.ended }
+
+pub fn InflateReader.ensure(mut r: InflateReader, need: u64) -> bool fails { BinaryError } {
+    if r.buf.len() >= need { return true }
+    if r.ended { return false }
+    // Grow in chunk multiples like the oracle's buffered reader, but never
+    // decode past max+1 so an over-limit stream errors instead of allocating.
+    let target = r.consumed_total + need
+    let rounded = ((target + r.chunk - 1) / r.chunk) * r.chunk
+    let cap = if rounded > r.max + 1 { r.max + 1 } else { rounded }
+    let decoded: Vec<u8> = []
+    let (status, written, consumed) = inflate_prefix(r.input, cap, mut decoded)?
+    if written > r.max {
+        fail zlib_io_error(zlib_exceeds_msg(r.max))
+    }
+    r.compressed_consumed = consumed
+    r.total_out = written
+    if status == 0 { r.ended = true }
+    if status == 1 && written == r.max + 1 {
+        fail zlib_io_error(zlib_exceeds_msg(r.max))
+    }
+    // buf = decoded[consumed_total..]
+    let fresh: Vec<u8> = []
+    let i = r.consumed_total
+    while i < decoded.len() {
+        fresh.push(decoded[i])
+        i += 1
+    }
+    r.buf = fresh
+    r.buf.len() >= need
+}
+
+pub fn InflateReader.consume(mut r: InflateReader, n: u64) {
+    let take = if n > r.buf.len() { r.buf.len() } else { n }
+    let fresh: Vec<u8> = []
+    let i = take
+    while i < r.buf.len() {
+        fresh.push(r.buf[i])
+        i += 1
+    }
+    r.buf = fresh
+    r.consumed_total += take
+}
+
+pub fn InflateReader.peek(r: InflateReader) -> Vec<u8> { r.buf.clone() }
+
+pub fn InflateReader.read_to_end(mut r: InflateReader) -> Vec<u8> fails { BinaryError } {
+    let decoded: Vec<u8> = []
+    let (status, written, consumed) = inflate_prefix(r.input, r.max + 1, mut decoded)?
+    if written > r.max {
+        fail zlib_io_error(zlib_exceeds_msg(r.max))
+    }
+    if status != 0 {
+        fail zlib_io_error("zlib stream truncated (no terminator)")
+    }
+    r.compressed_consumed = consumed
+    r.total_out = written
+    r.ended = true
+    let out: Vec<u8> = []
+    let i = r.consumed_total
+    while i < decoded.len() {
+        out.push(decoded[i])
+        i += 1
+    }
+    r.consumed_total = written
+    r.buf = []
+    out
+}

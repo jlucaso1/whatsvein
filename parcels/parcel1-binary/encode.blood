@@ -1,0 +1,475 @@
+namespace parcel1_binary
+
+// Encoding (PUBLIC_SPEC sections 1, 2, 4).
+
+pub fn get_single_token(index: u64) -> Option<str> {
+    if index >= 236 { return Option.None }
+    Option.Some(SINGLE_TOKENS[index])
+}
+
+pub fn get_double_token(dict: u64, index: u64) -> Option<str> {
+    if dict >= 4 || index >= 256 { return Option.None }
+    let tok = match dict {
+        0 => DOUBLE_TOKENS_0[index],
+        1 => DOUBLE_TOKENS_1[index],
+        2 => DOUBLE_TOKENS_2[index],
+        _ => DOUBLE_TOKENS_3[index],
+    }
+    if tok.len() == 0 { Option.None } else { Option.Some(tok) }
+}
+
+// Code <256: single-byte index. Else 256 + dict*256 + index.
+pub fn index_of_token(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 48 { return Option.None }
+    let lo: u64 = 0
+    let hi: u64 = SORTED_TOKENS.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let tok = SORTED_TOKENS[mid]
+        if tok == s { return Option.Some(SORTED_CODES[mid]) }
+        if tok < s { lo = mid + 1 } else { hi = mid }
+    }
+    Option.None
+}
+
+pub trait ByteWriter {
+    fn write_u8(mut w: Self, b: u8) -> () fails { BinaryError }
+    fn write_bytes(mut w: Self, data: [u8]) -> () fails { BinaryError }
+}
+
+pub struct VecWriter { pub buf: Vec<u8> }
+
+impl ByteWriter for VecWriter {
+    pub fn write_u8(mut w: VecWriter, b: u8) -> () fails { BinaryError } {
+        w.buf.push(b)
+    }
+    pub fn write_bytes(mut w: VecWriter, data: [u8]) -> () fails { BinaryError } {
+        for i in 0..data.len() { w.buf.push(data[i]) }
+    }
+}
+
+// Writer that fails once fail_after bytes have been written; partial bytes stay.
+pub struct FailWriter {
+    pub buf: Vec<u8>,
+    pub fail_after: u64,
+    pub kind: str = "Other",
+    pub message: str = "write failed",
+}
+
+impl ByteWriter for FailWriter {
+    pub fn write_u8(mut w: FailWriter, b: u8) -> () fails { BinaryError } {
+        if w.buf.len() >= w.fail_after {
+            fail BinaryError.Io { kind: w.kind.clone(), message: w.message.clone() }
+        }
+        w.buf.push(b)
+    }
+    pub fn write_bytes(mut w: FailWriter, data: [u8]) -> () fails { BinaryError } {
+        for i in 0..data.len() { w.write_u8(data[i])? }
+    }
+}
+
+pub fn enc_list_start<W: ByteWriter>(mut w: W, n: u64) -> () fails { BinaryError } {
+    if n == 0 {
+        w.write_u8(LIST_EMPTY)?
+    } else if n < 256 {
+        w.write_u8(LIST_8)?
+        w.write_u8(n.to_u8())?
+    } else if n <= 65535 {
+        w.write_u8(LIST_16)?
+        w.write_u8((n >> 8).to_u8())?
+        w.write_u8((n & 255).to_u8())?
+    } else {
+        fail BinaryError.InvalidNode
+    }
+}
+
+pub fn enc_binary_header<W: ByteWriter>(mut w: W, len: u64) -> () fails { BinaryError } {
+    if len < 256 {
+        w.write_u8(BINARY_8)?
+        w.write_u8(len.to_u8())?
+    } else if len < 1048576 {
+        w.write_u8(BINARY_20)?
+        w.write_u8(((len >> 16) & 15).to_u8())?
+        w.write_u8(((len >> 8) & 255).to_u8())?
+        w.write_u8((len & 255).to_u8())?
+    } else {
+        w.write_u8(BINARY_32)?
+        w.write_u8(((len >> 24) & 255).to_u8())?
+        w.write_u8(((len >> 16) & 255).to_u8())?
+        w.write_u8(((len >> 8) & 255).to_u8())?
+        w.write_u8((len & 255).to_u8())?
+    }
+}
+
+pub fn enc_bytes_len<W: ByteWriter>(mut w: W, data: [u8]) -> () fails { BinaryError } {
+    enc_binary_header(mut w, data.len())?
+    w.write_bytes(data)?
+}
+
+pub fn is_nibble_char(c: u8) -> bool {
+    (c >= 48 && c <= 57) || c == 45 || c == 46
+}
+pub fn is_hex_char(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70)
+}
+pub fn nibble_value(c: u8) -> u8 {
+    if c == 45 { 10 } else if c == 46 { 11 } else { c - 48 }
+}
+pub fn hex_value(c: u8) -> u8 {
+    if c >= 65 { c - 55 } else { c - 48 }
+}
+
+pub fn enc_packed<W: ByteWriter>(mut w: W, s: str, hex: bool) -> () fails { BinaryError } {
+    w.write_u8(if hex { HEX_8 } else { NIBBLE_8 })?
+    let count = (s.len() + 1) / 2
+    let header = count | (if s.len() % 2 == 1 { 128 } else { 0 })
+    w.write_u8(header.to_u8())?
+    let i: u64 = 0
+    while i < s.len() {
+        let hi_c = s.byte(i)
+        let hi = if hex { hex_value(hi_c) } else { nibble_value(hi_c) }
+        let lo: u8 = 15
+        if i + 1 < s.len() {
+            let lo_c = s.byte(i + 1)
+            lo = if hex { hex_value(lo_c) } else { nibble_value(lo_c) }
+        }
+        w.write_u8((hi << 4) | lo)?
+        i += 2
+    }
+}
+
+pub fn all_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+// String that looks like a JID (contains '@', <=48 bytes): canonicalizing
+// wire form per PUBLIC_SPEC section 3.
+pub fn enc_jid_string<W: ByteWriter>(mut w: W, s: str) -> () fails { BinaryError } {
+    let at = match str_find_byte(s, 64) {
+        Option.Some(i) => i,
+        Option.None => {
+            enc_bytes_len(mut w, s)?
+            return
+        },
+    }
+    let user_part = slice_str(s, 0, at)
+    let server_part = slice_str(s, at + 1, s.len())
+    let known = Server.parse_known(server_part)
+    // separate numeric device suffix
+    let user_core = user_part.clone()
+    let device: Option<u64> = Option.None
+    let colon = if server_part == "lid" {
+        str_rfind_byte(user_part, 58)
+    } else {
+        str_find_byte(user_part, 58)
+    }
+    match colon {
+        Option.Some(c) => {
+            let suffix = slice_str(user_part, c + 1, user_part.len())
+            let (ok, v) = parse_component(suffix)
+            if ok && v <= 255 {
+                device = Option.Some(v)
+                user_core = slice_str(user_part, 0, c)
+            }
+        },
+        Option.None => {},
+    }
+    // strip numeric _n suffix
+    match str_rfind_byte(user_core, 95) {
+        Option.Some(u) => {
+            let suffix = slice_str(user_core, u + 1, user_core.len())
+            if all_digits(suffix) {
+                user_core = slice_str(user_core, 0, u)
+            }
+        },
+        Option.None => {},
+    }
+    // strip numeric dotted agent on Pn/Hosted/HostedLid
+    let strip_agent = match known {
+        Option.Some(Server.Pn) => true,
+        Option.Some(Server.Hosted) => true,
+        Option.Some(Server.HostedLid) => true,
+        _ => false,
+    }
+    if strip_agent {
+        match str_rfind_byte(user_core, 46) {
+            Option.Some(d) => {
+                let suffix = slice_str(user_core, d + 1, user_core.len())
+                let (ok, _) = parse_component(suffix)
+                if ok {
+                    user_core = slice_str(user_core, 0, d)
+                }
+            },
+            Option.None => {},
+        }
+    }
+    let is_ad = match known {
+        Option.Some(sv) => sv.is_ad(),
+        Option.None => false,
+    }
+    match device {
+        Option.Some(dev) => {
+            if is_ad && dev <= 255 {
+                let server = match known {
+                    Option.Some(sv) => sv,
+                    Option.None => Server.Pn,
+                }
+                w.write_u8(AD_JID)?
+                w.write_u8(ad_domain_byte(server))?
+                w.write_u8(dev.to_u8())?
+                enc_string(mut w, user_core)?
+                return
+            }
+        },
+        Option.None => {},
+    }
+    w.write_u8(JID_PAIR)?
+    if user_core.len() == 0 {
+        w.write_u8(LIST_EMPTY)?
+    } else if user_core.contains("@") {
+        enc_bytes_len(mut w, user_core)?
+    } else {
+        enc_string(mut w, user_core)?
+    }
+    match known {
+        Option.Some(sv) => enc_string(mut w, sv.as_str())?,
+        Option.None => enc_string(mut w, server_part)?,
+    }
+}
+
+pub fn ad_domain_byte(server: Server) -> u8 {
+    match server {
+        Server.Pn => 0,
+        Server.Lid => 1,
+        Server.Hosted => 128,
+        Server.HostedLid => 129,
+        _ => 0,
+    }
+}
+
+pub fn enc_string<W: ByteWriter>(mut w: W, s: str) -> () fails { BinaryError } {
+    if s.len() == 0 {
+        w.write_u8(BINARY_8)?
+        w.write_u8(0)?
+        return
+    }
+    if s.len() > PACKED_MAX {
+        enc_bytes_len(mut w, s)?
+        return
+    }
+    match index_of_token(s) {
+        Option.Some(code) => {
+            if code < 256 {
+                w.write_u8(code.to_u8())?
+            } else {
+                let rest = code - 256
+                w.write_u8((236 + rest / 256).to_u8())?
+                w.write_u8((rest % 256).to_u8())?
+            }
+            return
+        },
+        Option.None => {},
+    }
+    let nibble = true
+    let hex = true
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !is_nibble_char(c) { nibble = false }
+        if !is_hex_char(c) { hex = false }
+    }
+    if nibble {
+        enc_packed(mut w, s, false)?
+        return
+    }
+    if hex {
+        enc_packed(mut w, s, true)?
+        return
+    }
+    if s.len() <= 48 && s.contains("@") {
+        enc_jid_string(mut w, s)?
+        return
+    }
+    enc_bytes_len(mut w, s)?
+}
+
+pub fn enc_jid<W: ByteWriter>(mut w: W, j: Jid) -> () fails { BinaryError } {
+    if j.device > 0 && j.server.is_ad() {
+        if j.device > 255 {
+            fail BinaryError.AttrParse("AD_JID device id out of range: ${j.device}")
+        }
+        w.write_u8(AD_JID)?
+        w.write_u8(ad_domain_byte(j.server))?
+        w.write_u8(j.device.to_u8())?
+        enc_string(mut w, j.user)?
+        return
+    }
+    if j.server == Server.Interop && j.integrator != 0 {
+        w.write_u8(INTEROP_JID)?
+        enc_string(mut w, j.user)?
+        w.write_u8(((j.device >> 8) & 255).to_u8())?
+        w.write_u8((j.device & 255).to_u8())?
+        w.write_u8(((j.integrator >> 8) & 255).to_u8())?
+        w.write_u8((j.integrator & 255).to_u8())?
+        return
+    }
+    w.write_u8(JID_PAIR)?
+    if j.user.len() == 0 {
+        w.write_u8(LIST_EMPTY)?
+    } else {
+        enc_string(mut w, j.user)?
+    }
+    enc_string(mut w, j.server.as_str())?
+}
+
+pub fn enc_jid_ref<W: ByteWriter>(mut w: W, r: JidRef) -> () fails { BinaryError } {
+    enc_jid(mut w, r.to_owned())?
+}
+
+pub fn encode_node_to<W: ByteWriter>(n: Node, mut w: W) -> () fails { BinaryError } {
+    let size = 1 + 2 * n.attrs.pairs.len() + (match n.content {
+        Option.Some(_) => 1,
+        Option.None => 0,
+    })
+    enc_list_start(mut w, size)?
+    enc_string(mut w, n.tag)?
+    for p in n.attrs.pairs {
+        enc_string(mut w, p.key)?
+        match p.value {
+            NodeValue.String(s) => enc_string(mut w, s)?,
+            NodeValue.Jid(j) => enc_jid(mut w, j)?,
+        }
+    }
+    match n.content {
+        Option.None => {},
+        Option.Some(NodeContent.Bytes(b)) => enc_bytes_len(mut w, b)?,
+        Option.Some(NodeContent.String(s)) => enc_string(mut w, s)?,
+        Option.Some(NodeContent.Nodes(ns)) => {
+            enc_list_start(mut w, ns.len())?
+            for child in ns {
+                encode_node_to(child, mut w)?
+            }
+        },
+    }
+}
+
+pub fn encode_node_ref_to<W: ByteWriter>(r: NodeRef, mut w: W) -> () fails { BinaryError } {
+    let pairs = r.attrs.as_slice()
+    let size = 1 + 2 * pairs.len() + (match r.content {
+        Option.Some(_) => 1,
+        Option.None => 0,
+    })
+    enc_list_start(mut w, size)?
+    enc_string(mut w, r.tag)?
+    for p in pairs {
+        enc_string(mut w, p.key)?
+        p.value.encode_value(mut w)?
+    }
+    match r.content {
+        Option.None => {},
+        Option.Some(NodeContentRef.Bytes(b)) => enc_bytes_len(mut w, b)?,
+        Option.Some(NodeContentRef.String(text)) => enc_string(mut w, text)?,
+        Option.Some(NodeContentRef.Nodes(ns)) => {
+            enc_list_start(mut w, ns.len())?
+            for child in ns {
+                encode_node_ref_to(child, mut w)?
+            }
+        },
+    }
+}
+
+// ---- marshal entrypoints (all byte-identical) ----
+
+pub fn marshal(n: Node) -> Vec<u8> fails { BinaryError } {
+    let w = VecWriter { buf: [FORMAT_PLAIN] }
+    encode_node_to(n, mut w)?
+    w.buf
+}
+pub fn marshal_auto(n: Node) -> Vec<u8> fails { BinaryError } { marshal(n)? }
+pub fn marshal_exact(n: Node) -> Vec<u8> fails { BinaryError } { marshal(n)? }
+pub fn marshal_shallow(n: Node) -> Vec<u8> fails { BinaryError } { marshal(n)? }
+
+pub fn marshal_to<W: ByteWriter>(n: Node, mut w: W) -> () fails { BinaryError } {
+    w.write_u8(FORMAT_PLAIN)?
+    encode_node_to(n, mut w)?
+}
+
+impl ByteWriter for Vec<u8> {
+    pub fn write_u8(mut w: Vec<u8>, b: u8) -> () fails { BinaryError } {
+        w.push(b)
+    }
+    pub fn write_bytes(mut w: Vec<u8>, data: [u8]) -> () fails { BinaryError } {
+        for i in 0..data.len() { w.push(data[i]) }
+    }
+}
+
+pub fn marshal_to_vec(n: Node, mut buf: Vec<u8>) -> () fails { BinaryError } {
+    buf.clear()
+    buf.push(FORMAT_PLAIN)
+    encode_node_to(n, mut buf)?
+}
+
+pub fn marshal_ref(r: NodeRef) -> Vec<u8> fails { BinaryError } {
+    let w = VecWriter { buf: [FORMAT_PLAIN] }
+    encode_node_ref_to(r, mut w)?
+    w.buf
+}
+pub fn marshal_ref_auto(r: NodeRef) -> Vec<u8> fails { BinaryError } { marshal_ref(r)? }
+pub fn marshal_ref_exact(r: NodeRef) -> Vec<u8> fails { BinaryError } { marshal_ref(r)? }
+pub fn marshal_ref_to<W: ByteWriter>(r: NodeRef, mut w: W) -> () fails { BinaryError } {
+    w.write_u8(FORMAT_PLAIN)?
+    encode_node_ref_to(r, mut w)?
+}
+pub fn marshal_ref_to_vec(r: NodeRef, mut buf: Vec<u8>) -> () fails { BinaryError } {
+    buf.clear()
+    buf.push(FORMAT_PLAIN)
+    encode_node_ref_to(r, mut buf)?
+}
+
+// ---- Encoder (vec-backed) ----
+
+pub struct Encoder { pub writer: VecWriter }
+
+pub fn Encoder.new_vec(move buf: Vec<u8>) -> Encoder {
+    buf.clear()
+    buf.push(FORMAT_PLAIN)
+    Encoder { writer: VecWriter { buf } }
+}
+pub fn Encoder.from_buffer(buf: Vec<u8>) -> Encoder {
+    Encoder { writer: VecWriter { buf: buf.clone() } }
+}
+pub fn Encoder.write_string(mut e: Encoder, s: str) -> () fails { BinaryError } {
+    enc_string(mut e.writer, s)?
+}
+pub fn Encoder.write_bytes_with_len(mut e: Encoder, data: [u8]) -> () fails { BinaryError } {
+    enc_bytes_len(mut e.writer, data)?
+}
+pub fn Encoder.write_list_start(mut e: Encoder, n: u64) -> () fails { BinaryError } {
+    enc_list_start(mut e.writer, n)?
+}
+pub fn Encoder.write_jid_owned(mut e: Encoder, j: Jid) -> () fails { BinaryError } {
+    enc_jid(mut e.writer, j)?
+}
+pub fn Encoder.write_jid_ref(mut e: Encoder, r: JidRef) -> () fails { BinaryError } {
+    enc_jid_ref(mut e.writer, r)?
+}
+pub fn Encoder.write_node(mut e: Encoder, n: Node) -> () fails { BinaryError } {
+    encode_node_to(n, mut e.writer)?
+}
+pub fn Encoder.write_node_ref(mut e: Encoder, r: NodeRef) -> () fails { BinaryError } {
+    encode_node_ref_to(r, mut e.writer)?
+}
+pub fn Encoder.into_vec(move e: Encoder) -> Vec<u8> { e.writer.buf.clone() }
+pub fn Encoder.bytes(e: Encoder) -> Vec<u8> { e.writer.buf.clone() }
+
+// ValueRef encoding (spec: encode_value)
+pub fn ValueRef.encode_value<W: ByteWriter>(v: ValueRef, mut w: W) -> () fails { BinaryError } {
+    match v {
+        ValueRef.String(s) => enc_string(mut w, s)?,
+        ValueRef.Jid(j) => enc_jid_ref(mut w, j)?,
+    }
+}

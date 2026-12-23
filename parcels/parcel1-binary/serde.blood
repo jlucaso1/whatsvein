@@ -1,0 +1,568 @@
+namespace parcel1_binary
+
+// Serde JSON shapes (PUBLIC_SPEC section 9), hand-rolled to match the
+// oracle's serde_json output byte-for-byte on valid values.
+
+pub struct SerdeError { pub message: str }
+pub fn SerdeError.display(e: SerdeError) -> str { e.message.clone() }
+
+pub fn json_escape_into(mut out: str, s: str) {
+    out.push("\"")
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c == 8 { out.push("\\b") }
+        else if c == 12 { out.push("\\f") }
+        else if c < 32 {
+            out.push("\\u00")
+            let digits = "0123456789abcdef"
+            let hi = (c >> 4).to_u64()
+            let lo = (c & 15).to_u64()
+            out.push(digits[hi..hi + 1])
+            out.push(digits[lo..lo + 1])
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out.push("\"")
+}
+
+pub fn json_quote(s: str) -> str {
+    let out = ""
+    json_escape_into(mut out, s)
+    out
+}
+
+pub fn jid_to_json(j: Jid) -> str {
+    "{\"user\":${json_quote(j.user)},\"server\":${json_quote(j.server.as_str())},\"agent\":${j.agent},\"device\":${j.device},\"integrator\":${j.integrator}}"
+}
+pub fn jid_ref_to_json(r: JidRef) -> str { jid_to_json(r.to_owned()) }
+pub fn server_to_json(s: Server) -> str { json_quote(s.as_str()) }
+pub fn node_value_to_json(v: NodeValue) -> str {
+    match v {
+        NodeValue.String(s) => "{\"String\":${json_quote(s)}}",
+        NodeValue.Jid(j) => "{\"Jid\":${jid_to_json(j)}}",
+    }
+}
+pub fn value_ref_to_json(v: ValueRef) -> str { node_value_to_json(v.to_node_value()) }
+pub fn attrs_to_json(a: Attrs) -> str {
+    let out = "["
+    for i in 0..a.pairs.len() {
+        if i > 0 { out.push(",") }
+        out.push("[${json_quote(a.pairs[i].key)},${node_value_to_json(a.pairs[i].value)}]")
+    }
+    out.push("]")
+    out
+}
+pub fn content_to_json(c: Option<NodeContent>) -> str {
+    match c {
+        Option.None => "null",
+        Option.Some(NodeContent.Bytes(b)) => {
+            let out = "{\"Bytes\":["
+            for i in 0..b.len() {
+                if i > 0 { out.push(",") }
+                out.push("${b[i]}")
+            }
+            out.push("]}")
+            out
+        },
+        Option.Some(NodeContent.String(s)) => "{\"String\":${json_quote(s)}}",
+        Option.Some(NodeContent.Nodes(ns)) => {
+            let out = "{\"Nodes\":["
+            for i in 0..ns.len() {
+                if i > 0 { out.push(",") }
+                out.push(node_to_json(ns[i]))
+            }
+            out.push("]}")
+            out
+        },
+    }
+}
+pub fn node_to_json(n: Node) -> str {
+    "{\"tag\":${json_quote(n.tag)},\"attrs\":${attrs_to_json(n.attrs)},\"content\":${content_to_json(n.content)}}"
+}
+pub fn node_ref_to_json(r: NodeRef) -> str { node_to_json(r.to_owned()) }
+pub fn owned_node_ref_to_json(o: OwnedNodeRef) -> str { node_ref_to_json(o.node) }
+pub fn node_str_to_json(s: NodeStr) -> str { json_quote(s.as_str()) }
+
+// ---- JSON parser ----
+
+pub enum Json {
+    Null,
+    Bool(bool),
+    Num(str),
+    Str(str),
+    Arr(Vec<Json>),
+    Obj(Vec<JsonPair>),
+}
+pub struct JsonPair { pub key: str, pub value: Json }
+
+pub struct JsonParser {
+    pub data: Vec<u8>,
+    pub pos: u64 = 0,
+}
+
+pub fn JsonParser.error(p: JsonParser, msg: str) -> SerdeError {
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..p.pos {
+        if i < p.data.len() && p.data[i] == 10 {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    SerdeError { message: "${msg} at line ${line} column ${col}" }
+}
+pub fn JsonParser.skip_ws(mut p: JsonParser) {
+    while p.pos < p.data.len() {
+        let c = p.data[p.pos]
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            p.pos += 1
+        } else {
+            break
+        }
+    }
+}
+pub fn JsonParser.peek(p: JsonParser) -> Option<u8> {
+    if p.pos < p.data.len() { Option.Some(p.data[p.pos]) } else { Option.None }
+}
+
+pub fn utf8_encode_into(mut out: Vec<u8>, cp: u64) {
+    if cp < 128 {
+        out.push(cp.to_u8())
+    } else if cp < 2048 {
+        out.push((192 | (cp >> 6)).to_u8())
+        out.push((128 | (cp & 63)).to_u8())
+    } else if cp < 65536 {
+        out.push((224 | (cp >> 12)).to_u8())
+        out.push((128 | ((cp >> 6) & 63)).to_u8())
+        out.push((128 | (cp & 63)).to_u8())
+    } else {
+        out.push((240 | (cp >> 18)).to_u8())
+        out.push((128 | ((cp >> 12) & 63)).to_u8())
+        out.push((128 | ((cp >> 6) & 63)).to_u8())
+        out.push((128 | (cp & 63)).to_u8())
+    }
+}
+
+pub fn JsonParser.parse_hex4(mut p: JsonParser) -> u64 fails { SerdeError } {
+    let v: u64 = 0
+    for _i in 0..4 {
+        let c = match p.peek() {
+            Option.Some(c) => c,
+            Option.None => fail p.error("EOF while parsing a string"),
+        }
+        p.pos += 1
+        let d: u64 = 0
+        if c >= 48 && c <= 57 { d = (c - 48).to_u64() }
+        else if c >= 97 && c <= 102 { d = (c - 87).to_u64() }
+        else if c >= 65 && c <= 70 { d = (c - 55).to_u64() }
+        else { fail p.error("invalid escape") }
+        v = v * 16 + d
+    }
+    v
+}
+
+pub fn JsonParser.parse_string(mut p: JsonParser) -> str fails { SerdeError } {
+    // assumes opening quote at pos
+    p.pos += 1
+    let bytes: Vec<u8> = []
+    while true {
+        if p.pos >= p.data.len() { fail p.error("EOF while parsing a string") }
+        let c = p.data[p.pos]
+        p.pos += 1
+        if c == 34 { break }
+        if c == 92 {
+            if p.pos >= p.data.len() { fail p.error("EOF while parsing a string") }
+            let e = p.data[p.pos]
+            p.pos += 1
+            if e == 34 { bytes.push(34) }
+            else if e == 92 { bytes.push(92) }
+            else if e == 47 { bytes.push(47) }
+            else if e == 98 { bytes.push(8) }
+            else if e == 102 { bytes.push(12) }
+            else if e == 110 { bytes.push(10) }
+            else if e == 114 { bytes.push(13) }
+            else if e == 116 { bytes.push(9) }
+            else if e == 117 {
+                let cp = p.parse_hex4()?
+                if cp >= 55296 && cp <= 56319 {
+                    // high surrogate: expect \uXXXX low
+                    if p.pos + 1 < p.data.len() && p.data[p.pos] == 92 && p.data[p.pos + 1] == 117 {
+                        p.pos += 2
+                        let lo = p.parse_hex4()?
+                        if lo >= 56320 && lo <= 57343 {
+                            utf8_encode_into(mut bytes, 65536 + (cp - 55296) * 1024 + (lo - 56320))
+                        } else {
+                            fail p.error("lone leading surrogate in hex escape")
+                        }
+                    } else {
+                        fail p.error("lone leading surrogate in hex escape")
+                    }
+                } else if cp >= 56320 && cp <= 57343 {
+                    fail p.error("lone leading surrogate in hex escape")
+                } else {
+                    utf8_encode_into(mut bytes, cp)
+                }
+            } else {
+                fail p.error("invalid escape")
+            }
+        } else if c < 32 {
+            fail p.error("control character (\\u0000-\\u001F) found while parsing a string")
+        } else {
+            bytes.push(c)
+        }
+    }
+    let chk = check_utf8(bytes)
+    if !chk.ok { fail p.error("invalid unicode code point") }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+pub fn JsonParser.parse_value(mut p: JsonParser, depth: u64) -> Json fails { SerdeError } {
+    if depth > 128 { fail p.error("recursion limit exceeded") }
+    p.skip_ws()
+    let c = match p.peek() {
+        Option.Some(c) => c,
+        Option.None => fail p.error("EOF while parsing a value"),
+    }
+    if c == 123 {
+        p.pos += 1
+        let pairs: Vec<JsonPair> = []
+        p.skip_ws()
+        if p.peek() == Option.Some(125) {
+            p.pos += 1
+            return Json.Obj(pairs)
+        }
+        while true {
+            p.skip_ws()
+            if p.peek() != Option.Some(34) { fail p.error("key must be a string") }
+            let key = p.parse_string()?
+            p.skip_ws()
+            if p.peek() != Option.Some(58) { fail p.error("expected `:`") }
+            p.pos += 1
+            let value = p.parse_value(depth + 1)?
+            pairs.push(JsonPair { key, value })
+            p.skip_ws()
+            let next = p.peek()
+            if next == Option.Some(44) {
+                p.pos += 1
+            } else if next == Option.Some(125) {
+                p.pos += 1
+                break
+            } else {
+                fail p.error("expected `,` or `}`")
+            }
+        }
+        return Json.Obj(pairs)
+    }
+    if c == 91 {
+        p.pos += 1
+        let items: Vec<Json> = []
+        p.skip_ws()
+        if p.peek() == Option.Some(93) {
+            p.pos += 1
+            return Json.Arr(items)
+        }
+        while true {
+            let value = p.parse_value(depth + 1)?
+            items.push(value)
+            p.skip_ws()
+            let next = p.peek()
+            if next == Option.Some(44) {
+                p.pos += 1
+            } else if next == Option.Some(93) {
+                p.pos += 1
+                break
+            } else {
+                fail p.error("expected `,` or `]`")
+            }
+        }
+        return Json.Arr(items)
+    }
+    if c == 34 {
+        return Json.Str(p.parse_string()?)
+    }
+    if c == 116 {
+        p.expect_lit("true")?
+        return Json.Bool(true)
+    }
+    if c == 102 {
+        p.expect_lit("false")?
+        return Json.Bool(false)
+    }
+    if c == 110 {
+        p.expect_lit("null")?
+        return Json.Null
+    }
+    if c == 45 || (c >= 48 && c <= 57) {
+        let start = p.pos
+        if c == 45 { p.pos += 1 }
+        let digits: u64 = 0
+        while p.pos < p.data.len() {
+            let d = p.data[p.pos]
+            if d >= 48 && d <= 57 {
+                p.pos += 1
+                digits += 1
+            } else {
+                break
+            }
+        }
+        if digits == 0 { fail p.error("invalid number") }
+        if p.pos < p.data.len() && p.data[p.pos] == 46 {
+            p.pos += 1
+            let frac: u64 = 0
+            while p.pos < p.data.len() && p.data[p.pos] >= 48 && p.data[p.pos] <= 57 {
+                p.pos += 1
+                frac += 1
+            }
+            if frac == 0 { fail p.error("invalid number") }
+        }
+        if p.pos < p.data.len() && (p.data[p.pos] == 101 || p.data[p.pos] == 69) {
+            p.pos += 1
+            if p.pos < p.data.len() && (p.data[p.pos] == 43 || p.data[p.pos] == 45) {
+                p.pos += 1
+            }
+            let exp: u64 = 0
+            while p.pos < p.data.len() && p.data[p.pos] >= 48 && p.data[p.pos] <= 57 {
+                p.pos += 1
+                exp += 1
+            }
+            if exp == 0 { fail p.error("invalid number") }
+        }
+        let raw: Vec<u8> = []
+        for i in start..p.pos { raw.push(p.data[i]) }
+        return Json.Num(std.text.from_utf8_slice(raw) ?? "")
+    }
+    fail p.error("expected value")
+}
+
+pub fn JsonParser.expect_lit(mut p: JsonParser, lit: str) -> () fails { SerdeError } {
+    for i in 0..lit.len() {
+        if p.pos >= p.data.len() || p.data[p.pos] != lit.byte(i) {
+            fail p.error("expected ident")
+        }
+        p.pos += 1
+    }
+}
+
+pub fn json_parse(text: str) -> Json fails { SerdeError } {
+    let p = JsonParser { data: std.bytes.of_str(text), pos: 0 }
+    let v = p.parse_value(0)?
+    p.skip_ws()
+    if p.pos < p.data.len() {
+        fail p.error("trailing characters")
+    }
+    v
+}
+
+// ---- typed extraction ----
+
+pub fn json_field(obj: Vec<JsonPair>, key: str) -> Option<Json> {
+    for pair in obj {
+        if pair.key == key { return Option.Some(pair.value.clone()) }
+    }
+    Option.None
+}
+
+pub fn serde_missing(field: str) -> SerdeError {
+    SerdeError { message: "missing field `${field}`" }
+}
+pub fn serde_invalid_type(what: str, expected: str) -> SerdeError {
+    SerdeError { message: "invalid type: ${what}, expected ${expected}" }
+}
+
+pub fn json_as_str(v: Json) -> str fails { SerdeError } {
+    match v {
+        Json.Str(s) => s.clone(),
+        Json.Null => fail serde_invalid_type("null", "a string"),
+        Json.Bool(b) => fail serde_invalid_type("boolean `${b}`", "a string"),
+        Json.Num(n) => fail serde_invalid_type("number `${n}`", "a string"),
+        Json.Arr(_) => fail serde_invalid_type("sequence", "a string"),
+        Json.Obj(_) => fail serde_invalid_type("map", "a string"),
+    }
+}
+
+pub fn json_as_u64(v: Json) -> u64 fails { SerdeError } {
+    match v {
+        Json.Num(n) => {
+            let (value, err) = parse_rust_u64(n)
+            if err.len() > 0 {
+                if n.starts_with("-") {
+                    fail serde_invalid_type("integer `${n}`", "u64")
+                }
+                fail serde_invalid_type("floating point `${n}`", "u64")
+            }
+            value
+        },
+        Json.Str(s) => fail serde_invalid_type("string \"${s}\"", "u64"),
+        _ => fail serde_invalid_type("value", "u64"),
+    }
+}
+
+pub fn server_from_json_value(v: Json) -> Server fails { SerdeError } {
+    let s = json_as_str(v)?
+    match Server.parse_known(s) {
+        Option.Some(server) => server,
+        Option.None => fail SerdeError { message: unknown_server_msg(s) },
+    }
+}
+pub fn server_from_json(text: str) -> Server fails { SerdeError } {
+    server_from_json_value(json_parse(text)?)?
+}
+
+pub fn jid_from_json_value(v: Json) -> Jid fails { SerdeError } {
+    match v {
+        Json.Obj(obj) => {
+            let user = match json_field(obj, "user") {
+                Option.Some(x) => json_as_str(x)?,
+                Option.None => fail serde_missing("user"),
+            }
+            let server = match json_field(obj, "server") {
+                Option.Some(x) => server_from_json_value(x)?,
+                Option.None => fail serde_missing("server"),
+            }
+            let agent = match json_field(obj, "agent") {
+                Option.Some(x) => json_as_u64(x)?,
+                Option.None => fail serde_missing("agent"),
+            }
+            let device = match json_field(obj, "device") {
+                Option.Some(x) => json_as_u64(x)?,
+                Option.None => fail serde_missing("device"),
+            }
+            let integrator = match json_field(obj, "integrator") {
+                Option.Some(x) => json_as_u64(x)?,
+                Option.None => fail serde_missing("integrator"),
+            }
+            Jid { user, server, agent, device, integrator }
+        },
+        _ => fail serde_invalid_type("value", "struct Jid"),
+    }
+}
+pub fn jid_from_json(text: str) -> Jid fails { SerdeError } {
+    jid_from_json_value(json_parse(text)?)?
+}
+
+pub fn node_value_from_json_value(v: Json) -> NodeValue fails { SerdeError } {
+    match v {
+        Json.Obj(obj) => {
+            if obj.len() != 1 {
+                fail SerdeError { message: "expected exactly one variant" }
+            }
+            let pair = obj[0].clone()
+            if pair.key == "String" {
+                NodeValue.String(json_as_str(pair.value)?)
+            } else if pair.key == "Jid" {
+                NodeValue.Jid(jid_from_json_value(pair.value)?)
+            } else {
+                fail SerdeError { message: "unknown variant `${pair.key}`, expected `String` or `Jid`" }
+            }
+        },
+        _ => fail serde_invalid_type("value", "enum NodeValue"),
+    }
+}
+pub fn node_value_from_json(text: str) -> NodeValue fails { SerdeError } {
+    node_value_from_json_value(json_parse(text)?)?
+}
+
+pub fn attrs_from_json_value(v: Json) -> Attrs fails { SerdeError } {
+    match v {
+        Json.Arr(items) => {
+            let pairs: Vec<AttrPair> = []
+            for item in items {
+                match item {
+                    Json.Arr(pair) => {
+                        if pair.len() != 2 {
+                            fail SerdeError { message: "invalid length ${pair.len()}, expected a tuple of size 2" }
+                        }
+                        let key = json_as_str(pair[0].clone())?
+                        let value = node_value_from_json_value(pair[1].clone())?
+                        pairs.push(AttrPair { key, value })
+                    },
+                    _ => fail serde_invalid_type("value", "a tuple of size 2"),
+                }
+            }
+            Attrs { pairs }
+        },
+        _ => fail serde_invalid_type("value", "a sequence"),
+    }
+}
+pub fn attrs_from_json(text: str) -> Attrs fails { SerdeError } {
+    attrs_from_json_value(json_parse(text)?)?
+}
+
+pub fn content_from_json_value(v: Json) -> Option<NodeContent> fails { SerdeError } {
+    match v {
+        Json.Null => Option.None,
+        Json.Obj(obj) => {
+            if obj.len() != 1 {
+                fail SerdeError { message: "expected exactly one variant" }
+            }
+            let pair = obj[0].clone()
+            if pair.key == "Bytes" {
+                match pair.value {
+                    Json.Arr(items) => {
+                        let bytes: Vec<u8> = []
+                        for item in items {
+                            let n = json_as_u64(item)?
+                            if n > 255 {
+                                fail SerdeError { message: "invalid value: integer `${n}`, expected u8" }
+                            }
+                            bytes.push(n.to_u8())
+                        }
+                        Option.Some(NodeContent.Bytes(bytes))
+                    },
+                    _ => fail serde_invalid_type("value", "a sequence"),
+                }
+            } else if pair.key == "String" {
+                Option.Some(NodeContent.String(json_as_str(pair.value)?))
+            } else if pair.key == "Nodes" {
+                match pair.value {
+                    Json.Arr(items) => {
+                        let nodes: Vec<Node> = []
+                        for item in items {
+                            nodes.push(node_from_json_value(item)?)
+                        }
+                        Option.Some(NodeContent.Nodes(nodes))
+                    },
+                    _ => fail serde_invalid_type("value", "a sequence"),
+                }
+            } else {
+                fail SerdeError { message: "unknown variant `${pair.key}`, expected one of `Bytes`, `String`, `Nodes`" }
+            }
+        },
+        _ => fail serde_invalid_type("value", "enum NodeContent"),
+    }
+}
+pub fn content_from_json(text: str) -> Option<NodeContent> fails { SerdeError } {
+    content_from_json_value(json_parse(text)?)?
+}
+
+pub fn node_from_json_value(v: Json) -> Node fails { SerdeError } {
+    match v {
+        Json.Obj(obj) => {
+            let tag = match json_field(obj, "tag") {
+                Option.Some(x) => json_as_str(x)?,
+                Option.None => fail serde_missing("tag"),
+            }
+            let attrs = match json_field(obj, "attrs") {
+                Option.Some(x) => attrs_from_json_value(x)?,
+                Option.None => fail serde_missing("attrs"),
+            }
+            let content = match json_field(obj, "content") {
+                Option.Some(x) => content_from_json_value(x)?,
+                Option.None => fail serde_missing("content"),
+            }
+            Node { tag, attrs, content }
+        },
+        _ => fail serde_invalid_type("value", "struct Node"),
+    }
+}
+pub fn node_from_json(text: str) -> Node fails { SerdeError } {
+    node_from_json_value(json_parse(text)?)?
+}

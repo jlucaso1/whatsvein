@@ -1,0 +1,345 @@
+namespace parcel1_binary
+
+// Attrs parser (PUBLIC_SPEC section 6). Errors accumulate; failing getters
+// return defaults. First duplicate key wins.
+
+pub struct AttrParser {
+    pub attrs: Attrs,
+    pub errors: Vec<BinaryError>,
+}
+
+pub struct AttrParserRef {
+    pub attrs: AttrsRef,
+    pub errors: Vec<BinaryError>,
+}
+
+pub fn Node.attrs_parser(n: Node) -> AttrParser {
+    AttrParser { attrs: n.attrs.clone(), errors: [] }
+}
+pub fn NodeRef.attrs_parser(r: NodeRef) -> AttrParserRef {
+    AttrParserRef { attrs: r.attrs.clone(), errors: [] }
+}
+pub fn AttrParser.new(attrs: Attrs) -> AttrParser { AttrParser { attrs: attrs.clone(), errors: [] } }
+pub fn AttrParserRef.new(attrs: AttrsRef) -> AttrParserRef {
+    AttrParserRef { attrs: attrs.clone(), errors: [] }
+}
+
+pub fn parse_protocol_bool(s: str) -> Option<bool> {
+    match s {
+        "1" => Option.Some(true),
+        "true" => Option.Some(true),
+        "True" => Option.Some(true),
+        "t" => Option.Some(true),
+        "T" => Option.Some(true),
+        "TRUE" => Option.Some(true),
+        "0" => Option.Some(false),
+        "false" => Option.Some(false),
+        "False" => Option.Some(false),
+        "f" => Option.Some(false),
+        "F" => Option.Some(false),
+        "FALSE" => Option.Some(false),
+        _ => Option.None,
+    }
+}
+
+pub fn parse_error_msg(kind: str, key: str, value_len: u64, cause: str) -> str {
+    if cause.len() > 0 {
+        "Failed to parse ${kind} for key ${protocol_text(key)} (${value_len} bytes): ${cause}"
+    } else {
+        "Failed to parse ${kind} for key ${protocol_text(key)} (${value_len} bytes)"
+    }
+}
+
+pub fn required_attr_msg(key: str) -> str {
+    "Required attribute '${key}' not found"
+}
+
+// Shared logic over a rendered-value lookup. present=false means absent.
+pub struct AttrLookup { pub present: bool, pub rendered: str, pub jid: Option<Jid> }
+
+pub fn AttrParser.lookup(p: AttrParser, key: str) -> AttrLookup {
+    match p.attrs.get(key) {
+        Option.None => AttrLookup { present: false, rendered: "", jid: Option.None },
+        Option.Some(v) => AttrLookup {
+            present: true, rendered: v.as_str(), jid: v.as_jid(),
+        },
+    }
+}
+pub fn AttrParserRef.lookup(p: AttrParserRef, key: str) -> AttrLookup {
+    match p.attrs.get(key) {
+        Option.None => AttrLookup { present: false, rendered: "", jid: Option.None },
+        Option.Some(v) => {
+            let jid: Option<Jid> = match v.as_jid() {
+                Option.Some(j) => Option.Some(j.to_owned()),
+                Option.None => Option.None,
+            }
+            AttrLookup { present: true, rendered: v.as_str(), jid }
+        },
+    }
+}
+
+// ---- owned parser ----
+
+pub fn AttrParser.ok(p: AttrParser) -> bool { p.errors.len() == 0 }
+pub fn AttrParser.finish(p: AttrParser) -> () fails { BinaryError } {
+    if p.errors.len() > 0 {
+        let cloned: Vec<BinaryError> = []
+        for e in p.errors { cloned.push(e.clone_error()) }
+        fail BinaryError.AttrList(cloned)
+    }
+}
+pub fn AttrParser.optional_string(p: AttrParser, key: str) -> Option<str> {
+    let l = p.lookup(key)
+    if l.present { Option.Some(l.rendered) } else { Option.None }
+}
+pub fn AttrParser.required_string(p: AttrParser, key: str) -> str fails { BinaryError } {
+    let l = p.lookup(key)
+    if !l.present { fail BinaryError.MissingAttr(key.clone()) }
+    l.rendered
+}
+pub fn AttrParser.optional_jid(mut p: AttrParser, key: str) -> Option<Jid> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    match l.jid {
+        Option.Some(j) => Option.Some(j.clone()),
+        Option.None => {
+            let parsed = try { Jid.from_str(l.rendered)? } catch {
+                JidError.InvalidFormat(m) => {
+                    p.errors.push(BinaryError.Jid(JidError.InvalidFormat(m.clone())))
+                    return Option.None
+                },
+                JidError.Parse(m) => {
+                    p.errors.push(BinaryError.Jid(JidError.Parse(m.clone())))
+                    return Option.None
+                },
+            }
+            Option.Some(parsed)
+        },
+    }
+}
+pub fn AttrParser.jid(mut p: AttrParser, key: str) -> Jid {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return Jid.default()
+    }
+    match p.optional_jid(key) {
+        Option.Some(j) => j,
+        Option.None => Jid.default(),
+    }
+}
+pub fn AttrParser.non_ad_jid(mut p: AttrParser, key: str) -> Jid {
+    p.jid(key).to_non_ad()
+}
+pub fn AttrParser.required_jid(p: AttrParser, key: str) -> Jid fails { BinaryError } {
+    let l = p.lookup(key)
+    if !l.present { fail BinaryError.MissingAttr(key.clone()) }
+    match l.jid {
+        Option.Some(j) => j.clone(),
+        Option.None => {
+            let parsed = try { Jid.from_str(l.rendered)? } catch {
+                JidError.InvalidFormat(m) => fail BinaryError.Jid(JidError.InvalidFormat(m.clone())),
+                JidError.Parse(m) => fail BinaryError.Jid(JidError.Parse(m.clone())),
+            }
+            parsed
+        },
+    }
+}
+pub fn AttrParser.optional_bool_value(mut p: AttrParser, key: str) -> Option<bool> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    match parse_protocol_bool(l.rendered) {
+        Option.Some(b) => Option.Some(b),
+        Option.None => {
+            p.errors.push(BinaryError.AttrParse(parse_error_msg("bool", key, l.rendered.len(), "")))
+            Option.None
+        },
+    }
+}
+pub fn AttrParser.optional_bool(mut p: AttrParser, key: str, fallback: bool) -> bool {
+    p.optional_bool_value(key) ?? fallback
+}
+pub fn AttrParser.bool(mut p: AttrParser, key: str) -> bool {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return false
+    }
+    p.optional_bool_value(key) ?? false
+}
+pub fn AttrParser.optional_u64(mut p: AttrParser, key: str) -> Option<u64> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    let (v, err) = parse_rust_u64(l.rendered)
+    if err.len() > 0 {
+        p.errors.push(BinaryError.AttrParse(parse_error_msg("u64", key, l.rendered.len(), err)))
+        return Option.None
+    }
+    Option.Some(v)
+}
+pub fn AttrParser.optional_i64(mut p: AttrParser, key: str) -> Option<i64> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    let (v, err) = parse_rust_i64(l.rendered)
+    if err.len() > 0 {
+        p.errors.push(BinaryError.AttrParse(parse_error_msg("i64", key, l.rendered.len(), err)))
+        return Option.None
+    }
+    Option.Some(v)
+}
+pub fn AttrParser.unix_time(mut p: AttrParser, key: str) -> i64 {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return 0
+    }
+    p.optional_i64(key) ?? 0
+}
+pub fn AttrParser.optional_unix_time(mut p: AttrParser, key: str) -> Option<i64> {
+    p.optional_i64(key)
+}
+pub fn AttrParser.unix_milli(mut p: AttrParser, key: str) -> i64 { p.unix_time(key) }
+pub fn AttrParser.optional_unix_milli(mut p: AttrParser, key: str) -> Option<i64> {
+    p.optional_i64(key)
+}
+
+// ---- ref parser (mirrors owned; JID error message differs) ----
+
+pub fn AttrParserRef.ok(p: AttrParserRef) -> bool { p.errors.len() == 0 }
+pub fn AttrParserRef.finish(p: AttrParserRef) -> () fails { BinaryError } {
+    if p.errors.len() > 0 {
+        let cloned: Vec<BinaryError> = []
+        for e in p.errors { cloned.push(e.clone_error()) }
+        fail BinaryError.AttrList(cloned)
+    }
+}
+pub fn AttrParserRef.optional_string(p: AttrParserRef, key: str) -> Option<str> {
+    let l = p.lookup(key)
+    if l.present { Option.Some(l.rendered) } else { Option.None }
+}
+pub fn AttrParserRef.required_string(p: AttrParserRef, key: str) -> str fails { BinaryError } {
+    let l = p.lookup(key)
+    if !l.present { fail BinaryError.MissingAttr(key.clone()) }
+    l.rendered
+}
+pub fn AttrParserRef.optional_jid(mut p: AttrParserRef, key: str) -> Option<Jid> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    match l.jid {
+        Option.Some(j) => Option.Some(j.clone()),
+        Option.None => {
+            let parsed = try { Jid.from_str(l.rendered)? } catch {
+                JidError.InvalidFormat(_) => {
+                    p.errors.push(BinaryError.AttrParse(
+                        "Invalid JID for key ${protocol_text(key)} (${l.rendered.len()} bytes)"))
+                    return Option.None
+                },
+                JidError.Parse(_) => {
+                    p.errors.push(BinaryError.AttrParse(
+                        "Invalid JID for key ${protocol_text(key)} (${l.rendered.len()} bytes)"))
+                    return Option.None
+                },
+            }
+            Option.Some(parsed)
+        },
+    }
+}
+pub fn AttrParserRef.optional_jid_result(p: AttrParserRef, key: str) -> Option<Jid> fails { BinaryError } {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    match l.jid {
+        Option.Some(j) => Option.Some(j.clone()),
+        Option.None => {
+            let parsed = try { Jid.from_str(l.rendered)? } catch {
+                JidError.InvalidFormat(m) => fail BinaryError.Jid(JidError.InvalidFormat(m.clone())),
+                JidError.Parse(m) => fail BinaryError.Jid(JidError.Parse(m.clone())),
+            }
+            Option.Some(parsed)
+        },
+    }
+}
+pub fn AttrParserRef.jid(mut p: AttrParserRef, key: str) -> Jid {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return Jid.default()
+    }
+    match p.optional_jid(key) {
+        Option.Some(j) => j,
+        Option.None => Jid.default(),
+    }
+}
+pub fn AttrParserRef.non_ad_jid(mut p: AttrParserRef, key: str) -> Jid {
+    p.jid(key).to_non_ad()
+}
+pub fn AttrParserRef.required_jid(p: AttrParserRef, key: str) -> Jid fails { BinaryError } {
+    let l = p.lookup(key)
+    if !l.present { fail BinaryError.MissingAttr(key.clone()) }
+    match l.jid {
+        Option.Some(j) => j.clone(),
+        Option.None => {
+            let parsed = try { Jid.from_str(l.rendered)? } catch {
+                JidError.InvalidFormat(m) => fail BinaryError.Jid(JidError.InvalidFormat(m.clone())),
+                JidError.Parse(m) => fail BinaryError.Jid(JidError.Parse(m.clone())),
+            }
+            parsed
+        },
+    }
+}
+pub fn AttrParserRef.optional_bool_value(mut p: AttrParserRef, key: str) -> Option<bool> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    match parse_protocol_bool(l.rendered) {
+        Option.Some(b) => Option.Some(b),
+        Option.None => {
+            p.errors.push(BinaryError.AttrParse(parse_error_msg("bool", key, l.rendered.len(), "")))
+            Option.None
+        },
+    }
+}
+pub fn AttrParserRef.optional_bool(mut p: AttrParserRef, key: str, fallback: bool) -> bool {
+    p.optional_bool_value(key) ?? fallback
+}
+pub fn AttrParserRef.bool(mut p: AttrParserRef, key: str) -> bool {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return false
+    }
+    p.optional_bool_value(key) ?? false
+}
+pub fn AttrParserRef.optional_u64(mut p: AttrParserRef, key: str) -> Option<u64> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    let (v, err) = parse_rust_u64(l.rendered)
+    if err.len() > 0 {
+        p.errors.push(BinaryError.AttrParse(parse_error_msg("u64", key, l.rendered.len(), err)))
+        return Option.None
+    }
+    Option.Some(v)
+}
+pub fn AttrParserRef.optional_i64(mut p: AttrParserRef, key: str) -> Option<i64> {
+    let l = p.lookup(key)
+    if !l.present { return Option.None }
+    let (v, err) = parse_rust_i64(l.rendered)
+    if err.len() > 0 {
+        p.errors.push(BinaryError.AttrParse(parse_error_msg("i64", key, l.rendered.len(), err)))
+        return Option.None
+    }
+    Option.Some(v)
+}
+pub fn AttrParserRef.unix_time(mut p: AttrParserRef, key: str) -> i64 {
+    let l = p.lookup(key)
+    if !l.present {
+        p.errors.push(BinaryError.AttrParse(required_attr_msg(key)))
+        return 0
+    }
+    p.optional_i64(key) ?? 0
+}
+pub fn AttrParserRef.optional_unix_time(mut p: AttrParserRef, key: str) -> Option<i64> {
+    p.optional_i64(key)
+}
+pub fn AttrParserRef.unix_milli(mut p: AttrParserRef, key: str) -> i64 { p.unix_time(key) }
+pub fn AttrParserRef.optional_unix_milli(mut p: AttrParserRef, key: str) -> Option<i64> {
+    p.optional_i64(key)
+}

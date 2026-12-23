@@ -1,0 +1,411 @@
+namespace parcel1_binary
+
+// Error taxonomy (PUBLIC_SPEC section 9). Display/debug strings follow the
+// Rust oracle's thiserror-style wording where the spec pins a message;
+// unpinned wordings are listed as ambiguities in the parcel README.
+
+pub enum JidError {
+    InvalidFormat(str),
+    Parse(str),
+}
+
+pub fn JidError.display(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(m) => "Invalid JID format: ${m}",
+        JidError.Parse(m) => "Failed to parse component: ${m}",
+    }
+}
+
+pub fn JidError.has_source(e: JidError) -> bool {
+    match e {
+        JidError.InvalidFormat(_) => false,
+        JidError.Parse(_) => true,
+    }
+}
+
+pub fn jid_error_from_parse_int(message: str) -> JidError {
+    JidError.Parse(message.clone())
+}
+
+pub fn JidError.debug(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(m) => "InvalidFormat(${quote_debug(m)})",
+        JidError.Parse(m) => "Parse(ParseIntError { kind: ${parse_int_kind(m)} })",
+    }
+}
+
+// Clone degradation: Jid errors become InvalidFormat(display); cloning again
+// accumulates the prefix because display of the degraded form is re-wrapped.
+pub fn JidError.clone_error(e: JidError) -> JidError {
+    JidError.InvalidFormat(e.display())
+}
+
+pub fn parse_int_kind(msg: str) -> str {
+    if msg == "cannot parse integer from empty string" { "Empty" }
+    else if msg == "invalid digit found in string" { "InvalidDigit" }
+    else if msg == "number too large to fit in target type" { "PosOverflow" }
+    else if msg == "number too small to fit in target type" { "NegOverflow" }
+    else { "InvalidDigit" }
+}
+
+pub enum BinaryError {
+    Io { kind: str, message: str },
+    InvalidToken(u8),
+    InvalidNode,
+    NonStringKey,
+    AttrParse(str),
+    MissingAttr(str),
+    InvalidUtf8 { valid_up_to: u64, error_len: Option<u64> },
+    Zlib(str),
+    Jid(JidError),
+    UnexpectedEof,
+    EmptyData,
+    LeftoverData(u64),
+    AttrList(Vec<BinaryError>),
+    MaxDepthExceeded,
+    PlanMismatch,
+    UnexpectedFormatByte(u8),
+}
+
+pub fn BinaryError.code(e: BinaryError) -> str {
+    match e {
+        BinaryError.Io { .. } => "Io",
+        BinaryError.InvalidToken(_) => "InvalidToken",
+        BinaryError.InvalidNode => "InvalidNode",
+        BinaryError.NonStringKey => "NonStringKey",
+        BinaryError.AttrParse(_) => "AttrParse",
+        BinaryError.MissingAttr(_) => "MissingAttr",
+        BinaryError.InvalidUtf8 { .. } => "InvalidUtf8",
+        BinaryError.Zlib(_) => "Zlib",
+        BinaryError.Jid(_) => "Jid",
+        BinaryError.UnexpectedEof => "UnexpectedEof",
+        BinaryError.EmptyData => "EmptyData",
+        BinaryError.LeftoverData(_) => "LeftoverData",
+        BinaryError.AttrList(_) => "AttrList",
+        BinaryError.MaxDepthExceeded => "MaxDepthExceeded",
+        BinaryError.PlanMismatch => "PlanMismatch",
+        BinaryError.UnexpectedFormatByte(_) => "UnexpectedFormatByte",
+    }
+}
+
+pub fn BinaryError.display(e: BinaryError) -> str {
+    match e {
+        BinaryError.Io { message, .. } => "I/O error: ${message}",
+        BinaryError.InvalidToken(t) => "Invalid token read from stream: ${t}",
+        BinaryError.InvalidNode => "Invalid node format",
+        BinaryError.NonStringKey => "Attribute key was not a string",
+        BinaryError.AttrParse(m) => "Attribute parsing failed: ${m}",
+        BinaryError.MissingAttr(k) => "Missing required attribute: ${k}",
+        BinaryError.InvalidUtf8 { valid_up_to, error_len } => match error_len {
+            Option.Some(n) => "Data is not valid UTF-8: invalid utf-8 sequence of ${n} bytes from index ${valid_up_to}",
+            Option.None => "Data is not valid UTF-8: incomplete utf-8 byte sequence from index ${valid_up_to}",
+        },
+        BinaryError.Zlib(m) => "Zlib decompression error: ${m}",
+        BinaryError.Jid(j) => "JID parsing error: ${j.display()}",
+        BinaryError.UnexpectedEof => "Unexpected end of binary data",
+        BinaryError.EmptyData => "Received empty data where payload was expected",
+        BinaryError.LeftoverData(n) => "Leftover data after decoding: ${n} bytes",
+        BinaryError.AttrList(errs) => {
+            let out = "Multiple attribute parsing errors: ["
+            for i in 0..errs.len() {
+                if i > 0 { out.push(", ") }
+                out.push(errs[i].debug())
+            }
+            out.push("]")
+            out
+        },
+        BinaryError.MaxDepthExceeded => "Node nesting exceeded the maximum depth",
+        BinaryError.PlanMismatch => "Exact-marshal encode diverged from its size plan",
+        BinaryError.UnexpectedFormatByte(b) => {
+            let digits = "0123456789abcdef"
+            let hi_at = (b >> 4).to_u64()
+            let lo_at = (b & 15).to_u64()
+            let hex = "${digits[hi_at..hi_at + 1]}${digits[lo_at..lo_at + 1]}"
+            "Packed payload starts with format byte 0x${hex}, expected an uncompressed 0x00"
+        },
+    }
+}
+
+pub fn BinaryError.source_display(e: BinaryError) -> Option<str> {
+    match e {
+        BinaryError.Io { message, .. } => Option.Some(message.clone()),
+        BinaryError.InvalidUtf8 { valid_up_to, error_len } => match error_len {
+            Option.Some(n) => Option.Some(
+                "invalid utf-8 sequence of ${n} bytes from index ${valid_up_to}"),
+            Option.None => Option.Some(
+                "incomplete utf-8 byte sequence from index ${valid_up_to}"),
+        },
+        BinaryError.Jid(j) => Option.Some(j.display()),
+        _ => Option.None,
+    }
+}
+
+pub fn BinaryError.debug(e: BinaryError) -> str {
+    match e {
+        BinaryError.Io { kind, message } =>
+            "Io(Custom { kind: ${kind}, error: ${quote_debug(message)} })",
+        BinaryError.InvalidToken(t) => "InvalidToken(${t})",
+        BinaryError.InvalidNode => "InvalidNode",
+        BinaryError.NonStringKey => "NonStringKey",
+        BinaryError.AttrParse(m) => "AttrParse(${quote_debug(m)})",
+        BinaryError.MissingAttr(k) => "MissingAttr(${quote_debug(k)})",
+        BinaryError.InvalidUtf8 { valid_up_to, error_len } => {
+            let el = match error_len {
+                Option.Some(n) => "Some(${n})",
+                Option.None => "None",
+            }
+            "InvalidUtf8(Utf8Error { valid_up_to: ${valid_up_to}, error_len: ${el} })"
+        },
+        BinaryError.Zlib(m) => "Zlib(${quote_debug(m)})",
+        BinaryError.Jid(j) => "Jid(${j.debug()})",
+        BinaryError.UnexpectedEof => "UnexpectedEof",
+        BinaryError.EmptyData => "EmptyData",
+        BinaryError.LeftoverData(n) => "LeftoverData(${n})",
+        BinaryError.AttrList(errs) => {
+            let out = "AttrList(["
+            for i in 0..errs.len() {
+                if i > 0 { out.push(", ") }
+                out.push(errs[i].debug())
+            }
+            out.push("])")
+            out
+        },
+        BinaryError.MaxDepthExceeded => "MaxDepthExceeded",
+        BinaryError.PlanMismatch => "PlanMismatch",
+        BinaryError.UnexpectedFormatByte(b) => "UnexpectedFormatByte(${b})",
+    }
+}
+
+// Clone: Io keeps kind+message; Jid degrades to InvalidFormat(display) and
+// clone-of-clone accumulates; the rest are faithful.
+pub fn BinaryError.clone_error(e: BinaryError) -> BinaryError {
+    match e {
+        BinaryError.Jid(j) => BinaryError.Jid(JidError.InvalidFormat(j.display())),
+        BinaryError.AttrList(errs) => {
+            let out: Vec<BinaryError> = []
+            for x in errs { out.push(x.clone_error()) }
+            BinaryError.AttrList(out)
+        },
+        _ => e.clone(),
+    }
+}
+
+pub fn BinaryError.has_source(e: BinaryError) -> bool {
+    match e {
+        BinaryError.Io { .. } => true,
+        BinaryError.InvalidUtf8 { .. } => true,
+        BinaryError.Jid(_) => true,
+        _ => false,
+    }
+}
+
+pub fn binary_error_from_jid(move j: JidError) -> BinaryError { BinaryError.Jid(j) }
+pub fn binary_error_from_io(kind: str, message: str) -> BinaryError {
+    BinaryError.Io { kind: kind.clone(), message: message.clone() }
+}
+pub fn binary_error_from_utf8(valid_up_to: u64, error_len: Option<u64>) -> BinaryError {
+    BinaryError.InvalidUtf8 { valid_up_to, error_len }
+}
+
+// ---- small shared helpers ----
+
+pub fn u64_str(n: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+
+pub fn i64_str(n: i64) -> str {
+    let s = ""
+    std.text.push_i64(mut s, n)
+    s
+}
+
+pub fn quote_debug(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 {
+            out.push("\\u{")
+            out.push(hex_lower(c.to_u64()))
+            out.push("}")
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out.push("\"")
+    out
+}
+
+pub fn hex_lower(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits = "0123456789abcdef"
+    let rev = ""
+    let x = n
+    while x > 0 {
+        let d = x % 16
+        rev.push(digits[d..d + 1])
+        x = x / 16
+    }
+    let out = ""
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push(rev[i..i + 1])
+    }
+    out
+}
+
+pub fn hex16(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u64 = 60
+    while true {
+        let d = (n >> shift) & 15
+        out.push(digits[d..d + 1])
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}
+
+// Rust u64/i64 FromStr grammar: optional sign ('+' always, '-' for signed),
+// ASCII digits only, no spaces/underscores. Returns (value, error_message);
+// exactly one is meaningful: error_message == "" means success.
+pub fn parse_rust_u64(s: str) -> (u64, str) {
+    if s.len() == 0 { return (0, "cannot parse integer from empty string") }
+    let i: u64 = 0
+    if s.byte(0) == 43 { i = 1 }
+    if i >= s.len() { return (0, "invalid digit found in string") }
+    let v: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return (0, "invalid digit found in string") }
+        let d = (c - 48).to_u64()
+        if v > (18446744073709551615 - d) / 10 {
+            return (0, "number too large to fit in target type")
+        }
+        v = v * 10 + d
+        i += 1
+    }
+    (v, "")
+}
+
+pub fn parse_rust_i64(s: str) -> (i64, str) {
+    if s.len() == 0 { return (0, "cannot parse integer from empty string") }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == 43 { i = 1 }
+    else if s.byte(0) == 45 { i = 1; neg = true }
+    if i >= s.len() { return (0, "invalid digit found in string") }
+    let limit: u64 = if neg { 9223372036854775808 } else { 9223372036854775807 }
+    let v: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return (0, "invalid digit found in string") }
+        let d = (c - 48).to_u64()
+        if v > (limit - d) / 10 {
+            if neg { return (0, "number too small to fit in target type") }
+            return (0, "number too large to fit in target type")
+        }
+        v = v * 10 + d
+        i += 1
+    }
+    if neg {
+        if v == 9223372036854775808 { return (-9223372036854775807 - 1, "") }
+        return (0 - v.to_i64(), "")
+    }
+    (v.to_i64(), "")
+}
+
+// Strict UTF-8 validation with Rust Utf8Error semantics:
+// returns (valid_up_to, error_len) with error_len None for a truncated
+// final sequence; valid input returns (len, Some(0)) sentinel via ok flag.
+@derive(Copy)
+pub struct Utf8Check { pub ok: bool, pub valid_up_to: u64, pub error_len: Option<u64> }
+
+pub fn check_utf8(d: [u8]) -> Utf8Check {
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        let b = d[i]
+        if b < 128 { i += 1; continue }
+        let need: u64 = 0
+        let lo: u8 = 128
+        let hi: u8 = 191
+        if b >= 194 && b <= 223 { need = 1 }
+        else if b == 224 { need = 2; lo = 160 }
+        else if b >= 225 && b <= 236 { need = 2 }
+        else if b == 237 { need = 2; hi = 159 }
+        else if b >= 238 && b <= 239 { need = 2 }
+        else if b == 240 { need = 3; lo = 144 }
+        else if b >= 241 && b <= 243 { need = 3 }
+        else if b == 244 { need = 3; hi = 143 }
+        else {
+            return Utf8Check { ok: false, valid_up_to: i, error_len: Option.Some(1) }
+        }
+        // continuation bytes present?
+        let avail = n - i - 1
+        if avail == 0 {
+            return Utf8Check { ok: false, valid_up_to: i, error_len: Option.None }
+        }
+        let c1 = d[i + 1]
+        if c1 < lo || c1 > hi {
+            return Utf8Check { ok: false, valid_up_to: i, error_len: Option.Some(1) }
+        }
+        let k: u64 = 2
+        while k <= need {
+            if avail < k {
+                return Utf8Check { ok: false, valid_up_to: i, error_len: Option.None }
+            }
+            let c = d[i + k]
+            if c < 128 || c > 191 {
+                return Utf8Check { ok: false, valid_up_to: i, error_len: Option.Some(k) }
+            }
+            k += 1
+        }
+        i += need + 1
+    }
+    Utf8Check { ok: true, valid_up_to: n, error_len: Option.Some(0) }
+}
+
+pub fn bytes_to_str(d: [u8]) -> str fails { BinaryError } {
+    let fast_ok = try { std.bytes.validate_utf8(d)?; true } catch {
+        std.Malformed { .. } => false,
+    }
+    if fast_ok {
+        return std.text.from_utf8_slice(d) ?? ""
+    }
+    let chk = check_utf8(d)
+    if !chk.ok {
+        fail BinaryError.InvalidUtf8 { valid_up_to: chk.valid_up_to, error_len: chk.error_len }
+    }
+    std.text.from_utf8_slice(d) ?? ""
+}
+
+pub fn str_find_byte(s: str, b: u8) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == b { return Option.Some(i) }
+    }
+    Option.None
+}
+
+pub fn str_rfind_byte(s: str, b: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == b { return Option.Some(i) }
+    }
+    Option.None
+}
+
+pub fn slice_str(s: str, a: u64, b: u64) -> str {
+    let out = ""
+    out.push(s[a..b])
+    out
+}

@@ -1,0 +1,330 @@
+namespace parcel1_binary
+
+pub fn ad_node_bytes(domain: u8) -> Vec<u8> {
+    [248, 3, 252, 1, 120, 252, 1, 107, 247, domain, 5, 255, 3, 18, 52, 86]
+}
+
+test "list and binary boundaries" {
+    let e = Encoder.new_vec([])
+    e.write_list_start(0)?
+    e.write_list_start(255)?
+    e.write_list_start(256)?
+    e.write_list_start(65535)?
+    assert e.bytes() == [0, 0, 248, 255, 249, 1, 0, 249, 255, 255]
+    let e2 = try { e.write_list_start(65536)?; "ok" } catch {
+        BinaryError.InvalidNode => "invalid",
+        _ => "other",
+    }
+    assert e2 == "invalid"
+    // binary header thresholds via content bytes
+    for len in [0u64, 1, 255, 256, 65535] {
+        let data: Vec<u8> = []
+        for _i in 0..len { data.push(65) }
+        let n = NodeBuilder.new("x").bytes(data).build()
+        let back = unmarshal_packed(marshal(n)?)?
+        match back.content {
+            Option.Some(NodeContent.Bytes(b)) => assert b.len() == len,
+            _ => assert false,
+        }
+    }
+    // non-canonical decode: LIST_16 small, BINARY_20 short, u20 high nibble masked
+    // node: LIST_16 size1, tag BINARY_20 len 1 (0xf0,0,1) "x"
+    let node = unmarshal_ref([249, 0, 1, 253, 240, 0, 1, 120])?
+    assert node.tag == "x"
+    // content LIST_8,0 and LIST_16,0 are absent
+    let c1 = unmarshal_ref([248, 2, 252, 1, 120, 248, 0])?
+    assert c1.content.is_none()
+    let c2 = unmarshal_ref([248, 2, 252, 1, 120, 249, 0, 0])?
+    assert c2.content.is_none()
+    // attr absent value -> "", key absent -> NonStringKey, tag absent -> InvalidNode
+    let a = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 0])?
+    assert a.get_attr("k") == Option.Some(ValueRef.String(""))
+    assert err_code_of_node_bytes([248, 3, 252, 1, 120, 0, 252, 1, 118]) == "NonStringKey"
+    assert err_code_of_node_bytes([248, 1, 0]) == "InvalidNode"
+    // packed len 0 -> empty string; odd flag discards last nibble unvalidated
+    let p = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 255, 0])?
+    assert p.get_attr("k") == Option.Some(ValueRef.String(""))
+    let p2 = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 255, 129, 28])?
+    assert p2.get_attr("k") == Option.Some(ValueRef.String("1"))
+    // hex packed
+    let h = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 251, 2, 171, 205])?
+    assert h.get_attr("k") == Option.Some(ValueRef.String("ABCD"))
+}
+
+test "jid wire decode forms" {
+    // AD domain variants: 128 hosted, 130 hosted (even bit7), 131 invalid, 2 invalid
+    match unmarshal_ref(ad_node_bytes(128))?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.server == Server.Hosted && j.device == 5,
+        _ => assert false,
+    }
+    match unmarshal_ref(ad_node_bytes(130))?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.server == Server.Hosted,
+        _ => assert false,
+    }
+    match unmarshal_ref(ad_node_bytes(129))?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.server == Server.HostedLid,
+        _ => assert false,
+    }
+    assert err_code_of_node_bytes(ad_node_bytes(131)).starts_with("AttrParse:read_ad_jid - Invalid domain type encoding 131")
+    assert err_code_of_node_bytes(ad_node_bytes(2)).starts_with("AttrParse:read_ad_jid")
+    // FB_JID ok and wrong server
+    let fb: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 246, 252, 3, 49, 50, 51, 0, 9, 252, 4, 109, 115, 103, 114]
+    match unmarshal_ref(fb)?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.server == Server.Messenger && j.device == 9,
+        _ => assert false,
+    }
+    let fb_bad: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 246, 252, 1, 49, 0, 9, 252, 3, 108, 105, 100]
+    assert err_code_of_node_bytes(fb_bad) == "InvalidNode"
+    // INTEROP inbound ok
+    let io: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 245, 252, 1, 49, 0, 2, 0, 3, 252, 7, 105, 110, 116, 101, 114, 111, 112]
+    match unmarshal_ref(io)?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.integrator == 3 && j.device == 2 && j.is_interop(),
+        _ => assert false,
+    }
+    // interop encode does not round-trip: next token eaten as server
+    let interop = Jid { user: "1", server: Server.Interop, agent: 0, device: 2, integrator: 3 }
+    let n = NodeBuilder.new("x").attr("k", node_value_from_jid(interop)).build()
+    let packed = marshal(n)?
+    let node_bytes: Vec<u8> = []
+    for i in 1..packed.len() { node_bytes.push(packed[i]) }
+    assert err_code_of_node_bytes(node_bytes) == "UnexpectedEof"
+    // JID_PAIR absent user/server
+    let pair: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 250, 0, 252, 3, 108, 105, 100]
+    match unmarshal_ref(pair)?.get_attr("k") {
+        Option.Some(ValueRef.Jid(j)) => assert j.user == "" && j.server == Server.Lid,
+        _ => assert false,
+    }
+    let pair_bad: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 250, 252, 1, 49, 0]
+    assert err_code_of_node_bytes(pair_bad).starts_with("AttrParse:JID_PAIR unknown server (0 bytes)")
+}
+
+test "encoder direct and failing writer" {
+    let e = Encoder.new_vec([9, 9])
+    assert e.bytes() == [0]
+    e.write_string("message")?
+    e.write_bytes_with_len([1, 2])?
+    let n = NodeBuilder.new("x").build()
+    e.write_node(n)?
+    e.write_node(n)?
+    // two write_node concatenate: tail is two identical node encodings
+    let node_bytes: Vec<u8> = []
+    let packed = marshal(n)?
+    for i in 1..packed.len() { node_bytes.push(packed[i]) }
+    let all = e.bytes()
+    let tail: Vec<u8> = []
+    for i in all.len() - 2 * node_bytes.len()..all.len() { tail.push(all[i]) }
+    let doubled = node_bytes.clone()
+    for b in node_bytes { doubled.push(b) }
+    assert tail == doubled
+    // failing writer: partial bytes remain, Io kind/message
+    let w = FailWriter { buf: [], fail_after: 3, kind: "BrokenPipe", message: "pipe closed" }
+    let big = NodeBuilder.new("message").attr("id", node_value_from_str("123456789")).build()
+    let err = try { marshal_to(big, mut w)?; "ok" } catch {
+        BinaryError.Io { kind, message } => "${kind}:${message}",
+        _ => "other",
+    }
+    assert err == "BrokenPipe:pipe closed"
+    assert w.buf.len() == 3
+}
+
+test "node api details" {
+    let attrs = Attrs.new()
+    attrs.insert("k", node_value_from_str("1"))
+    attrs.insert("k", node_value_from_str("2"))
+    assert attrs.len() == 1
+    assert attrs.get("k") == Option.Some(node_value_from_str("2"))
+    attrs.push("k", node_value_from_str("3"))
+    assert attrs.len() == 2
+    assert attrs.get("k") == Option.Some(node_value_from_str("2"))
+    assert attrs.contains_key("k")
+    assert AttrsRef.from_vec([]) == AttrsRef.Empty
+    assert node_value_from_bool(true).as_str() == "true"
+    assert node_value_from_i64(-42).as_str() == "-42"
+    assert NodeValue.default().as_str() == ""
+    assert NodeStr.Borrowed("x") == NodeStr.Owned("x")
+    let b = NodeBuilder.new("x").string_content("hi")
+    let b2 = b.apply_content(Option.None)
+    assert b2.build().content.is_none()
+    let n = NodeBuilder.new("x").bytes([104, 105, 255]).build()
+    match n.content_as_string() {
+        Option.Some(s) => assert s.starts_with("hi"),
+        Option.None => assert false,
+    }
+    let packed = marshal(NodeBuilder.new("y").attr("a", node_value_from_str("b")).build())?
+    let node_bytes: Vec<u8> = []
+    for i in 1..packed.len() { node_bytes.push(packed[i]) }
+    let owned = OwnedNodeRef.new(node_bytes)?
+    assert owned.tag() == "y"
+    assert owned.backing_bytes() == node_bytes
+    assert owned.slice_bytes(0, 2)?.len() == 2
+    assert owned.slice_bytes(0, 0)?.len() == 0
+    assert owned.to_owned_node().tag == "y"
+    assert owned.debug().contains("NodeRef")
+}
+
+test "jid transforms and identity" {
+    let j = Jid { user: "123", server: Server.Hosted, agent: 5, device: 7, integrator: 9 }
+    assert j.to_non_ad().device == 0 && j.to_non_ad().integrator == 9
+    assert j.to_user_jid().server == Server.Pn
+    assert j.with_device(1).device == 1
+    assert Jid.pn("1").with_device_hosting(99, true).server == Server.Hosted
+    assert Jid.group("1").with_device_hosting(2, true).server == Server.Group
+    assert j.identity_agent() == 0
+    let g = Jid { user: "1", server: Server.Group, agent: 3, device: 0, integrator: 0 }
+    assert g.identity_agent() == 3
+    assert g != Jid.group("1")
+    assert j.display_eq(j.display())
+    assert Jid.pn("123:4").user_base() == "123"
+    assert Server.Hosted.user_server() == Server.Pn
+    assert Server.Pn.with_hosting(true) == Server.Hosted
+    assert Server.Pn.carries_phone_number()
+    assert !Server.Group.carries_phone_number()
+    assert Server.Group.renders_agent()
+    assert !Server.Lid.renders_agent()
+    let e = try { let _ = server_from_str("nope")?; "ok" } catch {
+        JidError.InvalidFormat(m) => m.clone(),
+        JidError.Parse(m) => m.clone(),
+    }
+    assert e == "unknown server (4 bytes)"
+}
+
+test "attrs parser ref and numbers" {
+    let n = NodeBuilder.new("x")
+        .attr("t", node_value_from_str("1700000000"))
+        .attr("neg", node_value_from_str("-5"))
+        .attr("plus", node_value_from_str("+7"))
+        .attr("from", node_value_from_str("bad@@"))
+        .build()
+    let p = n.as_node_ref().attrs_parser()
+    assert p.unix_time("t") == 1700000000
+    assert p.optional_unix_milli("neg") == Option.Some(-5)
+    assert p.optional_u64("plus") == Option.Some(7)
+    assert p.optional_u64("neg").is_none()
+    assert p.errors.len() == 1
+    let p2 = n.as_node_ref().attrs_parser()
+    assert p2.optional_jid("from").is_none()
+    assert p2.errors.len() == 1
+    match p2.errors[0].clone() {
+        BinaryError.AttrParse(m) => assert m.starts_with("Invalid JID for key"),
+        _ => assert false,
+    }
+    // owned accumulates typed JID error
+    let p3 = n.attrs_parser()
+    assert p3.optional_jid("from").is_none()
+    match p3.errors[0].clone() {
+        BinaryError.Jid(_) => {},
+        _ => assert false,
+    }
+    for s in ["1", "true", "True", "t", "T", "TRUE"] {
+        assert parse_protocol_bool(s) == Option.Some(true)
+    }
+    for s in ["0", "false", "False", "f", "F", "FALSE"] {
+        assert parse_protocol_bool(s) == Option.Some(false)
+    }
+    assert parse_protocol_bool("yes").is_none()
+}
+
+test "stream compressed and into_inflated" {
+    // zlib of node bytes for <x/> is not precomputed; use deflate from std to build
+    let root = NodeBuilder.new("root").children([NodeBuilder.new("a").build()]).build()
+    let packed = marshal(root)?
+    let node_bytes: Vec<u8> = []
+    for i in 1..packed.len() { node_bytes.push(packed[i]) }
+    let compressed = std.compress.deflate.deflate_zlib(node_bytes)
+    let payload: Vec<u8> = [2]
+    for b in compressed { payload.push(b) }
+    let s = NodeStream.from_packed(payload)?
+    assert s.is_compressed()
+    match s.open()? {
+        Option.Some(open) => assert open.tag == "root" && open.child_count() == 1,
+        Option.None => assert false,
+    }
+    // into_inflated after peek open still allowed
+    match s.into_inflated()? {
+        Option.Some(bytes) => assert bytes == node_bytes,
+        Option.None => assert false,
+    }
+    let s2 = NodeStream.from_packed(payload)?
+    let _ = s2.next_child()?
+    assert s2.into_inflated()?.is_none()
+    let s3 = NodeStream.from_packed(packed)?
+    assert s3.into_inflated()?.is_none()
+    // truncated compressed finish
+    let trunc: Vec<u8> = [2, 120, 156, 203]
+    let s4 = NodeStream.from_packed(trunc)?
+    let e = try { s4.finish()?; "ok" } catch {
+        BinaryError.Zlib(m) => m.clone(),
+        _ => "other",
+    }
+    assert e == "zlib stream truncated"
+}
+
+test "inflate reader edges" {
+    let compressed: Vec<u8> = [120, 156, 3, 0, 0, 0, 0, 1]
+    let r = InflateReader.with_chunk(compressed, 10, 0)
+    assert r.chunk == 1
+    assert !r.ensure(1)?
+    assert r.is_done()
+    assert r.stream_ended()
+    r.consume(100)
+    assert r.available() == 0
+    let (done, total) = r.compressed_progress()
+    assert total == 8 && done == 8
+    // read_to_end truncated message
+    let r2 = InflateReader.new([120, 156, 203, 72], 100)
+    let e = try { let _ = r2.read_to_end()?; "ok" } catch {
+        BinaryError.Io { message, .. } => message.clone(),
+        _ => "other",
+    }
+    assert e == "zlib stream truncated (no terminator)"
+    // gzip rejected as data error
+    let gzip: Vec<u8> = [31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let e2 = try { let _ = decompress_zlib_pooled(gzip, 100)?; "ok" } catch {
+        BinaryError.Io { message, .. } => message.clone(),
+        _ => "other",
+    }
+    assert e2 == "data error"
+    // pool reader parking
+    let pool = ZlibPool.new()
+    pool.set_pool_retention(2)
+    let r3 = InflateReader.from_pool(mut pool, compressed, 10)
+    r3.close(mut pool)
+    assert pool.parked_states() == 1
+    pool.set_pool_retention(0)
+    assert pool.parked_states() == 1
+}
+
+test "error taxonomy clone" {
+    let e = BinaryError.Jid(JidError.Parse("invalid digit found in string"))
+    assert e.has_source()
+    assert !BinaryError.InvalidNode.has_source()
+    let cloned = e.clone_error()
+    match cloned {
+        BinaryError.Jid(JidError.InvalidFormat(m)) => assert m == "invalid digit found in string",
+        _ => assert false,
+    }
+    assert BinaryError.InvalidToken(240).code() == "InvalidToken"
+    assert BinaryError.InvalidToken(240).debug() == "InvalidToken(240)"
+    assert BinaryError.LeftoverData(3).display().contains("3")
+}
+
+test "serde more shapes" {
+    assert content_to_json(Option.None) == "null"
+    assert content_to_json(Option.Some(NodeContent.String("hi"))) == "{\"String\":\"hi\"}"
+    let back = content_from_json("{\"Nodes\":[{\"tag\":\"a\",\"attrs\":[],\"content\":null}]}")?
+    match back {
+        Option.Some(NodeContent.Nodes(ns)) => assert ns.len() == 1 && ns[0].tag == "a",
+        _ => assert false,
+    }
+    let e = try { let _ = node_value_from_json("{\"Nope\":1}")?; "ok" } catch {
+        SerdeError { message } => message.clone(),
+    }
+    assert e.contains("unknown variant")
+    let e2 = try { let _ = node_from_json("{\"tag\":\"x\",\"attrs\":[]}")?; "ok" } catch {
+        SerdeError { message } => message.clone(),
+    }
+    assert e2.contains("missing field `content`")
+    // string escapes roundtrip
+    let n = NodeBuilder.new("x").attr("k", node_value_from_str("a\"b\\c\nd")).build()
+    assert node_from_json(node_to_json(n))? == n
+}

@@ -1,0 +1,170 @@
+namespace parcel0_spike.noise
+
+priv fn secret(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = byte
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn payload_of(text: str) -> Vec<u8> {
+    std.bytes.of_str(text)
+}
+
+test "xx handshake completes and transport works both ways" {
+    let client_static = KeyPair.from_secret(secret(11))
+    let server_static = KeyPair.from_secret(secret(22))
+    let (awaiting, hello) = xx_client_start(
+        client_static,
+        payload_of("client-payload"),
+        WA_HEADER,
+        secret(33),
+    )
+    let server = xx_server_new(server_static, payload_of("cert-chain"), WA_HEADER)
+    let (server_awaiting, server_hello) = xx_server_respond(move server, hello, secret(44))?
+    let (client_done, finish) = xx_client_finish(move awaiting, server_hello)?
+    let server_done = xx_server_finish(move server_awaiting, finish)?
+    assert client_done.peer_static == server_static.public
+    assert server_done.peer_static == client_static.public
+    assert client_done.peer_payload == payload_of("cert-chain")
+    assert server_done.peer_payload == payload_of("client-payload")
+    let sealed1 = client_done.write.seal(payload_of("hello server"))?
+    assert server_done.read.open(sealed1)? == payload_of("hello server")
+    let sealed2 = client_done.write.seal(payload_of("second"))?
+    assert server_done.read.open(sealed2)? == payload_of("second")
+    let reply = server_done.write.seal(payload_of("hello client"))?
+    assert client_done.read.open(reply)? == payload_of("hello client")
+}
+
+test "tampered server hello and wrong prologue fail closed" {
+    let client_static = KeyPair.from_secret(secret(11))
+    let server_static = KeyPair.from_secret(secret(22))
+    let (awaiting, hello) = xx_client_start(client_static, payload_of("p"), WA_HEADER, secret(33))
+    let server = xx_server_new(server_static, payload_of("c"), WA_HEADER)
+    let (_server_awaiting, server_hello) = xx_server_respond(move server, hello, secret(44))?
+    server_hello.static_enc[0] = server_hello.static_enc[0] ^ 1
+    let tamper_failed = try {
+        let _done = xx_client_finish(move awaiting, server_hello)?
+        false
+    } catch {
+        err => err is .NoiseProtocol(_)
+    }
+    assert tamper_failed
+    let (awaiting2, hello2) = xx_client_start(client_static, payload_of("p"), WA_HEADER, secret(33))
+    let other = xx_server_new(server_static, payload_of("c"), b"WA\x06\x02")
+    let (_awaiting3, hello3) = xx_server_respond(move other, hello2, secret(44))?
+    let prologue_failed = try {
+        let _done = xx_client_finish(move awaiting2, hello3)?
+        false
+    } catch {
+        err => err is .NoiseProtocol(_)
+    }
+    assert prologue_failed
+}
+
+test "handshake message framing round trips and skips unknown fields" {
+    let hello = ClientHello { ephemeral: secret(9) }
+    let encoded = encode_client_hello(hello)
+    assert decode_client_hello(encoded)? == hello
+    let extended = std.bytes.Bytes.new()
+    extended.push_bytes(encoded)
+    extended.push_bytes(b"\x78\x01\x82\x01\x02hi")
+    assert decode_client_hello(extended)? == hello
+    let server_hello = ServerHello {
+        ephemeral: secret(8),
+        static_enc: payload_of("static"),
+        payload_enc: payload_of("payload"),
+    }
+    assert decode_server_hello(encode_server_hello(server_hello))? == server_hello
+    let finish = ClientFinish { static_enc: payload_of("s"), payload_enc: payload_of("p") }
+    assert decode_client_finish(encode_client_finish(finish))? == finish
+    let bad = try {
+        let _hello = decode_client_hello(b"\x12\x02\x0a\x00")?
+        false
+    } catch {
+        err => err is .InvalidLength(_)
+    }
+    assert bad
+}
+
+test "xx over wire, random and clock effects is deterministic" {
+    loop (round: u64 = 0) {
+        if round < 2 {
+            let client_static = KeyPair.from_secret(secret(11))
+            let server_static = KeyPair.from_secret(secret(22))
+            let server = xx_server_new(server_static, payload_of("cert-chain"), WA_HEADER)
+            provide { Wire.Peer(peer_state(move server)), std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+                let done = xx_client_over_wire(client_static, payload_of("client-payload"), WA_HEADER)?
+                assert done.peer_static == server_static.public
+                assert done.peer_payload == payload_of("cert-chain")
+                assert done.handshake_ns == 0
+                let sealed = done.write.seal(payload_of("ping"))?
+                Wire.send(sealed)?
+                let reply = Wire.recv()?
+                assert done.read.open(reply)? == payload_of("echo:ping")
+            }
+            continue(round + 1)
+        } else {
+            break
+        }
+    }
+}
+
+test "scripted wire replays frames and fails when empty" {
+    provide { Wire.Scripted(scripted_inbox([payload_of("one"), payload_of("two")])) } {
+        assert Wire.recv()? == payload_of("one")
+        Wire.send(payload_of("out"))?
+        assert Wire.recv()? == payload_of("two")
+        let empty_failed = try {
+            let _frame = Wire.recv()?
+            false
+        } catch {
+            err => err is .Empty
+        }
+        assert empty_failed
+    }
+}
+
+test "generic state: pattern padding, mix_key counter reset, split" {
+    let state = State.new_pattern(b"X", b"prologue")
+    assert state.salt()[0] == 'X' && state.salt()[1] == 0
+    let sealed = state.encrypt(b"first")?
+    assert state.counter() == 1
+    state.mix_key(secret(42))?
+    assert state.counter() == 0
+    let (write, read) = state.split()?
+    let transport_sealed = write.seal(b"transport")?
+    assert transport_sealed.len() == 25
+    assert read.counter() == 0
+    let short_failed = try {
+        let _plain = state.decrypt_into(b"short")?
+        false
+    } catch {
+        err => err is .CiphertextTooShort
+    }
+    assert short_failed
+    let _unused = sealed
+}
+
+test "framing decoder fragmented and coalesced, edge routing header" {
+    assert encode_frame(.None, b"abc")? == payload_of("\x00\x00\x03abc")
+    let decoder = FrameDecoder.new()
+    decoder.feed(b"\x00\x00")
+    assert decoder.pending_frame_len() is .None
+    decoder.feed(b"\x05first\x00\x00\x03abc")
+    assert decoder.pending_frame_len() == .Some(5)
+    assert decoder.next_frame() == .Some(payload_of("first"))
+    assert decoder.next_frame() == .Some(payload_of("abc"))
+    assert decoder.next_frame() is .None
+    let (header, used) = handshake_header(.Some(payload_of("\x01\x02\x03")))
+    assert used
+    assert header == payload_of("ED\x00\x01\x00\x00\x03\x01\x02\x03WA\x06\x03")
+    let (bare, bare_used) = handshake_header(.None)
+    assert !bare_used && bare == payload_of("WA\x06\x03")
+}
