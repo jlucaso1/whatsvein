@@ -90,6 +90,25 @@ pub fn XxClient.new_fallback(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8
     xx_client_make(PATTERN_XXFALLBACK, static_kp, payload, prologue, ephemeral_secret, policy, root_pub, true)
 }
 
+priv fn handshake_ephemeral32() -> [u8; 32] needs { std.sys.Random } fails { std.os.Errno } {
+    let data = std.sys.Random.bytes(32)?
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[i]
+        i += 1
+    }
+    out
+}
+
+pub fn XxClient.new_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], policy: CertPolicy, root_pub: [u8; 32]) -> XxClient needs { std.sys.Random } fails { std.os.Errno } {
+    XxClient.new(static_kp, payload, prologue, handshake_ephemeral32()?, policy, root_pub)
+}
+
+pub fn XxClient.new_fallback_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], policy: CertPolicy, root_pub: [u8; 32]) -> XxClient needs { std.sys.Random } fails { std.os.Errno } {
+    XxClient.new_fallback(static_kp, payload, prologue, handshake_ephemeral32()?, policy, root_pub)
+}
+
 pub fn XxClient.build_client_hello(mut c: XxClient) -> Vec<u8> {
     if c.stage == 0 {
         c.state.authenticate(c.ephemeral.public)
@@ -222,6 +241,10 @@ pub fn IkClient.new(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], epheme
     }
 }
 
+pub fn IkClient.new_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], server_static_pub: [u8; 32], policy: CertPolicy, root_pub: [u8; 32]) -> IkClient needs { std.sys.Random } fails { std.os.Errno } {
+    IkClient.new(static_kp, payload, prologue, handshake_ephemeral32()?, server_static_pub, policy, root_pub)
+}
+
 pub fn IkClient.build_client_hello(mut c: IkClient) -> Vec<u8> fails { HandshakeError } {
     c.state.authenticate(c.ephemeral.public)
     mix_or_noise(mut c.state, c.ephemeral.secret, c.server_static_pub)?
@@ -289,6 +312,14 @@ pub fn XxServer.new_xx(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], eph
 
 pub fn XxServer.new_fallback(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32]) -> XxServer {
     xx_server_make(PATTERN_XXFALLBACK, static_kp, payload, prologue, ephemeral_secret)
+}
+
+pub fn XxServer.new_xx_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8]) -> XxServer needs { std.sys.Random } fails { std.os.Errno } {
+    XxServer.new_xx(static_kp, payload, prologue, handshake_ephemeral32()?)
+}
+
+pub fn XxServer.new_fallback_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8]) -> XxServer needs { std.sys.Random } fails { std.os.Errno } {
+    XxServer.new_fallback(static_kp, payload, prologue, handshake_ephemeral32()?)
 }
 
 pub fn XxServer.respond(mut s: XxServer, client_hello_raw: [u8]) -> Vec<u8> fails { HandshakeError } {
@@ -364,6 +395,10 @@ pub fn IkResponder.new(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], eph
     }
 }
 
+pub fn IkResponder.new_live(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8]) -> IkResponder needs { std.sys.Random } fails { std.os.Errno } {
+    IkResponder.new(static_kp, payload, prologue, handshake_ephemeral32()?)
+}
+
 pub fn IkResponder.respond(mut s: IkResponder, client_hello_raw: [u8]) -> Vec<u8> fails { HandshakeError } {
     if s.stage != 0 {
         fail .IncompleteResponse
@@ -421,6 +456,10 @@ pub fn IkResponder.respond_fallback(mut s: IkResponder, client_hello_raw: [u8], 
     (server2, bytes)
 }
 
+pub fn IkResponder.respond_fallback_live(mut s: IkResponder, client_hello_raw: [u8]) -> (XxServer, Vec<u8>) needs { std.sys.Random } fails { HandshakeError, std.os.Errno } {
+    IkResponder.respond_fallback(mut s, client_hello_raw, handshake_ephemeral32()?)?
+}
+
 @derive(Copy, Eq)
 pub enum HandshakePattern {
     Xx
@@ -451,4 +490,8 @@ pub fn select_pattern(registered: bool, cached: Option<VerifiedChain>, ik_failur
         return .Xx
     }
     .Ik(chain.leaf_key)
+}
+
+pub fn select_pattern_live(registered: bool, cached: Option<VerifiedChain>, ik_failures: u64, policy: CertPolicy) -> HandshakePattern needs { std.sys.Clock } {
+    select_pattern(registered, cached, ik_failures, std.sys.Clock.wall().ns / 1000000000, policy)
 }

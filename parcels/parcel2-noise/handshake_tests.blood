@@ -340,3 +340,41 @@ test "select pattern follows the cached chain rules and boundaries" {
     leaf_not_yet.leaf_not_before = 151
     assert select_pattern(true, .Some(leaf_not_yet), 0, 150, .Strict) == .Xx
 }
+
+test "generate_live draws from Random.Fixed stream" {
+    provide { std.sys.Random.Fixed } {
+        let live = KeyPair.generate_live()?
+        let core = KeyPair.from_random_bytes(to_key32(std.rand.stream_bytes(0, 32))?)
+        assert live == core
+    }
+}
+
+test "xx client new_live matches fixed ephemeral core hello" {
+    provide { std.sys.Random.Fixed } {
+        let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+        let root = KeyPair.from_secret(filled32_hs(0xa1))
+        let payload = std.bytes.of_str("cp")
+        let live = XxClient.new_live(client_kp, payload.clone(), WA_HEADER, .Strict, root.public)?
+        let core = XxClient.new(client_kp, payload.clone(), WA_HEADER, to_key32(std.rand.stream_bytes(0, 32))?, .Strict, root.public)
+        assert live.build_client_hello() == core.build_client_hello()
+    }
+}
+
+test "select_pattern_live reads Fixed clock epoch" {
+    provide { std.sys.Clock.Fixed } {
+        let leaf_key = filled32_hs(0x77)
+        let chain = VerifiedChain {
+            intermediate_key: filled32_hs(0x55),
+            intermediate_not_before: -100,
+            intermediate_not_after: 100,
+            leaf_key,
+            leaf_not_before: -100,
+            leaf_not_after: 100,
+            signature_verified: true,
+        }
+        assert select_pattern_live(true, .Some(chain), 0, .Strict) == .Ik(leaf_key)
+        let expired = chain
+        expired.leaf_not_after = 0
+        assert select_pattern_live(true, .Some(expired), 0, .Strict) == .Xx
+    }
+}
