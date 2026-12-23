@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-1712 checks in `checks.json`. 1708 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. The first 1588 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 8a and wrote identical props fixtures and checks both times. The first 1588 checks in `checks.json` are deep equal to the slice 7b seal. Slice 8b MEX response parse is declared next in PUBLIC_SPEC section 26. Its checks land with its contract update. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
+1834 checks in `checks.json`. 1830 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. Slice 8b adds 122 MEX response parse checks as P8-1713 to P8-1834. The first 1712 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 8b and wrote identical mex fixtures and checks both times. The first 1712 checks in `checks.json` are deep equal to the slice 8a seal. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
@@ -131,6 +131,14 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | mediaconn.parse | 6 |
 | message_stanza.build | 1 |
 | message_stanza.parse | 9 |
+| mex.build | 6 |
+| mex.constants | 1 |
+| mex.detailed_parse | 32 |
+| mex.direct_parse | 12 |
+| mex.error_methods | 6 |
+| mex.fatal_display | 2 |
+| mex.response_parse | 54 |
+| mex.stale_heuristic | 9 |
 | newsletter.build | 1 |
 | newsletter.parse | 14 |
 | passive.build | 4 |
@@ -263,7 +271,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/join_shapes.rs` | 40 | 0 | P. The four success shape constants are pinned as data through the passive parse cases. No code reads them at runtime in the port. |
 | `iq/keepalive.rs` | 89 | 3 | C. |
 | `iq/mediaconn.rs` | 632 | 6 | C. Host and response parse and build, sorting, debug redaction. |
-| `iq/mex.rs` | 1003 | 14 | F in slices 1 to 8a. Slice 8b in PUBLIC_SPEC section 26 covers the MEX response parse, the detailed retry hints, the direct response JSON parse and the query spec build. |
+| `iq/mex.rs` | 1003 | 14 | C in slice 8b. PUBLIC_SPEC section 26 pins the response JSON decode with its duplicate and type rules, the data value conversion, the plain and detailed parses with fatal selection and backoff hints, the direct response JSON parse, the query spec build, and the stale persisted query predicate. Out parts are the warn log line, the serde_json diagnostic text in Json errors, raw DEL bytes in JSON strings, and half-nanosecond backoff ties, all named in section 26. |
 | `iq/mex_debug_shapes.rs` | 2385 | 0 | F. Generated debug shapes. |
 | `iq/mex_operations.rs` | 18182 | 0 | F. Generated operations. |
 | `iq/mex_operations_unlisted.rs` | 671 | 0 | F. Generated unlisted operations. |
@@ -414,6 +422,12 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The account props response parse is lenient where the experiment prop parse is strict. Sampling children, zero and bad codes and missing values are skipped with no error. Bad refresh values give absent. The group props parse is strict in the other direction. Exactly one of code and value fails the parse, a bad code gives Integer, zero gives InvalidGroupCode, and a repeated code with a different value gives ConflictingGroupValues.
 - Stream consume and tree parse make the same entry selection. The stream form skips siblings before the first props node and ignores later props siblings. The retain filter applies in both forms. A missing props node gives Structure with MissingChild in both forms.
 - The hybrid registry repeats web entries by name and code. The combined catalog list keeps those duplicates. Historical consts outside the ALL lists are reached by the candidate const lookup after the ALL list for that registry.
+- MEX data objects render sorted by key, because the oracle data value is a sorted map. A repeated data key keeps the last value. The candidate sorts on conversion.
+- MEX data number `-0` renders `-0.0`, and `error_code` with token `-0` is a Json failure. Serde reads negative zero as a float in both spots.
+- MEX depth counts the root object. A data value with 126 nested arrays parses, and 127 arrays give Json. The candidate checks the same bound over the decoded document.
+- Skipped MEX fields carry no number range check. A skipped `1e999` parses, and a data `1e999` gives Json.
+- A repeated `backoff_sec` keeps the last value while a repeated original extension field gives Json, null first value included.
+- MEX backoff conversion rounds the scaled fractional part in f64 arithmetic. An exact half-nanosecond product can differ from the oracle by one nanosecond. No sealed case pins such a token.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -447,6 +461,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Slice 8a types need no replica for the builds or parses. The extractor calls the public oracle forms directly. Those are the catalog slices at runtime, the experiment, sampling and config ProtocolNode forms, the props response ProtocolNode form, the props spec build and parse forms, the props stream consume form over marshaled bytes, and the group props spec forms. Error code, message and debug text come from the oracle error value on every error case, except BothCodes and NeitherCode where the runner pins the code and the message prefix. The extractor ran twice and wrote byte-identical props fixtures and checks. The first 1588 checks in `checks.json` are deep equal to the slice 7b seal.
 - Historical and stale catalog slices have no oracle slice value. The extractor names those consts directly. Candidate tables come from `tools/gen_ab_catalog.py`, which parses the oracle source files at the pin and records their sha256 values in PUBLIC_SPEC section 25. The fingerprint checks pin the generated candidate tables against the runtime oracle slices and consts.
 - Watched list entries carry no registry in the oracle. The first 38 watched refs are web consts and the last 2 are stale consts. The extractor tags them by that position. The generator tags them by ref source module. The watched fingerprint check pins the agreement.
+- Slice 8b types need no replica for the builds or parses. The extractor calls the public oracle forms directly. Those are `MexQuerySpec` and `MexDetailedQuerySpec` build and parse forms, `MexResponse` JSON deserialize, and constructed `MexGraphQLError` and `MexFatalError` values for the method and display cases. Error code, message and debug text come from the oracle error value on every error case, except Json cases where the runner pins the code only. Build cases carry canonical variables text. The extractor asserts the oracle rendering of the parsed value equals the text byte for byte before recording the build, so the candidate encode and the oracle encode agree on those cases. The stale persisted query predicate is read through the warn line the detailed parse emits. The extractor installs a log capture for target `Mex` and records the warn presence per message, so no case rests on a hand copy of the needle list. The extractor ran twice and wrote byte-identical mex fixtures and checks both times. The first 1712 checks in `checks.json` are deep equal to the slice 8a seal. The oracle `Cargo.toml` gained a direct `log` dependency for the capture logger.
 
 ## Declared gaps
 
@@ -454,6 +469,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The generated envelope value program internals in `envelope_generated.rs` and `envelope_runtime.rs`. Locals, conversions and diagnostics beyond the participant_pn diagnostic are not observable in the public result and stay out.
 - Call and group call stanzas. VoIP surface.
 - MEX operations, unlisted operations and debug shapes. Slice 8b covers the MEX response parse in `iq/mex.rs` in PUBLIC_SPEC section 26. AB props and the props stream reader are slice 8a in PUBLIC_SPEC section 25.
+- MEX Json diagnostic text, raw DEL bytes in JSON strings, and half-nanosecond backoff ties. Checks pin the Json code only. An escaped DEL parses in both. Detailed cases pin oracle backoff values away from ties. The stale persisted query warn log line is out. The predicate is pinned in section 26.8.
 - Props wire byte marshal and stream byte decoding. The stream consume behavior is pinned over sibling node lists in section 25.6. Byte decoding stays in parcel 1. The Binary error variant has no fixture case.
 - Attribute debug rendering inside BothCodes and NeitherCode messages. Checks pin the code and the message prefix.
 - Per-flag named catalog const accessors. Candidate lookups use registry plus name or code in section 25.2.
@@ -486,10 +502,10 @@ Every expected value was produced by running the oracle extractor at the pin abo
 4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21. Receipt pure helpers were slice 3 in section 17.
 5. Privacy settings, blocklist, contacts profile picture. Slice 6, PUBLIC_SPEC section 22.
 6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24.
-7. AB props and props stream reading, then MEX response parse. Slice 8a covers AB props and props stream reading in PUBLIC_SPEC section 25. Slice 8b covers MEX response parse in PUBLIC_SPEC section 26, declared next. Slice 8b checks land with its contract update.
+7. AB props and props stream reading, then MEX response parse. Slice 8a covers AB props and props stream reading in PUBLIC_SPEC section 25. Slice 8b covers MEX response parse in PUBLIC_SPEC section 26 with 122 new checks.
 8. Bot list, business profile, contextual contracts.
 9. Call and group call stanzas.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b MEX response parse under PUBLIC_SPEC section 26 is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 1712 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b adds MEX response parse under PUBLIC_SPEC section 26 with 122 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 1834 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

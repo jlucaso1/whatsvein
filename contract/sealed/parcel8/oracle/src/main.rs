@@ -13,6 +13,7 @@ mod infoquery;
 mod jids;
 mod mediaconn;
 mod message_stanza;
+mod mex;
 mod newsletter;
 mod prekeys;
 mod props;
@@ -71,6 +72,7 @@ fn main() {
     prekeys::gen(&out, &mut checks);
     usync::gen(&out, &mut checks);
     props::gen(&out, &mut checks);
+    mex::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -4396,6 +4396,232 @@ def gen_slice8a(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice8a kind {kind}")
 
 
+
+S8B_HELPERS = r"""
+priv fn mex_test_doc() -> parcel8_iq_stanza.MexDoc {
+    parcel8_iq_stanza.MexDoc { name: "WAWebMexTestQuery", id: "29829202653362039" }
+}
+
+priv fn mex_plain_spec() -> parcel8_iq_stanza.MexQuerySpec {
+    parcel8_iq_stanza.mex_query_new(mex_test_doc(), std.json.Value.Null)
+}
+
+priv fn mex_detailed_spec() -> parcel8_iq_stanza.MexDetailedQuerySpec {
+    parcel8_iq_stanza.mex_detailed_new(mex_plain_spec())
+}
+
+priv fn mex_obstr(v: Option<bool>) -> str {
+    match v {
+        Option.Some(b) => bstr(b),
+        Option.None => "null",
+    }
+}
+
+priv fn mex_data_key(v: Option<std.json.Value>) -> str {
+    match v {
+        Option.Some(val) => std.json.Value.encode(val.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn mex_errs_state(v: Option<Vec<parcel8_iq_stanza.MexGraphQLError>>) -> str {
+    match v {
+        Option.Some(list) => if list.is_empty() { "empty" } else { "nonempty" },
+        Option.None => "null",
+    }
+}
+
+priv fn mex_resp_key(r: parcel8_iq_stanza.MexResponse) -> str {
+    "${mex_data_key(r.data.clone())}|${mex_errs_state(r.errors.clone())}|${bstr(r.has_data())}|${bstr(r.has_errors())}"
+}
+
+priv fn mex_graphql_key(e: parcel8_iq_stanza.MexGraphQLError) -> str {
+    match e.extensions.clone() {
+        Option.Some(ext) => "${e.message}|${oi32(ext.error_code.clone())}|${mex_obstr(ext.is_summary.clone())}|${mex_obstr(ext.is_retryable.clone())}|${ostr(ext.severity.clone())}",
+        Option.None => "${e.message}|null|null|null|null",
+    }
+}
+
+priv fn mex_errors_render(v: Option<Vec<parcel8_iq_stanza.MexGraphQLError>>) -> str {
+    match v {
+        Option.Some(list) => {
+            let parts = ""
+            for e in list.clone() {
+                if !parts.is_empty() { parts.push(",") }
+                parts.push(mex_graphql_key(e.clone()))
+            }
+            "list:${parts}"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn mex_fatal_sel_key(r: parcel8_iq_stanza.MexResponse) -> str {
+    match r.fatal_error() {
+        Option.Some(e) => "${e.message}|${oi32(e.error_code())}|${bstr(e.is_summary())}|${bstr(e.has_error_code())}",
+        Option.None => "null",
+    }
+}
+
+priv fn mex_direct_key(r: parcel8_iq_stanza.MexResponse) -> str {
+    "${mex_data_key(r.data.clone())}|${mex_errors_render(r.errors.clone())}|${bstr(r.has_data())}|${bstr(r.has_errors())}|${mex_fatal_sel_key(r.clone())}"
+}
+
+priv fn mex_dur_key(d: Option<parcel8_iq_stanza.MexDuration>) -> str {
+    match d {
+        Option.Some(x) => "${x.secs}|${x.nanos.to_u64()}",
+        Option.None => "null",
+    }
+}
+
+priv fn mex_plain_fatal_key(e: parcel8_iq_stanza.MexQueryError) -> str {
+    match e.clone() {
+        parcel8_iq_stanza.MexQueryError.Fatal(f) => "${f.query}|${f.code}|${f.message()}",
+        _ => "not_fatal",
+    }
+}
+
+priv fn mex_det_fatal_key(e: parcel8_iq_stanza.MexDetailedQueryError) -> str {
+    match e.query_error().clone() {
+        parcel8_iq_stanza.MexQueryError.Fatal(f) => "${f.query}|${f.code}|${f.message()}",
+        _ => "not_fatal",
+    }
+}
+"""
+
+
+def gen_slice8b(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def key_lines(call: str, want: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    def opt_i32_blood(v) -> str:
+        return "Option.None" if v is None else f"Option.Some({v})"
+
+    def opt_bool_blood(v) -> str:
+        if v is None:
+            return "Option.None"
+        return f"Option.Some({bstr(bool(v))})"
+
+    if kind == "mex.build":
+        inp = case["input"]
+        doc = (
+            f"{P}.MexDoc {{ name: {blood_str(inp['doc_name'])}, "
+            f"id: {blood_str(inp['doc_id'])} }}"
+        )
+        return [
+            f"let vars = try {{ std.json.Value.parse({blood_str(inp['variables_text'])})? }} catch {{ _ => std.json.Value.Null }}",
+            f"assert query_key({P}.mex_query_build({P}.mex_query_new({doc}, vars))) == {blood_str(query_key_of(case['expect']))}",
+        ]
+    if kind == "mex.constants":
+        return [f"assert {P}.MEX_NAMESPACE == {blood_str(case['expect']['key'])}"]
+    if kind == "mex.response_parse":
+        call = f"mex_resp_key({P}.mex_query_parse(mex_plain_spec(), {blood_node(case['input'])})?)"
+        expect = case["expect"]
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        err = expect["error"]
+        if err["code"] == "Json":
+            return [
+                f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+                f'assert got == "Json"',
+            ]
+        if err["code"] == "Fatal":
+            want_fatal = f"{err['query']}|{err['fatal_code']}|{err['message']}"
+            return [
+                f"let gotf = try {{ {call}; \"ok\" }} catch {{ e => mex_plain_fatal_key(e) }}",
+                f"assert gotf == {blood_str(want_fatal)}",
+                f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+                f'assert got == "Fatal"',
+                f"let gotm = try {{ {call} }} catch {{ e => e.message() }}",
+                f"assert gotm == {blood_str(err['message'])}",
+                f"let gotd = try {{ {call} }} catch {{ e => e.debug() }}",
+                f"assert gotd == {blood_str(err['debug'])}",
+            ]
+        return key_lines(call, err_key(err))
+    if kind == "mex.detailed_parse":
+        call = f"mex_resp_key({P}.mex_detailed_parse(mex_detailed_spec(), {blood_node(case['input'])})?)"
+        expect = case["expect"]
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        err = expect["error"]
+        lines = [
+            f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+            f"assert got == {blood_str(err['code'])}",
+            f"let gotb = try {{ {call} }} catch {{ e => mex_dur_key(e.backoff()) }}",
+            f"assert gotb == {blood_str(err.get('backoff', 'null'))}",
+            f"let gotr = try {{ {call} }} catch {{ e => mex_obstr(e.retryable()) }}",
+            f"assert gotr == {blood_str(err.get('retryable', 'null'))}",
+        ]
+        if err["code"] == "Fatal":
+            want_fatal = f"{err['query']}|{err['fatal_code']}|{err['message']}"
+            lines += [
+                f"let gotf = try {{ {call}; \"ok\" }} catch {{ e => mex_det_fatal_key(e) }}",
+                f"assert gotf == {blood_str(want_fatal)}",
+                f"let gotm = try {{ {call} }} catch {{ e => e.message() }}",
+                f"assert gotm == {blood_str(err['message'])}",
+                f"let gotd = try {{ {call} }} catch {{ e => e.debug() }}",
+                f"assert gotd == {blood_str(err['debug'])}",
+            ]
+        elif err["code"] != "Json":
+            lines += [
+                f"let gotm = try {{ {call} }} catch {{ e => e.message() }}",
+                f"assert gotm == {blood_str(err['message'])}",
+                f"let gotd = try {{ {call} }} catch {{ e => e.debug() }}",
+                f"assert gotd == {blood_str(err['debug'])}",
+            ]
+        return lines
+    if kind == "mex.direct_parse":
+        call = f"mex_direct_key({P}.mex_response_parse_json_bytes(std.bytes.of_str({blood_str(case['input']['payload'])}))?)"
+        expect = case["expect"]
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        return [
+            f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+            f'assert got == "Json"',
+        ]
+    if kind == "mex.error_methods":
+        inp = case["input"]
+        ext = inp.get("extensions")
+        if ext is None:
+            ext_expr = "Option.None"
+        else:
+            ext_expr = (
+                f"Option.Some({P}.MexErrorExtensions {{ "
+                f"error_code: {opt_i32_blood(ext.get('error_code'))}, "
+                f"is_summary: {opt_bool_blood(ext.get('is_summary'))}, "
+                f"is_retryable: {opt_bool_blood(ext.get('is_retryable'))}, "
+                f"severity: {opt_blood_str(ext.get('severity'))} }})"
+            )
+        expr = f"{P}.MexGraphQLError {{ message: {blood_str(inp['message'])}, extensions: {ext_expr} }}"
+        return [
+            f"let e = {expr}",
+            f'assert "${{oi32(e.error_code())}}|${{bstr(e.is_summary())}}|${{bstr(e.has_error_code())}}|${{e.message}}" == {blood_str(case["expect"]["key"])}',
+        ]
+    if kind == "mex.fatal_display":
+        inp = case["input"]
+        expr = (
+            f"{P}.MexFatalError {{ query: {blood_str(inp['query'])}, "
+            f"code: {inp['code']}, message: {blood_str(inp['message'])} }}"
+        )
+        return [
+            f"let f = {expr}",
+            f"assert f.message() == {blood_str(case['expect']['key'])}",
+            f"assert f.debug() == {blood_str(case['expect']['debug'])}",
+        ]
+    if kind == "mex.stale_heuristic":
+        return [
+            f"assert bstr({P}.mex_looks_like_stale_persisted_query({blood_str(case['input']['message'])})) == {blood_str(case['expect']['key'])}",
+        ]
+    raise ValueError(f"unknown slice8b kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -4434,6 +4660,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice7b(fx, check)
     elif kind.startswith("props."):
         body = gen_slice8a(fx, check)
+    elif kind.startswith("mex."):
+        body = gen_slice8b(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -4471,7 +4699,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
