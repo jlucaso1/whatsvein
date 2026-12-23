@@ -28,10 +28,10 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`), MEX operations and debug shapes (`iq/mex*.rs`), usync (`iq/usync.rs`, `iq/usync/query.rs`).
-- Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
+- Bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1150,3 +1150,143 @@ All in namespace `parcel8_iq_stanza`.
 - `ProfilePicture`, `ProfilePictureLookup` with `profile_picture_found`, `profile_picture_into_found`, `profile_picture_is_found`, `profile_picture_is_unchanged`, `profile_picture_is_not_found`, `profile_picture_is_not_authorized`.
 - `ProfilePictureSpec` with `profile_picture_preview`, `profile_picture_full`, `profile_picture_new`, `profile_picture_community`, `profile_picture_with_existing_id`, `profile_picture_with_common_gid`, `profile_picture_with_invite`, `profile_picture_with_persona_id`, `profile_picture_with_community`, `profile_picture_with_tc_token`, `profile_picture_with_timeout`, `profile_picture_build`, `profile_picture_parse`.
 - `SetProfilePictureResponse`, `SetProfilePictureSpec` with `set_profile_picture_new`, `set_profile_picture_for_own`, `set_profile_picture_remove_own`, `set_profile_picture_for_group`, `set_profile_picture_remove_group`, `set_profile_picture_build`, `set_profile_picture_parse`.
+
+## 23. Prekeys IQ slice 7a
+
+This section is slice 7a. It covers `iq/prekeys.rs`. Usync (`iq/usync.rs`, `iq/usync/query.rs`) is slice 7b and stays out. Client dispatch, key generation, session processing and cache side effects stay out. Only build and parse forms are pinned. Nothing in this section needs a clock, randomness or a network call. Candidate forms take key bytes, ids and the account identity list as arguments.
+
+Two parse styles run through the section. The protocol node parses in sections 23.10 to 23.12 are strict. One bad field fails the whole parse. The fetch parse in section 23.5 is lenient. One bad user is skipped and the rest of the batch still parses. The digest parse in section 23.7 sits between the two. Missing nodes fail, but field bytes read through the permissive extract helpers from section 1.
+
+Named out parts for this slice are the companion ADV validation and the primary signature fallback behind the fetch parse, the direct binary encode for the upload spec, the libsignal extraction constructors (`from_bundle` and `from_record`), and the key bundle digest computation in `prekeys.rs` at the crate root. Each out part is named again where it would otherwise apply.
+
+### 23.1 Errors
+
+`PreKeyParseError` has variants `Structure(IqParseError)`, `UnexpectedTag { expected, actual }`, `MissingCount`, `MissingDigest`, `MissingOrEmptyBytes(str)`, `MissingBytes(str)`, `InvalidIdLength(u64)`, `InvalidLength { name, length }`, `MissingJid` and `InvalidDeviceIdentity`. Codes are the variant names. Messages are the inner message for `Structure`, `expected <{expected}>, got <{actual}>`, `Missing <count> node in response`, `missing <digest> child in response`, `missing or empty bytes in <{name}>`, `missing bytes in <{name}>`, `Expected 3 bytes for ID, got {count}`, `{name} must be {length} bytes`, `missing required attribute jid` and `device-identity must be bytes`. Debug equals message for every variant.
+
+`PreKeyFetchError` has one variant `MissingPreKeyList`. Code is `MissingPreKeyList`. Message is `<list> not found in pre-key response`. Debug is `MissingPreKeyList`.
+
+`IdentityKeyUserError` has variants `Server { code, text }` and `Malformed`. Codes are the variant names. Messages are `identity key refused for user: code={code}, text={text}` and `malformed identity for user`. Debug is the struct form with the quoted text for `Server` and the variant name for `Malformed`. The oracle renders the server text through a diagnostic form in both strings. The candidate renders the text plainly. Sealed checks pin the code, the text and the refusal test for this error. They do not pin its message or debug text.
+
+### 23.2 Fetch reason wire enum and constants
+
+`PreKeyFetchReason` wires are `identity` and `retry`. Any other string, empty string included, is kept in `Other(s)`. `pre_key_fetch_reason_from_wire(s)` always succeeds and gives that result. `wire()` returns the canonical wire for the named variants and the payload for `Other`. `debug()` is the variant name for the named variants and the tuple form with the quoted payload for `Other`.
+
+`KYBER_PUBLIC_KEY_SIZE` is 1568. `KYBER_PRE_KEY_ID_LIMIT` is 16777215. A Kyber id at or past the limit is out of range.
+
+### 23.3 Count spec
+
+`PreKeyCountResponse` holds `count` u64. `PreKeyCountSpec` holds no fields. `pre_key_count_new()` constructs it. Build is `iq_get("encrypt", empty PN, Nodes([child]))`. The child has tag `count`, no attributes and no content.
+
+`pre_key_count_parse(spec, node)` fails with `PreKeyParseError`. It reads the first `count` child. A missing child gives `MissingCount`. The `value` attribute then reads as a Rust `usize`. A leading `+` passes. A missing attribute, an empty string, a bad digit and an overflow all give 0. No other failure is possible in this parse.
+
+### 23.4 Fetch spec build
+
+`PreKeyAccountIdentity` holds `jid` and `key` bytes. `PreKeyFetchSpec` holds `jids` list, `reason` option, `account_identities` list and `pq_support` bool. Constructors are `pre_key_fetch_new(jids)`, `pre_key_fetch_with_reason(jids, reason)`, `pre_key_fetch_with_pq_support(spec, flag)` and `pre_key_fetch_with_account_identities(spec, entries)`. The last two take a spec and give a new spec. `pre_key_fetch_new` starts with absent reason, no account identities and `pq_support` false. `pre_key_fetch_with_reason` sets the reason and leaves the rest at the start values.
+
+Build is `iq_get("encrypt", empty PN, Nodes([key child]))`. The key child has a `pqsupport` attribute set to `true` only when `pq_support` is true. It holds one `user` child per spec JID, in order. Each user child has a `jid` attribute rendered from the JID, then a `reason` attribute with the reason wire when a reason is present. It has no content. The account identities never appear in the build.
+
+### 23.5 Fetch parse and outcome
+
+`RejectedDevice` holds `jid` and `code` u16. `PreKeyFetchBundle` holds `jid`, `registration_id` u32, `identity_key` bytes, `signed_pre_key`, `one_time_pre_key` option, `kyber_pre_key` option and `device_identity` option of bytes. `PreKeyFetchOutcome` holds `bundles` list and `rejected` list.
+
+`pre_key_fetch_parse(spec, node)` gives an outcome or fails with `PreKeyFetchError`. The spec account identities are stored on the spec. This parse does not use them. Reads run in this order.
+
+1. The first `list` child is required. A missing child gives `MissingPreKeyList`. The user entries are the children of that list. A list with bytes content, string content or no content gives no entries.
+2. Each child walks in order. A child whose tag is not `user` is skipped. A user with no usable `jid` attribute is skipped. The JID reads through the section 2 rules, so a numeric device suffix in the rendered attribute lands in the device field.
+3. A user with an `error` child is a rejection. The error code reads as a Rust `u64` and then narrows to `u16`. A value above 65535, a bad digit and a missing attribute give no code, and the user is skipped whole. A fitting code, 0 included, appends a `RejectedDevice` with the parsed JID. The user then takes no further part, even when it also carries bundle material.
+4. Any other user goes through the bundle shape parse below. A shape failure skips the user. A shape success appends the bundle, replacing in place any earlier bundle with an equal JID (section 2 equality). Rejected entries always append.
+
+Bundle shape parse. The registration reads from the user node itself, not from a `keys` wrapper. It must have bytes content of length 4, read as a big-endian u32. The other fields read from the first `keys` child when one is present, and from the user node otherwise. That node is the keys node below.
+
+- `identity` in the keys node must have bytes content of length 32.
+- The optional key in the keys node reads through the lenient id rule. The id content must be bytes. Length 3 reads as a big-endian u32. Any other length must hold UTF-8 text that parses as a hex u32 after trimming, with a leading `+` allowed. A missing id child, non-bytes content, empty bytes and an unparseable value give no one-time key, and the bundle still succeeds. A parseable id makes the `value` child required. It must have bytes content of length 32, or the shape fails.
+- The `skey` child in the keys node is required. Its id reads through the same lenient rule and must parse. Its `value` child must have bytes content of length 32. Its `signature` child must have bytes content of length 64. Any failure is a shape failure.
+- The Kyber key reads first from the keys node and then from the user node, each through the bundle rule in section 23.10. No acceptable Kyber child gives absent, and the bundle still succeeds as a classic bundle.
+- `device_identity` is the bytes content of the first `device-identity` child of the user node. Failing that, it is the bytes content of the first such child of the keys node. Failing that, it is absent.
+
+Signature checks and companion validation are out of this slice. The oracle does not verify the signed prekey signature when it builds a device bundle, and the candidate does not either. The oracle rejects a companion bundle (device other than 0) whose device identity blob fails ADV validation, and it derives an account fallback from a primary bundle in the same response whose signature verifies. The candidate does neither in this slice. It keeps a companion bundle when the shape parses, with whatever device identity bytes the node carries. No sealed case pins companion acceptance on those grounds.
+
+### 23.6 Identity keys spec
+
+`IdentityKeyResult` is `Key(bytes)` or `Failed(IdentityKeyUserError)`. `IdentityKeyEntry` holds `jid` and `identity` of that type. `identity_key_user_error_is_refusal(error)` is true for `Malformed` and for `Server` codes 400, 403, 404 and 406. It is false for every other server code.
+
+`IdentityKeysSpec` holds `jids` list. `identity_keys_new(jids)` constructs it. Build is `iq_get("encrypt", empty PN, Nodes([identity child]))`. The identity child holds one `user` child per JID. Each user child has only a `jid` attribute and no content.
+
+`identity_keys_parse(spec, node)` fails with `PreKeyParseError`. It reads the required `list` child. A missing child gives `Structure` with a missing child error for tag `list`. Each `user` child then walks in order. A user with no usable `jid` is skipped whole. A user with an `error` child gives `Failed` with a `Server` error. The code reads as a Rust `u16`. A bad digit, an overflow and a missing attribute give 0. The text is the `text` attribute or empty string. Any other user reads its first `identity` child. Bytes content of length 32 gives `Key`. Every other outcome gives `Failed` with `Malformed`. One bad user never fails the whole parse.
+
+### 23.7 Digest bundle spec
+
+`DigestKeyBundleResponse` holds `reg_id` u32, `identity` bytes, `skey_id` u32, `skey_pubkey` bytes, `skey_signature` bytes, `prekey_ids` list of u32, `pq_prekey_ids` list of u32, `pq_last_resort_id` option of u32 and `hash` bytes. `digest_key_bundle_is_pq_hash(response)` is true when the hash length is 32.
+
+`DigestKeyBundleSpec` holds no fields. `digest_key_bundle_new()` constructs it. Build is `iq_get("encrypt", empty PN, Nodes([digest child]))`. The child has tag `digest`, no attributes and no content.
+
+`digest_key_bundle_parse(spec, node)` fails with `PreKeyParseError`. Reads run in this order.
+
+1. The first `digest` child is required. A missing child gives `MissingDigest`.
+2. The `registration` child is required. A missing child gives `Structure`. `reg_id` is `extract_content_uint` of that child (section 1). Non-bytes content gives 0.
+3. The `identity` child is required. A missing child gives `Structure`. Bytes content with at least one byte gives the identity. Any other content gives `MissingOrEmptyBytes` with name `identity`.
+4. The `skey` child is optional. Present gives `extract_content_uint` of its `id` child, `extract_content_bytes` of its `value` child and `extract_content_bytes` of its `signature` child, each over an option. Absent gives 0 and two empty byte lists.
+5. `prekey_ids` reads every child of the first `list` child, any tag included, through `extract_content_uint`. No list child and a list with no node children both give an empty list. `pq_prekey_ids` does the same with the first `pq_list` child. `pq_last_resort_id` is present only when a `pq_last_resort_key` child and its `id` child are both present. It then holds the extract value.
+6. The `hash` child is required. A missing child gives `Structure`. Bytes content with at least one byte gives the hash. Any other content gives `MissingOrEmptyBytes` with name `hash`.
+
+### 23.8 Upload spec
+
+`PreKeyUploadEntry` holds `id` u32 and `public` bytes. `PreKeyUploadSpec` holds `registration_id` u32, `identity_key` bytes, `signed_pre_key_id` u32, `signed_pre_key_public` bytes, `signed_pre_key_signature` bytes and `pre_keys` list of entries. `pre_key_upload_new(registration_id, identity_key, signed_pre_key_id, signed_pre_key_public, signed_pre_key_signature, pre_keys)` constructs it. The candidate takes raw public key bytes. The oracle takes typed public keys and writes the same raw bytes.
+
+Build is `iq_set("encrypt", empty PN, Nodes(content))`. Content holds five nodes in this order. `registration` holds the registration id as 4 big-endian bytes. `type` holds one byte with value 5. `identity` holds the identity key bytes. `list` holds one `key` child per entry. Each key child holds an `id` child and a `value` child. The id bytes are the low 3 big-endian bytes of the entry id. The value bytes are the entry public bytes. `skey` holds `id`, `value` and `signature` children built the same way from the signed fields.
+
+`pre_key_upload_parse(spec, node)` always succeeds and gives true. The direct binary encode path is out. Parcel 1 owns wire encoding. The node tree built here is the pinned form.
+
+### 23.9 Rotate spec
+
+`RotateSignedPreKeySpec` holds `id` u32, `public` bytes and `signature` bytes. `rotate_signed_pre_key_new(id, public, signature)` constructs it. Build is `iq_set("encrypt", empty PN, Nodes([rotate child]))`. The rotate child holds one `skey` node built by the rule in section 23.12. `rotate_signed_pre_key_parse(spec, node)` always succeeds and gives true.
+
+### 23.10 Kyber node
+
+`KyberPreKeyNode` holds `id` u32, `public` bytes and `signature` bytes. `kyber_pre_key_new(id, public, signature)` constructs it. The candidate constructor takes the fields directly. The oracle record constructor reads them from a libsignal record. That extraction is out.
+
+`kyber_pre_key_to_node(key, tag)` builds a node with the given tag. Its children are `id`, `value` and `signature`, in that order. The id bytes are the low 3 big-endian bytes of the key id. The value and signature bytes are the field bytes.
+
+`parse_kyber_pre_key(node)` gives an option. It reads the `id`, `value` and `signature` children. Each must have bytes content. The id bytes must have length 3 and read as a big-endian u32 below `KYBER_PRE_KEY_ID_LIMIT`. The value bytes must have length `KYBER_PUBLIC_KEY_SIZE`. The signature bytes must have length 64. Any failure gives absent.
+
+`kyber_pre_key_from_bundle_node(node)` gives an option. When a `pqkey` child is present it reads that child alone, through the parse rule above. A malformed `pqkey` gives absent and does not fall back. When no `pqkey` child is present it reads the first `pq` child the same way.
+
+### 23.11 PQ set and add specs
+
+`PqPreKeySetSpec` holds `last_resort` and `keys` list. `pq_pre_key_set_new(last_resort, keys)` constructs it. Build is `iq_set("encrypt", empty PN, Nodes(content))`. Content is the last resort node with tag `pq_last_resort_key`, then a `pq_list` node. The list node holds one `key` child per entry, each built by the rule in section 23.10. `pq_pre_key_set_parse(spec, node)` always succeeds and gives true.
+
+`PqPreKeyAddSpec` holds `keys` list. `pq_pre_key_add_new(keys)` constructs it. Build is `iq_set("encrypt", empty PN, Nodes(content))`. Content is an `op` node with attribute `mode` set to `add`, then a `pq_list` node built as above. `pq_pre_key_add_parse(spec, node)` always succeeds and gives true.
+
+### 23.12 Signed, one-time and bundle user nodes
+
+`SignedPreKeyNode` holds `id` u32, `public_bytes` bytes and `signature` bytes. `signed_pre_key_new(id, public_bytes, signature)` constructs it. `signed_pre_key_to_node(value)` builds an `skey` node. Its children are `id`, `value` and `signature`, in that order. Id bytes are the low 3 big-endian bytes.
+
+`parse_signed_pre_key_node(node)` fails with `PreKeyParseError`. A tag other than `skey` gives `UnexpectedTag` with expected `skey`. The `id` child is required. A missing child gives `Structure`. Non-bytes content gives `MissingBytes` with name `id`. Bytes of length other than 3 give `InvalidIdLength` with the byte count. The `value` child follows the same existence and bytes rules with name `value`. Bytes of length other than 32 give `InvalidLength` with name `signed prekey public key` and length 32. The `signature` child follows the same rules with name `signature`. Bytes of length other than 64 give `InvalidLength` with name `signed prekey signature` and length 64.
+
+`OneTimePreKeyNode` holds `id` u32 and `public_bytes` bytes. `one_time_pre_key_new(id, public_bytes)` constructs it. `one_time_pre_key_to_node(value)` builds a `key` node with `id` and `value` children, built as above. `parse_one_time_pre_key_node(node)` follows the signed rules with tag `key` and two fields. The value length failure has name `one-time prekey public key` and length 32. There is no signature field.
+
+`PreKeyBundleUserNode` holds `jid`, `registration_id` u32, `identity_key` bytes, `signed_pre_key`, `one_time_pre_key` option, `kyber_pre_key` option and `device_identity` option of bytes. The struct literal is the constructor form. The oracle extraction from a libsignal bundle is out. The candidate takes the fields as given.
+
+`pre_key_bundle_user_to_node(user)` builds a `user` node with attributes `jid` then `type` set to `result`. Its children are `registration` with the id as 4 big-endian bytes, `type` with one byte value 5, `identity` with the identity bytes, the signed node, then the one-time node when present, then the Kyber node with tag `pqkey` when present, then a `device-identity` node with the bytes when present.
+
+`parse_pre_key_bundle_user_node(node)` fails with `PreKeyParseError`. Reads run in this order. A tag other than `user` gives `UnexpectedTag` with expected `user`. A missing or unreadable `jid` attribute gives `MissingJid`. The `registration` child is required. A missing child gives `Structure`. Non-bytes content gives `MissingBytes` with name `registration`. Bytes of length other than 4 give `InvalidLength` with name `registration ID` and length 4. The `identity` child follows the same rules with name `identity` and length 32. The `skey` child is required and parses through the signed rule above. Errors pass through unchanged. A `key` child when present parses through the one-time rule. Errors pass through. The Kyber key reads through the bundle rule in section 23.10 and never fails. A `device-identity` child when present must have bytes content. Any other content gives `InvalidDeviceIdentity`.
+
+### 23.13 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `PreKeyParseError`, `PreKeyFetchError` and `IdentityKeyUserError`, each with `code()`, `message()` and `debug()`.
+- `PreKeyFetchReason` with `wire()` and `debug()`. `pre_key_fetch_reason_from_wire`. Constants `KYBER_PUBLIC_KEY_SIZE` and `KYBER_PRE_KEY_ID_LIMIT`.
+- `PreKeyCountResponse`, `PreKeyCountSpec` with `pre_key_count_new`, `pre_key_count_build`, `pre_key_count_parse`.
+- `PreKeyAccountIdentity`, `PreKeyFetchSpec` with `pre_key_fetch_new`, `pre_key_fetch_with_reason`, `pre_key_fetch_with_pq_support`, `pre_key_fetch_with_account_identities`, `pre_key_fetch_build`, `pre_key_fetch_parse`.
+- `RejectedDevice`, `PreKeyFetchBundle`, `PreKeyFetchOutcome`.
+- `IdentityKeyResult`, `IdentityKeyEntry`, `IdentityKeysSpec` with `identity_keys_new`, `identity_keys_build`, `identity_keys_parse`, `identity_key_user_error_is_refusal`.
+- `DigestKeyBundleResponse`, `DigestKeyBundleSpec` with `digest_key_bundle_new`, `digest_key_bundle_build`, `digest_key_bundle_parse`, `digest_key_bundle_is_pq_hash`.
+- `PreKeyUploadEntry`, `PreKeyUploadSpec` with `pre_key_upload_new`, `pre_key_upload_build`, `pre_key_upload_parse`.
+- `RotateSignedPreKeySpec` with `rotate_signed_pre_key_new`, `rotate_signed_pre_key_build`, `rotate_signed_pre_key_parse`.
+- `KyberPreKeyNode` with `kyber_pre_key_new`, `kyber_pre_key_to_node`, `parse_kyber_pre_key`, `kyber_pre_key_from_bundle_node`.
+- `PqPreKeySetSpec` with `pq_pre_key_set_new`, `pq_pre_key_set_build`, `pq_pre_key_set_parse`.
+- `PqPreKeyAddSpec` with `pq_pre_key_add_new`, `pq_pre_key_add_build`, `pq_pre_key_add_parse`.
+- `SignedPreKeyNode` with `signed_pre_key_new`, `signed_pre_key_to_node`, `parse_signed_pre_key_node`.
+- `OneTimePreKeyNode` with `one_time_pre_key_new`, `one_time_pre_key_to_node`, `parse_one_time_pre_key_node`.
+- `PreKeyBundleUserNode` with `pre_key_bundle_user_to_node`, `parse_pre_key_bundle_user_node`.

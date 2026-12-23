@@ -212,7 +212,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/passive.rs` | 197 | 6 | P. Plain build and parse pinned. Contextual parse out. |
 | `iq/pilot_conformance.rs` | 95 | 1 | F. Conformance check over generated pilots. |
 | `iq/pilots.rs` | 81 | 0 | F. Generated pilot specs. |
-| `iq/prekeys.rs` | 2079 | 32 | F. Prekey count, fetch and identity specs. Later slice. |
+| `iq/prekeys.rs` | 2079 | 32 | F in slices 1 to 6. Slice 7a in PUBLIC_SPEC section 23 covers the count spec, the fetch build and the lenient fetch outcome parse for primary bundles and rejected devices, the identity keys spec, the digest spec, the upload and rotate specs, the Kyber node and the PQ set and add specs, and the signed, one-time and bundle user protocol nodes. Out parts are the companion ADV validation and primary signature fallback behind the fetch parse, the direct binary encode for uploads, and the libsignal extraction constructors. |
 | `iq/privacy.rs` | 933 | 18 | C in slice 6. PUBLIC_SPEC section 22 pins the category and value wire tables, value validation, the settings fetch build and parse, the set spec with disallowed lists, the set parse, and the default disappearing mode spec. |
 | `iq/profile.rs` | 62 | 1 | C. Set status text build. |
 | `iq/props.rs` | 1636 | 15 | F. Props catalog parse. Later slice with stream reading. |
@@ -360,7 +360,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The generated envelope value program internals in `envelope_generated.rs` and `envelope_runtime.rs`. Locals, conversions and diagnostics beyond the participant_pn diagnostic are not observable in the public result and stay out.
 - Call and group call stanzas. VoIP surface.
 - AB props, props catalog and MEX operations. Generated tables plus the stream reader.
-- Usync, prekeys IQ, bot list, business profile.
+- Usync, bot list, business profile.
 - Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
 - Device notification dispatch in the client, cache updates and lid learning calls. The parse and build forms in slice 5a are pinned. The calls a client makes with a parsed result stay out.
@@ -383,11 +383,11 @@ Every expected value was produced by running the oracle extractor at the pin abo
 3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20.
 4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21. Receipt pure helpers were slice 3 in section 17.
 5. Privacy settings, blocklist, contacts profile picture. Slice 6, PUBLIC_SPEC section 22.
-6. Prekeys IQ and usync.
+6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23, declared next. Its checks land with its contract update. Usync is slice 7b.
 7. AB props and props stream reading, then MEX response parse.
 8. Bot list, business profile, contextual contracts.
 9. Call and group call stanzas.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 1231 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a, prekeys IQ under PUBLIC_SPEC section 23, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 1231 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
