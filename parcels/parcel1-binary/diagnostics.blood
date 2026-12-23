@@ -36,6 +36,33 @@ pub fn is_protocol_atom(s: str) -> bool {
         "status" => true,
         "true" => true,
         "false" => true,
+        "replaced" => true,
+        "device_removed" => true,
+        "wait" => true,
+        "cancel" => true,
+        "continue" => true,
+        "modify" => true,
+        "forbidden" => true,
+        "gone" => true,
+        "feature-not-implemented" => true,
+        "recipient-unavailable" => true,
+        "redirect" => true,
+        "registration-required" => true,
+        "remote-server-not-found" => true,
+        "remote-server-timeout" => true,
+        "subscription-required" => true,
+        "unexpected-request" => true,
+        "not-well-formed" => true,
+        "invalid-xml" => true,
+        "xml-not-well-formed" => true,
+        "resource-constraint" => true,
+        "policy-violation" => true,
+        "service-unavailable" => true,
+        "internal-server-error" => true,
+        "bad-request" => true,
+        "not-allowed" => true,
+        "not-acceptable" => true,
+        "read-self" => true,
         _ => match index_of_token(s) {
             Option.Some(_) => true,
             Option.None => false,
@@ -47,7 +74,10 @@ pub struct ProtocolText { pub text: str }
 
 pub fn protocol_text(s: str) -> str {
     if s.len() == 0 { return "empty" }
-    if s.len() <= 5 && all_digits(s) { return s.clone() }
+    if all_digits(s) {
+        let (v, err) = parse_rust_u64(s)
+        if err.len() == 0 && v <= 65535 { return s.clone() }
+    }
     if is_protocol_atom(s) { return s.clone() }
     "other(len=${s.len()})"
 }
@@ -161,7 +191,7 @@ pub fn summarize_ref(r: NodeRef, level: u64, mut budget: SummaryBudget) -> str {
     if budget.nodes_left == 0 { return "..." }
     budget.nodes_left -= 1
     let pairs = r.attrs.as_slice()
-    let out = "<${summary_tag(r.tag)} attrs=${pairs.len()}"
+    let out = "<${summary_tag(r.tag)}"
     let shown: u64 = 0
     for p in pairs {
         if shown >= 16 { break }
@@ -173,27 +203,28 @@ pub fn summarize_ref(r: NodeRef, level: u64, mut budget: SummaryBudget) -> str {
             Option.None => {},
         }
     }
+    out.push(" attrs=${pairs.len()}")
     match r.content {
         Option.None => out.push(" body=none"),
         Option.Some(NodeContentRef.Bytes(b)) => out.push(" body=bytes(${b.len()})"),
         Option.Some(NodeContentRef.String(s)) => out.push(" body=text(${s.len()})"),
         Option.Some(NodeContentRef.Nodes(ns)) => {
-            out.push(" body=children=${ns.len()}[")
             if level >= 3 {
-                if ns.len() > 0 { out.push("...") }
+                out.push(" children=${ns.len()}")
             } else {
+                out.push(" children=${ns.len()}[")
                 let listed: u64 = 0
                 for child in ns {
                     if listed >= 8 || budget.nodes_left == 0 {
-                        out.push(" ...")
+                        out.push(", ...")
                         break
                     }
-                    if listed > 0 { out.push(" ") }
+                    if listed > 0 { out.push(", ") }
                     out.push(summarize_ref(child, level + 1, mut budget))
                     listed += 1
                 }
+                out.push("]")
             }
-            out.push("]")
         },
     }
     out.push(">")
