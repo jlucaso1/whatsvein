@@ -1,0 +1,131 @@
+namespace parcel7_message
+
+pub enum StatusRecipientsError {
+    NoValidRecipients,
+}
+
+pub fn StatusRecipientsError.code(e: StatusRecipientsError) -> str {
+    match e {
+        StatusRecipientsError.NoValidRecipients => "StatusRecipientsError",
+    }
+}
+
+pub fn StatusRecipientsError.message(e: StatusRecipientsError) -> str {
+    match e {
+        StatusRecipientsError.NoValidRecipients => "No valid status recipients after LID resolution",
+    }
+}
+
+pub fn StatusRecipientsError.debug(e: StatusRecipientsError) -> str {
+    match e {
+        StatusRecipientsError.NoValidRecipients => "StatusRecipientsError",
+    }
+}
+
+priv fn bare_to(j: Jid) -> Node {
+    Node {
+        tag: "to".clone(),
+        attrs: [Attr { key: "jid".clone(), value: jid_to_non_ad(j).render() }],
+        content: NodeContent.Empty,
+    }
+}
+
+pub fn ensure_status_participants(stanza: Node, participants: Vec<Jid>) -> Node {
+    let result = clone_node(stanza)
+    let kids = node_children(result)
+    let pidx: Option<u64> = Option.None
+    loop (i: u64 = 0) {
+        if i < kids.len() {
+            match pidx {
+                Option.None => {
+                    if kids[i].tag == "participants" {
+                        pidx = Option.Some(i)
+                    }
+                },
+                Option.Some(_) => {}
+            }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    match pidx {
+        Option.Some(pi) => {
+            let existing_users: Vec<str> = []
+            for c in node_children(kids[pi]) {
+                match node_attr(c, "jid") {
+                    Option.Some(v) => {
+                        let parsed: Option<Jid> = try { Option.Some(parse_jid(v)?) } catch { _ => Option.None }
+                        match parsed {
+                            Option.Some(j) => existing_users.push(j.user.clone()),
+                            Option.None => {}
+                        }
+                    },
+                    Option.None => {}
+                }
+            }
+            let additions: Vec<Node> = []
+            for p in participants {
+                if !existing_users.contains(p.user) {
+                    additions.push(bare_to(p))
+                }
+            }
+            let pnode = kids[pi].clone()
+            let content = match pnode.content.clone() {
+                NodeContent.Nodes(existing) => {
+                    let merged = existing
+                    for a in additions {
+                        merged.push(a.clone())
+                    }
+                    NodeContent.Nodes(merged)
+                },
+                _ => {
+                    if additions.is_empty() {
+                        pnode.content.clone()
+                    } else {
+                        NodeContent.Nodes(additions)
+                    }
+                }
+            }
+            kids[pi] = Node { tag: pnode.tag.clone(), attrs: pnode.attrs.clone(), content }
+        },
+        Option.None => {
+            let tos: Vec<Node> = []
+            for p in participants {
+                tos.push(bare_to(p))
+            }
+            let pnode = Node { tag: "participants".clone(), attrs: [], content: NodeContent.Nodes(tos) }
+            let with_p: Vec<Node> = [pnode]
+            for k in kids {
+                with_p.push(k.clone())
+            }
+            result.content = NodeContent.Nodes(with_p)
+            return result
+        }
+    }
+    result.content = NodeContent.Nodes(kids)
+    result
+}
+
+pub fn assemble_status_participants(resolved: Vec<Option<Jid>>, own_lid: Jid) -> Vec<Jid> fails { StatusRecipientsError } {
+    let out: Vec<Jid> = []
+    let seen: Vec<str> = []
+    for r in resolved {
+        match r {
+            Option.Some(j) => {
+                if !seen.contains(j.user) {
+                    seen.push(j.user.clone())
+                    out.push(j.clone())
+                }
+            },
+            Option.None => {}
+        }
+    }
+    if out.is_empty() {
+        fail StatusRecipientsError.NoValidRecipients
+    }
+    if !seen.contains(own_lid.user) {
+        out.push(jid_to_non_ad(own_lid))
+    }
+    out
+}
