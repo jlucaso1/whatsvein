@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-"""Rust oracle baseline for the binary codec (wacore-binary), parcela 0/1.
-
-Runs the oracle's own divan bench (wacore/binary/benches/binary_benchmark.rs)
-in release, parses median time + item throughput, counts LOC/tokens with the
-verifier's counter (same definitions as for Blood), and writes
-bench/baseline.json + bench/baseline.md + bench/raw-divan.txt.
-
-Usage:
-  python3 bench/run_baseline.py                 # full binary_benchmark
-  python3 bench/run_baseline.py --filter marshal_auto_small   # divan filter
-  python3 bench/run_baseline.py --loc-only      # skip cargo, recount only
-
-Per-op cost: benches that batch (256 calls per iteration) report an
-ItemsCount throughput; per_item_ns = 1e9 / median_items_per_s. Benches
-without a counter run one op per iteration, so median time is per-op.
-Both numbers are recorded; compare Blood against per_item_ns (median).
+"""Rust oracle baseline for the binary codec (wacore-binary), parcels 0/1.
+per_item_ns is 1e9 / median items/s when a bench batches calls. Otherwise median time is per-op.
+Usage: run_baseline.py [--filter REGEX] [--loc-only] [--oracle DIR]
 """
 
 from __future__ import annotations
@@ -41,8 +28,6 @@ NAME_RE = re.compile(r"^\s*[│├╰─\s]*(bench_[A-Za-z0-9_]+)\b")
 
 
 def parse_divan(text: str) -> list[dict]:
-    """Parse divan's table: name row (fastest|slowest|median|mean times),
-    optionally followed by a throughput row in the same column order."""
     results: list[dict] = []
     current: dict | None = None
     for raw_line in text.splitlines():
@@ -131,7 +116,7 @@ def main() -> int:
     report: dict = {
         "schema": 1,
         "capability": "wacore/binary (wacore-binary codec)",
-        "oracle_repo": str(oracle),
+        "oracle_repo": oracle.name,
         "oracle_commit": git_head(oracle),
         "toolchain": {"cargo": tool_version(["cargo", "--version"]),
                       "rustc": tool_version(["rustc", "--version"])},
@@ -168,9 +153,7 @@ def main() -> int:
                 return 2
             print(f"run {run}: {len(parsed)} benches")
             per_run.append(parsed)
-        # Contention on a shared VM only ever inflates timings, so the
-        # smallest per-bench median across runs is the least-contended
-        # estimate. Every run's median stays in the JSON for audit.
+        # Contention only inflates timings, so keep the smallest median per bench.
         by_name: dict[str, dict] = {}
         for run_idx, parsed in enumerate(per_run, start=1):
             for row in parsed:
@@ -205,38 +188,38 @@ def fmt_ns(ns: float) -> str:
 def render_md(report: dict) -> str:
     loc = report["loc_tokens"]
     lines = [
-        "# Baseline Rust — codec binary (oráculo)",
+        "# Rust baseline, binary codec (oracle)",
         "",
-        f"- Oráculo: `{report['oracle_repo']}` @ `{report['oracle_commit']}`",
+        f"- Oracle: `{report['oracle_repo']}` @ `{report['oracle_commit']}`",
         f"- Toolchain: {report['toolchain']['cargo']} / {report['toolchain']['rustc']}",
-        f"- Máquina: {report['machine']['cpu']}, {report['machine']['cpus']} CPUs, "
+        f"- Machine: {report['machine']['cpu']}, {report['machine']['cpus']} CPUs, "
         f"{report['machine']['os']}",
-        f"- Perfil: {report['profile']}",
+        f"- Profile: {report['profile']}",
         "",
-        "## LOC/tokens (contador do verifier, mesmas definições p/ Blood)",
+        "## LOC/tokens (verifier counter, same definitions as Blood)",
         "",
-        "| escopo | arquivos | linhas | LOC | tokens | bytes |",
+        "| scope | files | lines | LOC | tokens | bytes |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for label, key in (("src (total)", "src"),
-                       ("src handwritten (sem *.generated.rs)", "src_handwritten"),
+                       ("src handwritten (without *.generated.rs)", "src_handwritten"),
                        ("src generated", "src_generated"),
                        ("tests", "tests"), ("benches", "benches")):
         t = loc[key]["totals"]
         lines.append(f"| {label} | {t['files']} | {t['lines']} | {t['loc']} "
                      f"| {t['tokens']} | {t['bytes']} |")
-    lines += ["", "Só `.rs` conta; `src/tokens.json` fica fora. LOC = linhas com "
-              "código fora de comentário; tokens = tokens lexicais (ver "
-              "`verifier/README.md`).", ""]
+    lines += ["", "Only `.rs` counts. `src/tokens.json` is excluded. LOC is code "
+              "lines outside comments. Tokens are lexical tokens. See "
+              "`verifier/README.md`.", ""]
     bench = report.get("bench")
     if bench:
         lines += ["## Bench (divan, median)", "",
-                  f"Comando: `{bench['command']}` (cwd = oráculo), {bench.get('runs', 1)} "
-                  f"execuções, menor mediana por bench (contenção só infla). "
-                  "`per-item` = 1e9 / throughput mediano quando o bench agrupa "
-                  "256 chamadas/iteração; senão é o tempo mediano da iteração. "
-                  "Comparar Blood contra `per-item`.", "",
-                  "| bench | per-item median | median (iteração) | mean (iteração) | items/s median |",
+                  f"Command: `{bench['command']}` (cwd = oracle), {bench.get('runs', 1)} "
+                  f"runs, smallest median per bench (contention only inflates). "
+                  "`per-item` is 1e9 / median throughput when the bench groups "
+                  "256 calls per iteration. Otherwise it is the median iteration "
+                  "time. Compare Blood against `per-item`.", "",
+                  "| bench | per-item median | median (iteration) | mean (iteration) | items/s median |",
                   "|---|---:|---:|---:|---:|"]
         for r in bench["results"]:
             tput = f"{r['median_items_per_s']:,.0f}" if r["median_items_per_s"] else "—"
@@ -244,9 +227,9 @@ def render_md(report: dict) -> str:
                          f"| {fmt_ns(r['median_ns'])} | {fmt_ns(r['mean_ns'])} | {tput} |")
         lines.append("")
     else:
-        lines += ["## Bench", "", "Não rodado nesta geração (`--loc-only`).", ""]
-    lines += ["Método e ressalvas: `bench/README.md`. Saídas cruas: `bench/raw-divan-run*.txt`. "
-              "Dados: `bench/baseline.json`.", ""]
+        lines += ["## Bench", "", "Not run in this generation (`--loc-only`).", ""]
+    lines += ["Method and notes: `bench/README.md`. Raw output: `bench/raw-divan-run*.txt`. "
+              "Data: `bench/baseline.json`.", ""]
     return "\n".join(lines)
 
 

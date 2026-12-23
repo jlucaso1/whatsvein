@@ -308,7 +308,7 @@ fn binary_nodes() -> Vec<Value> {
         "UTF-8 multibyte in attr and content",
         node(
             "message",
-            attrs(vec![("notify", s("João ✓"))]),
+            attrs(vec![("notify", s("hello ✓"))]),
             Some(NodeContent::String("olá, mundo 🌍 — çãõ".into())),
         ),
     );

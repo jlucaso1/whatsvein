@@ -1,12 +1,6 @@
-/// Noise XX (25519 / AES-256-GCM / SHA-256) as WhatsApp runs it, plus the
-/// minimal HandshakeMessage protobuf framing and a `Wire` effect so the
-/// handshake runs against a scripted or in-process peer in tests.
-/// Server cert-chain verification (XEdDSA) is parcel 2: the decrypted
-/// server payload is returned opaque in `XxDone.peer_payload`.
 namespace parcel0_spike.noise
+// Noise XX plus HandshakeMessage framing and a Wire effect for tests. Cert verification is parcel 2.
 
-/// Oracle-flavoured taxonomy: category plus the exact message the oracle
-/// records where the contract pins one (see NoiseError.message).
 @derive(Eq)
 pub enum NoiseError {
     DecryptFailed
@@ -46,7 +40,6 @@ pub enum WireError {
     Empty
 }
 
-/// WA connection header, also the XX prologue: 'W' 'A' magic 6, dict 3.
 pub const WA_HEADER: [u8; 4] = b"WA\x06\x03"
 
 pub const PATTERN_XX: str = "Noise_XX_25519_AESGCM_SHA256"
@@ -92,8 +85,6 @@ pub fn iv(counter: u32) -> [u8; 12] {
     out
 }
 
-/// Symmetric state. Typed by construction: only the XX drivers below
-/// advance it, in transcript order.
 pub struct State {
     priv hash: [u8; 32]
     priv salt: [u8; 32]
@@ -101,8 +92,6 @@ pub struct State {
     priv counter: u64
 }
 
-/// Pattern name folded to 32 bytes: zero-padded when <= 32, SHA-256 when
-/// longer (Noise spec / oracle init).
 pub fn padded_pattern(pattern: [u8]) -> [u8; 32] {
     if pattern.len() > 32 {
         std.crypto.sha256(pattern)
@@ -169,8 +158,6 @@ priv fn State.mix_dh(mut s: State, secret: [u8; 32], peer: [u8; 32]) fails { Noi
     s.mix_key(shared)?
 }
 
-/// Counter commits only after a successful seal/open, so a rejected
-/// ciphertext never desynchronises the peer (and never reuses a nonce).
 priv fn State.peek_counter(s: State) -> u32 fails { NoiseError } {
     if s.counter >= 4294967296 {
         fail .CounterExhausted
@@ -178,6 +165,7 @@ priv fn State.peek_counter(s: State) -> u32 fails { NoiseError } {
     s.counter.to_u32()
 }
 
+// The counter commits only after a successful seal or open, so a rejected ciphertext cannot reuse a nonce.
 pub fn State.encrypt(mut s: State, plain: [u8]) -> Vec<u8> fails { NoiseError } {
     let counter = s.peek_counter()?
     let out = std.bytes.Bytes.with_capacity(plain.len() + 16)
@@ -203,8 +191,6 @@ pub fn State.decrypt(mut s: State, sealed: [u8]) -> Vec<u8> fails { NoiseError }
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// In-place flavour: a ciphertext shorter than the tag is its own
-/// category in the oracle, unlike the allocating decrypt above.
 pub fn State.decrypt_into(mut s: State, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
     if sealed.len() < 16 {
         fail .CiphertextTooShort
@@ -212,9 +198,7 @@ pub fn State.decrypt_into(mut s: State, sealed: [u8]) -> Vec<u8> fails { NoiseEr
     s.decrypt(sealed)?
 }
 
-/// One direction of the post-handshake transport: AES-256-GCM, empty AAD,
-/// counter IV starting at 0 (the oracle's NoiseCipher). Deliberately not
-/// Copy despite the lint advice: copying would reuse counter nonces.
+// Not Copy. Copying would reuse counter nonces.
 pub struct Transport {
     priv key: [u8; 32]
     priv counter: u64
@@ -274,7 +258,6 @@ pub fn State.split(mut s: State) -> (Transport, Transport) fails { NoiseError } 
     )
 }
 
-// ---------- XX drivers (typed states) ----------
 
 @derive(Copy, Eq)
 pub struct ClientHello {
@@ -309,7 +292,6 @@ pub struct XxAwaiting {
     priv payload: Vec<u8>
 }
 
-/// `-> e`
 pub fn xx_client_start(
     static_kp: KeyPair,
     move payload: Vec<u8>,
@@ -325,7 +307,6 @@ pub fn xx_client_start(
     )
 }
 
-/// `<- e, ee, s, es` then `-> s, se` + payload.
 pub fn xx_client_finish(
     move awaiting: XxAwaiting,
     hello: ServerHello,
@@ -403,7 +384,6 @@ pub fn xx_server_finish(
     XxDone { write, read, peer_static: client_static, peer_payload: client_payload }
 }
 
-// ---------- HandshakeMessage protobuf framing (fields per whatsapp.proto) ----------
 
 priv fn put_field(mut out: std.bytes.Bytes, field: u64, data: [u8]) {
     put_varint(mut out, (field << 3) | 2)
@@ -466,7 +446,6 @@ priv fn get_varint(data: [u8], mut pos: u64) -> u64 fails { NoiseError } {
     }
 }
 
-/// Length-delimited fields of one message; unknown wire types 0/1/5 skipped.
 priv fn fields(data: [u8]) -> Vec<(u64, Vec<u8>)> fails { NoiseError } {
     let out: Vec<(u64, Vec<u8>)> = []
     let pos: u64 = 0
@@ -561,10 +540,7 @@ pub fn decode_client_finish(data: [u8]) -> ClientFinish fails { NoiseError } {
 }
 
 
-// ---------- framing + edge routing ----------
 
-/// Frame: optional header + u24 BE length + payload; payload >= 2^24 is
-/// FrameTooLarge with the oracle message.
 pub fn encode_frame(header: Option<Vec<u8>>, payload: [u8]) -> Vec<u8> fails { NoiseError } {
     if payload.len() >= 16777216 {
         let msg = "frame is too large (max: 16777216, got: "
@@ -584,8 +560,6 @@ pub fn encode_frame(header: Option<Vec<u8>>, payload: [u8]) -> Vec<u8> fails { N
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Incremental frame decoder: feed fragments, query the pending frame
-/// length once 3 header bytes are in, take complete frames one by one.
 pub struct FrameDecoder {
     priv buffer: Vec<u8>
 }
@@ -628,7 +602,6 @@ pub fn FrameDecoder.next_frame(mut d: FrameDecoder) -> Option<Vec<u8>> {
     }
 }
 
-/// Edge-routing preintro: `ED\0\1` + u24 BE length + data (max 0xFFFFFF).
 pub fn edge_preintro(data: [u8]) -> Vec<u8> fails { NoiseError } {
     if data.len() > 16777215 {
         fail .FrameTooLarge("edge routing info too large (max 16777215 bytes)")
@@ -642,9 +615,6 @@ pub fn edge_preintro(data: [u8]) -> Vec<u8> fails { NoiseError } {
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Handshake header with edge routing when present and valid; absent or
-/// oversized routing falls back silently to the bare WA header. The bool
-/// reports whether routing was used.
 pub fn handshake_header(routing: Option<Vec<u8>>) -> (Vec<u8>, bool) {
     let bare = std.bytes.Bytes.new()
     bare.push_bytes(WA_HEADER)
@@ -662,21 +632,17 @@ pub fn handshake_header(routing: Option<Vec<u8>>) -> (Vec<u8>, bool) {
     }
 }
 
-// ---------- cert chain (structural; XEdDSA is parcel 2) ----------
 
 priv fn cert_details_key(cert: [u8]) -> [u8; 32] fails { NoiseError } {
     let details = field_bytes(fields(cert)?, 1)?
     ephemeral_key(field_bytes(fields(details)?, 3)?, "certificate key")?
 }
 
-/// Leaf public key from a decrypted CertChain protobuf.
 pub fn cert_chain_leaf_key(chain: [u8]) -> [u8; 32] fails { NoiseError } {
     cert_details_key(field_bytes(fields(chain)?, 1)?)?
 }
 
-/// Strict verification fails closed in this parcel: signature checking
-/// (XEdDSA) is parcel 2, so no chain is ever reported trusted here. The
-/// zero-signed oracle fixture gets the oracle's exact failure message.
+// Strict mode fails closed here. XEdDSA verification is parcel 2.
 pub fn verify_server_cert_strict(chain: [u8], server_static: [u8; 32]) -> bool fails { NoiseError } {
     let leaf = field_bytes(fields(chain)?, 1)?
     let intermediate = field_bytes(fields(chain)?, 2)?
@@ -702,9 +668,7 @@ pub fn verify_server_cert_strict(chain: [u8], server_static: [u8; 32]) -> bool f
         "Server certificate verification failed: XEdDSA verification is parcel 2")
 }
 
-// ---------- effects: Wire + Random + Clock ----------
 
-/// One framed message each way; framing (length prefix, socket) is parcel 5.
 pub service Wire {
     fn send(frame: [u8]) fails { WireError };
     fn recv() -> Vec<u8> fails { WireError };
@@ -716,8 +680,6 @@ pub fn scripted_inbox(
     std.sync.Shared.new(std.sync.Mutex.new(move frames))
 }
 
-/// Deterministic layer: `recv` replays queued frames, `send` only checks
-/// the frame is non-empty. Sent frames are not observable (spike limit).
 pub layer Wire.Scripted(
     move queue: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>,
 ): Wire {
@@ -749,9 +711,6 @@ pub fn peer_state(
     std.sync.Shared.new(std.sync.Mutex.new(.Some(.Waiting(move server))))
 }
 
-/// In-process XX responder behind the Wire effect. After the handshake it
-/// echoes one transport message back sealed, so tests prove both directions
-/// through the effect boundary. Its ephemeral is fixed: deterministic.
 pub layer Wire.Peer(
     move cell: std.sync.Shared<std.sync.Mutex<Option<PeerState>>>,
 ): Wire {
@@ -824,8 +783,6 @@ pub layer Wire.Peer(
     }
 }
 
-/// Full XX over the effects: ephemeral from `Random`, duration from
-/// `Clock`, frames through `Wire`. Swap layers to make it deterministic.
 pub fn xx_client_over_wire(
     static_kp: KeyPair,
     move payload: Vec<u8>,

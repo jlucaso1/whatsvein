@@ -16,7 +16,6 @@ test "list and binary boundaries" {
         _ => "other",
     }
     assert e2 == "invalid"
-    // binary header thresholds via content bytes
     for len in [0u64, 1, 255, 256, 65535] {
         let data: Vec<u8> = []
         for _i in 0..len { data.push(65) }
@@ -27,32 +26,25 @@ test "list and binary boundaries" {
             _ => assert false,
         }
     }
-    // non-canonical decode: LIST_16 small, BINARY_20 short, u20 high nibble masked
-    // node: LIST_16 size1, tag BINARY_20 len 1 (0xf0,0,1) "x"
     let node = unmarshal_ref([249, 0, 1, 253, 240, 0, 1, 120])?
     assert node.tag == "x"
-    // content LIST_8,0 and LIST_16,0 are absent
     let c1 = unmarshal_ref([248, 2, 252, 1, 120, 248, 0])?
     assert c1.content.is_none()
     let c2 = unmarshal_ref([248, 2, 252, 1, 120, 249, 0, 0])?
     assert c2.content.is_none()
-    // attr absent value -> "", key absent -> NonStringKey, tag absent -> InvalidNode
     let a = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 0])?
     assert a.get_attr("k") == Option.Some(ValueRef.String(""))
     assert err_code_of_node_bytes([248, 3, 252, 1, 120, 0, 252, 1, 118]) == "NonStringKey"
     assert err_code_of_node_bytes([248, 1, 0]) == "InvalidNode"
-    // packed len 0 -> empty string; odd flag discards last nibble unvalidated
     let p = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 255, 0])?
     assert p.get_attr("k") == Option.Some(ValueRef.String(""))
     let p2 = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 255, 129, 28])?
     assert p2.get_attr("k") == Option.Some(ValueRef.String("1"))
-    // hex packed
     let h = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 251, 2, 171, 205])?
     assert h.get_attr("k") == Option.Some(ValueRef.String("ABCD"))
 }
 
 test "jid wire decode forms" {
-    // AD domain variants: 128 hosted, 130 hosted (even bit7), 131 invalid, 2 invalid
     match unmarshal_ref(ad_node_bytes(128))?.get_attr("k") {
         Option.Some(ValueRef.Jid(j)) => assert j.server == Server.Hosted && j.device == 5,
         _ => assert false,
@@ -67,7 +59,6 @@ test "jid wire decode forms" {
     }
     assert err_code_of_node_bytes(ad_node_bytes(131)).starts_with("AttrParse:read_ad_jid - Invalid domain type encoding 131")
     assert err_code_of_node_bytes(ad_node_bytes(2)).starts_with("AttrParse:read_ad_jid")
-    // FB_JID ok and wrong server
     let fb: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 246, 252, 3, 49, 50, 51, 0, 9, 252, 4, 109, 115, 103, 114]
     match unmarshal_ref(fb)?.get_attr("k") {
         Option.Some(ValueRef.Jid(j)) => assert j.server == Server.Messenger && j.device == 9,
@@ -75,20 +66,17 @@ test "jid wire decode forms" {
     }
     let fb_bad: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 246, 252, 1, 49, 0, 9, 252, 3, 108, 105, 100]
     assert err_code_of_node_bytes(fb_bad) == "InvalidNode"
-    // INTEROP inbound ok
     let io: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 245, 252, 1, 49, 0, 2, 0, 3, 252, 7, 105, 110, 116, 101, 114, 111, 112]
     match unmarshal_ref(io)?.get_attr("k") {
         Option.Some(ValueRef.Jid(j)) => assert j.integrator == 3 && j.device == 2 && j.is_interop(),
         _ => assert false,
     }
-    // interop encode does not round-trip: next token eaten as server
     let interop = Jid { user: "1", server: Server.Interop, agent: 0, device: 2, integrator: 3 }
     let n = NodeBuilder.new("x").attr("k", node_value_from_jid(interop)).build()
     let packed = marshal(n)?
     let node_bytes: Vec<u8> = []
     for i in 1..packed.len() { node_bytes.push(packed[i]) }
     assert err_code_of_node_bytes(node_bytes) == "UnexpectedEof"
-    // JID_PAIR absent user/server
     let pair: Vec<u8> = [248, 3, 252, 1, 120, 252, 1, 107, 250, 0, 252, 3, 108, 105, 100]
     match unmarshal_ref(pair)?.get_attr("k") {
         Option.Some(ValueRef.Jid(j)) => assert j.user == "" && j.server == Server.Lid,
@@ -106,7 +94,6 @@ test "encoder direct and failing writer" {
     let n = NodeBuilder.new("x").build()
     e.write_node(n)?
     e.write_node(n)?
-    // two write_node concatenate: tail is two identical node encodings
     let node_bytes: Vec<u8> = []
     let packed = marshal(n)?
     for i in 1..packed.len() { node_bytes.push(packed[i]) }
@@ -116,7 +103,6 @@ test "encoder direct and failing writer" {
     let doubled = node_bytes.clone()
     for b in node_bytes { doubled.push(b) }
     assert tail == doubled
-    // failing writer: partial bytes remain, Io kind/message
     let w = FailWriter { buf: [], fail_after: 3, kind: "BrokenPipe", message: "pipe closed" }
     let big = NodeBuilder.new("message").attr("id", node_value_from_str("123456789")).build()
     let err = try { marshal_to(big, mut w)?; "ok" } catch {
@@ -208,7 +194,6 @@ test "attrs parser ref and numbers" {
         BinaryError.AttrParse(m) => assert m.starts_with("Invalid JID for key"),
         _ => assert false,
     }
-    // owned accumulates typed JID error
     let p3 = n.attrs_parser()
     assert p3.optional_jid("from").is_none()
     match p3.errors[0].clone() {
@@ -225,7 +210,6 @@ test "attrs parser ref and numbers" {
 }
 
 test "stream compressed and into_inflated" {
-    // zlib of node bytes for <x/> is not precomputed; use deflate from std to build
     let root = NodeBuilder.new("root").children([NodeBuilder.new("a").build()]).build()
     let packed = marshal(root)?
     let node_bytes: Vec<u8> = []
@@ -239,7 +223,6 @@ test "stream compressed and into_inflated" {
         Option.Some(open) => assert open.tag == "root" && open.child_count() == 1,
         Option.None => assert false,
     }
-    // into_inflated after peek open still allowed
     match s.into_inflated()? {
         Option.Some(bytes) => assert bytes == node_bytes,
         Option.None => assert false,
@@ -249,7 +232,6 @@ test "stream compressed and into_inflated" {
     assert s2.into_inflated()?.is_none()
     let s3 = NodeStream.from_packed(packed)?
     assert s3.into_inflated()?.is_none()
-    // truncated compressed finish
     let trunc: Vec<u8> = [2, 120, 156, 203]
     let s4 = NodeStream.from_packed(trunc)?
     let e = try { s4.finish()?; "ok" } catch {
@@ -270,21 +252,18 @@ test "inflate reader edges" {
     assert r.available() == 0
     let (done, total) = r.compressed_progress()
     assert total == 8 && done == 8
-    // read_to_end truncated message
     let r2 = InflateReader.new([120, 156, 203, 72], 100)
     let e = try { let _ = r2.read_to_end()?; "ok" } catch {
         BinaryError.Io { message, .. } => message.clone(),
         _ => "other",
     }
     assert e == "zlib stream truncated (no terminator)"
-    // gzip rejected as data error
     let gzip: Vec<u8> = [31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let e2 = try { let _ = decompress_zlib_pooled(gzip, 100)?; "ok" } catch {
         BinaryError.Io { message, .. } => message.clone(),
         _ => "other",
     }
     assert e2 == "data error"
-    // pool reader parking
     let pool = ZlibPool.new()
     pool.set_pool_retention(2)
     let r3 = InflateReader.from_pool(mut pool, compressed, 10)
@@ -324,7 +303,6 @@ test "serde more shapes" {
         SerdeError { message } => message.clone(),
     }
     assert e2.contains("missing field `content`")
-    // string escapes roundtrip
     let n = NodeBuilder.new("x").attr("k", node_value_from_str("a\"b\\c\nd")).build()
     assert node_from_json(node_to_json(n))? == n
 }

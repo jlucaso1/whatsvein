@@ -1,6 +1,5 @@
 namespace parcel1_binary
 
-// Tests derived from PUBLIC_SPEC only.
 
 @overflow(wrap)
 pub fn rand_next(state: u64) -> u64 {
@@ -72,7 +71,6 @@ test "consts and tokens" {
     assert get_double_token(4, 0) == Option.None
     assert get_double_token(0, 256) == Option.None
     assert index_of_token("") == Option.None
-    // every table token round-trips through the sorted index
     for i in 1..236 {
         let tok = SINGLE_TOKENS[i]
         assert index_of_token(tok) == Option.Some(i)
@@ -97,7 +95,6 @@ test "marshal simple node and roundtrip" {
     let back = unmarshal_packed(packed)?
     assert back.tag == "message"
     assert back.attrs.get("id") == Option.Some(node_value_from_str("12345"))
-    // all marshal variants identical
     assert marshal_auto(n)? == packed
     assert marshal_exact(n)? == packed
     assert marshal_shallow(n)? == packed
@@ -111,37 +108,30 @@ test "marshal simple node and roundtrip" {
 }
 
 test "string classification" {
-    // empty string content -> BINARY_8,0 -> bytes empty on decode
     let n = NodeBuilder.new("x").string_content("").build()
     let back = unmarshal_packed(marshal(n)?)?
     match back.content {
         Option.Some(NodeContent.Bytes(b)) => assert b.len() == 0,
         _ => assert false,
     }
-    // nibble digits
     let n2 = NodeBuilder.new("x").attr("v", node_value_from_str("123-45.6")).build()
     let p2 = marshal(n2)?
-    assert to_hex(p2).contains("ff") // NIBBLE_8 somewhere
+    assert to_hex(p2).contains("ff")
     assert unmarshal_packed(p2)?.attrs.get("v") == Option.Some(node_value_from_str("123-45.6"))
-    // hex uppercase
     let n3 = NodeBuilder.new("x").attr("v", node_value_from_str("DEADBEEF")).build()
     assert unmarshal_packed(marshal(n3)?)?.attrs.get("v") == Option.Some(node_value_from_str("DEADBEEF"))
-    // lowercase hex is raw binary; in attr position still string
     let n4 = NodeBuilder.new("x").attr("v", node_value_from_str("deadbeef")).build()
     assert unmarshal_packed(marshal(n4)?)?.attrs.get("v") == Option.Some(node_value_from_str("deadbeef"))
-    // raw string content decodes as bytes
     let n5 = NodeBuilder.new("x").string_content("hello world!").build()
     match unmarshal_packed(marshal(n5)?)?.content {
         Option.Some(NodeContent.Bytes(b)) => assert b == std.bytes.of_str("hello world!"),
         _ => assert false,
     }
-    // token content decodes as string
     let n6 = NodeBuilder.new("x").string_content("message").build()
     match unmarshal_packed(marshal(n6)?)?.content {
         Option.Some(NodeContent.String(s)) => assert s == "message",
         _ => assert false,
     }
-    // >127 bytes raw even if all digits
     let long = ""
     for _i in 0..200 { long.push("7") }
     let n7 = NodeBuilder.new("x").attr("v", node_value_from_str(long)).build()
@@ -168,18 +158,12 @@ test "decode errors" {
     assert err_code_of_node_bytes([248, 0]) == "InvalidNode"
     assert err_code_of_node_bytes([249, 0, 0]) == "InvalidNode"
     assert err_code_of_node_bytes([240]) == "InvalidNode"
-    // tag position invalid token byte inside list
     assert err_code_of_node_bytes([248, 1, 240]) == "InvalidToken:240"
     assert err_code_of_node_bytes([248, 1, 244]) == "InvalidToken:244"
-    // truncated binary payload
     assert err_code_of_node_bytes([248, 1, 252, 10, 65]) == "UnexpectedEof"
-    // invalid utf8 in tag: overlong
     assert err_code_of_node_bytes([248, 1, 252, 2, 192, 128]) == "InvalidUtf8:0:1"
-    // surrogate
     assert err_code_of_node_bytes([248, 1, 252, 3, 237, 160, 128]) == "InvalidUtf8:0:1"
-    // truncated utf8 sequence
     assert err_code_of_node_bytes([248, 1, 252, 1, 195]) == "InvalidUtf8:0:none"
-    // leftover
     let n = NodeBuilder.new("x").build()
     let packed = marshal(n)?
     let node_bytes: Vec<u8> = []
@@ -187,9 +171,7 @@ test "decode errors" {
     node_bytes.push(0)
     node_bytes.push(0)
     assert err_code_of_node_bytes(node_bytes) == "LeftoverData:2"
-    // nibble invalid 12 high half
     assert err_code_of_node_bytes([248, 3, 252, 1, 120, 252, 1, 107, 255, 1, 192]) == "InvalidToken:12"
-    // nibble 15 mid-string decodes as NUL byte
     let ok = unmarshal_ref([248, 3, 252, 1, 120, 252, 1, 107, 255, 1, 241])?
     match ok.get_attr("k") {
         Option.Some(ValueRef.String(s)) => {
@@ -222,14 +204,11 @@ test "format byte handling" {
         _ => "other",
     }
     assert e3 == "empty"
-    // zlib packed: format 2 + zlib("hello hello hello")
     let compressed: Vec<u8> = [2, 120, 156, 203, 72, 205, 201, 201, 87, 200, 64, 144, 0, 58, 46, 6, 125]
     assert unpack(compressed)? == std.bytes.of_str("hello hello hello")
-    // trailing garbage after zlib ignored
     compressed.push(99)
     compressed.push(99)
     assert unpack(compressed)? == std.bytes.of_str("hello hello hello")
-    // unmarshal_packed_ref rejects compressed
     let e4 = try { let _ = unmarshal_packed_ref(compressed)?; "ok" } catch {
         BinaryError.UnexpectedFormatByte(b) => "fmt:${b}",
         _ => "other",
@@ -251,50 +230,41 @@ test "jid parse and display" {
     let agent = Jid.from_str("123.4:7@g.us")?
     assert agent.user == "123" && agent.agent == 4 && agent.device == 7
     assert agent.display() == "123.4:7@g.us"
-    // agent inert on Pn display and identity
     let pn_agent = Jid.from_str("123.4@s.whatsapp.net")?
     assert pn_agent.display() == "123@s.whatsapp.net"
     assert pn_agent == Jid.pn("123")
     assert pn_agent.hash_value() == Jid.pn("123").hash_value()
-    // bare server
     let bare = Jid.from_str("lid")?
     assert bare.user == "" && bare.server == Server.Lid
     assert bare.display() == "lid"
     let bare2 = Jid.from_str("@g.us")?
     assert bare2.user == "" && bare2.server == Server.Group
-    // unknown server
     let e = try { let _ = Jid.from_str("123@unknown.example")?; "ok" } catch {
         JidError.InvalidFormat(m) => m.clone(),
         JidError.Parse(m) => m.clone(),
     }
     assert e == "unknown server (15 bytes)"
-    // fast lenient device
     let fast = parse_jid_fast("123:abc@s.whatsapp.net")
     match fast {
         Option.Some(p) => assert p.user == "123" && p.device == 0,
         Option.None => assert false,
     }
-    // fallback strict device error before server error
     let e2 = try { let _ = Jid.from_str("123:abc@unknown.example")?; "ok" } catch {
         JidError.InvalidFormat(m) => m.clone(),
         JidError.Parse(m) => m.clone(),
     }
     assert e2 == "invalid digit found in string"
-    // fallback agent range
     let e3 = try { let _ = Jid.from_str("123.999@unknown.example")?; "ok" } catch {
         JidError.InvalidFormat(m) => m.clone(),
         JidError.Parse(m) => m.clone(),
     }
     assert e3 == "Agent component out of range: 999"
-    // parse_jid_ref
     assert parse_jid_ref("123@c.us").is_some()
     assert parse_jid_ref("123@nope").is_none()
     assert parse_jid_ref("lid").is_none()
-    // phash / non-ad
     assert dev.to_non_ad_string() == "12345@s.whatsapp.net"
     assert dev.to_phash_form_string() == "12345.0:7@s.whatsapp.net"
     assert Jid.pn("1").to_phash_form_string() == "1.0:0@s.whatsapp.net"
-    // predicates
     assert Jid.status_broadcast().is_status_broadcast()
     assert Jid.pn("0").is_psa()
     assert Jid.pn("13135551234").is_bot()
@@ -303,7 +273,6 @@ test "jid parse and display" {
 }
 
 test "jid wire forms" {
-    // AD_JID
     let n = NodeBuilder.new("x").attr("from", node_value_from_jid(Jid.pn_device("12345", 7))).build()
     let back = unmarshal_packed(marshal(n)?)?
     match back.attrs.get("from") {
@@ -312,31 +281,26 @@ test "jid wire forms" {
         },
         _ => assert false,
     }
-    // JID_PAIR group
     let n2 = NodeBuilder.new("x").attr("to", node_value_from_jid(Jid.group("120363"))).build()
     match unmarshal_packed(marshal(n2)?)?.attrs.get("to") {
         Option.Some(NodeValue.Jid(j)) => assert j.server == Server.Group && j.user == "120363",
         _ => assert false,
     }
-    // string JID canonicalization: agent stripped on Pn, _n stripped
     let n3 = NodeBuilder.new("x").attr("from", node_value_from_str("12345.2_1@s.whatsapp.net")).build()
     match unmarshal_packed(marshal(n3)?)?.attrs.get("from") {
         Option.Some(NodeValue.Jid(j)) => assert j.user == "12345",
         _ => assert false,
     }
-    // string JID with device -> AD
     let n4 = NodeBuilder.new("x").attr("from", node_value_from_str("12345:3@lid")).build()
     match unmarshal_packed(marshal(n4)?)?.attrs.get("from") {
         Option.Some(NodeValue.Jid(j)) => assert j.device == 3 && j.server == Server.Lid,
         _ => assert false,
     }
-    // unknown server string JID encodes, decode rejects
     let n5 = NodeBuilder.new("x").attr("from", node_value_from_str("123@unknown.example")).build()
     let p5 = marshal(n5)?
     let node_bytes: Vec<u8> = []
     for i in 1..p5.len() { node_bytes.push(p5[i]) }
     assert err_code_of_node_bytes(node_bytes).starts_with("AttrParse:JID_PAIR unknown server")
-    // AD device out of range on encode
     let big = Jid { user: "1", server: Server.Pn, agent: 0, device: 300, integrator: 0 }
     let n6 = NodeBuilder.new("x").attr("from", node_value_from_jid(big)).build()
     let e = try { let _ = marshal(n6)?; "ok" } catch {
@@ -373,7 +337,7 @@ test "attrs parser" {
         _ => "other",
     }
     assert e2 == "nope"
-    assert p2.errors.len() == 1 // required_string does not accumulate
+    assert p2.errors.len() == 1
 }
 
 test "stream decoder" {
@@ -401,7 +365,6 @@ test "stream decoder" {
     s.close()?
     s.close()?
     s.finish()?
-    // leftover
     let with_junk = packed.clone()
     with_junk.push(0)
     let s2 = NodeStream.from_packed(with_junk)?
@@ -410,7 +373,6 @@ test "stream decoder" {
         _ => "other",
     }
     assert e == "left:1"
-    // close skips unread children with validation
     let s3 = NodeStream.from_packed(packed)?
     let _ = s3.open()?
     s3.close()?
@@ -432,14 +394,12 @@ test "zlib reader and pool" {
     let rest = r.read_to_end()?
     assert rest == std.bytes.of_str(" hello hello")
     assert r.stream_ended()
-    // truncated
     let trunc: Vec<u8> = [120, 156, 203, 72]
     let e2 = try { let _ = decompress_zlib_pooled(trunc, 1024)?; "ok" } catch {
         BinaryError.Io { message, .. } => message.clone(),
         _ => "other",
     }
     assert e2.contains("truncated")
-    // pool
     let pool = ZlibPool.new()
     assert pool.parked_states() == 0
     pool.warm_pool()
@@ -493,7 +453,6 @@ test "serde json" {
     let back = node_from_json(json)?
     assert back == n
     assert node_ref_to_json(n.as_node_ref()) == json
-    // c.us collapse, extra field ignored
     let j = jid_from_json("{\"user\":\"1\",\"server\":\"c.us\",\"agent\":0,\"device\":0,\"integrator\":0,\"extra\":true}")?
     assert j.server == Server.Pn
     let e = try { let _ = jid_from_json("{\"user\":\"1\"}")?; "ok" } catch {
@@ -511,7 +470,6 @@ test "serde json" {
 }
 
 test "depth limit asymmetry" {
-    // build deep node: encode has no cap, decode rejects >=128
     let n = NodeBuilder.new("leaf").build()
     for _i in 0..200 {
         n = NodeBuilder.new("x").children([n]).build()
@@ -553,7 +511,6 @@ test "property roundtrip generated nodes" (seed: u64) {
         let node = b.build()
         let packed = marshal(node)?
         let back = unmarshal_packed(packed)?
-        // re-encode of decoded form is canonical and stable
         let repacked = marshal(back)?
         let back2 = unmarshal_packed(repacked)?
         assert marshal(back2)? == repacked

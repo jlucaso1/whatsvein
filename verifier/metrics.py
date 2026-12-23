@@ -1,19 +1,5 @@
-"""Deterministic LOC / token counting, shared by the verifier and the bench.
-
-One counter for Blood and Rust so numbers are comparable across the port.
-
-Definitions (fixed; change them only with a schema bump in the verdict):
-- lines:   physical lines (a final line without newline still counts).
-- loc:     lines that contain code after stripping comments and whitespace.
-- tokens:  lexical tokens outside comments and whitespace. Identifiers and
-           keywords are one token, numbers are one, a string or char literal
-           is one, and every punctuation character is one (so `->` is two).
-           Rust lifetimes therefore count as two tokens (`'` + name); this is
-           an approximation, applied identically to every file.
-- bytes:   raw file size.
-
-The scanner is a small state machine (normal / string / raw-string / char /
-line-comment / block-comment). Block comments do not nest.
+"""LOC and token counter shared by verifier and bench.
+Lines are physical. LOC is code lines outside comments. Tokens are lexical tokens outside comments and whitespace. Each punctuation character is one token, so Rust lifetimes count as two.
 """
 
 from __future__ import annotations
@@ -47,7 +33,6 @@ def count_text(text: str) -> dict:
         if c in " \t\r":
             i += 1
             continue
-        # Comments.
         if text.startswith("//", i):
             j = text.find("\n", i)
             advance_to(n if j == -1 else j)
@@ -60,9 +45,7 @@ def count_text(text: str) -> dict:
             j = text.find("\n", i)
             advance_to(n if j == -1 else j)
             continue
-        # From here on, this line contains code.
         code_lines.add(line)
-        # Rust raw string: r"..." or r#"..."# (also br#"..."#).
         m = re.match(r'(?:br|r)(#+)"', text[i:])
         if m:
             closer = '"' + m.group(1)
@@ -70,7 +53,6 @@ def count_text(text: str) -> dict:
             advance_to(n if j == -1 else j + len(closer))
             tokens += 1
             continue
-        # String literal (also Blood interpolated strings; escapes honoured).
         if c == '"':
             j = i + 1
             while j < n:
@@ -86,17 +68,15 @@ def count_text(text: str) -> dict:
             advance_to(min(j, n))
             tokens += 1
             continue
-        # Char literal 'x' / '\n' / '\'' — but not a Rust lifetime 'a.
         if c == "'":
             m = re.match(r"'(?:\\.|[^'\\\n])'", text[i:])
             if m:
                 advance_to(i + m.end())
                 tokens += 1
                 continue
-            tokens += 1  # lifetime quote; the name is counted next round
+            tokens += 1  # Lifetime quote. The name counts next round.
             i += 1
             continue
-        # Identifier / keyword.
         if _IDENT_START.match(c):
             j = i + 1
             while j < n and _IDENT_CHAR.match(text[j]):
@@ -104,7 +84,6 @@ def count_text(text: str) -> dict:
             advance_to(j)
             tokens += 1
             continue
-        # Number (suffixes and separators stay inside: 1_000u64, 0xAB, 1.5).
         if c.isdigit():
             j = i + 1
             while j < n and _NUMBER_CHAR.match(text[j]):
@@ -115,7 +94,6 @@ def count_text(text: str) -> dict:
             advance_to(j)
             tokens += 1
             continue
-        # Any other single punctuation character.
         tokens += 1
         i += 1
 
@@ -132,7 +110,6 @@ def count_file(path: Path) -> dict:
 
 def count_tree(root: Path, suffixes: tuple[str, ...],
                exclude_dirs: frozenset[str] = frozenset({".blood", ".git", "target"})) -> dict:
-    """Per-file counts for files under root with the given suffixes, plus totals."""
     files: dict[str, dict] = {}
     if root.is_dir():
         for path in sorted(root.rglob("*")):

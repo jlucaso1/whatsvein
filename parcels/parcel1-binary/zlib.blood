@@ -1,9 +1,7 @@
 namespace parcel1_binary
 
-// Zlib pool + InflateReader (PUBLIC_SPEC section 8). Blood has no globals,
-// so pool state is an explicit ZlibPool value with the same observable
-// operations; readers park into it on close().
 
+// Blood has no globals, so pool state is an explicit ZlibPool.
 pub const ZLIB_CHUNK: u64 = 65536
 
 pub struct ZlibPool {
@@ -32,9 +30,6 @@ pub fn zlib_exceeds_msg(max: u64) -> str {
     "decompressed payload exceeds ${max} bytes"
 }
 
-// One prefix inflation: decode up to cap bytes. Returns
-// (status, written, consumed) with status 0=complete 1=prefix 2=need-input,
-// or fails with the mapped io error for corrupt input.
 pub fn inflate_prefix(input: [u8], cap: u64, mut out: Vec<u8>) -> (u64, u64, u64) fails { BinaryError } {
     let opts = std.compress.deflate.Options {
         max_out: cap,
@@ -65,8 +60,6 @@ pub fn decompress_zlib_pooled(compressed: [u8], max: u64) -> Vec<u8> fails { Bin
         fail zlib_io_error("zlib stream truncated (no progress)")
     }
     if status == 1 {
-        // Prefix reached at max+1 is handled above; reaching exactly the cap
-        // without finishing means more output exists.
         fail zlib_io_error(zlib_exceeds_msg(max))
     }
     out
@@ -118,11 +111,10 @@ pub fn InflateReader.compressed_progress(r: InflateReader) -> (u64, u64) {
 }
 pub fn InflateReader.stream_ended(r: InflateReader) -> bool { r.ended }
 
+// Never decode past max+1, so an over-limit stream errors instead of allocating.
 pub fn InflateReader.ensure(mut r: InflateReader, need: u64) -> bool fails { BinaryError } {
     if r.buf.len() >= need { return true }
     if r.ended { return false }
-    // Grow in chunk multiples like the oracle's buffered reader, but never
-    // decode past max+1 so an over-limit stream errors instead of allocating.
     let target = r.consumed_total + need
     let rounded = ((target + r.chunk - 1) / r.chunk) * r.chunk
     let cap = if rounded > r.max + 1 { r.max + 1 } else { rounded }
@@ -137,7 +129,6 @@ pub fn InflateReader.ensure(mut r: InflateReader, need: u64) -> bool fails { Bin
     if status == 1 && written == r.max + 1 {
         fail zlib_io_error(zlib_exceeds_msg(r.max))
     }
-    // buf = decoded[consumed_total..]
     let fresh: Vec<u8> = []
     let i = r.consumed_total
     while i < decoded.len() {

@@ -1,14 +1,6 @@
-/// Minimal WhatsApp binary codec: node / token / JID encode+decode,
-/// wire-compatible with the Rust oracle `wacore/binary` (encoder.rs,
-/// decoder.rs, token.rs, jid.rs), including its error taxonomy and its
-/// deliberate asymmetries (depth cap on decode only, LIST_8,0 content
-/// decoding to an empty child list, interop outbound not round-tripping).
 namespace parcel0_spike.codec
+// Wire-compatible with the Rust oracle, including its asymmetries. The depth cap is decode only.
 
-/// Oracle error taxonomy (`wacore/binary` BinaryError). Payloads mirror the
-/// oracle: InvalidToken carries the offending token/nibble, LeftoverData the
-/// trailing byte count, InvalidUtf8 (valid_up_to, error_len) with
-/// error_len = -1 for an unexpected end, AttrParse/Zlib the oracle message.
 @derive(Eq)
 pub enum CodecError {
     InvalidToken(u8)
@@ -40,7 +32,6 @@ pub fn CodecError.code(e: CodecError) -> str {
     }
 }
 
-/// JID text-parse error; message mirrors the oracle's JidError display.
 @derive(Eq)
 pub enum JidError {
     InvalidFormat(str)
@@ -103,7 +94,7 @@ pub fn Server.name(s: Server) -> str {
     }
 }
 
-/// Known servers only; `c.us` collapses to Pn so it can never be rendered back.
+// c.us collapses to Pn, so it can never render back.
 pub fn Server.parse(s: str) -> Option<Server> {
     match s {
         "s.whatsapp.net" => .Some(.Pn)
@@ -145,9 +136,6 @@ pub struct Jid {
     pub integrator: u16 = 0
 }
 
-/// Oracle display: `user[.agent][:device]@server`; agent renders only
-/// outside Pn/Lid/Hosted/HostedLid, and an empty user renders as the
-/// bare server name.
 pub fn Jid.to_str(j: Jid) -> str {
     if j.user.len() == 0 {
         return j.server.name().clone()
@@ -208,9 +196,6 @@ priv fn rfind_byte(b: [u8], needle: u8, to: u64) -> Option<u64> {
     }
 }
 
-/// What the string classifier learned about a JID-shaped string: where the
-/// user ends, where the raw server starts, the AD device (only for servers
-/// whose domain byte round-trips) and the resolved server when known.
 @derive(Copy, Eq)
 priv struct JidMeta {
     user_end: u64
@@ -276,10 +261,6 @@ priv fn parse_u16(s: str) -> Option<u64> {
     }
 }
 
-/// Oracle text parse: `user[.agent][:device]@server`, a bare known server
-/// parses as empty user, device/agent that do not fit u16/u8 fall back to
-/// 0 (device suffix still stripped; oversized agent stays in the user),
-/// `@lid` keeps dots in the user, unknown server is the only failure.
 pub fn Jid.parse_checked(s: str) -> Jid fails { JidError } {
     let b: [u8] = s
     let at = find_byte(b, '@', 0, b.len())
@@ -326,7 +307,6 @@ pub fn Jid.parse_checked(s: str) -> Jid fails { JidError } {
     Jid { user: s[0..user_end].clone(), server, agent, device }
 }
 
-/// Parse `user[:device]@server`; unknown server is `.None`.
 pub fn Jid.parse(s: str) -> Option<Jid> {
     try { .Some(Jid.parse_checked(s)?) } catch { _ => .None }
 }
@@ -359,7 +339,6 @@ pub struct Node {
 
 priv const MAX_DEPTH: u64 = 128
 
-// ---------- encode ----------
 
 priv fn write_binary(mut out: std.bytes.Bytes, data: [u8]) fails { CodecError } {
     let n = data.len()
@@ -468,8 +447,6 @@ priv fn write_jid_parts(
 
 priv fn write_jid(mut out: std.bytes.Bytes, j: Jid) fails { CodecError } {
     if j.server is .Interop && j.integrator != 0 {
-        // Outbound form only (no server field); the decoder reads a server
-        // back, mirroring the oracle's deliberate direction asymmetry.
         out.push_byte(INTEROP_JID)
         write_string(mut out, j.user)?
         out.push_u16_be(j.device)
@@ -486,8 +463,6 @@ priv fn write_jid(mut out: std.bytes.Bytes, j: Jid) fails { CodecError } {
     }
 }
 
-/// String classification order mirrors the oracle: empty, token, packed
-/// nibble, packed hex, JID (<= 48 bytes), raw binary.
 priv fn write_string(mut out: std.bytes.Bytes, s: str) fails { CodecError } {
     if s.len() == 0 {
         out.push_byte(BINARY_8)
@@ -536,8 +511,6 @@ priv fn write_list_start(mut out: std.bytes.Bytes, n: u64) fails { CodecError } 
     }
 }
 
-/// No depth cap on encode: the oracle encodes arbitrarily deep nodes and
-/// its own decoder then rejects them (pinned asymmetry).
 priv fn write_node(mut out: std.bytes.Bytes, node: Node, depth: u64) fails { CodecError } {
     let list_len = 1 + node.attrs.len() * 2 + match node.content {
         .Some(_) => 1
@@ -565,7 +538,6 @@ priv fn write_node(mut out: std.bytes.Bytes, node: Node, depth: u64) fails { Cod
     }
 }
 
-/// Marshal: FORMAT_PLAIN prefix + node.
 pub fn encode(node: Node) -> Vec<u8> fails { CodecError } {
     let out = std.bytes.Bytes.with_capacity(256)
     out.push_byte(0)
@@ -573,14 +545,12 @@ pub fn encode(node: Node) -> Vec<u8> fails { CodecError } {
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// One string value on its own (no format prefix), for tests and benches.
 pub fn encode_str(s: str) -> Vec<u8> fails { CodecError } {
     let out = std.bytes.Bytes.new()
     write_string(mut out, s)?
     std.bytes.Bytes.into_vec(move out)
 }
 
-// ---------- decode ----------
 
 priv fn read_u8(data: [u8], mut pos: u64) -> u8 fails { CodecError } {
     if pos >= data.len() {
@@ -622,8 +592,6 @@ priv fn read_bytes(data: [u8], mut pos: u64, n: u64) -> Vec<u8> fails { CodecErr
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Rust Utf8Error details: (valid_up_to, error_len), error_len -1 when the
-/// input ends mid-sequence. Ranges mirror the Unicode well-formed table.
 priv fn utf8_error(data: [u8]) -> (u64, i64) {
     loop (i: u64 = 0) {
         if i >= data.len() {
@@ -809,7 +777,6 @@ priv fn read_fb_jid(data: [u8], mut pos: u64) -> Jid fails { CodecError } {
     Jid { user, server: .Messenger, device }
 }
 
-/// A value read as a string: JID forms render, LIST_EMPTY is `.None`.
 priv fn read_value_string_from(data: [u8], mut pos: u64, tag: u8) -> Option<str> fails { CodecError } {
     match tag {
         0 => .None
@@ -849,7 +816,6 @@ priv fn read_value_string(data: [u8], mut pos: u64) -> Option<str> fails { Codec
     read_value_string_from(data, mut pos, tag)?
 }
 
-/// An attribute value: JID forms stay typed, LIST_EMPTY becomes empty text.
 priv fn read_value(data: [u8], mut pos: u64) -> Value fails { CodecError } {
     let tag = read_u8(data, mut pos)?
     match tag {
@@ -940,12 +906,11 @@ priv fn read_node(data: [u8], mut pos: u64, depth: u64) -> Node fails { CodecErr
     Node { tag, attrs, content }
 }
 
-/// Marshal: FORMAT_PLAIN prefix + node bytes.
+// No depth cap on encode. The oracle decoder rejects deep nodes.
 pub fn marshal(node: Node) -> Vec<u8> fails { CodecError } {
     encode(node)?
 }
 
-/// Unmarshal node bytes (no format byte), exactly consumed.
 pub fn unmarshal_ref(data: [u8]) -> Node fails { CodecError } {
     let pos: u64 = 0
     let node = read_node(data, mut pos, 0)?
@@ -955,8 +920,6 @@ pub fn unmarshal_ref(data: [u8]) -> Node fails { CodecError } {
     node
 }
 
-/// Unmarshal a packed payload: format byte must be FORMAT_PLAIN and at
-/// least one node byte must follow.
 pub fn unmarshal_packed_ref(data: [u8]) -> Node fails { CodecError } {
     if data.len() < 2 {
         fail .EmptyData
@@ -967,12 +930,10 @@ pub fn unmarshal_packed_ref(data: [u8]) -> Node fails { CodecError } {
     unmarshal_ref(data[1..data.len()])?
 }
 
-/// Packed payload entrypoint kept under the spike's original name.
 pub fn decode(data: [u8]) -> Node fails { CodecError } {
     unmarshal_packed_ref(data)?
 }
 
-/// Validate a plain packed payload without decoding the node.
 pub fn check_plain_payload(data: [u8]) -> bool fails { CodecError } {
     if data.len() < 2 {
         fail .EmptyData
@@ -983,8 +944,7 @@ pub fn check_plain_payload(data: [u8]) -> bool fails { CodecError } {
     true
 }
 
-/// Strip the format byte, inflating zlib when bit 2 is set (any other bit
-/// is ignored, as in the oracle); decompressed ceiling 16 MiB.
+// Inflate when bit 2 is set. Decompressed ceiling is 16 MiB.
 pub fn unpack(data: [u8]) -> Vec<u8> fails { CodecError } {
     if data.len() == 0 {
         fail .EmptyData
@@ -1004,7 +964,6 @@ pub fn unpack(data: [u8]) -> Vec<u8> fails { CodecError } {
     }
 }
 
-/// One string value on its own, exactly consumed.
 pub fn decode_str(data: [u8]) -> str fails { CodecError } {
     let pos: u64 = 0
     let value = match read_value_string(data, mut pos)? {

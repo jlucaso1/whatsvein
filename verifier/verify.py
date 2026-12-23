@@ -1,25 +1,6 @@
 #!/usr/bin/env python3
-"""Verifier for whatsapp-blood parcels. Pure deterministic code: no model
-declares the verdict, this program does, from hashes + exit codes + counts.
-
-Reads a sealed contract (default contract/sealed/parcel0/), verifies its
-MANIFEST hashes, runs the candidate (default parcels/parcel0-spike/) against
-the sealed checks plus `blood check` / `blood test`, measures LOC/tokens,
-and emits a verdict as JSON + text. Exit 0 = PASS, 1 = FAIL, 2 = the
-verifier itself could not run.
-
-Contract format (see verifier/README.md for the full spec):
-  contract/sealed/parcel0/
-    MANIFEST.json | MANIFEST | manifest.json | SHA256SUMS[.txt]
-    fixtures/          data for checks (hash-verified, copied to overlay)
-    checks/            runnable checks: *.blood, *.py, *.sh, *.json
-  A JSON manifest may also list "checks": [relpaths] explicitly and
-  "gates": {"max_loc": N, "max_tokens": N}.
-
-Sealed .blood checks run inside a throwaway copy (overlay) of the candidate
-so they can reference the candidate's namespaces; the candidate and the
-sealed tree are never mutated. The overlay lives under verifier/.work on
-the workspace disk, not /tmp (small tmpfs; the Blood store does not fit).
+"""Verifier for whatsapp-blood parcels.
+Sealed checks run only after manifest hashes pass, in a throwaway overlay (not /tmp). Exit 0 PASS, 1 FAIL, 2 verifier error.
 """
 
 from __future__ import annotations
@@ -191,7 +172,6 @@ def main() -> int:
     manifest_path: Path | None = None
     check_files: list[Path] = []
 
-    # ---- contract presence + manifest hashes -------------------------------
     contract_ok = v.add(
         "contract.present",
         "pass" if contract.is_dir() else "fail",
@@ -221,10 +201,7 @@ def main() -> int:
                     problems.append(f"{rel}: listed but missing")
                 elif sha256_file(target) != expected.lower():
                     problems.append(f"{rel}: sha256 mismatch")
-            # MANIFEST.sha256 is the companion seal: it lists every sealed
-            # file plus MANIFEST.json itself (the JSON manifest cannot list
-            # its own hash, nor the companion's). When present it is
-            # verified line by line instead of counting as unsealed.
+            # MANIFEST.sha256 also lists MANIFEST.json. The JSON manifest cannot list its own hash.
             companion = contract / "MANIFEST.sha256"
             sealed_names = {manifest_path.name}
             if companion.is_file() and companion != manifest_path:
@@ -257,7 +234,6 @@ def main() -> int:
     else:
         v.add("contract.manifest_hashes", "skipped", "no manifest to verify against")
 
-    # ---- sealed checks discovery -------------------------------------------
     if contract_ok:
         listed_checks = manifest_extra.get("checks")
         if listed_checks:
@@ -278,7 +254,6 @@ def main() -> int:
     else:
         v.add("contract.checks_present", "skipped", "no contract dir")
 
-    # ---- candidate presence + metrics --------------------------------------
     blood_sources = [p for p in tree_files(candidate) if p.suffix == ".blood"] \
         if candidate.is_dir() else []
     candidate_ok = candidate.is_dir() and (candidate / "package.blood").is_file() \
@@ -308,9 +283,7 @@ def main() -> int:
               "pass" if totals["tokens"] <= gates["max_tokens"] else "fail",
               f"tokens={totals['tokens']} max={gates['max_tokens']}")
 
-    # ---- execution ----------------------------------------------------------
-    # Sealed checks only run on a contract whose hashes verified: running
-    # tampered/unsealed checks would produce a meaningless verdict.
+    # Run sealed checks only on a verified contract.
     sealed_ok = v.passed("contract.manifest_hashes") and v.passed("contract.checks_present")
     exec_ids = ["candidate.blood_check", "candidate.blood_test"] + \
         [f"sealed.{p.relative_to(contract).as_posix()}" for p in check_files] \
@@ -427,7 +400,6 @@ def main() -> int:
             if not args.keep_work:
                 shutil.rmtree(work, ignore_errors=True)
 
-    # ---- verdict ------------------------------------------------------------
     summary = {status: sum(1 for c in v.checks if c["status"] == status)
                for status in ("pass", "fail", "skipped")}
     summary["total"] = len(v.checks)

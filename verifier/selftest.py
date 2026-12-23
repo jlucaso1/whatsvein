@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the verifier harness with synthetic inputs it creates itself.
-
-Cases (each runs verify.py as a subprocess against a fresh tree):
-  A synthetic contract + candidate that satisfies it  -> PASS (exit 0)
-  B empty candidate                                   -> FAIL (exit 1)
-  C fixture tampered after sealing                    -> FAIL, sealed checks
-                                                         refused (skipped)
-  D contract missing entirely                         -> FAIL, clearly named
-  E candidate whose own blood test fails              -> FAIL
-
-Work lives under verifier/.work-selftest on the workspace disk (not /tmp).
-Exit 0 only if every case matches its expected verdict.
-"""
+"""Synthetic verifier tests. Exit 0 only if every case matches."""
 
 from __future__ import annotations
 
