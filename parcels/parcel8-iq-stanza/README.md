@@ -7,7 +7,8 @@ text), the group IQ specs (create, query, participating, batch,
 participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
-notifications, privacy settings, blocklist, contacts profile picture),
+notifications, privacy settings, blocklist, contacts profile picture,
+prekeys),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -55,6 +56,10 @@ Std and official Blood packages only. No third-party dependencies.
 - `blocklist.blood` - blocklist action, protocol node error forms, item request and entry node forms, response parse, get and update specs.
 - `blocklist_conditional.blood` - conditional blocklist fetch with shape rules and item completeness counts.
 - `contacts.blood` - profile picture fetch build and parse in regular and community forms, lookup helpers, set picture build and parse.
+- `prekeys.blood` - prekey parse errors, fetch reason wire table, Kyber constants, count spec, digest spec.
+- `prekeys_specs.blood` - fetch spec build, upload and rotate specs, Kyber node build and parse, PQ set and add specs.
+- `prekeys_nodes.blood` - signed and one-time prekey protocol nodes, bundle user node build and parse.
+- `prekeys_fetch.blood` - lenient fetch outcome parse with rejected devices, identity keys spec build and parse.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

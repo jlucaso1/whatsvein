@@ -1,0 +1,246 @@
+namespace parcel8_iq_stanza
+
+pub struct PreKeyAccountIdentity {
+    pub jid: Jid,
+    pub key: Vec<u8>,
+}
+
+pub struct PreKeyFetchSpec {
+    pub jids: Vec<Jid>,
+    pub reason: Option<PreKeyFetchReason>,
+    pub account_identities: Vec<PreKeyAccountIdentity>,
+    pub pq_support: bool,
+}
+
+pub fn pre_key_fetch_new(jids: Vec<Jid>) -> PreKeyFetchSpec {
+    PreKeyFetchSpec { jids: jids.clone(), reason: Option.None, account_identities: [], pq_support: false }
+}
+
+pub fn pre_key_fetch_with_reason(jids: Vec<Jid>, reason: PreKeyFetchReason) -> PreKeyFetchSpec {
+    PreKeyFetchSpec { jids: jids.clone(), reason: Option.Some(reason.clone()), account_identities: [], pq_support: false }
+}
+
+pub fn pre_key_fetch_with_pq_support(spec: PreKeyFetchSpec, flag: bool) -> PreKeyFetchSpec {
+    let out = spec.clone()
+    out.pq_support = flag
+    out
+}
+
+pub fn pre_key_fetch_with_account_identities(spec: PreKeyFetchSpec, entries: Vec<PreKeyAccountIdentity>) -> PreKeyFetchSpec {
+    let out = spec.clone()
+    out.account_identities = entries.clone()
+    out
+}
+
+pub fn pre_key_fetch_build(spec: PreKeyFetchSpec) -> InfoQuery {
+    let users: Vec<Node> = []
+    for j in spec.jids.clone() {
+        let attrs: Vec<Attr> = [Attr { key: "jid", value: j.render() }]
+        match spec.reason.clone() {
+            Option.Some(r) => attrs.push(Attr { key: "reason", value: r.wire() }),
+            Option.None => {}
+        }
+        users.push(Node { tag: "user", attrs: attrs.clone(), content: NodeContent.Empty })
+    }
+    let key_attrs: Vec<Attr> = []
+    if spec.pq_support {
+        key_attrs.push(Attr { key: "pqsupport", value: "true" })
+    }
+    let key_node = Node { tag: "key", attrs: key_attrs.clone(), content: NodeContent.Nodes(users.clone()) }
+    iq_get("encrypt", empty_jid(Server.Pn), NodeContent.Nodes([key_node]))
+}
+
+pub struct PreKeyUploadEntry {
+    pub id: u32,
+    pub public: Vec<u8>,
+}
+
+pub struct PreKeyUploadSpec {
+    pub registration_id: u32,
+    pub identity_key: Vec<u8>,
+    pub signed_pre_key_id: u32,
+    pub signed_pre_key_public: Vec<u8>,
+    pub signed_pre_key_signature: Vec<u8>,
+    pub pre_keys: Vec<PreKeyUploadEntry>,
+}
+
+pub fn pre_key_upload_new(registration_id: u32, identity_key: Vec<u8>, signed_pre_key_id: u32, signed_pre_key_public: Vec<u8>, signed_pre_key_signature: Vec<u8>, pre_keys: Vec<PreKeyUploadEntry>) -> PreKeyUploadSpec {
+    PreKeyUploadSpec {
+        registration_id,
+        identity_key: identity_key.clone(),
+        signed_pre_key_id,
+        signed_pre_key_public: signed_pre_key_public.clone(),
+        signed_pre_key_signature: signed_pre_key_signature.clone(),
+        pre_keys: pre_keys.clone(),
+    }
+}
+
+priv fn pk_bytes_node(tag: str, bytes: Vec<u8>) -> Node {
+    Node { tag: tag.clone(), attrs: [], content: NodeContent.Bytes(bytes.clone()) }
+}
+
+pub fn pre_key_upload_build(spec: PreKeyUploadSpec) -> InfoQuery {
+    let key_nodes: Vec<Node> = []
+    for e in spec.pre_keys.clone() {
+        key_nodes.push(Node {
+            tag: "key",
+            attrs: [],
+            content: NodeContent.Nodes([
+                pk_bytes_node("id", pk_trunc3(e.id)),
+                pk_bytes_node("value", e.public.clone()),
+            ]),
+        })
+    }
+    let content: Vec<Node> = [
+        pk_bytes_node("registration", pk_u32_be(spec.registration_id)),
+        pk_bytes_node("type", [5]),
+        pk_bytes_node("identity", spec.identity_key.clone()),
+        Node { tag: "list", attrs: [], content: NodeContent.Nodes(key_nodes.clone()) },
+        Node {
+            tag: "skey",
+            attrs: [],
+            content: NodeContent.Nodes([
+                pk_bytes_node("id", pk_trunc3(spec.signed_pre_key_id)),
+                pk_bytes_node("value", spec.signed_pre_key_public.clone()),
+                pk_bytes_node("signature", spec.signed_pre_key_signature.clone()),
+            ]),
+        },
+    ]
+    iq_set("encrypt", empty_jid(Server.Pn), NodeContent.Nodes(content.clone()))
+}
+
+pub fn pre_key_upload_parse(spec: PreKeyUploadSpec, node: Node) -> bool {
+    true
+}
+
+pub struct RotateSignedPreKeySpec {
+    pub id: u32,
+    pub public: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+pub fn rotate_signed_pre_key_new(id: u32, public: Vec<u8>, signature: Vec<u8>) -> RotateSignedPreKeySpec {
+    RotateSignedPreKeySpec { id, public: public.clone(), signature: signature.clone() }
+}
+
+pub fn rotate_signed_pre_key_build(spec: RotateSignedPreKeySpec) -> InfoQuery {
+    let skey = signed_pre_key_to_node(signed_pre_key_new(spec.id, spec.public.clone(), spec.signature.clone()))
+    let rotate = Node { tag: "rotate", attrs: [], content: NodeContent.Nodes([skey]) }
+    iq_set("encrypt", empty_jid(Server.Pn), NodeContent.Nodes([rotate]))
+}
+
+pub fn rotate_signed_pre_key_parse(spec: RotateSignedPreKeySpec, node: Node) -> bool {
+    true
+}
+
+pub struct KyberPreKeyNode {
+    pub id: u32,
+    pub public: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+pub fn kyber_pre_key_new(id: u32, public: Vec<u8>, signature: Vec<u8>) -> KyberPreKeyNode {
+    KyberPreKeyNode { id, public: public.clone(), signature: signature.clone() }
+}
+
+pub fn kyber_pre_key_to_node(key: KyberPreKeyNode, tag: str) -> Node {
+    Node {
+        tag: tag.clone(),
+        attrs: [],
+        content: NodeContent.Nodes([
+            pk_bytes_node("id", pk_trunc3(key.id)),
+            pk_bytes_node("value", key.public.clone()),
+            pk_bytes_node("signature", key.signature.clone()),
+        ]),
+    }
+}
+
+pub fn parse_kyber_pre_key(node: Node) -> Option<KyberPreKeyNode> {
+    let id: u32 = match optional_child(node.clone(), "id") {
+        Option.Some(id_node) => match node_bytes_content(id_node.clone()) {
+            Option.Some(b) => match pk_expand3(b.clone()) {
+                Option.Some(v) => v,
+                Option.None => return Option.None,
+            },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    if id >= KYBER_PRE_KEY_ID_LIMIT {
+        return Option.None
+    }
+    let public: Vec<u8> = match optional_child(node.clone(), "value") {
+        Option.Some(value_node) => match node_bytes_content(value_node.clone()) {
+            Option.Some(b) => if b.len() == KYBER_PUBLIC_KEY_SIZE { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let signature: Vec<u8> = match optional_child(node.clone(), "signature") {
+        Option.Some(sig_node) => match node_bytes_content(sig_node.clone()) {
+            Option.Some(b) => if b.len() == 64 { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    Option.Some(KyberPreKeyNode { id, public: public.clone(), signature: signature.clone() })
+}
+
+pub fn kyber_pre_key_from_bundle_node(node: Node) -> Option<KyberPreKeyNode> {
+    match optional_child(node.clone(), "pqkey") {
+        Option.Some(k) => parse_kyber_pre_key(k.clone()),
+        Option.None => match optional_child(node.clone(), "pq") {
+            Option.Some(k) => parse_kyber_pre_key(k.clone()),
+            Option.None => Option.None,
+        },
+    }
+}
+
+priv fn pk_pq_list_node(keys: Vec<KyberPreKeyNode>) -> Node {
+    let children: Vec<Node> = []
+    for k in keys.clone() {
+        children.push(kyber_pre_key_to_node(k.clone(), "key"))
+    }
+    Node { tag: "pq_list", attrs: [], content: NodeContent.Nodes(children.clone()) }
+}
+
+pub struct PqPreKeySetSpec {
+    pub last_resort: KyberPreKeyNode,
+    pub keys: Vec<KyberPreKeyNode>,
+}
+
+pub fn pq_pre_key_set_new(last_resort: KyberPreKeyNode, keys: Vec<KyberPreKeyNode>) -> PqPreKeySetSpec {
+    PqPreKeySetSpec { last_resort: last_resort.clone(), keys: keys.clone() }
+}
+
+pub fn pq_pre_key_set_build(spec: PqPreKeySetSpec) -> InfoQuery {
+    let content: Vec<Node> = [
+        kyber_pre_key_to_node(spec.last_resort.clone(), "pq_last_resort_key"),
+        pk_pq_list_node(spec.keys.clone()),
+    ]
+    iq_set("encrypt", empty_jid(Server.Pn), NodeContent.Nodes(content.clone()))
+}
+
+pub fn pq_pre_key_set_parse(spec: PqPreKeySetSpec, node: Node) -> bool {
+    true
+}
+
+pub struct PqPreKeyAddSpec {
+    pub keys: Vec<KyberPreKeyNode>,
+}
+
+pub fn pq_pre_key_add_new(keys: Vec<KyberPreKeyNode>) -> PqPreKeyAddSpec {
+    PqPreKeyAddSpec { keys: keys.clone() }
+}
+
+pub fn pq_pre_key_add_build(spec: PqPreKeyAddSpec) -> InfoQuery {
+    let content: Vec<Node> = [
+        Node { tag: "op", attrs: [Attr { key: "mode", value: "add" }], content: NodeContent.Empty },
+        pk_pq_list_node(spec.keys.clone()),
+    ]
+    iq_set("encrypt", empty_jid(Server.Pn), NodeContent.Nodes(content.clone()))
+}
+
+pub fn pq_pre_key_add_parse(spec: PqPreKeyAddSpec, node: Node) -> bool {
+    true
+}

@@ -1,0 +1,168 @@
+namespace parcel8_iq_stanza
+
+priv fn pk_req_bytes(node: Node, tag: str) -> Vec<u8> fails { PreKeyParseError } {
+    let child = try { required_child(node.clone(), tag.clone())? } catch { e => fail PreKeyParseError.Structure(e) }
+    match node_bytes_content(child.clone()) {
+        Option.Some(b) => b.clone(),
+        Option.None => fail PreKeyParseError.MissingBytes(tag.clone()),
+    }
+}
+
+pub struct SignedPreKeyNode {
+    pub id: u32,
+    pub public_bytes: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+pub fn signed_pre_key_new(id: u32, public_bytes: Vec<u8>, signature: Vec<u8>) -> SignedPreKeyNode {
+    SignedPreKeyNode { id, public_bytes: public_bytes.clone(), signature: signature.clone() }
+}
+
+pub fn signed_pre_key_to_node(value: SignedPreKeyNode) -> Node {
+    Node {
+        tag: "skey",
+        attrs: [],
+        content: NodeContent.Nodes([
+            pk_bytes_node("id", pk_trunc3(value.id)),
+            pk_bytes_node("value", value.public_bytes.clone()),
+            pk_bytes_node("signature", value.signature.clone()),
+        ]),
+    }
+}
+
+pub fn parse_signed_pre_key_node(node: Node) -> SignedPreKeyNode fails { PreKeyParseError } {
+    if node.tag != "skey" {
+        fail PreKeyParseError.UnexpectedTag { expected: "skey".clone(), actual: node.tag.clone() }
+    }
+    let id_bytes = pk_req_bytes(node.clone(), "id")?
+    let id: u32 = match pk_expand3(id_bytes.clone()) {
+        Option.Some(v) => v,
+        Option.None => fail PreKeyParseError.InvalidIdLength(id_bytes.len()),
+    }
+    let public_bytes = pk_req_bytes(node.clone(), "value")?
+    if public_bytes.len() != 32 {
+        fail PreKeyParseError.InvalidLength { name: "signed prekey public key".clone(), length: 32 }
+    }
+    let signature = pk_req_bytes(node.clone(), "signature")?
+    if signature.len() != 64 {
+        fail PreKeyParseError.InvalidLength { name: "signed prekey signature".clone(), length: 64 }
+    }
+    SignedPreKeyNode { id, public_bytes: public_bytes.clone(), signature: signature.clone() }
+}
+
+pub struct OneTimePreKeyNode {
+    pub id: u32,
+    pub public_bytes: Vec<u8>,
+}
+
+pub fn one_time_pre_key_new(id: u32, public_bytes: Vec<u8>) -> OneTimePreKeyNode {
+    OneTimePreKeyNode { id, public_bytes: public_bytes.clone() }
+}
+
+pub fn one_time_pre_key_to_node(value: OneTimePreKeyNode) -> Node {
+    Node {
+        tag: "key",
+        attrs: [],
+        content: NodeContent.Nodes([
+            pk_bytes_node("id", pk_trunc3(value.id)),
+            pk_bytes_node("value", value.public_bytes.clone()),
+        ]),
+    }
+}
+
+pub fn parse_one_time_pre_key_node(node: Node) -> OneTimePreKeyNode fails { PreKeyParseError } {
+    if node.tag != "key" {
+        fail PreKeyParseError.UnexpectedTag { expected: "key".clone(), actual: node.tag.clone() }
+    }
+    let id_bytes = pk_req_bytes(node.clone(), "id")?
+    let id: u32 = match pk_expand3(id_bytes.clone()) {
+        Option.Some(v) => v,
+        Option.None => fail PreKeyParseError.InvalidIdLength(id_bytes.len()),
+    }
+    let public_bytes = pk_req_bytes(node.clone(), "value")?
+    if public_bytes.len() != 32 {
+        fail PreKeyParseError.InvalidLength { name: "one-time prekey public key".clone(), length: 32 }
+    }
+    OneTimePreKeyNode { id, public_bytes: public_bytes.clone() }
+}
+
+pub struct PreKeyBundleUserNode {
+    pub jid: Jid,
+    pub registration_id: u32,
+    pub identity_key: Vec<u8>,
+    pub signed_pre_key: SignedPreKeyNode,
+    pub one_time_pre_key: Option<OneTimePreKeyNode>,
+    pub kyber_pre_key: Option<KyberPreKeyNode>,
+    pub device_identity: Option<Vec<u8>>,
+}
+
+pub fn pre_key_bundle_user_to_node(user: PreKeyBundleUserNode) -> Node {
+    let children: Vec<Node> = [
+        pk_bytes_node("registration", pk_u32_be(user.registration_id)),
+        pk_bytes_node("type", [5]),
+        pk_bytes_node("identity", user.identity_key.clone()),
+        signed_pre_key_to_node(user.signed_pre_key.clone()),
+    ]
+    match user.one_time_pre_key.clone() {
+        Option.Some(v) => children.push(one_time_pre_key_to_node(v.clone())),
+        Option.None => {}
+    }
+    match user.kyber_pre_key.clone() {
+        Option.Some(k) => children.push(kyber_pre_key_to_node(k.clone(), "pqkey")),
+        Option.None => {}
+    }
+    match user.device_identity.clone() {
+        Option.Some(b) => children.push(pk_bytes_node("device-identity", b.clone())),
+        Option.None => {}
+    }
+    Node {
+        tag: "user",
+        attrs: [
+            Attr { key: "jid", value: user.jid.render() },
+            Attr { key: "type", value: "result" },
+        ],
+        content: NodeContent.Nodes(children.clone()),
+    }
+}
+
+pub fn parse_pre_key_bundle_user_node(node: Node) -> PreKeyBundleUserNode fails { PreKeyParseError } {
+    if node.tag != "user" {
+        fail PreKeyParseError.UnexpectedTag { expected: "user".clone(), actual: node.tag.clone() }
+    }
+    let jid: Jid = match optional_attr_jid(node.clone(), "jid") {
+        Option.Some(j) => j,
+        Option.None => fail PreKeyParseError.MissingJid,
+    }
+    let reg_bytes = pk_req_bytes(node.clone(), "registration")?
+    if reg_bytes.len() != 4 {
+        fail PreKeyParseError.InvalidLength { name: "registration ID".clone(), length: 4 }
+    }
+    let registration_id = pk_be_fold(reg_bytes.clone())
+    let identity_key = pk_req_bytes(node.clone(), "identity")?
+    if identity_key.len() != 32 {
+        fail PreKeyParseError.InvalidLength { name: "identity key".clone(), length: 32 }
+    }
+    let skey_node = try { required_child(node.clone(), "skey")? } catch { e => fail PreKeyParseError.Structure(e) }
+    let signed_pre_key = parse_signed_pre_key_node(skey_node.clone())?
+    let one_time_pre_key: Option<OneTimePreKeyNode> = match optional_child(node.clone(), "key") {
+        Option.Some(key_node) => Option.Some(parse_one_time_pre_key_node(key_node.clone())?),
+        Option.None => Option.None,
+    }
+    let kyber_pre_key = kyber_pre_key_from_bundle_node(node.clone())
+    let device_identity: Option<Vec<u8>> = match optional_child(node.clone(), "device-identity") {
+        Option.Some(di_node) => match node_bytes_content(di_node.clone()) {
+            Option.Some(b) => Option.Some(b.clone()),
+            Option.None => fail PreKeyParseError.InvalidDeviceIdentity,
+        },
+        Option.None => Option.None,
+    }
+    PreKeyBundleUserNode {
+        jid,
+        registration_id,
+        identity_key: identity_key.clone(),
+        signed_pre_key,
+        one_time_pre_key,
+        kyber_pre_key,
+        device_identity,
+    }
+}

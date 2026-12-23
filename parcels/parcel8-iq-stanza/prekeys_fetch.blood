@@ -1,0 +1,283 @@
+namespace parcel8_iq_stanza
+
+pub struct RejectedDevice {
+    pub jid: Jid,
+    pub code: u16,
+}
+
+pub struct PreKeyFetchBundle {
+    pub jid: Jid,
+    pub registration_id: u32,
+    pub identity_key: Vec<u8>,
+    pub signed_pre_key: SignedPreKeyNode,
+    pub one_time_pre_key: Option<OneTimePreKeyNode>,
+    pub kyber_pre_key: Option<KyberPreKeyNode>,
+    pub device_identity: Option<Vec<u8>>,
+}
+
+pub struct PreKeyFetchOutcome {
+    pub bundles: Vec<PreKeyFetchBundle>,
+    pub rejected: Vec<RejectedDevice>,
+}
+
+priv fn pk_utf8_opt(b: Vec<u8>) -> Option<str> {
+    try { Option.Some(std.text.from_utf8(b.clone())?) } catch { _ => Option.None }
+}
+
+priv fn pk_parse_hex_u32(s: str) -> Option<u32> {
+    let t = s.trim()
+    if t.is_empty() {
+        return Option.None
+    }
+    let body = if t.starts_with("+") { t[1..t.len()].clone() } else { t.clone() }
+    if body.is_empty() {
+        return Option.None
+    }
+    let acc: u64 = 0
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        let d: u64 = if c >= 48 && c <= 57 {
+            (c - 48).to_u64()
+        } else if c >= 97 && c <= 102 {
+            (c - 87).to_u64()
+        } else if c >= 65 && c <= 70 {
+            (c - 55).to_u64()
+        } else {
+            return Option.None
+        }
+        acc = acc * 16 + d
+        if acc > 4294967295 {
+            return Option.None
+        }
+    }
+    Option.Some(acc.to_u32())
+}
+
+priv fn pk_lenient_id(parent: Node) -> Option<u32> {
+    let id_node = match optional_child(parent.clone(), "id") {
+        Option.Some(n) => n,
+        Option.None => return Option.None,
+    }
+    let b: Vec<u8> = match node_bytes_content(id_node.clone()) {
+        Option.Some(bytes) => bytes.clone(),
+        Option.None => return Option.None,
+    }
+    if b.is_empty() {
+        return Option.None
+    }
+    if b.len() == 3 {
+        return Option.Some(pk_be_fold(b.clone()))
+    }
+    match pk_utf8_opt(b.clone()) {
+        Option.Some(s) => pk_parse_hex_u32(s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn pk_fetch_bundle(user: Node, jid: Jid) -> Option<PreKeyFetchBundle> {
+    let reg_bytes: Vec<u8> = match optional_child(user.clone(), "registration") {
+        Option.Some(n) => match node_bytes_content(n.clone()) {
+            Option.Some(b) => if b.len() == 4 { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let registration_id = pk_be_fold(reg_bytes.clone())
+    let keys_node: Node = match optional_child(user.clone(), "keys") {
+        Option.Some(k) => k.clone(),
+        Option.None => user.clone(),
+    }
+    let identity_key: Vec<u8> = match optional_child(keys_node.clone(), "identity") {
+        Option.Some(n) => match node_bytes_content(n.clone()) {
+            Option.Some(b) => if b.len() == 32 { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let one_time_pre_key: Option<OneTimePreKeyNode> = match optional_child(keys_node.clone(), "key") {
+        Option.None => Option.None,
+        Option.Some(key_node) => match pk_lenient_id(key_node.clone()) {
+            Option.None => Option.None,
+            Option.Some(id) => match optional_child(key_node.clone(), "value") {
+                Option.Some(vn) => match node_bytes_content(vn.clone()) {
+                    Option.Some(vb) => if vb.len() == 32 {
+                        Option.Some(OneTimePreKeyNode { id, public_bytes: vb.clone() })
+                    } else {
+                        return Option.None
+                    },
+                    Option.None => return Option.None,
+                },
+                Option.None => return Option.None,
+            },
+        },
+    }
+    let skey_node: Node = match optional_child(keys_node.clone(), "skey") {
+        Option.Some(n) => n.clone(),
+        Option.None => return Option.None,
+    }
+    let signed_id: u32 = match pk_lenient_id(skey_node.clone()) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let signed_pub: Vec<u8> = match optional_child(skey_node.clone(), "value") {
+        Option.Some(n) => match node_bytes_content(n.clone()) {
+            Option.Some(b) => if b.len() == 32 { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let signed_sig: Vec<u8> = match optional_child(skey_node.clone(), "signature") {
+        Option.Some(n) => match node_bytes_content(n.clone()) {
+            Option.Some(b) => if b.len() == 64 { b.clone() } else { return Option.None },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let kyber_pre_key: Option<KyberPreKeyNode> = match kyber_pre_key_from_bundle_node(keys_node.clone()) {
+        Option.Some(k) => Option.Some(k.clone()),
+        Option.None => kyber_pre_key_from_bundle_node(user.clone()),
+    }
+    let device_identity: Option<Vec<u8>> = match optional_child(user.clone(), "device-identity") {
+        Option.Some(n) => node_bytes_content(n.clone()),
+        Option.None => match optional_child(keys_node.clone(), "device-identity") {
+            Option.Some(n) => node_bytes_content(n.clone()),
+            Option.None => Option.None,
+        },
+    }
+    Option.Some(PreKeyFetchBundle {
+        jid: jid.clone(),
+        registration_id,
+        identity_key: identity_key.clone(),
+        signed_pre_key: SignedPreKeyNode { id: signed_id, public_bytes: signed_pub.clone(), signature: signed_sig.clone() },
+        one_time_pre_key,
+        kyber_pre_key,
+        device_identity,
+    })
+}
+
+pub fn pre_key_fetch_parse(spec: PreKeyFetchSpec, node: Node) -> PreKeyFetchOutcome fails { PreKeyFetchError } {
+    let list: Node = match optional_child(node.clone(), "list") {
+        Option.Some(n) => n,
+        Option.None => fail PreKeyFetchError.MissingPreKeyList,
+    }
+    let bundles: Vec<PreKeyFetchBundle> = []
+    let rejected: Vec<RejectedDevice> = []
+    for child in node_children(list.clone()) {
+        if child.tag == "user" {
+            match optional_attr_jid(child.clone(), "jid") {
+                Option.Some(jid) => {
+                    match optional_child(child.clone(), "error") {
+                        Option.Some(err) => {
+                            let code: Option<u16> = match optional_attr_u64(err.clone(), "code") {
+                                Option.Some(v) => if v <= 65535 { Option.Some(v.to_u16()) } else { Option.None },
+                                Option.None => Option.None,
+                            }
+                            match code {
+                                Option.Some(c) => rejected.push(RejectedDevice { jid: jid.clone(), code: c }),
+                                Option.None => {}
+                            }
+                        },
+                        Option.None => {
+                            match pk_fetch_bundle(child.clone(), jid.clone()) {
+                                Option.Some(bundle) => {
+                                    let out: Vec<PreKeyFetchBundle> = []
+                                    let replaced = false
+                                    for existing in bundles.clone() {
+                                        if !replaced && jid_eq(existing.jid.clone(), bundle.jid.clone()) {
+                                            out.push(bundle.clone())
+                                            replaced = true
+                                        } else {
+                                            out.push(existing.clone())
+                                        }
+                                    }
+                                    if !replaced {
+                                        out.push(bundle.clone())
+                                    }
+                                    bundles = out.clone()
+                                },
+                                Option.None => {}
+                            }
+                        }
+                    }
+                },
+                Option.None => {}
+            }
+        }
+    }
+    PreKeyFetchOutcome { bundles: bundles.clone(), rejected: rejected.clone() }
+}
+
+pub enum IdentityKeyResult {
+    Key(Vec<u8>)
+    Failed(IdentityKeyUserError)
+}
+
+pub struct IdentityKeyEntry {
+    pub jid: Jid,
+    pub identity: IdentityKeyResult,
+}
+
+pub struct IdentityKeysSpec {
+    pub jids: Vec<Jid>,
+}
+
+pub fn identity_keys_new(jids: Vec<Jid>) -> IdentityKeysSpec {
+    IdentityKeysSpec { jids: jids.clone() }
+}
+
+pub fn identity_keys_build(spec: IdentityKeysSpec) -> InfoQuery {
+    let users: Vec<Node> = []
+    for j in spec.jids.clone() {
+        users.push(Node {
+            tag: "user",
+            attrs: [Attr { key: "jid", value: j.render() }],
+            content: NodeContent.Empty,
+        })
+    }
+    let child = Node { tag: "identity", attrs: [], content: NodeContent.Nodes(users.clone()) }
+    iq_get("encrypt", empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+priv fn pk_u16_zero(v: Option<str>) -> u16 {
+    match v {
+        Option.Some(s) => match rust_u16_ok(s.clone()) {
+            Option.Some(x) => x,
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+}
+
+pub fn identity_keys_parse(spec: IdentityKeysSpec, node: Node) -> Vec<IdentityKeyEntry> fails { PreKeyParseError } {
+    let list = try { required_child(node.clone(), "list")? } catch { e => fail PreKeyParseError.Structure(e) }
+    let entries: Vec<IdentityKeyEntry> = []
+    for user in node_children_by_tag(list.clone(), "user") {
+        match optional_attr_jid(user.clone(), "jid") {
+            Option.Some(jid) => {
+                let result: IdentityKeyResult = match optional_child(user.clone(), "error") {
+                    Option.Some(err) => IdentityKeyResult.Failed(IdentityKeyUserError.Server {
+                        code: pk_u16_zero(optional_attr(err.clone(), "code")),
+                        text: match optional_attr(err.clone(), "text") {
+                            Option.Some(t) => t.clone(),
+                            Option.None => "",
+                        },
+                    }),
+                    Option.None => match optional_child(user.clone(), "identity") {
+                        Option.Some(id_node) => match node_bytes_content(id_node.clone()) {
+                            Option.Some(b) => if b.len() == 32 {
+                                IdentityKeyResult.Key(b.clone())
+                            } else {
+                                IdentityKeyResult.Failed(IdentityKeyUserError.Malformed)
+                            },
+                            Option.None => IdentityKeyResult.Failed(IdentityKeyUserError.Malformed),
+                        },
+                        Option.None => IdentityKeyResult.Failed(IdentityKeyUserError.Malformed),
+                    },
+                }
+                entries.push(IdentityKeyEntry { jid: jid.clone(), identity: result })
+            },
+            Option.None => {}
+        }
+    }
+    entries
+}

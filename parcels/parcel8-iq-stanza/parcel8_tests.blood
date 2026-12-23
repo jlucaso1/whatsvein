@@ -324,3 +324,95 @@ test "privacy and picture forms" {
     let is_empty = match removed.content { NodeContent.Empty => true, _ => false }
     assert is_empty
 }
+
+test "prekeys count and digest forms" {
+    let count_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node { tag: "count", attrs: [Attr { key: "value", value: "42" }], content: NodeContent.Empty },
+        ]),
+    }
+    assert pre_key_count_parse(pre_key_count_new(), count_node.clone())?.count == 42
+    let empty_count = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([Node { tag: "count", attrs: [], content: NodeContent.Empty }]),
+    }
+    assert pre_key_count_parse(pre_key_count_new(), empty_count)?.count == 0
+    let digest_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "digest",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node { tag: "registration", attrs: [], content: NodeContent.Bytes([0, 0, 48, 57]) },
+                    Node { tag: "identity", attrs: [], content: NodeContent.Bytes([1, 1, 1]) },
+                    Node { tag: "hash", attrs: [], content: NodeContent.Bytes([170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170]) },
+                ]),
+            },
+        ]),
+    }
+    let digest = digest_key_bundle_parse(digest_key_bundle_new(), digest_node)?
+    assert digest.reg_id == 12345
+    assert digest_key_bundle_is_pq_hash(digest.clone())
+}
+
+test "prekeys fetch and node forms" {
+    let user = Node {
+        tag: "user",
+        attrs: [Attr { key: "jid", value: "1234567890@s.whatsapp.net" }],
+        content: NodeContent.Nodes([
+            Node { tag: "registration", attrs: [], content: NodeContent.Bytes([0, 0, 0, 111]) },
+            Node { tag: "identity", attrs: [], content: NodeContent.Bytes([17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17]) },
+            Node {
+                tag: "skey",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node { tag: "id", attrs: [], content: NodeContent.Bytes([0, 0, 7]) },
+                    Node { tag: "value", attrs: [], content: NodeContent.Bytes([34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34]) },
+                    Node { tag: "signature", attrs: [], content: NodeContent.Bytes([51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51]) },
+                ]),
+            },
+        ]),
+    }
+    let rejected_user = Node {
+        tag: "user",
+        attrs: [Attr { key: "jid", value: "100000000000002@lid" }],
+        content: NodeContent.Nodes([
+            Node { tag: "error", attrs: [Attr { key: "code", value: "406" }], content: NodeContent.Empty },
+        ]),
+    }
+    let fetch_node = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node { tag: "list", attrs: [], content: NodeContent.Nodes([user.clone(), rejected_user]) },
+        ]),
+    }
+    let outcome = pre_key_fetch_parse(pre_key_fetch_new([]), fetch_node)?
+    assert outcome.bundles.len() == 1
+    assert outcome.bundles[0].registration_id == 111
+    assert outcome.bundles[0].signed_pre_key.id == 7
+    assert outcome.rejected.len() == 1
+    assert outcome.rejected[0].code == 406
+    let signed = signed_pre_key_new(0x345678, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2])
+    let parsed_signed = parse_signed_pre_key_node(signed_pre_key_to_node(signed.clone()))?
+    assert parsed_signed.id == 0x345678
+    assert parsed_signed.public_bytes.len() == 32
+    assert parsed_signed.signature.len() == 64
+    let roundtrip = parse_pre_key_bundle_user_node(pre_key_bundle_user_to_node(PreKeyBundleUserNode {
+        jid: outcome.bundles[0].jid.clone(),
+        registration_id: 111,
+        identity_key: outcome.bundles[0].identity_key.clone(),
+        signed_pre_key: outcome.bundles[0].signed_pre_key.clone(),
+        one_time_pre_key: Option.None,
+        kyber_pre_key: Option.None,
+        device_identity: Option.None,
+    }))?
+    assert roundtrip.registration_id == 111
+    let has_one_time = match roundtrip.one_time_pre_key.clone() { Option.Some(_) => true, Option.None => false }
+    assert !has_one_time
+}

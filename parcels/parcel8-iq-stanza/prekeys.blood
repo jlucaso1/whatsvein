@@ -1,0 +1,283 @@
+namespace parcel8_iq_stanza
+
+pub const KYBER_PUBLIC_KEY_SIZE: u64 = 1568
+pub const KYBER_PRE_KEY_ID_LIMIT: u32 = 16777215
+
+pub enum PreKeyParseError {
+    Structure(IqParseError)
+    UnexpectedTag { expected: str, actual: str }
+    MissingCount
+    MissingDigest
+    MissingOrEmptyBytes(str)
+    MissingBytes(str)
+    InvalidIdLength(u64)
+    InvalidLength { name: str, length: u64 }
+    MissingJid
+    InvalidDeviceIdentity
+}
+
+pub fn PreKeyParseError.code(e: PreKeyParseError) -> str {
+    match e {
+        PreKeyParseError.Structure(_) => "Structure",
+        PreKeyParseError.UnexpectedTag { expected: _, actual: _ } => "UnexpectedTag",
+        PreKeyParseError.MissingCount => "MissingCount",
+        PreKeyParseError.MissingDigest => "MissingDigest",
+        PreKeyParseError.MissingOrEmptyBytes(_) => "MissingOrEmptyBytes",
+        PreKeyParseError.MissingBytes(_) => "MissingBytes",
+        PreKeyParseError.InvalidIdLength(_) => "InvalidIdLength",
+        PreKeyParseError.InvalidLength { name: _, length: _ } => "InvalidLength",
+        PreKeyParseError.MissingJid => "MissingJid",
+        PreKeyParseError.InvalidDeviceIdentity => "InvalidDeviceIdentity",
+    }
+}
+
+pub fn PreKeyParseError.message(e: PreKeyParseError) -> str {
+    match e {
+        PreKeyParseError.Structure(inner) => inner.message(),
+        PreKeyParseError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        PreKeyParseError.MissingCount => "Missing <count> node in response",
+        PreKeyParseError.MissingDigest => "missing <digest> child in response",
+        PreKeyParseError.MissingOrEmptyBytes(name) => "missing or empty bytes in <${name}>",
+        PreKeyParseError.MissingBytes(name) => "missing bytes in <${name}>",
+        PreKeyParseError.InvalidIdLength(count) => "Expected 3 bytes for ID, got ${count}",
+        PreKeyParseError.InvalidLength { name, length } => "${name} must be ${length} bytes",
+        PreKeyParseError.MissingJid => "missing required attribute jid",
+        PreKeyParseError.InvalidDeviceIdentity => "device-identity must be bytes",
+    }
+}
+
+pub fn PreKeyParseError.debug(e: PreKeyParseError) -> str {
+    e.message()
+}
+
+pub enum PreKeyFetchError {
+    MissingPreKeyList
+}
+
+pub fn PreKeyFetchError.code(e: PreKeyFetchError) -> str {
+    match e {
+        PreKeyFetchError.MissingPreKeyList => "MissingPreKeyList",
+    }
+}
+
+pub fn PreKeyFetchError.message(e: PreKeyFetchError) -> str {
+    match e {
+        PreKeyFetchError.MissingPreKeyList => "<list> not found in pre-key response",
+    }
+}
+
+pub fn PreKeyFetchError.debug(e: PreKeyFetchError) -> str {
+    match e {
+        PreKeyFetchError.MissingPreKeyList => "MissingPreKeyList",
+    }
+}
+
+pub enum IdentityKeyUserError {
+    Server { code: u16, text: str }
+    Malformed
+}
+
+pub fn IdentityKeyUserError.code(e: IdentityKeyUserError) -> str {
+    match e {
+        IdentityKeyUserError.Server { code: _, text: _ } => "Server",
+        IdentityKeyUserError.Malformed => "Malformed",
+    }
+}
+
+pub fn IdentityKeyUserError.message(e: IdentityKeyUserError) -> str {
+    match e {
+        IdentityKeyUserError.Server { code, text } => "identity key refused for user: code=${code}, text=${text}",
+        IdentityKeyUserError.Malformed => "malformed identity for user",
+    }
+}
+
+pub fn IdentityKeyUserError.debug(e: IdentityKeyUserError) -> str {
+    match e {
+        IdentityKeyUserError.Server { code, text } => "Server { code: ${code}, text: ${quote_debug_str(text)} }",
+        IdentityKeyUserError.Malformed => "Malformed",
+    }
+}
+
+pub fn identity_key_user_error_is_refusal(e: IdentityKeyUserError) -> bool {
+    match e {
+        IdentityKeyUserError.Malformed => true,
+        IdentityKeyUserError.Server { code, text: _ } => code == 400 || code == 403 || code == 404 || code == 406,
+    }
+}
+
+@derive(Eq)
+pub enum PreKeyFetchReason {
+    Identity
+    Retry
+    Other(str)
+}
+
+pub fn PreKeyFetchReason.wire(r: PreKeyFetchReason) -> str {
+    match r {
+        PreKeyFetchReason.Identity => "identity",
+        PreKeyFetchReason.Retry => "retry",
+        PreKeyFetchReason.Other(s) => s.clone(),
+    }
+}
+
+pub fn PreKeyFetchReason.debug(r: PreKeyFetchReason) -> str {
+    match r {
+        PreKeyFetchReason.Identity => "Identity",
+        PreKeyFetchReason.Retry => "Retry",
+        PreKeyFetchReason.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn pre_key_fetch_reason_from_wire(s: str) -> PreKeyFetchReason {
+    match s {
+        "identity" => PreKeyFetchReason.Identity,
+        "retry" => PreKeyFetchReason.Retry,
+        _ => PreKeyFetchReason.Other(s.clone()),
+    }
+}
+
+priv fn pk_u32_be(v: u32) -> Vec<u8> {
+    [((v / 16777216) % 256).to_u8(), ((v / 65536) % 256).to_u8(), ((v / 256) % 256).to_u8(), (v % 256).to_u8()]
+}
+
+priv fn pk_trunc3(v: u32) -> Vec<u8> {
+    [((v / 65536) % 256).to_u8(), ((v / 256) % 256).to_u8(), (v % 256).to_u8()]
+}
+
+priv fn pk_be_fold(b: Vec<u8>) -> u32 {
+    let take = if b.len() < 4 { b.len() } else { 4 }
+    let acc: u32 = 0
+    for i in 0..take {
+        acc = acc * 256 + b[i].to_u32()
+    }
+    acc
+}
+
+priv fn pk_expand3(b: Vec<u8>) -> Option<u32> {
+    if b.len() != 3 {
+        return Option.None
+    }
+    Option.Some(pk_be_fold(b.clone()))
+}
+
+pub struct PreKeyCountResponse {
+    pub count: u64,
+}
+
+pub struct PreKeyCountSpec {
+}
+
+pub fn pre_key_count_new() -> PreKeyCountSpec {
+    PreKeyCountSpec { }
+}
+
+pub fn pre_key_count_build(spec: PreKeyCountSpec) -> InfoQuery {
+    let child = Node { tag: "count", attrs: [], content: NodeContent.Empty }
+    iq_get("encrypt", empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub fn pre_key_count_parse(spec: PreKeyCountSpec, node: Node) -> PreKeyCountResponse fails { PreKeyParseError } {
+    let count_node = match optional_child(node.clone(), "count") {
+        Option.Some(n) => n,
+        Option.None => fail PreKeyParseError.MissingCount,
+    }
+    let count: u64 = match optional_attr(count_node.clone(), "value") {
+        Option.Some(s) => match rust_parse_u64_opt(s.clone()) {
+            Option.Some(v) => v,
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+    PreKeyCountResponse { count }
+}
+
+pub struct DigestKeyBundleResponse {
+    pub reg_id: u32,
+    pub identity: Vec<u8>,
+    pub skey_id: u32,
+    pub skey_pubkey: Vec<u8>,
+    pub skey_signature: Vec<u8>,
+    pub prekey_ids: Vec<u32>,
+    pub pq_prekey_ids: Vec<u32>,
+    pub pq_last_resort_id: Option<u32>,
+    pub hash: Vec<u8>,
+}
+
+pub fn digest_key_bundle_is_pq_hash(response: DigestKeyBundleResponse) -> bool {
+    response.hash.len() == 32
+}
+
+pub struct DigestKeyBundleSpec {
+}
+
+pub fn digest_key_bundle_new() -> DigestKeyBundleSpec {
+    DigestKeyBundleSpec { }
+}
+
+pub fn digest_key_bundle_build(spec: DigestKeyBundleSpec) -> InfoQuery {
+    let child = Node { tag: "digest", attrs: [], content: NodeContent.Empty }
+    iq_get("encrypt", empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub fn digest_key_bundle_parse(spec: DigestKeyBundleSpec, node: Node) -> DigestKeyBundleResponse fails { PreKeyParseError } {
+    let digest = match optional_child(node.clone(), "digest") {
+        Option.Some(n) => n,
+        Option.None => fail PreKeyParseError.MissingDigest,
+    }
+    let reg_node = try { required_child(digest.clone(), "registration")? } catch { e => fail PreKeyParseError.Structure(e) }
+    let reg_id = extract_content_uint(Option.Some(reg_node.clone()))
+    let identity_node = try { required_child(digest.clone(), "identity")? } catch { e => fail PreKeyParseError.Structure(e) }
+    let identity: Vec<u8> = match node_bytes_content(identity_node.clone()) {
+        Option.Some(b) => if b.is_empty() { fail PreKeyParseError.MissingOrEmptyBytes("identity".clone()) } else { b.clone() },
+        Option.None => fail PreKeyParseError.MissingOrEmptyBytes("identity".clone()),
+    }
+    let (skey_id, skey_pubkey, skey_signature): (u32, Vec<u8>, Vec<u8>) = match optional_child(digest.clone(), "skey") {
+        Option.Some(skey) => (
+            extract_content_uint(optional_child(skey.clone(), "id")),
+            extract_content_bytes(optional_child(skey.clone(), "value")),
+            extract_content_bytes(optional_child(skey.clone(), "signature")),
+        ),
+        Option.None => (0, [], []),
+    }
+    let prekey_ids: Vec<u32> = []
+    match optional_child(digest.clone(), "list") {
+        Option.Some(list) => {
+            for c in node_children(list.clone()) {
+                prekey_ids.push(extract_content_uint(Option.Some(c.clone())))
+            }
+        },
+        Option.None => {}
+    }
+    let pq_prekey_ids: Vec<u32> = []
+    match optional_child(digest.clone(), "pq_list") {
+        Option.Some(list) => {
+            for c in node_children(list.clone()) {
+                pq_prekey_ids.push(extract_content_uint(Option.Some(c.clone())))
+            }
+        },
+        Option.None => {}
+    }
+    let pq_last_resort_id: Option<u32> = match optional_child(digest.clone(), "pq_last_resort_key") {
+        Option.Some(key) => match optional_child(key.clone(), "id") {
+            Option.Some(id_node) => Option.Some(extract_content_uint(Option.Some(id_node.clone()))),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+    let hash_node = try { required_child(digest.clone(), "hash")? } catch { e => fail PreKeyParseError.Structure(e) }
+    let hash: Vec<u8> = match node_bytes_content(hash_node.clone()) {
+        Option.Some(b) => if b.is_empty() { fail PreKeyParseError.MissingOrEmptyBytes("hash".clone()) } else { b.clone() },
+        Option.None => fail PreKeyParseError.MissingOrEmptyBytes("hash".clone()),
+    }
+    DigestKeyBundleResponse {
+        reg_id,
+        identity: identity.clone(),
+        skey_id,
+        skey_pubkey: skey_pubkey.clone(),
+        skey_signature: skey_signature.clone(),
+        prekey_ids: prekey_ids.clone(),
+        pq_prekey_ids: pq_prekey_ids.clone(),
+        pq_last_resort_id,
+        hash: hash.clone(),
+    }
+}
