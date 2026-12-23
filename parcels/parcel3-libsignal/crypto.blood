@@ -1,0 +1,96 @@
+namespace parcel3_libsignal
+
+pub fn hkdf_sha256(salt: [u8], ikm: [u8], info: [u8], out_len: u64) -> Vec<u8> fails { SignalError } {
+    if out_len > 8160 {
+        fail .Crypto
+    }
+    let prk = std.crypto.hkdf_sha256_extract(salt, ikm)
+    let out = std.bytes.Bytes.zeroed(out_len)
+    let view = out.slice_mut(0, out_len)
+    try { std.crypto.hkdf_sha256_expand_into(prk, info, mut view)? } catch {
+        _ => fail .Crypto
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn hkdf_sha256_zero_salt(ikm: [u8], info: [u8], out_len: u64) -> Vec<u8> fails { SignalError } {
+    let zero_salt: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    hkdf_sha256(zero_salt, ikm, info, out_len)?
+}
+
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, data)
+}
+
+pub fn hmac_sha256_parts(key: [u8], first: [u8], second: [u8]) -> [u8; 32] {
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(first)
+    mac.update(second)
+    mac.finish()
+}
+
+pub fn hmac_sha256_parts3(key: [u8], first: [u8], second: [u8], third: [u8]) -> [u8; 32] {
+    let mac = std.crypto.HmacSha256.new(key)
+    mac.update(first)
+    mac.update(second)
+    mac.update(third)
+    mac.finish()
+}
+
+pub fn chain_step(key: [u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let one: [u8; 1] = [1]
+    let two: [u8; 1] = [2]
+    (hmac_sha256(key, one), hmac_sha256(key, two))
+}
+
+pub fn slice32(data: [u8], start: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn slice16(data: [u8], start: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn root_step(root: [u8; 32], shared: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { SignalError } {
+    if is_zero32(shared) {
+        fail .Crypto
+    }
+    let material = hkdf_sha256(root, shared, b"WhisperRatchet", 64)?
+    (slice32(material, 0), slice32(material, 32))
+}
+
+@derive(Copy, Eq)
+pub struct MessageKeys {
+    pub cipher: [u8; 32]
+    pub mac: [u8; 32]
+    pub iv: [u8; 16]
+}
+
+pub fn expand_message_keys(seed: [u8; 32]) -> MessageKeys fails { SignalError } {
+    let material = hkdf_sha256_zero_salt(seed, b"WhisperMessageKeys", 80)?
+    MessageKeys { cipher: slice32(material, 0), mac: slice32(material, 32), iv: slice16(material, 64) }
+}
+
+@derive(Copy, Eq)
+pub struct SenderKeys {
+    pub iv: [u8; 16]
+    pub cipher: [u8; 32]
+}
+
+// Split order is iv first here, unlike message keys. Pinned by the spec.
+pub fn expand_sender_key(seed: [u8; 32]) -> SenderKeys fails { SignalError } {
+    let material = hkdf_sha256_zero_salt(seed, b"WhisperGroup", 48)?
+    SenderKeys { iv: slice16(material, 0), cipher: slice32(material, 16) }
+}

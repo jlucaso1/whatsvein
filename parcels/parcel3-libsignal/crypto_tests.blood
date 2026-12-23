@@ -1,0 +1,69 @@
+namespace parcel3_libsignal
+
+test "hkdf shape and zero salt equivalence" {
+    let ikm = filled32(0x0b)
+    let okm = hkdf_sha256(arr_from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"), ikm, hex32("f0f1f2f3f4f5f6f7f8f9"), 42)?
+    assert okm.len() == 42
+    let zero = hkdf_sha256_zero_salt(ikm, b"WhisperMessageKeys", 80)?
+    let generic_salt: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let generic = hkdf_sha256(generic_salt, ikm, b"WhisperMessageKeys", 80)?
+    assert zero == generic
+}
+
+test "rfc4231 hmac cases" {
+    let key1: Vec<u8> = []
+    let i: u64 = 0
+    while i < 20 {
+        key1.push(0x0b)
+        i += 1
+    }
+    assert to_hex(hmac_sha256(key1, b"Hi There")) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    assert to_hex(hmac_sha256(b"Jefe", b"what do ya want for nothing?")) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    let joined = hmac_sha256_parts(b"key", b"part-one-", b"part-two")
+    let single = hmac_sha256(b"key", b"part-one-part-two")
+    assert joined == single
+}
+
+test "chain step matches hmac constants" {
+    let key = filled32(0x11)
+    let (seed, next) = chain_step(key)
+    let one: [u8; 1] = [1]
+    let two: [u8; 1] = [2]
+    assert seed == hmac_sha256(key, one)
+    assert next == hmac_sha256(key, two)
+    assert seed != next
+}
+
+test "hkdf over max length is crypto error" {
+    let result = try { hkdf_sha256(filled32(0), filled32(0x33), b"max", 8161)?; "ok" } catch {
+        SignalError.Crypto => "cryptographic operation failed",
+        _ => "other",
+    }
+    assert result == "cryptographic operation failed"
+}
+
+test "root step splits hkdf output" {
+    let (next_root, chain) = root_step(filled32(0x11), filled32(0x77))?
+    let material = hkdf_sha256(filled32(0x11), filled32(0x77), b"WhisperRatchet", 64)?
+    assert next_root == slice32(material, 0)
+    assert chain == slice32(material, 32)
+    let zero_shared: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let result = try { root_step(filled32(0x11), zero_shared)?; "ok" } catch {
+        SignalError.Crypto => "cryptographic operation failed",
+        _ => "other",
+    }
+    assert result == "cryptographic operation failed"
+}
+
+test "message and sender expansions have pinned splits" {
+    let seed = filled32(0x22)
+    let keys = expand_message_keys(seed)?
+    let material = hkdf_sha256_zero_salt(seed, b"WhisperMessageKeys", 80)?
+    assert keys.cipher == slice32(material, 0)
+    assert keys.mac == slice32(material, 32)
+    assert keys.iv == slice16(material, 64)
+    let sender = expand_sender_key(seed)?
+    let smaterial = hkdf_sha256_zero_salt(seed, b"WhisperGroup", 48)?
+    assert sender.iv == slice16(smaterial, 0)
+    assert sender.cipher == slice32(smaterial, 16)
+}
