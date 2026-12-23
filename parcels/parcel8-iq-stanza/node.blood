@@ -1,0 +1,136 @@
+namespace parcel8_iq_stanza
+
+pub struct Attr {
+    pub key: str,
+    pub value: str,
+}
+
+pub enum NodeContent {
+    Bytes(Vec<u8>),
+    String(str),
+    Nodes(Vec<Node>),
+    Empty,
+}
+
+pub struct Node {
+    pub tag: str,
+    pub attrs: Vec<Attr>,
+    pub content: NodeContent,
+}
+
+pub fn node_attr(n: Node, key: str) -> Option<str> {
+    for a in n.attrs {
+        if a.key == key {
+            return Option.Some(a.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn node_children(n: Node) -> Vec<Node> {
+    match n.content {
+        NodeContent.Nodes(nodes) => nodes.clone(),
+        _ => [],
+    }
+}
+
+pub fn node_first_child(n: Node, tag: str) -> Option<Node> {
+    match n.content {
+        NodeContent.Nodes(nodes) => {
+            for c in nodes {
+                if c.tag == tag {
+                    return Option.Some(c.clone())
+                }
+            }
+            Option.None
+        },
+        _ => Option.None,
+    }
+}
+
+pub fn node_children_by_tag(n: Node, tag: str) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for c in node_children(n) {
+        if c.tag == tag {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+pub fn node_bytes_content(n: Node) -> Option<Vec<u8>> {
+    match n.content {
+        NodeContent.Bytes(b) => Option.Some(b.clone()),
+        _ => Option.None,
+    }
+}
+
+pub fn node_string_content(n: Node) -> Option<str> {
+    match n.content {
+        NodeContent.String(s) => Option.Some(s.clone()),
+        _ => Option.None,
+    }
+}
+
+pub fn optional_attr(n: Node, key: str) -> Option<str> {
+    node_attr(n, key)
+}
+
+pub fn optional_attr_jid(n: Node, key: str) -> Option<Jid> {
+    match node_attr(n, key) {
+        Option.Some(v) => {
+            try { Option.Some(parse_jid(v)?) } catch { _ => Option.None }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn optional_attr_u64(n: Node, key: str) -> Option<u64> {
+    match node_attr(n, key) {
+        Option.Some(v) => rust_parse_u64_opt(v),
+        Option.None => Option.None,
+    }
+}
+
+pub fn required_child(n: Node, tag: str) -> Node fails { IqParseError } {
+    match node_first_child(n, tag) {
+        Option.Some(c) => c,
+        Option.None => fail IqParseError.MissingChild { tag: tag.clone() },
+    }
+}
+
+pub fn optional_child(n: Node, tag: str) -> Option<Node> {
+    node_first_child(n, tag)
+}
+
+pub fn required_attr(n: Node, key: str) -> str fails { IqParseError } {
+    match node_attr(n, key) {
+        Option.Some(v) => v,
+        Option.None => fail IqParseError.MissingAttribute { name: key.clone() },
+    }
+}
+
+pub fn extract_content_bytes(n: Option<Node>) -> Vec<u8> {
+    match n {
+        Option.Some(node) => {
+            match node.content {
+                NodeContent.Bytes(b) => b.clone(),
+                _ => [],
+            }
+        },
+        Option.None => [],
+    }
+}
+
+pub fn extract_content_uint(n: Option<Node>) -> u32 {
+    let bytes = extract_content_bytes(n)
+    if bytes.is_empty() {
+        return 0
+    }
+    let take = if bytes.len() < 4 { bytes.len() } else { 4 }
+    let acc: u32 = 0
+    for i in 0..take {
+        acc = acc * 256 + bytes[i].to_u32()
+    }
+    acc
+}

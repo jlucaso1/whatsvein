@@ -1,0 +1,196 @@
+namespace parcel8_iq_stanza
+
+priv fn hex_lower(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits = "0123456789abcdef"
+    let rev = ""
+    let x = n
+    while x > 0 {
+        let d = x % 16
+        rev.push(digits[d..d + 1])
+        x = x / 16
+    }
+    let out = ""
+    loop (i: u64 = 0) {
+        if i < rev.len() {
+            out.push(rev[rev.len() - 1 - i..rev.len() - i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn quote_debug_str(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c < 32 || c == 127 {
+            out.push("\\u{")
+            out.push(hex_lower(c.to_u64()))
+            out.push("}")
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out.push("\"")
+    out
+}
+
+pub fn parse_int_kind_message(kind: str) -> str {
+    if kind == "Empty" {
+        "cannot parse integer from empty string"
+    } else if kind == "PosOverflow" {
+        "number too large to fit in target type"
+    } else if kind == "NegOverflow" {
+        "number too small to fit in target type"
+    } else {
+        "invalid digit found in string"
+    }
+}
+
+pub enum JidError {
+    InvalidFormat(str),
+    Parse(str),
+}
+
+pub fn JidError.code(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(_) => "InvalidFormat",
+        JidError.Parse(_) => "Parse",
+    }
+}
+
+pub fn JidError.message(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(s) => "Invalid JID format: ${s}",
+        JidError.Parse(kind) => "Failed to parse component: ${parse_int_kind_message(kind)}",
+    }
+}
+
+pub fn JidError.debug(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(s) => "InvalidFormat(${quote_debug_str(s)})",
+        JidError.Parse(kind) => "Parse(ParseIntError { kind: ${kind} })",
+    }
+}
+
+pub enum IqParseError {
+    MissingChild { tag: str }
+    MissingAttribute { name: str }
+}
+
+pub fn IqParseError.code(e: IqParseError) -> str {
+    match e {
+        IqParseError.MissingChild { tag: _ } => "MissingChild",
+        IqParseError.MissingAttribute { name: _ } => "MissingAttribute",
+    }
+}
+
+pub fn IqParseError.message(e: IqParseError) -> str {
+    match e {
+        IqParseError.MissingChild { tag } => "<${tag}> child not found",
+        IqParseError.MissingAttribute { name } => "missing required attribute ${name}",
+    }
+}
+
+pub fn IqParseError.debug(e: IqParseError) -> str {
+    match e {
+        IqParseError.MissingChild { tag } => "MissingChild { tag: ${quote_debug_str(tag)} }",
+        IqParseError.MissingAttribute { name } => "MissingAttribute { name: ${quote_debug_str(name)} }",
+    }
+}
+
+// Rust u64 parse over a decimal string. The kind helper names the failure.
+pub fn u64_parse_kind(s: str) -> str {
+    if s.is_empty() {
+        return "Empty"
+    }
+    let t = s
+    if t.starts_with("+") {
+        t = t[1..t.len()]
+    }
+    if t.is_empty() {
+        return "InvalidDigit"
+    }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 48 || c > 57 {
+            return "InvalidDigit"
+        }
+        let d = (c - 48).to_u64()
+        if acc > (18446744073709551615 - d) / 10 {
+            return "PosOverflow"
+        }
+        acc = acc * 10 + d
+    }
+    ""
+}
+
+pub fn rust_parse_u64_opt(s: str) -> Option<u64> {
+    if u64_parse_kind(s.clone()) != "" {
+        return Option.None
+    }
+    let t = if s.starts_with("+") { s[1..s.len()] } else { s }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        acc = acc * 10 + (t.byte(i) - 48).to_u64()
+    }
+    Option.Some(acc)
+}
+
+pub fn rust_parse_i64_opt(s: str) -> Option<i64> {
+    if s.is_empty() {
+        return Option.None
+    }
+    let neg = s.starts_with("-")
+    let body = if neg || s.starts_with("+") { s[1..s.len()] } else { s }
+    if body.is_empty() {
+        return Option.None
+    }
+    let acc: u64 = 0
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        let d = (c - 48).to_u64()
+        if acc > (18446744073709551615 - d) / 10 {
+            return Option.None
+        }
+        acc = acc * 10 + d
+    }
+    if neg {
+        if acc > 9223372036854775808 {
+            return Option.None
+        }
+        if acc == 9223372036854775808 {
+            return Option.Some(-9223372036854775808)
+        }
+        return Option.Some(-(acc.to_i64()))
+    }
+    if acc > 9223372036854775807 {
+        return Option.None
+    }
+    Option.Some(acc.to_i64())
+}
+
+pub fn rust_parse_i32_opt(s: str) -> Option<i32> {
+    match rust_parse_i64_opt(s) {
+        Option.Some(v) => {
+            if v < -2147483648 || v > 2147483647 {
+                Option.None
+            } else {
+                Option.Some(v.to_i32())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
