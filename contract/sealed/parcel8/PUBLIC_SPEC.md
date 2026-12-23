@@ -31,7 +31,7 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b, sealed after slice 5a. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -932,3 +932,86 @@ All in namespace `parcel8_iq_stanza`.
 - `KeyIndexInfo` with `parse_key_index_info` and `key_index_info_to_node`. `DeviceElement` with `device_id()`, `parse_device_element` and `device_element_to_node`.
 - `DeviceOperation` with `parse_device_operation` and `device_operation_device_ids`.
 - `DeviceNotification` with `parse_device_notification`, `device_notification_user` and `device_notification_lid_pn_mapping`. `LidPnMapping`.
+
+## 21. Business notifications slice 5b
+
+This section is slice 5b. It covers `stanza/business.rs`. Device notifications are slice 5a in section 20. Receipt pure helpers were slice 3 in section 17. Receipt dispatch in the client stays out. Nothing in this section needs randomness, a clock, or a network call. One content branch is read per notification. The branch order is remove, then verified_name, then profile, then product_catalog, then subscriptions. A branch that gives no result falls through to the next branch. Only the profile branch always gives a result.
+
+### 21.1 Errors
+
+`BusinessNotificationError` has variants `UnexpectedTag(str)`, `UnexpectedType`, `MissingFrom` and `TimestampOutOfRange(u64)`. Codes are the variant names. Messages are `expected <notification>, got <{tag}>`, `expected type='business'`, `notification missing required 'from' attribute` and `notification timestamp {value} exceeds i64::MAX`. Debug is the derived form. The tuple variants hold the quoted string or the number.
+
+### 21.2 Types
+
+`BusinessNotificationType` wires are `remove_jid`, `remove_hash`, `verified_name_jid`, `verified_name_hash`, `profile`, `profile_hash`, `product`, `collection`, `subscriptions` and `unknown`. The default variant is `Unknown`. `business_notification_type_from_wire(s)` returns an option. An unknown string gives absent. The oracle `try_from` conversion fails on unknown strings in the same way. `wire()` returns the wire string for every variant. `business_notification_type_default()` is `Unknown`.
+
+`VerifiedLevel` wires are `unknown`, `low` and `high`. Any other string, empty string included, is kept in `Other(s)`. `verified_level_from_wire(s)` always succeeds and gives that result. `wire()` returns the canonical wire for the named variants and the payload for `Other`.
+
+`VerifiedName` holds `name` option, `serial` option, `issuer` option, `verified_level` option and `certificate` option of bytes.
+
+`BusinessSubscription` holds `id`, `status`, `expiration_date` option i64 and `creation_time` option i64.
+
+`BusinessNotification` holds `from`, `stanza_id`, `timestamp` i64, `notification_type`, `jid` option, `hash` option, `verified_name` option, `product_ids` list, `collection_ids` list and `subscriptions` list. `business_notification_is_removed(n)` is true for `RemoveJid` and `RemoveHash`. `business_notification_is_verified_name_update(n)` is true for `VerifiedNameJid` and `VerifiedNameHash`. `business_notification_is_profile_update(n)` is true for `Profile` and `ProfileHash`.
+
+### 21.3 Verified name parse
+
+`parse_verified_name(node)` always succeeds and reads any tag the same way.
+
+- `name` is the `name` attribute when present. Else it is the content of the first `name` child when that content is String. Bytes content, nodes content and no content give absent. A later `name` child does not rescue a first child with other content.
+- `serial` and `issuer` are optional string attributes.
+- `verified_level` is the `verified_level` attribute through the VerifiedLevel parse when present. Absent gives absent.
+- `certificate` is the node bytes content when present, empty bytes included. Any other content gives absent.
+
+Certificate fill then reads the certificate bytes through section 21.4. Present fields win. The fill only replaces absent fields. The certificate bytes stay on the result as read here, decoded or not.
+
+### 21.4 Certificate protobuf fill
+
+The certificate bytes are a `VerifiedNameCertificate` protobuf. Field 1 is `bytes details`. Fields 2 and 3 are signature bytes with no reads. The details bytes are a `Details` protobuf. Field 1 is `serial` as uint64. Field 2 is `issuer` as string. Field 4 is `verifiedName` as string. Field 8 holds repeated `LocalizedName` messages with string fields 1, 2 and 3. Field 10 is `issueTime` as uint64.
+
+`decode_verified_name_certificate(bytes)` returns a `CertDetails` record as an option. `CertDetails` holds `serial` option u64, `issuer` option and `verified_name` option. An absent details field gives absent. Any decode failure in the certificate or in the details gives absent. Decode rules match the oracle prost decoder.
+
+- A field must match its declared wire type. A known field number with any other wire type fails the whole decode. The known numbers are 1, 2 and 3 in the certificate and 1, 2, 4, 8 and 10 in the details. In a `LocalizedName` entry the known numbers are 1, 2 and 3, all length-delimited strings.
+- Unknown field numbers skip by wire type. Varint, 32-bit and 64-bit fields skip their values. Length-delimited fields skip their bytes. A start-group field skips to its matching end-group, nested groups included. A lone end-group fails the decode.
+- Field number 0 fails the decode. Wire types 6 and 7 fail the decode.
+- Varints hold at most 10 bytes and must fit u64. A truncated varint, a truncated length and a length past the input end all fail the decode.
+- String values must be valid UTF-8. Bad UTF-8 in `issuer`, `verifiedName` or in a `LocalizedName` string field fails the whole details decode.
+- Each `LocalizedName` entry must decode by these rules. Its values are not read.
+- Repeated scalar fields keep the last value. That rule covers the certificate details field and the details serial, issuer and verifiedName fields.
+- `issueTime` decodes as a varint and is not kept.
+
+Fill rule. When the certificate decodes to details, `name` takes the details verified name only when the name from section 21.3 is absent. `serial` takes the decimal details serial only when the serial attribute is absent. `issuer` takes the details issuer only when the issuer attribute is absent.
+
+### 21.5 Notification parse
+
+`parse_business_notification(node)` fails with `BusinessNotificationError`. Reads run in this order.
+
+1. A tag other than `notification` gives `UnexpectedTag` with the tag.
+2. A `type` attr other than `business`, absent included, gives `UnexpectedType`.
+3. `from` reads through `optional_jid`. Absent or unreadable gives `MissingFrom`.
+4. `stanza_id` is the `id` attr, or empty string when absent.
+5. `timestamp` reads `t` through `optional_u64`. Absent or unreadable gives 0. A parsed value above the i64 range gives `TimestampOutOfRange` with the value. Text above the u64 range reads as unreadable and gives 0.
+
+Child reads come from nodes content. Any other content has no children and every branch below falls through.
+
+Remove. The first `remove` child reads. A readable `jid` attr gives `RemoveJid` with that JID. Else a present `hash` attr gives `RemoveHash` with the hash. Else the branch falls through. A bad `jid` value counts as absent here, so a bad jid with a hash gives `RemoveHash`.
+
+Verified name. The first `verified_name` child parses through section 21.3. A readable `jid` attr on that child gives `VerifiedNameJid` with the JID and the parsed name. Else a present `hash` attr gives `VerifiedNameHash` with the hash and the parsed name. Else the branch falls through and the parsed name is dropped.
+
+Profile. The first `profile` child always gives a result. A present `hash` attr gives `ProfileHash` with the hash. Else it gives `Profile` with no hash.
+
+Product catalog. The first `product_catalog` child reads when its content is nodes. Each direct child reads in order. A `product` child whose first `id` child holds string content adds that string to the product list. Empty string content adds an empty string. Any other `id` content adds nothing. A `collection` child with an `id` attr adds that string to the collection list. Other tags add nothing. A non-empty product list gives `Product` with the product list and no collections. Else a non-empty collection list gives `Collection` with the collection list. Else the branch falls through.
+
+Subscriptions. The first `subscriptions` child reads when its content is nodes. Each direct `subscription` child with both an `id` attr and a `status` attr adds one entry. A child missing either attr adds nothing. `expiration_date` reads `subscription_end_time` through `optional_u64` and keeps it only when it fits i64. `creation_time` reads `subscription_creation_time` the same way. Bad and overflowing values give absent and keep the entry. A non-empty list gives `Subscriptions` with the list. Else the branch falls through.
+
+No branch gives `Unknown` with every other field absent or empty.
+
+### 21.6 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `BusinessNotificationError` with `code()`, `message()` and `debug()`.
+- `BusinessNotificationType` with `wire()` and `debug()`. `business_notification_type_from_wire`. `business_notification_type_default()`.
+- `VerifiedLevel` with `wire()` and `debug()`. `verified_level_from_wire`.
+- `VerifiedName` with `parse_verified_name`. `CertDetails` with `decode_verified_name_certificate`.
+- `BusinessSubscription`.
+- `BusinessNotification` with `parse_business_notification`, `business_notification_is_removed`, `business_notification_is_verified_name_update` and `business_notification_is_profile_update`.

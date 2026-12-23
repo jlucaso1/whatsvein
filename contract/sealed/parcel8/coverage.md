@@ -195,7 +195,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 | File | Lines | Tests | Status |
 |---|---:|---:|---|
-| `stanza/business.rs` | 707 | 12 | F. Business notification parse. Slice 5b, sealed after slice 5a. |
+| `stanza/business.rs` | 707 | 12 | F in slice 1 to 5a. Slice 5b in PUBLIC_SPEC section 21 covers the business notification parse, the verified name parse with certificate fill, and the product, collection and subscription reads. |
 | `stanza/call.rs` | 3778 | 70 | F. Call stanza parse and offer ack build. Out of scope for this parcel. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | C in slice 5a. PUBLIC_SPEC section 20 pins the type wire table, the key index list and device element parse and build, the operation parse with remove over add over update priority, the notification parse, the user read and the lid pn mapping. |
@@ -310,7 +310,6 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
 - Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
-- Business notification stanza. Slice 5b, after device notifications in slice 5a.
 - Device notification dispatch in the client, cache updates and lid learning calls. The parse and build forms in slice 5a are pinned. The calls a client makes with a parsed result stay out.
 - Receipt dispatch in the client. The pure receipt helpers are slice 3.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
@@ -325,7 +324,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
 2. Group notification stanzas (`stanza/groups.rs`) with normalization, create, link, unlink and suggestion siblings. Slice 4b, PUBLIC_SPEC section 19.
 3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20.
-4. Business notification stanza (`stanza/business.rs`). Slice 5b, sealed after slice 5a. Receipt pure helpers were slice 3 in section 17.
+4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21, declared next. Receipt pure helpers were slice 3 in section 17.
 5. Privacy settings, blocklist, contacts profile picture.
 6. Prekeys IQ and usync.
 7. AB props and props stream reading, then MEX response parse.
@@ -334,4 +333,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b, business notifications, is declared next in the remaining list. The candidate in `parcels/parcel8-iq-stanza` passes all 932 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b, business notifications under PUBLIC_SPEC section 21, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 932 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
