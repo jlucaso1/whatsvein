@@ -31,7 +31,7 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza and business notification stanza (`stanza/devices.rs`, `stanza/business.rs`). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b, sealed after slice 5a. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -876,3 +876,59 @@ All in namespace `parcel8_iq_stanza`.
 - `GroupLinkKind` with `wire()` and `group_link_kind_from_wire`. `LinkedGroup`, `NormalizedLink` with `parse_link`. `GroupUnlinkKind` with `wire()` and `group_unlink_kind_from_wire`. `UnlinkedGroup`, `NormalizedUnlink` with `parse_unlink`.
 - `CreatedSubgroupSuggestion` with `parse_created_suggestion`. `RevokedSuggestionReason` with `wire()` and `revoked_suggestion_reason_from_wire`. `RevokedSubgroupSuggestion`, `RevokedSubgroupSuggestions` with `parse_revoked_suggestions`. `SubgroupSuggestionsOwnerChanged` with `parse_suggestions_change_number`.
 - `parse_group_notification_with_context`.
+
+## 20. Device notifications slice 5a
+
+This section is slice 5a. It covers `stanza/devices.rs`. Business notifications are slice 5b and stay in the remaining list in `coverage.md`. Receipt pure helpers were slice 3 in section 17. Receipt dispatch in the client stays out. Nothing in this section needs randomness, a clock, or a network call. One operation is read per notification. The priority order is remove, then add, then update.
+
+### 20.1 Errors
+
+`DeviceNotificationError` has variants `Structure(IqParseError)`, `UnexpectedTag { expected, actual }`, `MissingKeyIndexTimestamp`, `KeyIndexTimestampOverflow(u64)`, `MissingDeviceJid`, `KeyIndexOverflow(u64)`, `DeviceIdMismatch { jid, lid }`, `UnknownOperation(str)`, `MissingRemoveTimestamp`, `WrongType`, `MissingFrom`, `TimestampOverflow(u64)` and `MissingOperation`. Codes are the variant names. Messages are the inner message for `Structure`, `expected <{expected}>, got <{actual}>` for `UnexpectedTag`, `key-index-list missing required 'ts' attribute`, `key-index-list 'ts' value {value} exceeds i64::MAX`, `device missing required 'jid' attribute`, `device 'key-index' value {value} exceeds u32::MAX`, `device id mismatch between jid ({jid}) and lid ({lid}) attributes`, `unknown device operation: {tag}`, `timestamp is required to handle device remove notification`, `expected type='devices'`, `notification missing required 'from' attribute`, `notification timestamp {value} exceeds i64::MAX`, and `device notification missing required operation (add/remove/update)`. Debug is the derived form. `Structure` holds the inner debug text. `UnexpectedTag` and `DeviceIdMismatch` hold the named fields. Tuple variants hold the number or the quoted string.
+
+### 20.2 Types
+
+`DeviceNotificationType` wires are `add`, `remove` and `update`. There is no default variant. `device_notification_type_from_wire(s)` returns an option. `wire()` returns the wire string.
+
+`KeyIndexInfo` holds `timestamp` i64 and `signed_bytes` option of bytes. `DeviceElement` holds `jid`, `key_index` option of u32 and `lid` option of JID. `device_id()` on a device element returns the JID device part as u32.
+
+`DeviceOperation` holds `operation_type`, `contact_hash` option of string, `devices` list and `key_index` option of `KeyIndexInfo`. `device_operation_device_ids(op)` returns the device id of each device in order.
+
+`DeviceNotification` holds `from`, `lid_user` option of JID, `stanza_id` string, `timestamp` i64 and `operation`. `device_notification_user(n)` returns the user part of `from`. `LidPnMapping` holds `lid` and `pn` strings. `device_notification_lid_pn_mapping(n)` returns the mapping as an option.
+
+### 20.3 Key index list parse and build
+
+`parse_key_index_info(node)` fails with `DeviceNotificationError`. A tag other than `key-index-list` gives `UnexpectedTag`. The `ts` attribute reads through `optional_u64`. Absent or unreadable gives `MissingKeyIndexTimestamp`. A value above the i64 range gives `KeyIndexTimestampOverflow`. `signed_bytes` is present only for non-empty bytes content. Empty bytes, string content, nodes content and no content all give absent.
+
+`key_index_info_to_node(info)` writes tag `key-index-list` with attr `ts` set to the decimal timestamp. Present signed bytes become bytes content, even when the byte list is empty. Absent signed bytes give no content.
+
+### 20.4 Device element parse and build
+
+`parse_device_element(node)` fails with `DeviceNotificationError`. A tag other than `device` gives `UnexpectedTag`. `jid` reads through `optional_jid`. Absent or unreadable gives `MissingDeviceJid`. `key_index` reads `key-index` through `optional_u64`. Absent or unreadable gives absent. A value above the u32 range gives `KeyIndexOverflow`. `lid` reads through `optional_jid`, so a bad value gives absent. When both JIDs are present, a device mismatch gives `DeviceIdMismatch` with the two device parts. The key index read runs before the mismatch check.
+
+`device_element_to_node(e)` writes tag `device` with attrs in the order `jid`, `key-index`, `lid`. The last two attrs appear only when their options are present.
+
+### 20.5 Operation parse
+
+`parse_device_operation(node)` fails with `DeviceNotificationError`. The node tag reads through `DeviceNotificationType`. Any other tag gives `UnknownOperation` with the tag.
+
+Add and remove read in this order. First `key-index-list` is a required child. A missing child gives `Structure` with a missing child error. The child then parses through section 20.3. For remove, a zero timestamp gives `MissingRemoveTimestamp`. Then `device` is a required child. A missing child gives `Structure`. The child then parses through section 20.4. The result holds one device, no contact hash, and the key index info.
+
+Update reads `hash` as a required attribute. A missing attr gives `Structure` with a missing attribute error. The result holds the hash, no devices, and no key index info.
+
+### 20.6 Notification parse and mapping
+
+`parse_device_notification(node)` fails with `DeviceNotificationError`. Reads run in this order. A tag other than `notification` gives `UnexpectedTag`. A `type` attr other than `devices`, absent included, gives `WrongType`. `from` reads through `optional_jid`. Absent or unreadable gives `MissingFrom`. `lid_user` reads the `lid` attr through `optional_jid`, so a bad value gives absent. `stanza_id` is the `id` attr, or empty string when absent. `timestamp` reads `t` through `optional_u64`. Absent or unreadable gives 0. A value above the i64 range gives `TimestampOverflow`.
+
+The operation child is the first `remove` child when one is present. Else it is the first `add` child when one is present. Else it is the first `update` child when one is present. Else the parse gives `MissingOperation`. The chosen child parses through section 20.5. An error in that child fails the whole parse. The parser does not fall through to a later operation.
+
+`device_notification_lid_pn_mapping(n)` returns a mapping only when `lid_user` is present, `from` is not a LID JID, and `lid_user` is a LID JID. LID here means server exactly `Lid`. The hosted LID server does not count. The mapping holds the `lid_user` user part and the `from` user part.
+
+### 20.7 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `DeviceNotificationError` with `code()`, `message()` and `debug()`.
+- `DeviceNotificationType` with `wire()` and `debug()`. `device_notification_type_from_wire`.
+- `KeyIndexInfo` with `parse_key_index_info` and `key_index_info_to_node`. `DeviceElement` with `device_id()`, `parse_device_element` and `device_element_to_node`.
+- `DeviceOperation` with `parse_device_operation` and `device_operation_device_ids`.
+- `DeviceNotification` with `parse_device_notification`, `device_notification_user` and `device_notification_lid_pn_mapping`. `LidPnMapping`.

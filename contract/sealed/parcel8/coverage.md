@@ -191,7 +191,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `stanza/business.rs` | 707 | 12 | F. Business notification parse. Later slice. |
 | `stanza/call.rs` | 3778 | 70 | F. Call stanza parse and offer ack build. Out of scope for this parcel. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
-| `stanza/devices.rs` | 728 | 13 | F. Device notification parse. Later slice. |
+| `stanza/devices.rs` | 728 | 13 | F in slice 1 to 4b. Slice 5a in PUBLIC_SPEC section 20 covers the device notification parse and build, the key index and device element types, and the operation parse. |
 | `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
 | `stanza/groups.rs` | 2143 | 34 | C in slice 4b. PUBLIC_SPEC section 19.5 pins the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
@@ -296,7 +296,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
 - Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
-- Device and business notification stanzas, receipt handling.
+- Business notification stanza. Slice 5b, after device notifications in slice 5a.
+- Receipt dispatch in the client. The pure receipt helpers are slice 3.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
 - The ProtocolText diagnostic rendering inside `IqError.ServerError` and `IqError.UnexpectedResponseType` messages and debug text (known protocol atoms from the token dictionary, short numeric normalization, or `other(len=N)`). Candidate renders those fields plainly. Checks pin codes and structured fields for the affected constructs.
 - Contextual response parses for group subject set, linked join and V4 accept in `iq/groups.rs`. Plain parses are pinned in slice 4a. The GroupQueryRequest node parse is also out. Only its build is pinned.
@@ -308,7 +309,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
 2. Group notification stanzas (`stanza/groups.rs`) with normalization, create, link, unlink and suggestion siblings. Slice 4b, PUBLIC_SPEC section 19.
-3. Device notification, business notification and receipt stanzas.
+3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20. Business notification stanza (`stanza/business.rs`) is slice 5b after it. Receipt pure helpers were slice 3 in section 17.
 4. Privacy settings, blocklist, contacts profile picture.
 5. Prekeys IQ and usync.
 6. AB props and props stream reading, then MEX response parse.
@@ -317,4 +318,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 844 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a, device notifications under PUBLIC_SPEC section 20, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 844 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
