@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-520 checks in `checks.json`. 516 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks.
+844 checks in `checks.json`. 840 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. The first 520 checks keep their ids and assertions, invariants included at P8-517 to P8-520.
 
 | Kind | Count |
 |---|---:|
@@ -22,6 +22,23 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | envelope.build | 5 |
 | envelope.parse | 13 |
 | errors.taxonomy | 22 |
+| groupnotif.action_parse | 81 |
+| groupnotif.create_parse | 28 |
+| groupnotif.envelope_parse | 38 |
+| groupnotif.groups_dirty | 6 |
+| groupnotif.identity_group | 8 |
+| groupnotif.identity_lid | 6 |
+| groupnotif.identity_phone | 8 |
+| groupnotif.identity_user | 26 |
+| groupnotif.js_integer | 19 |
+| groupnotif.js_time | 10 |
+| groupnotif.legacy_parse | 27 |
+| groupnotif.link_parse | 13 |
+| groupnotif.suggestion_change | 6 |
+| groupnotif.suggestion_created | 13 |
+| groupnotif.suggestion_revoked | 6 |
+| groupnotif.unlink_parse | 15 |
+| groupnotif.with_context_parse | 14 |
 | groups.action_build | 10 |
 | groups.action_parse | 8 |
 | groups.batch_build | 4 |
@@ -176,25 +193,25 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | F. Device notification parse. Later slice. |
 | `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
-| `stanza/groups.rs` | 2143 | 34 | F in slice 1 to 4a. Slice 4b in PUBLIC_SPEC section 19 covers the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
+| `stanza/groups.rs` | 2143 | 34 | C in slice 4b. PUBLIC_SPEC section 19.5 pins the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
-| `stanza/groups/actions_normalized.rs` | 1080 | 7 | F in slice 1 to 4a. Slice 4b section 19.8 covers the normalized action parse and its types. |
+| `stanza/groups/actions_normalized.rs` | 1080 | 7 | C in slice 4b. PUBLIC_SPEC sections 19.7 and 19.8 pin the normalized action types and parse. |
 | `stanza/groups/actions_oracle_projection.rs` | 259 | 0 | F. Test only JSON projection. No runtime behavior. |
 | `stanza/groups/create_conformance.rs` | 2844 | 1 | F. Generated conformance test harness. The create behaviors it exercises run through the create parse in slice 4b. |
-| `stanza/groups/create_normalized.rs` | 648 | 8 | F in slice 1 to 4a. Slice 4b section 19.9 covers the create parse and strict participants. |
+| `stanza/groups/create_normalized.rs` | 648 | 8 | C in slice 4b. PUBLIC_SPEC section 19.9 pins the create parse, strict participants and ephemeral handling. |
 | `stanza/groups/envelope_conformance.rs` | 2077 | 1 | F. Generated conformance test harness. The envelope behaviors it exercises run through the envelope parse in slice 4b. |
-| `stanza/groups/envelope_generated.rs` | 234 | 0 | F in slice 1 to 4a. Slice 4b section 19.6 covers the generated envelope guard behavior as direct reads. |
-| `stanza/groups/envelope_runtime.rs` | 401 | 5 | F in slice 1 to 4a. Slice 4b section 19.6 covers the envelope behavior. The generated value program itself is not ported. |
-| `stanza/groups/identity.rs` | 230 | 4 | F in slice 1 to 4a. Slice 4b section 19.2 covers the qualified JID classes and the JS integer and time reads. |
-| `stanza/groups/legacy_adapter.rs` | 390 | 5 | F in slice 1 to 4a. Slice 4b section 19.12 covers the legacy projection with context. |
-| `stanza/groups/link_generated.rs` | 54 | 0 | F in slice 1 to 4a. Slice 4b section 19.10 covers the link decision rules. |
-| `stanza/groups/link_normalized.rs` | 149 | 2 | F in slice 1 to 4a. Slice 4b section 19.10 covers the link parse. |
+| `stanza/groups/envelope_generated.rs` | 234 | 0 | C in behavior in slice 4b. PUBLIC_SPEC section 19.6 pins the guard outcomes as direct reads. The generated program text itself is not ported. |
+| `stanza/groups/envelope_runtime.rs` | 401 | 5 | P in slice 4b. PUBLIC_SPEC section 19.6 pins the observable envelope behavior. The value program runtime itself is not ported. |
+| `stanza/groups/identity.rs` | 230 | 4 | C in slice 4b through the public parses that use the helpers. PUBLIC_SPEC section 19.2. The helpers are private in the oracle, see Replicas. |
+| `stanza/groups/legacy_adapter.rs` | 390 | 5 | C in slice 4b. PUBLIC_SPEC section 19.12 pins the projection errors and order. |
+| `stanza/groups/link_generated.rs` | 54 | 0 | C in slice 4b. PUBLIC_SPEC section 19.10 pins the link decision outcomes. |
+| `stanza/groups/link_normalized.rs` | 149 | 2 | C in slice 4b. PUBLIC_SPEC section 19.10 pins the link parse and null result. |
 | `stanza/groups/normalization_conformance.rs` | 752 | 1 | F. Generated conformance test harness, warning sink cases included. Null results run through the ignore warnings forms in slice 4b. |
 | `stanza/groups/normalization_warning.rs` | 164 | 3 | P in slice 4b. Null result behavior is pinned. The warning sink calls and the with warnings forms stay out. |
-| `stanza/groups/normalized.rs` | 607 | 10 | F in slice 1 to 4a. Slice 4b sections 19.3, 19.10 and 19.12 cover the context, unlink parse, errors and the with context adapter. |
-| `stanza/groups/normalized_notification.rs` | 185 | 0 | F in slice 1 to 4a. Slice 4b section 19.6 covers the normalized notification parse. |
-| `stanza/groups/suggestions_normalized.rs` | 358 | 4 | F in slice 1 to 4a. Slice 4b section 19.11 covers the suggestion parses. |
-| `stanza/groups/unlink_generated.rs` | 164 | 0 | F in slice 1 to 4a. Slice 4b section 19.10 covers the unlink decision rules. |
+| `stanza/groups/normalized.rs` | 607 | 10 | C in slice 4b. PUBLIC_SPEC sections 19.3, 19.10 and 19.12 pin the context data form, unlink parse, error taxonomy and with context adapter. |
+| `stanza/groups/normalized_notification.rs` | 185 | 0 | C in slice 4b. PUBLIC_SPEC section 19.6 pins the normalized notification result and diagnostics. |
+| `stanza/groups/suggestions_normalized.rs` | 358 | 4 | C in slice 4b. PUBLIC_SPEC section 19.11 pins the three suggestion parses. |
+| `stanza/groups/unlink_generated.rs` | 164 | 0 | C in slice 4b. PUBLIC_SPEC section 19.10 pins the unlink decision outcomes. |
 | `stanza/ib.rs` | 49 | 0 | C. Wire vocabulary and strict parse. |
 | `stanza/message.rs` | 60 | 0 | C. Typed attribute parse and build. |
 | `stanza/mod.rs` | 21 | 0 | F. Module list only. |
@@ -247,6 +264,15 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Accept V4 plain parse counts approval children. Exactly one gives PendingApproval. Two gives Joined. A group child takes the strict join parse instead.
 - Join linked plain parse treats empty content as Joined for the spec subgroup. A nodes list with no children is not empty content and fails in the strict join parse.
 - Group content reads for mode nodes accept string content and valid UTF-8 bytes. The oracle lossy replacement for invalid UTF-8 bytes is out. Invalid bytes give absent in the candidate.
+- The legacy group notification parse is permissive where the normalized parse is strict. The same stanza can give a legacy action with default fields and a normalized field error. Unknown tags give a legacy Unknown action and a normalized UnknownAction error.
+- Legacy `not_ephemeral` reads its attributes. Normalized `not_ephemeral` ignores them and gives duration 0 with absent trigger and initiated flag.
+- Legacy participant type reads drop unknown values to Participant and always give a present role. The strict create participant helper fails with Field type on an unknown present value.
+- Normalized envelope reads the notification id after all action children. An unknown action error therefore beats a missing id. The legacy parse has no id requirement.
+- Normalized envelope participant_pn failures are soft. They add one diagnostic and give absent phone number. A bad participant attribute fails the whole envelope parse.
+- Link null results return before payload reads for plain unknown types. Unlink payload reads run before the null result. Prototype key errors in both link and unlink run after payload reads.
+- The add and create reason spellings are asymmetric. Only the extra underscore spelling `default_sub_group_admin_add` gives that reason. The plain wire spelling gives absent. The create table also lacks `accept`.
+- Group notification string content reads accept string content and valid UTF-8 bytes. Invalid UTF-8 bytes give absent or a field error in the candidate. The oracle lossy replacement is out, as for group mode nodes in slice 4a.
+- Envelope and action integer reads use JS prefix and time wrap rules. Legacy timestamp and join time reads use Rust u64 or optional u64 rules.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -257,11 +283,14 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Newsletter channel equality uses oracle `Jid` equality in the extractor. The device channel case pins that a device bearing channel JID does not equal the bare channel.
 - The IqError diagnostic text forms (ProtocolText atoms and the Disconnected node summary) are recorded in the fixtures as provenance. The runner pins codes and structured fields for those constructs and does not assert the diagnostic text. See Declared gaps.
 - Every GroupNodeError value from the extractor has debug equal to message. The extractor asserts that equality for each error case before sealing. The runner pins code, message and debug together, except the Binary list form where it pins the code and the message prefix.
+- The qualified identity helpers and JS integer reads in `stanza/groups/identity.rs` are private to the oracle module. The extractor cannot call them. Fixtures pin them through the public parses that use them. Subject owner reads pin the user class. Create participant phone and lid fields pin those classes. Unlink group jid reads pin the group class. Link subject time reads pin the JS integer. Envelope timestamps pin the JS time.
+- The generated envelope program in `envelope_generated.rs` and its value runtime in `envelope_runtime.rs` are not ported as a program. The candidate reads the envelope fields directly in the oracle order. Fixture cases pin the observable order, including destination checks, the participant_pn diagnostic and the id read after actions.
 - The create node description id is random in the oracle. The extractor builds the oracle node, replaces the description id attribute with the case input id, and records that node as expect. The rest of the node must match the oracle output exactly or extraction aborts. The set description spec sets the id field after construction to the same input id.
 
 ## Declared gaps
 
-- Group notification conformance harnesses and the test only JSON projection. Their behaviors run through the public parses in PUBLIC_SPEC section 19. The warning sink forms stay out. Null link, unlink and action results are pinned through the ignore warnings forms.
+- Group notification conformance harnesses (`envelope_conformance.rs`, `actions_conformance.rs`, `create_conformance.rs`, `normalization_conformance.rs`) and the test only JSON projection in `actions_oracle_projection.rs`. Their behaviors run through the public parses in PUBLIC_SPEC section 19. The warning sink forms (`parse_*_with_warnings`) stay out. Null link, unlink and action results are pinned through the ignore warnings forms.
+- The generated envelope value program internals in `envelope_generated.rs` and `envelope_runtime.rs`. Locals, conversions and diagnostics beyond the participant_pn diagnostic are not observable in the public result and stay out.
 - Call and group call stanzas. VoIP surface.
 - AB props, props catalog and MEX operations. Generated tables plus the stream reader.
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
@@ -288,4 +317,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b, group notifications under PUBLIC_SPEC section 19, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 520 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 844 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

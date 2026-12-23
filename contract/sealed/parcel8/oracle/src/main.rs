@@ -3,6 +3,7 @@
 mod chatstate;
 mod common;
 mod errors;
+mod groupnotif;
 mod groups;
 mod infoquery;
 mod jids;
@@ -53,6 +54,7 @@ fn main() {
     checks.reg("invariant.mediaconn_sort_stable", "mediaconn.json", None, "primary hosts keep wire order and sort before fallback and other hosts");
     checks.reg("invariant.envelope_get_unexpected", "infoquery.json", None, "an iq node built for a get query reads as UnexpectedResponseType with got get through the envelope check");
     checks.reg("invariant.message_stanza_roundtrip", "message_stanza.json", None, "message stanza build then parse keeps every field");
+    groupnotif::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

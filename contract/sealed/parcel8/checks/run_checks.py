@@ -377,6 +377,372 @@ priv fn priv_key(v: Option<Vec<u8>>) -> str {
 }
 '''
 
+GN_HELPERS = r'''
+priv fn gn_ou8(v: Option<u8>) -> str {
+    match v {
+        Option.Some(n) => "${n}",
+        Option.None => "null",
+    }
+}
+
+priv fn gn_hist(s: Option<parcel8_iq_stanza.GroupHistorySentState>) -> str {
+    match s.clone() {
+        Option.Some(x) => "${x.wire()}:${gn_ou8(parcel8_iq_stanza.group_history_sent_state_code(Option.Some(x.clone())))}",
+        Option.None => "null",
+    }
+}
+
+priv fn gn_role(r: Option<parcel8_iq_stanza.GroupParticipantRole>) -> str {
+    match r {
+        Option.Some(x) => x.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn gn_part_key(p: parcel8_iq_stanza.GroupParticipantInfo) -> str {
+    "${p.jid.render()}|${ojstr(p.phone_number.clone())}|${ostr(p.display_name.clone())}|${gn_role(p.role.clone())}|${ojstr(p.lid.clone())}|${ostr(p.username.clone())}|${ou64(p.join_time.clone())}|${gn_hist(p.group_history_sent_state.clone())}|${bstr(parcel8_iq_stanza.group_participant_info_is_admin(p.clone()))}|${bstr(parcel8_iq_stanza.group_participant_info_is_super_admin(p.clone()))}"
+}
+
+priv fn gn_cpart_key(p: parcel8_iq_stanza.CreateParticipant) -> str {
+    "${p.id.render()}|${ostr(p.display_name.clone())}|${p.role.wire()}|${bstr(p.is_super_admin)}|${bstr(p.is_admin)}|${ojstr(p.lid.clone())}|${ojstr(p.phone_number.clone())}|${ostr(p.username.clone())}|${oi64(p.join_time.clone())}|${gn_hist(p.group_history_sent_state.clone())}"
+}
+
+priv fn gn_parts_key(parts: Vec<parcel8_iq_stanza.GroupParticipantInfo>) -> str {
+    let out = ""
+    for p in parts.clone() {
+        if out.len() > 0 { out.push(";") }
+        out.push(gn_part_key(p.clone()))
+    }
+    "[${out}]"
+}
+
+priv fn gn_cparts_key(parts: Vec<parcel8_iq_stanza.CreateParticipant>) -> str {
+    let out = ""
+    for p in parts.clone() {
+        if out.len() > 0 { out.push(";") }
+        out.push(gn_cpart_key(p.clone()))
+    }
+    "[${out}]"
+}
+
+priv fn gn_jids_key(v: Vec<parcel8_iq_stanza.Jid>) -> str {
+    let out = ""
+    for j in v.clone() {
+        if out.len() > 0 { out.push(";") }
+        out.push(j.render())
+    }
+    "[${out}]"
+}
+
+priv fn gn_opt_jid_list(v: Option<Vec<parcel8_iq_stanza.Jid>>) -> str {
+    match v.clone() {
+        Option.Some(list) => gn_jids_key(list.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn gn_legacy_action_key(a: parcel8_iq_stanza.GroupNotificationAction) -> str {
+    match a.clone() {
+        parcel8_iq_stanza.GroupNotificationAction.Add { participants, reason } => "add|${ostr(reason.clone())}|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Remove { participants, reason } => "remove|${ostr(reason.clone())}|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Promote { participants } => "promote|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Demote { participants } => "demote|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Modify { participants } => "modify|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Subject { subject, subject_owner, subject_owner_pn, subject_owner_username, subject_time } => "subject|${subject}|${ojstr(subject_owner.clone())}|${ojstr(subject_owner_pn.clone())}|${ostr(subject_owner_username.clone())}|${ou64(subject_time.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Description { id, description } => "description|${id}|${ostr(description.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Locked { threshold } => "locked|${ostr(threshold.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Unlocked => "unlocked",
+        parcel8_iq_stanza.GroupNotificationAction.Announce => "announcement",
+        parcel8_iq_stanza.GroupNotificationAction.NotAnnounce => "not_announcement",
+        parcel8_iq_stanza.GroupNotificationAction.Ephemeral { expiration, trigger } => "ephemeral|${expiration}|${ou32(trigger.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.MembershipApprovalMode { enabled } => "membership_approval_mode|${bstr(enabled.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.MembershipApprovalRequest { request_method, parent_group_jid } => "membership_approval_request|${request_method.wire()}|${ojstr(parent_group_jid.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.CreatedMembershipRequests { request_method, parent_group_jid, requests } => "created_membership_requests|${request_method.wire()}|${ojstr(parent_group_jid.clone())}|${gn_parts_key(requests.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.RevokedMembershipRequests { participants } => "revoked_membership_requests|${gn_jids_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.MemberAddMode { mode } => "member_add_mode|${mode}",
+        parcel8_iq_stanza.GroupNotificationAction.NoFrequentlyForwarded => "no_frequently_forwarded",
+        parcel8_iq_stanza.GroupNotificationAction.FrequentlyForwardedOk => "frequently_forwarded_ok",
+        parcel8_iq_stanza.GroupNotificationAction.Invite { code } => "invite|${code}",
+        parcel8_iq_stanza.GroupNotificationAction.RevokeInvite => "revoke",
+        parcel8_iq_stanza.GroupNotificationAction.GrowthLocked { expiration, lock_type } => "growth_locked|${expiration}|${lock_type}",
+        parcel8_iq_stanza.GroupNotificationAction.GrowthUnlocked => "growth_unlocked",
+        parcel8_iq_stanza.GroupNotificationAction.Create { raw } => "create|raw=${node_key(raw.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Delete { reason } => "delete|${ostr(reason.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Link { link_type, raw } => "link|${link_type}|raw=${node_key(raw.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Unlink { unlink_type, unlink_reason, raw } => "unlink|${unlink_type}|${ostr(unlink_reason.clone())}|raw=${node_key(raw.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.LinkedGroupPromote { participants } => "linked_group_promote|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.LinkedGroupDemote { participants } => "linked_group_demote|${gn_parts_key(participants.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Suspended => "suspended",
+        parcel8_iq_stanza.GroupNotificationAction.Unsuspended => "unsuspended",
+        parcel8_iq_stanza.GroupNotificationAction.AutoAddDisabled => "auto_add_disabled",
+        parcel8_iq_stanza.GroupNotificationAction.IsCapiHostedGroup => "is_capi_hosted_group",
+        parcel8_iq_stanza.GroupNotificationAction.GroupSafetyCheck => "group_safety_check",
+        parcel8_iq_stanza.GroupNotificationAction.LimitSharingEnabled { trigger } => "limit_sharing_enabled|${ou32(trigger.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.AllowAdminReports => "allow_admin_reports",
+        parcel8_iq_stanza.GroupNotificationAction.NotAllowAdminReports => "not_allow_admin_reports",
+        parcel8_iq_stanza.GroupNotificationAction.Reports => "reports",
+        parcel8_iq_stanza.GroupNotificationAction.AllowNonAdminSubGroupCreation => "allow_non_admin_sub_group_creation",
+        parcel8_iq_stanza.GroupNotificationAction.NotAllowNonAdminSubGroupCreation => "not_allow_non_admin_sub_group_creation",
+        parcel8_iq_stanza.GroupNotificationAction.CreatedSubGroupSuggestion { raw } => "created_sub_group_suggestion|raw=${node_key(raw.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.RevokedSubGroupSuggestions { raw } => "revoked_sub_group_suggestions|raw=${node_key(raw.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.ChangeNumber { new_owner, sub_group_suggestions } => "change_number|${ojstr(new_owner.clone())}|${gn_jids_key(sub_group_suggestions.clone())}",
+        parcel8_iq_stanza.GroupNotificationAction.Unknown { tag } => "unknown|${tag}",
+    }
+}
+
+priv fn gn_notif_key(v: Option<parcel8_iq_stanza.GroupNotification>) -> str {
+    match v.clone() {
+        Option.Some(n) => {
+            let acts = ""
+            for a in n.actions.clone() {
+                if acts.len() > 0 { acts.push(";") }
+                acts.push(gn_legacy_action_key(a.clone()))
+            }
+            "${n.group_jid.render()}|${ostr(n.notification_id.clone())}|${ostr(n.notify.clone())}|${ostr(n.offline.clone())}|${ojstr(n.participant.clone())}|${ojstr(n.participant_pn.clone())}|${ostr(n.participant_username.clone())}|${ostr(n.participant_country_code.clone())}|${n.timestamp}|${bstr(n.is_lid_addressing_mode.clone())}|${bstr(n.has_incomplete_participant_information.clone())}|[${acts}]"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn gn_link_groups_key(groups: Vec<parcel8_iq_stanza.LinkedGroup>) -> str {
+    let out = ""
+    for g in groups.clone() {
+        if out.len() > 0 { out.push(";") }
+        out.push("${g.jid.render()}|${g.subject}|${g.subject_time}|${obool(g.hidden_subgroup.clone())}")
+    }
+    "[${out}]"
+}
+
+priv fn gn_unlink_groups_key(groups: Vec<parcel8_iq_stanza.UnlinkedGroup>) -> str {
+    let out = ""
+    for g in groups.clone() {
+        if out.len() > 0 { out.push(";") }
+        out.push("${g.jid.render()}|${g.subject}|${g.subject_time}")
+    }
+    "[${out}]"
+}
+
+priv fn gn_link_key(l: parcel8_iq_stanza.NormalizedLink) -> str {
+    let kind: str = match l.kind.clone() {
+        Option.Some(k) => k.wire(),
+        Option.None => "null",
+    }
+    "${kind}|${gn_link_groups_key(l.groups.clone())}"
+}
+
+priv fn gn_unlink_key(u: parcel8_iq_stanza.NormalizedUnlink) -> str {
+    let kind: str = match u.kind.clone() {
+        Option.Some(k) => k.wire(),
+        Option.None => "null",
+    }
+    "${kind}|${gn_unlink_groups_key(u.groups.clone())}"
+}
+
+priv fn gn_created_sugg_key(d: parcel8_iq_stanza.CreatedSubgroupSuggestion) -> str {
+    "${d.parent_group_id.render()}|${d.id.render()}|${d.owner.render()}|${d.subject}|${ostr(d.description.clone())}|${d.creation}|${bstr(d.is_existing_group.clone())}|${oi64(d.participant_count.clone())}"
+}
+
+priv fn gn_revoked_key(d: parcel8_iq_stanza.RevokedSubgroupSuggestions) -> str {
+    let out = ""
+    for s in d.suggestions.clone() {
+        if out.len() > 0 { out.push(";") }
+        let reason: str = match s.reason.clone() {
+            Option.Some(r) => r.wire(),
+            Option.None => "null",
+        }
+        out.push("${s.id.render()}|${s.owner.render()}|${reason}")
+    }
+    "${d.parent_group_id.render()}|[${out}]"
+}
+
+priv fn gn_change_key(d: parcel8_iq_stanza.SubgroupSuggestionsOwnerChanged) -> str {
+    "${d.parent_group_id.render()}|${gn_jids_key(d.suggestions.clone())}|${d.old_owner.render()}|${d.new_owner.render()}"
+}
+
+priv fn gn_eph_key(e: Option<parcel8_iq_stanza.CreateEphemerality>) -> str {
+    match e.clone() {
+        Option.Some(x) => {
+            let trigger: str = match x.trigger.clone() {
+                Option.Some(t) => t.wire(),
+                Option.None => "null",
+            }
+            "${x.duration}|${trigger}|${bstr(x.initiated_by_me.clone())}"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn gn_desc_key(d: Option<parcel8_iq_stanza.CreateDescription>) -> str {
+    match d.clone() {
+        Option.Some(x) => "${x.content}|${x.description_id}",
+        Option.None => "null",
+    }
+}
+
+priv fn gn_create_key(c: parcel8_iq_stanza.NormalizedGroupCreate) -> str {
+    let g = c.group_info.clone()
+    let reason: str = match c.reason.clone() {
+        Option.Some(r) => r.wire(),
+        Option.None => "null",
+    }
+    let link_mode: str = match g.member_link_mode.clone() {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+    let add_mode: str = match g.member_add_mode.clone() {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+    let share_mode: str = match g.member_share_history_mode.clone() {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+    "new=${bstr(c.is_new_group.clone())}|reason=${reason}|ctx=${ojstr(c.context_group_id.clone())}|subject=${g.subject}|restrict=${bstr(g.restrict.clone())}|announce=${bstr(g.announce.clone())}|no_freq=${bstr(g.no_frequently_forwarded.clone())}|eph=${gn_eph_key(g.ephemerality.clone())}|owner=${ojstr(g.owner.clone())}|creator_pn=${ojstr(g.creator_pn.clone())}|creator_country=${ostr(g.creator_country_code.clone())}|creator_username=${ostr(g.creator_username.clone())}|creation=${g.creation}|parts=${gn_cparts_key(g.participants.clone())}|desc=${gn_desc_key(g.description.clone())}|s_owner=${ojstr(g.subject_owner.clone())}|s_owner_pn=${ojstr(g.subject_owner_pn.clone())}|s_owner_username=${ostr(g.subject_owner_username.clone())}|s_t=${oi64(g.subject_time.clone())}|support=${bstr(g.support.clone())}|parent=${bstr(g.is_parent_group.clone())}|parent_closed=${bstr(g.is_parent_group_closed.clone())}|parent_group=${ojstr(g.parent_group.clone())}|default_sub=${bstr(g.default_subgroup.clone())}|general=${bstr(g.general_subgroup.clone())}|size=${oi64(g.size.clone())}|approval=${bstr(g.membership_approval_mode.clone())}|allow_non_admin=${bstr(g.allow_non_admin_subgroup_creation.clone())}|general_auto_add_disabled=${bstr(g.general_chat_auto_add_disabled.clone())}|hidden=${bstr(g.hidden_subgroup.clone())}|safety=${bstr(g.group_safety_check.clone())}|adder=${ojstr(g.group_adder.clone())}|capi=${bstr(g.has_capi.clone())}|limit_sharing=${bstr(g.limit_sharing_enabled.clone())}|link_mode=${link_mode}|add_mode=${add_mode}|share_mode=${share_mode}"
+}
+
+priv fn gn_norm_action_key(a: parcel8_iq_stanza.NormalizedGroupAction) -> str {
+    let type_str: str = match parcel8_iq_stanza.normalized_action_type(a.clone()) {
+        Option.Some(t) => t.wire(),
+        Option.None => "null",
+    }
+    let body: str = match a.clone() {
+        parcel8_iq_stanza.NormalizedGroupAction.Create { data } => "create|${gn_create_key(data.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Add { participants, reason, is_lid_addressing_mode } => {
+            let r: str = match reason.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            "add|${r}|${bstr(is_lid_addressing_mode.clone())}|${gn_cparts_key(participants.clone())}"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.Delete { reason, group_datas } => {
+            let r: str = match reason.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            let datas = ""
+            for g in group_datas.clone() {
+                if datas.len() > 0 { datas.push(";") }
+                datas.push("${g.id.render()}|${g.subject}")
+            }
+            "delete|${r}|[${datas}]"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.Remove { participants, reason, is_lid_addressing_mode } => {
+            let r: str = match reason.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            "remove|${r}|${bstr(is_lid_addressing_mode.clone())}|${gn_cparts_key(participants.clone())}"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.Promote { participants } => "promote|${gn_cparts_key(participants.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Demote { participants } => "demote|${gn_cparts_key(participants.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.LinkedGroupPromote { participants, jid } => "linked_group_promote|${ojstr(jid.clone())}|${gn_cparts_key(participants.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.LinkedGroupDemote { participants, jid } => "linked_group_demote|${ojstr(jid.clone())}|${gn_cparts_key(participants.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Modify { participants } => "modify|${gn_cparts_key(participants.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Subject { subject, owner, owner_pn, owner_username, subject_time } => "subject|${subject}|${ojstr(owner.clone())}|${ojstr(owner_pn.clone())}|${ostr(owner_username.clone())}|${oi64(subject_time.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.DescriptionAdded { id, description, timestamp } => "desc_add|${id}|${ostr(description.clone())}|${timestamp}",
+        parcel8_iq_stanza.NormalizedGroupAction.DescriptionRemoved { id } => "desc_remove|${id}",
+        parcel8_iq_stanza.NormalizedGroupAction.Suspend { value } => "suspend|${bstr(value.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Restrict { value, threshold } => "restrict|${bstr(value.clone())}|${ostr(threshold.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Announce { value } => "announce|${bstr(value.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.NoFrequentlyForwarded { value } => "no_frequently_forwarded|${bstr(value.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.Invite { code } => "invite|${code}",
+        parcel8_iq_stanza.NormalizedGroupAction.Ephemeral { duration, trigger, initiated_by_me } => "ephemeral|${duration}|${oi64(trigger.clone())}|${obool(initiated_by_me.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.RevokeInvite { participants } => {
+            let out = ""
+            for p in participants.clone() {
+                if out.len() > 0 { out.push(";") }
+                out.push("${p.id.render()}:${p.expiration}")
+            }
+            "revoke_invite|[${out}]"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.GrowthLocked { expiration, lock_type } => "growth_locked|${expiration}|${lock_type}",
+        parcel8_iq_stanza.NormalizedGroupAction.GrowthUnlocked => "growth_unlocked",
+        parcel8_iq_stanza.NormalizedGroupAction.Link { data } => {
+            let k: str = match data.kind.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            "link|${k}|${gn_link_groups_key(data.groups.clone())}"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.Unlink { data } => {
+            let k: str = match data.kind.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            "unlink|${k}|${gn_unlink_groups_key(data.groups.clone())}"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.MembershipApprovalMode { value, triggered } => "membership_approval_mode|${bstr(value.clone())}|${ostr(triggered.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.MembershipApprovalRequest { request_method, parent_group_id } => "membership_approval_request|${request_method.wire()}|${ojstr(parent_group_id.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.AllowAdminReports { value, should_skip_generation, author, triggered } => "allow_admin_reports|${bstr(value.clone())}|${bstr(should_skip_generation.clone())}|${ojstr(author.clone())}|${ostr(triggered.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.AdminReportReceived { should_skip_generation, timestamp } => "admin_report_received|${bstr(should_skip_generation.clone())}|${timestamp}",
+        parcel8_iq_stanza.NormalizedGroupAction.CreatedMembershipRequests { request_method, parent_group_id, requests, skip_generation } => {
+            let out = ""
+            for r in requests.clone() {
+                if out.len() > 0 { out.push(";") }
+                out.push("${r.wid.render()}|${ostr(r.username.clone())}|${ojstr(r.phone_number.clone())}")
+            }
+            "created_membership_requests|${request_method.wire()}|${ojstr(parent_group_id.clone())}|${bstr(skip_generation.clone())}|[${out}]"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.RevokedMembershipRequests { requests } => "revoked_membership_requests|${gn_jids_key(requests.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.AllowNonAdminSubgroupCreation { value } => "allow_non_admin_sub_group_creation|${bstr(value.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.CreatedSubgroupSuggestion { data } => "created_subgroup_suggestion|${gn_created_sugg_key(data.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.RevokedSubgroupSuggestions { data } => "revoked_sub_group_suggestions|${gn_revoked_key(data.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.SubgroupSuggestionsOwnerChanged { data } => "subgroup_suggestions_change_number|${gn_change_key(data.clone())}",
+        parcel8_iq_stanza.NormalizedGroupAction.MemberAddMode { mode } => {
+            let m: str = match mode.clone() { Option.Some(x) => x.wire(), Option.None => "null" }
+            "member_add_mode|${m}"
+        },
+        parcel8_iq_stanza.NormalizedGroupAction.GeneralChatAutoAddDisabled => "general_chat_auto_add_disabled",
+        parcel8_iq_stanza.NormalizedGroupAction.GroupSafetyCheck { value } => "group_safety_check|${bstr(value.clone())}",
+    }
+    "${type_str}|${body}"
+}
+
+priv fn gn_envelope_key(n: parcel8_iq_stanza.NormalizedGroupNotification) -> str {
+    let acts = ""
+    for a in n.actions.clone() {
+        if acts.len() > 0 { acts.push(";") }
+        acts.push(gn_norm_action_key(a.clone()))
+    }
+    let diags = ""
+    for d in n.diagnostics.clone() {
+        if diags.len() > 0 { diags.push(";") }
+        diags.push("${str_join(d.message_parts.clone())}:${d.error.code()}:${d.error.message()}")
+    }
+    "${n.external_id}|${n.chat_id.render()}|${bstr(n.is_lid_addressing_mode.clone())}|${ojstr(n.author.clone())}|${ojstr(n.author_phone_number.clone())}|${ostr(n.author_username.clone())}|${ostr(n.author_username_country_code.clone())}|${n.timestamp}|${ostr(n.pushname.clone())}|${ostr(n.offline.clone())}|${bstr(n.has_incomplete_participant_information.clone())}|[${acts}]|[${diags}]"
+}
+
+priv fn gn_default_ctx() -> parcel8_iq_stanza.GroupParseContext {
+    parcel8_iq_stanza.group_parse_context_new(Option.None, Option.None, false, false)
+}
+
+priv fn gn_default_facts() -> parcel8_iq_stanza.GroupActionFacts {
+    parcel8_iq_stanza.GroupActionFacts { group_jid: pj("123456@g.us"), author: Option.Some(pj("200002@s.whatsapp.net")), timestamp: 555, is_lid_addressing_mode: false }
+}
+
+priv fn gn_subject_owner(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.GroupActionParseError } {
+    match parcel8_iq_stanza.parse_group_action(node.clone(), gn_default_ctx(), gn_default_facts())? {
+        Option.Some(a) => {
+            match a.clone() {
+                parcel8_iq_stanza.NormalizedGroupAction.Subject { owner, .. } => ojstr(owner.clone()),
+                _ => "other",
+            }
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn gn_create_phone(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.CreateParseError } {
+    let created = parcel8_iq_stanza.parse_group_create(node.clone(), gn_default_ctx(), Option.None)?
+    ojstr(created.group_info.participants[0].phone_number.clone())
+}
+
+priv fn gn_create_lid(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.CreateParseError } {
+    let created = parcel8_iq_stanza.parse_group_create(node.clone(), gn_default_ctx(), Option.None)?
+    ojstr(created.group_info.participants[0].lid.clone())
+}
+
+priv fn gn_unlink_first_jid(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.GroupParseError } {
+    let parsed = parcel8_iq_stanza.parse_unlink(node.clone())?
+    parsed.groups[0].jid.render()
+}
+
+priv fn gn_link_first_time(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.GroupParseError } {
+    let parsed = parcel8_iq_stanza.parse_link(node.clone())?
+    "${parsed.groups[0].subject_time}"
+}
+
+priv fn gn_envelope_ts(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_stanza.GroupParseError } {
+    let parsed = parcel8_iq_stanza.parse_normalized_group_notification(node.clone(), gn_default_ctx())?
+    "${parsed.timestamp}"
+}
+'''
+
 
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -507,7 +873,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -2299,6 +2665,120 @@ def gen_receipt(fx: Fixtures, check: dict) -> list[str]:
         return lines
     raise ValueError(kind)
 
+def gn_expect(case: dict) -> str:
+    expect = case["expect"]
+    if expect["ok"]:
+        return expect["key"]
+    err = expect["error"]
+    return f"{err['code']}|{err['message']}|{err['debug']}"
+
+
+def blood_gn_ctx(c: dict) -> str:
+    expr = (
+        f"{P}.group_parse_context_new({opt_blood_jid(c['me_lid'])}, "
+        f"{opt_blood_jid(c['me_pn'])}, {bstr(c['username_displayed'])}, {bstr(c['opus_enabled'])})"
+    )
+    if c["history_after_join"]:
+        expr = f"{P}.group_parse_context_with_history_after_join({expr}, true)"
+    for jid_str in c["me_account"]:
+        expr = f"{P}.group_parse_context_with_me_account({expr}, pj({blood_str(jid_str)}))"
+    for pair in c["country"]:
+        expr = (
+            f"{P}.group_parse_context_with_country_code({expr}, "
+            f"{blood_str(pair[0])}, {blood_str(pair[1])})"
+        )
+    return expr
+
+
+def blood_gn_facts(f: dict) -> str:
+    return (
+        f"{P}.GroupActionFacts {{ group_jid: pj({blood_str(f['group_jid'])}), "
+        f"author: {opt_blood_jid(f['author'])}, timestamp: {f['timestamp']}, "
+        f"is_lid_addressing_mode: {bstr(f['is_lid_addressing_mode'])} }}"
+    )
+
+
+def gn_default_ctx_expr() -> str:
+    return f"{P}.group_parse_context_new(Option.None, Option.None, false, false)"
+
+
+def gen_groupnotif(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    node = blood_node(case["node"])
+    want = blood_str(gn_expect(case))
+    err_catch = 'catch { e => "${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def key_assert(render_expr: str, call: str, inner: bool = False) -> list[str]:
+        suffix = "" if inner else "?"
+        return [
+            f"let got: str = try {{ {call}{suffix} }} {err_catch}",
+            f"assert got == {want}",
+        ]
+
+    if kind == "groupnotif.legacy_parse":
+        return [
+            f"let got = {P}.parse_group_notification({node})",
+            f"assert gn_notif_key(got) == {want}",
+        ]
+    if kind == "groupnotif.groups_dirty":
+        return [
+            f"let got = {P}.parse_groups_dirty({node})",
+            f"assert gn_opt_jid_list(got) == {want}",
+        ]
+    if kind == "groupnotif.identity_user":
+        call = f"gn_subject_owner({node})"
+        return key_assert("got", call)
+    if kind == "groupnotif.identity_phone":
+        return key_assert("got", f"gn_create_phone({node})")
+    if kind == "groupnotif.identity_lid":
+        return key_assert("got", f"gn_create_lid({node})")
+    if kind == "groupnotif.identity_group":
+        return key_assert("got", f"gn_unlink_first_jid({node})")
+    if kind == "groupnotif.js_integer":
+        return key_assert("got", f"gn_link_first_time({node})")
+    if kind == "groupnotif.js_time":
+        return key_assert("got", f"gn_envelope_ts({node})")
+    if kind == "groupnotif.envelope_parse":
+        ctx = blood_gn_ctx(case["context"])
+        call = f"gn_envelope_key({P}.parse_normalized_group_notification({node}, {ctx})?)"
+        return key_assert("got", call, True)
+    if kind == "groupnotif.action_parse":
+        ctx = blood_gn_ctx(case["context"])
+        facts = blood_gn_facts(case["facts"])
+        call = (
+            f"match {P}.parse_group_action({node}, {ctx}, {facts})? "
+            f"{{ Option.Some(a) => gn_norm_action_key(a.clone()), Option.None => \"null\" }}"
+        )
+        return key_assert("got", call, True)
+    if kind == "groupnotif.create_parse":
+        ctx = blood_gn_ctx(case["context"])
+        author = opt_blood_jid(case["envelope_author"])
+        call = f"gn_create_key({P}.parse_group_create({node}, {ctx}, {author})?)"
+        return key_assert("got", call, True)
+    if kind == "groupnotif.link_parse":
+        return key_assert("got", f"gn_link_key({P}.parse_link({node})?)", True)
+    if kind == "groupnotif.unlink_parse":
+        return key_assert("got", f"gn_unlink_key({P}.parse_unlink({node})?)", True)
+    if kind == "groupnotif.suggestion_created":
+        call = f"gn_created_sugg_key({P}.parse_created_suggestion({node}, pj({blood_str(case['parent'])}))?)"
+        return key_assert("got", call, True)
+    if kind == "groupnotif.suggestion_revoked":
+        call = f"gn_revoked_key({P}.parse_revoked_suggestions({node}, pj({blood_str(case['parent'])}))?)"
+        return key_assert("got", call, True)
+    if kind == "groupnotif.suggestion_change":
+        call = (
+            f"gn_change_key({P}.parse_suggestions_change_number({node}, "
+            f"pj({blood_str(case['parent'])}), {opt_blood_jid(case['envelope_author'])})?)"
+        )
+        return key_assert("got", call, True)
+    if kind == "groupnotif.with_context_parse":
+        ctx = blood_gn_ctx(case["context"])
+        call = f"gn_notif_key(Option.Some({P}.parse_group_notification_with_context({node}, {ctx})?))"
+        return key_assert("got", call, True)
+    raise ValueError(f"unknown groupnotif kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -2323,6 +2803,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_receipt(fx, check)
     elif kind.startswith("groups."):
         body = gen_groups(fx, check)
+    elif kind.startswith("groupnotif."):
+        body = gen_groupnotif(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -2360,7 +2842,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
