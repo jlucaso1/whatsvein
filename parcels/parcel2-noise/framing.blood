@@ -180,7 +180,7 @@ pub fn FrameEncoder.is_poisoned(e: FrameEncoder) -> bool {
 
 pub fn FrameEncoder.poison(mut e: FrameEncoder) {
     e.poisoned = true
-    e.poison_cause = "transport failure".clone()
+    e.poison_cause = "noise sender disabled after a transport failure; reconnect to rekey".clone()
 }
 
 pub fn FrameEncoder.poison_with(mut e: FrameEncoder, cause: str) {
@@ -192,16 +192,16 @@ pub fn FrameEncoder.encode(mut e: FrameEncoder, plain: [u8], mut out: std.bytes.
     if e.poisoned {
         fail .Poisoned(e.poison_cause.clone())
     }
-    if plain.len() >= FRAME_MAX_SIZE {
-        let cause = frame_too_large(plain.len())
-        fail .Framing(cause.message())
-    }
     if e.counter >= COUNTER_MAX {
         let cause: NoiseError = .CounterExhausted
         fail .Crypto(cause.message())
     }
     let sealed = try { NoiseCipher { key: e.key }.encrypt_with_counter(e.counter.to_u32(), plain)? } catch {
         err => fail .Crypto(err.message())
+    }
+    if sealed.len() >= FRAME_MAX_SIZE {
+        let cause = frame_too_large(sealed.len())
+        fail .Framing(cause.message())
     }
     push_len24(mut out, sealed.len())
     out.push_bytes(sealed)
