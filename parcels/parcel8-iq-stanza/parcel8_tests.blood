@@ -1,0 +1,34 @@
+namespace parcel8_iq_stanza
+
+test "envelope build and response check" {
+    let q = iq_get("w:p", empty_jid(Server.Pn), NodeContent.Empty)
+    let node = iq_to_node(q, "REQ1")
+    assert node.tag == "iq"
+    assert node_attr(node.clone(), "xmlns") == Option.Some("w:p")
+    let got = try { parse_iq_response_node(node)?; "ok" } catch { e => e.code() }
+    assert got == "UnexpectedResponseType"
+    let packed = PackedRelayLatency.new(33554468)
+    assert packed.round().to_u64() == 1
+    assert packed.rtt_ms() == Option.Some(36)
+}
+
+test "dirty bits and passive" {
+    let spec = clean_dirty_bits_single(dirty_bit_with_timestamp(DirtyType.Groups, 42))
+    let q = clean_dirty_bits_build(spec)
+    let kids = match q.content { NodeContent.Nodes(n) => n.clone(), _ => [] }
+    assert kids[0].tag == "clean"
+    assert node_attr(kids[0].clone(), "timestamp") == Option.Some("42")
+    let bad = try { passive_mode_parse(passive_mode_new(true), Node { tag: "iq", attrs: [], content: NodeContent.Empty })?; "ok" } catch { e => e.message() }
+    assert bad == "<passive> child not found"
+}
+
+test "chatstate projection" {
+    let node = Node {
+        tag: "chatstate",
+        attrs: [Attr { key: "from", value: "999@lid" }],
+        content: NodeContent.Nodes([chat_activity_child(ChatActivity.RecordingAudio)]),
+    }
+    let parsed = parse_chatstate(node)?
+    assert parsed.state == ChatActivity.RecordingAudio
+    assert extract_content_uint(Option.Some(Node { tag: "x", attrs: [], content: NodeContent.Bytes([1, 2]) })) == 258
+}
