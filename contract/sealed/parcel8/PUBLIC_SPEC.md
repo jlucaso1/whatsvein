@@ -27,11 +27,11 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
-- AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX operations and debug shapes (`iq/mex*.rs`, `iq/mex.rs`) are slice 8b.
+- AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX response parse (`iq/mex.rs`) is slice 8b (section 26). Generated MEX operations, unlisted operations and debug shapes (`iq/mex_operations.rs`, `iq/mex_operations_unlisted.rs`, `iq/mex_debug_shapes.rs`) stay out.
 - Bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b (section 26). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1551,3 +1551,82 @@ All in namespace `parcel8_iq_stanza`.
 - `PropsExperimentEntry`, `PropsResponse` with `props_response_to_node`, `parse_props_response`.
 - `PropsSpec` with `props_spec_new`, `props_spec_with_hash`, `props_spec_with_refresh_id`, `props_spec_retaining`, `props_spec_build`, `props_spec_parse`, `props_spec_consume`.
 - `GroupPropsResponse`, `GroupPropsSpec` with `group_props_new`, `group_props_build`, `group_props_parse`.
+
+## 26. MEX response parse slice 8b
+
+This section is slice 8b. It covers `iq/mex.rs`, the MEX GraphQL response parse, the detailed retry hints, the direct response JSON parse and the query spec build. Item 7 in coverage.md pairs AB props and props stream reading with MEX response parse. Slice 8a covered the AB props half in section 25. This slice covers the MEX half. Generated MEX operations, unlisted operations and debug shapes stay out. Client dispatch and the calls a client makes with a parsed result stay out. Nothing in this section needs a clock, randomness or a network call.
+
+Named out parts for this slice are the generated operation tables, the warn log line in section 26.8, the serde_json diagnostic text inside `Json` errors in section 26.1, raw DEL bytes in JSON strings in section 26.3, and backoff tokens whose exact sub-second value lands on a half nanosecond in section 26.6. Each out part is named again where it would otherwise apply.
+
+### 26.1 Errors
+
+`MexQueryError` has variants `MissingResult`, `InvalidContent`, `Json(message)` and `Fatal(MexFatalError)`. Codes are the variant names. Messages are `Missing <result> node in MEX response` for `MissingResult`, `MEX result node content is not binary or string` for `InvalidContent`, the payload for `Json` and for `Fatal` the fatal message from section 26.2. Debug is the bare variant name for `MissingResult` and `InvalidContent`, `Fatal(...)` with the section 26.2 debug form inside for `Fatal`, and `Json("...")` with the quoted payload for `Json`.
+
+The `Json` payload text is out of scope for this parcel, like the section 3 diagnostic form. The candidate payload is the `std.json` Bad format text for the failure. Sealed checks pin the `Json` code only for those cases. They do not pin the payload, the message or the debug text.
+
+`MexFatalError` holds `query` string, `code` i32 and `message` string. Its message is `MEX fatal error (query={query}, code={code}): {message}`. Its debug is `MexFatalError { query: "...", code: {code}, message: "..." }` with the quoted string form from section 2 for both strings.
+
+`MexDetailedQueryError` holds `inner` as a `MexQueryError`, `backoff` as an option `MexDuration` and `retryable` as an option bool. Its code, message and debug delegate to the inner error. The retry hints are absent on every non-fatal inner error.
+
+`MexNanos` is a refinement type over u32 with values below 1000000000. `MexDuration` holds `secs` u64 and `nanos` as `MexNanos`. `mex_duration_new(secs, nanos)` gives a duration, or absent when nanos is 1000000000 or more. `mex_duration_zero()` gives the zero duration.
+
+### 26.2 Doc, error types and fatal selection
+
+`MexDoc` holds `name` string and `id` string. `MEX_NAMESPACE` is `w:mex`. `MEX_DEFAULT_ERROR_CODE` is 500.
+
+`MexErrorExtensions` holds `error_code` option i32, `is_summary` option bool, `is_retryable` option bool and `severity` option string. `MexGraphQLError` holds `message` string and `extensions` option extensions. `error_code()` on the error gives the extension code or absent. `is_summary()` is true only when the extension summary flag is present and true. `has_error_code()` is true when `error_code()` is present.
+
+`MexResponse` holds `data` as an option `std.json.Value` and `errors` as an option list of `MexGraphQLError`. `has_data()` is true when data is present. `has_errors()` is true when the errors list is present and non-empty. `fatal_error()` selects from the errors list in this order. The first error with summary true wins. Else the first error with a code wins. Else the first error wins. An absent or empty list gives absent.
+
+### 26.3 Response JSON decode
+
+The candidate parses the payload bytes as one JSON document. Unpaired surrogates in strings or keys fail the document parse. A syntax failure, trailing tokens after the document, a root that is not an object, or nesting past the document limit gives `Json`. The candidate limit is 127 levels counting the root object. Nesting past that gives `Json`. A raw DEL byte inside a JSON string fails the candidate document parse. The oracle accepts a raw DEL byte. The escaped form in a string parses in both. That raw byte case is out, with the other `Json` text cases in section 26.1.
+
+Object fields read in document order at every level below. A repeated known field gives `Json` before its repeated value reads. That rule holds even when the first value was null. Unknown fields are skipped with no type check on the value. Repeats of unknown fields are allowed. A skipped number token past the f64 range is accepted.
+
+The top object fields are `data` and `errors`. A `data` field with null or absent gives absent data. Any other `data` value converts by section 26.4. An `errors` field with null or absent gives absent errors. An array value parses each element by the error rules below. Any other kind gives `Json`.
+
+Each error element must be an object. Its `message` field must be a string. Null and every other kind give `Json`. A missing message field gives `Json` after the object fields read. Its `extensions` field with null gives absent extensions. An object value parses by the extension rules below. Any other kind gives `Json`.
+
+The extensions object fields are `error_code`, `is_summary`, `is_retryable`, `severity` and, in the raw mode of section 26.5, `backoff_sec`. An `error_code` field with null gives absent. An integer token that fits i32 gives that value. A float token, a string, a bool, an array, an object and an integer outside i32 give `Json`. An `is_summary` or `is_retryable` field with null gives absent. A bool gives that value. Any other kind gives `Json`. A `severity` field with null gives absent. A string gives that value in the direct mode of section 26.7. In the raw mode the string is validated and then dropped. Any other kind gives `Json`. In the raw mode a `backoff_sec` field accepts any value. Its raw token text is kept, and a repeat keeps the last value. In the direct mode `backoff_sec` is an unknown field.
+
+### 26.4 Data values
+
+The candidate converts a document node to a `std.json.Value`. Null, bool and string nodes keep their value with escapes resolved. Array nodes convert element by element. Object nodes render in byte-sorted key order. A repeated key keeps the last value.
+
+A number node renders from its token text. An integer token that fits i64 when negative, or u64 when positive, renders as the decimal form of that value. The token `-0` renders `-0.0`. Any other token parses as f64. A non-finite f64 gives `Json`. A finite f64 renders as the candidate JSON encoder renders it. Integral values carry `.0` (examples are `100.0`, `1.5` and `1e+30`).
+
+### 26.5 Result node and plain parse
+
+`mex_parse_response(doc, response)` fails with `MexQueryError`. The first `result` child is required. A missing child gives `MissingResult`. Bytes content gives the payload bytes. String content gives its UTF-8 bytes. Empty content and node content give `InvalidContent`. The payload then decodes by section 26.3 in raw mode.
+
+A decoded non-empty errors list fails the parse. The failure is `Fatal` with the selected error from section 26.2. Its code is the selected extension code, or 500 when absent. Its query is the doc name. Its message is the selected error message. A decoded response with no errors list, a null errors field, or an empty errors list succeeds. The result data is the decoded data. The result errors are present as an empty list when an array field was present, and absent otherwise. Severity never survives this parse.
+
+### 26.6 Detailed parse and backoff conversion
+
+`mex_detailed_parse_response(doc, response)` fails with `MexDetailedQueryError` and otherwise matches section 26.5. A `MissingResult`, `InvalidContent` or `Json` failure wraps the inner error with backoff and retryable both absent. A fatal failure carries hints from the selected error only. The retryable hint is the selected extension flag as sent, absent when the flag or the extensions are absent. The backoff hint converts the selected raw `backoff_sec` token by these rules.
+
+An absent token gives absent. A token whose first byte is not an ASCII digit gives absent. That covers negative numbers and string, bool, null, object and array tokens. A digit-first token that parses as u64 gives that many seconds when non-zero, and absent when zero. A digit-first token that fails the u64 parse parses as f64. A non-finite f64, a negative f64, or an f64 at or past 2^64 gives absent. Otherwise the whole seconds are the truncated value. The sub-second nanos are the fractional part scaled by 1000000000, plus 0.5, truncated. A result of 1000000000 carries one second into the whole part. A total of zero gives absent. The candidate computes the scaled fraction in f64 arithmetic. A token whose exact product lands on a half nanosecond can differ from the oracle by one nanosecond. No sealed case pins such a token.
+
+### 26.7 Direct response JSON parse
+
+`mex_response_parse_json_bytes(bytes)` fails with `MexQueryError` and decodes by section 26.3 in direct mode. There is no result node and no fatal conversion. The errors list is kept as sent. A null or absent errors field gives absent. Severity is kept. A `backoff_sec` extensions field is unknown and follows the skipped field rules. The only failure kind is `Json`.
+
+### 26.8 Query spec build, spec parses and the stale predicate
+
+`MexQuerySpec` holds `doc` and `payload` string. `mex_query_new(doc, variables)` takes a `std.json.Value` and sets the payload to `{"variables":<encode>}` in compact form with no spaces. `mex_query_build(spec)` is an `InfoQuery` get in namespace `w:mex` to the empty PN JID. Its content is one `query` node with the single attribute `query_id` set to the doc id and bytes content holding the payload. `mex_query_parse(spec, response)` is section 26.5 with the spec doc.
+
+`MexDetailedQuerySpec` holds `inner`. `mex_detailed_new(spec)` wraps a plain spec. `mex_detailed_into_inner(spec)` gives the inner spec. `mex_detailed_doc(spec)` gives the inner doc. `mex_detailed_build(spec)` builds the same IQ as the inner spec. `mex_detailed_parse(spec, response)` is section 26.6 with the inner doc.
+
+The oracle logs a warn line when a fatal message looks like a stale persisted query. The candidate emits no log line. The predicate itself is pinned. `mex_looks_like_stale_persisted_query(message)` is true when the message contains any of `doc_id`, `persistedquery`, `persisted query`, `document not found` or `unknown query` as an ASCII case-insensitive substring. Only ASCII letters fold case. Every other byte compares as itself.
+
+### 26.9 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `MexQueryError`, `MexFatalError` and `MexDetailedQueryError` with `code()`, `message()` and `debug()`. `MexDetailedQueryError` also has `query_error()`, `backoff()` and `retryable()`.
+- `MexNanos`, `MexDuration` with `mex_duration_new` and `mex_duration_zero`. Constants `MEX_NAMESPACE` and `MEX_DEFAULT_ERROR_CODE`.
+- `MexDoc`, `MexErrorExtensions`, `MexGraphQLError` with `error_code()`, `is_summary()` and `has_error_code()`. `MexResponse` with `has_data()`, `has_errors()` and `fatal_error()`.
+- `mex_parse_response`, `mex_detailed_parse_response`, `mex_response_parse_json_bytes`.
+- `MexQuerySpec` with `mex_query_new`, `mex_query_build`, `mex_query_parse`. `MexDetailedQuerySpec` with `mex_detailed_new`, `mex_detailed_into_inner`, `mex_detailed_doc`, `mex_detailed_build`, `mex_detailed_parse`.
+- `mex_looks_like_stale_persisted_query`.
