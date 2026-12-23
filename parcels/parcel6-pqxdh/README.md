@@ -29,4 +29,5 @@ reads hidden entropy or a clock.
 ## Status
 
 KEM core and PQXDH integration implemented. KEM matches the NIST ACVP
-ML-KEM-1024 key generation vector. Sealed parcel 6 contract follows.
+ML-KEM-1024 key generation vector, cross-checked against the Rust
+oracle backends. The sealed parcel 6 contract passes in CI.
