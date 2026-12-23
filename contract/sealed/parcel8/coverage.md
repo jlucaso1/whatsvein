@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-844 checks in `checks.json`. 840 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. The first 520 checks keep their ids and assertions, invariants included at P8-517 to P8-520.
+932 checks in `checks.json`. 928 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. The first 844 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 5a and wrote identical device fixtures and checks both times. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
@@ -16,6 +16,13 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | chatstate.parse | 15 |
 | constants.table | 1 |
 | device.build | 1 |
+| devicenotif.device_build | 4 |
+| devicenotif.device_parse | 17 |
+| devicenotif.key_index_build | 6 |
+| devicenotif.key_index_parse | 15 |
+| devicenotif.notification_parse | 28 |
+| devicenotif.operation_parse | 17 |
+| devicenotif.type_wire | 1 |
 | dirty.build | 5 |
 | dirty.from_raw | 8 |
 | dirty.type_wire | 1 |
@@ -188,10 +195,10 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 | File | Lines | Tests | Status |
 |---|---:|---:|---|
-| `stanza/business.rs` | 707 | 12 | F. Business notification parse. Later slice. |
+| `stanza/business.rs` | 707 | 12 | F. Business notification parse. Slice 5b, sealed after slice 5a. |
 | `stanza/call.rs` | 3778 | 70 | F. Call stanza parse and offer ack build. Out of scope for this parcel. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
-| `stanza/devices.rs` | 728 | 13 | F in slice 1 to 4b. Slice 5a in PUBLIC_SPEC section 20 covers the device notification parse and build, the key index and device element types, and the operation parse. |
+| `stanza/devices.rs` | 728 | 13 | C in slice 5a. PUBLIC_SPEC section 20 pins the type wire table, the key index list and device element parse and build, the operation parse with remove over add over update priority, the notification parse, the user read and the lid pn mapping. |
 | `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
 | `stanza/groups.rs` | 2143 | 34 | C in slice 4b. PUBLIC_SPEC section 19.5 pins the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
@@ -273,6 +280,12 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The add and create reason spellings are asymmetric. Only the extra underscore spelling `default_sub_group_admin_add` gives that reason. The plain wire spelling gives absent. The create table also lacks `accept`.
 - Group notification string content reads accept string content and valid UTF-8 bytes. Invalid UTF-8 bytes give absent or a field error in the candidate. The oracle lossy replacement is out, as for group mode nodes in slice 4a.
 - Envelope and action integer reads use JS prefix and time wrap rules. Legacy timestamp and join time reads use Rust u64 or optional u64 rules.
+- Device notification operation choice is first remove child, else first add child, else first update child. An error in the chosen child fails the parse. A later valid operation does not rescue it.
+- Device key index reads run before the device id mismatch check. A key index above u32 gives `KeyIndexOverflow` even when the lid device also mismatches.
+- Device integer reads split on the u64 step. Text that fails the u64 parse gives absent (a device key index, then timestamp 0, or a missing key index ts). A parsed u64 above the narrower range gives the overflow error for that field.
+- Device remove reads the key index list and its timestamp before the device child. A zero remove timestamp therefore beats a missing device error. Add accepts a zero timestamp.
+- Signed key index bytes on parse are present only for non-empty bytes content. The build writes present signed bytes as bytes content, empty bytes included.
+- The lid pn mapping uses the exact lid server on both sides. Hosted and hosted.lid JIDs do not count as lid, so a hosted from with a lid attr still gives a mapping and a hosted.lid lid attr gives none.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -286,6 +299,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The qualified identity helpers and JS integer reads in `stanza/groups/identity.rs` are private to the oracle module. The extractor cannot call them. Fixtures pin them through the public parses that use them. Subject owner reads pin the user class. Create participant phone and lid fields pin those classes. Unlink group jid reads pin the group class. Link subject time reads pin the JS integer. Envelope timestamps pin the JS time.
 - The generated envelope program in `envelope_generated.rs` and its value runtime in `envelope_runtime.rs` are not ported as a program. The candidate reads the envelope fields directly in the oracle order. Fixture cases pin the observable order, including destination checks, the participant_pn diagnostic and the id read after actions.
 - The create node description id is random in the oracle. The extractor builds the oracle node, replaces the description id attribute with the case input id, and records that node as expect. The rest of the node must match the oracle output exactly or extraction aborts. The set description spec sets the id field after construction to the same input id.
+- Device notification types need no replica. The extractor calls the public oracle forms directly. Those are `DeviceNotification::try_parse`, `DeviceOperation::try_from_child`, and the `ProtocolNode` parse and build forms for `KeyIndexInfo` and `DeviceElement`. Error code, message and debug text come from the oracle error value on every error case. The extractor ran twice and wrote byte-identical device fixtures and checks. The first 844 checks in `checks.json` are deep equal to the slice 4b seal.
 
 ## Declared gaps
 
@@ -297,6 +311,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
 - Business notification stanza. Slice 5b, after device notifications in slice 5a.
+- Device notification dispatch in the client, cache updates and lid learning calls. The parse and build forms in slice 5a are pinned. The calls a client makes with a parsed result stay out.
 - Receipt dispatch in the client. The pure receipt helpers are slice 3.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
 - The ProtocolText diagnostic rendering inside `IqError.ServerError` and `IqError.UnexpectedResponseType` messages and debug text (known protocol atoms from the token dictionary, short numeric normalization, or `other(len=N)`). Candidate renders those fields plainly. Checks pin codes and structured fields for the affected constructs.
@@ -309,13 +324,14 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
 2. Group notification stanzas (`stanza/groups.rs`) with normalization, create, link, unlink and suggestion siblings. Slice 4b, PUBLIC_SPEC section 19.
-3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20. Business notification stanza (`stanza/business.rs`) is slice 5b after it. Receipt pure helpers were slice 3 in section 17.
-4. Privacy settings, blocklist, contacts profile picture.
-5. Prekeys IQ and usync.
-6. AB props and props stream reading, then MEX response parse.
-7. Bot list, business profile, contextual contracts.
-8. Call and group call stanzas.
+3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20.
+4. Business notification stanza (`stanza/business.rs`). Slice 5b, sealed after slice 5a. Receipt pure helpers were slice 3 in section 17.
+5. Privacy settings, blocklist, contacts profile picture.
+6. Prekeys IQ and usync.
+7. AB props and props stream reading, then MEX response parse.
+8. Bot list, business profile, contextual contracts.
+9. Call and group call stanzas.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a, device notifications under PUBLIC_SPEC section 20, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 844 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b, business notifications, is declared next in the remaining list. The candidate in `parcels/parcel8-iq-stanza` passes all 932 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

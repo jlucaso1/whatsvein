@@ -2,6 +2,7 @@
 
 mod chatstate;
 mod common;
+mod devicenotif;
 mod errors;
 mod groupnotif;
 mod groups;
@@ -55,6 +56,7 @@ fn main() {
     checks.reg("invariant.envelope_get_unexpected", "infoquery.json", None, "an iq node built for a get query reads as UnexpectedResponseType with got get through the envelope check");
     checks.reg("invariant.message_stanza_roundtrip", "message_stanza.json", None, "message stanza build then parse keeps every field");
     groupnotif::gen(&out, &mut checks);
+    devicenotif::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

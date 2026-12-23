@@ -743,6 +743,66 @@ priv fn gn_envelope_ts(node: parcel8_iq_stanza.Node) -> str fails { parcel8_iq_s
 }
 '''
 
+DN_HELPERS = r'''
+priv fn dn_type_wire(s: str) -> str {
+    match parcel8_iq_stanza.device_notification_type_from_wire(s.clone()) {
+        Option.Some(t) => t.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn dn_type_debug(s: str) -> str {
+    match parcel8_iq_stanza.device_notification_type_from_wire(s.clone()) {
+        Option.Some(t) => t.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn dn_obytes(v: Option<Vec<u8>>) -> str {
+    match v {
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn dn_kil_key(k: parcel8_iq_stanza.KeyIndexInfo) -> str {
+    "${k.timestamp}|${dn_obytes(k.signed_bytes.clone())}"
+}
+
+priv fn dn_kil_opt_key(k: Option<parcel8_iq_stanza.KeyIndexInfo>) -> str {
+    match k {
+        Option.Some(x) => dn_kil_key(x.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn dn_device_key(d: parcel8_iq_stanza.DeviceElement) -> str {
+    "${d.jid.render()}|${ou32(d.key_index.clone())}|${ojstr(d.lid.clone())}|${d.device_id()}"
+}
+
+priv fn dn_op_key(op: parcel8_iq_stanza.DeviceOperation) -> str {
+    let devices = ""
+    for d in op.devices.clone() {
+        if devices.len() > 0 { devices.push(";") }
+        devices.push(dn_device_key(d.clone()))
+    }
+    let ids = ""
+    for n in parcel8_iq_stanza.device_operation_device_ids(op.clone()) {
+        if ids.len() > 0 { ids.push(",") }
+        ids.push("${n}")
+    }
+    "${op.operation_type.wire()}|${ostr(op.contact_hash.clone())}|[${devices}]|${dn_kil_opt_key(op.key_index.clone())}|[${ids}]"
+}
+
+priv fn dn_notif_key(n: parcel8_iq_stanza.DeviceNotification) -> str {
+    let mapping: str = match parcel8_iq_stanza.device_notification_lid_pn_mapping(n.clone()) {
+        Option.Some(m) => "${m.lid}|${m.pn}",
+        Option.None => "null",
+    }
+    "${n.from.render()}|${ojstr(n.lid_user.clone())}|${n.stanza_id}|${n.timestamp}|${dn_op_key(n.operation.clone())}|${parcel8_iq_stanza.device_notification_user(n.clone())}|${mapping}"
+}
+'''
+
 
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -873,7 +933,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -2779,6 +2839,70 @@ def gen_groupnotif(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown groupnotif kind {kind}")
 
 
+def dn_expect(case: dict) -> str:
+    expect = case["expect"]
+    if expect["ok"]:
+        return expect["key"]
+    err = expect["error"]
+    return f"{err['code']}|{err['message']}|{err['debug']}"
+
+
+def gen_devicenotif(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "${e.code()}|${e.message()}|${e.debug()}" }'
+
+    if kind == "devicenotif.type_wire":
+        lines = []
+        for row in case["table"]:
+            wire = row["wire"] if row["wire"] is not None else "null"
+            debug = row["debug"] if row["debug"] is not None else "null"
+            lines.append(
+                f"assert dn_type_wire({blood_str(row['input'])}) == {blood_str(wire)}\n"
+                f"    assert dn_type_debug({blood_str(row['input'])}) == {blood_str(debug)}"
+            )
+        return lines
+    if kind == "devicenotif.key_index_build":
+        inp = case["input"]
+        if inp["signed_bytes_hex"] is None:
+            signed = "Option.None"
+        else:
+            signed = f'Option.Some(hexv("{inp["signed_bytes_hex"]}"))'
+        return [
+            f"let info = {P}.KeyIndexInfo {{ timestamp: {inp['timestamp']}, signed_bytes: {signed} }}",
+            f"assert node_key({P}.key_index_info_to_node(info)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "devicenotif.device_build":
+        inp = case["input"]
+        if inp["key_index"] is None:
+            key_index = "Option.None"
+        else:
+            key_index = f"Option.Some({inp['key_index']})"
+        return [
+            f"let el = {P}.DeviceElement {{ jid: pj({blood_str(inp['jid'])}), key_index: {key_index}, lid: {opt_blood_jid(inp['lid'])} }}",
+            f"assert node_key({P}.device_element_to_node(el)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+
+    node = blood_node(case["node"])
+    want = blood_str(dn_expect(case))
+
+    def key_assert(call: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {want}",
+        ]
+
+    if kind == "devicenotif.key_index_parse":
+        return key_assert(f"dn_kil_key({P}.parse_key_index_info({node})?)")
+    if kind == "devicenotif.device_parse":
+        return key_assert(f"dn_device_key({P}.parse_device_element({node})?)")
+    if kind == "devicenotif.operation_parse":
+        return key_assert(f"dn_op_key({P}.parse_device_operation({node})?)")
+    if kind == "devicenotif.notification_parse":
+        return key_assert(f"dn_notif_key({P}.parse_device_notification({node})?)")
+    raise ValueError(f"unknown devicenotif kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -2805,6 +2929,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_groups(fx, check)
     elif kind.startswith("groupnotif."):
         body = gen_groupnotif(fx, check)
+    elif kind.startswith("devicenotif."):
+        body = gen_devicenotif(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -2842,7 +2968,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
