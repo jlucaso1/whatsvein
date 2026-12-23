@@ -15,11 +15,12 @@ grep 'blood-0.0.19-linux-x86_64.tar.gz' tools/SHA256SUMS.txt | sha256sum -c -
 mkdir -p tools/blood-0.0.19
 tar -xzf blood-0.0.19-linux-x86_64.tar.gz -C tools/blood-0.0.19
 export PATH=$PWD/tools/blood-0.0.19:$PATH
-for p in parcels/*; do (cd "$p" && blood check); done
-(cd parcels/parcel0-spike && blood test)
+python3 tools/check_sizes.py
+python3 tools/ci_parcels.py
 python3 verifier/selftest.py
-python3 verifier/verify.py
 ```
+
+`ci_parcels.py` runs `blood check`, `blood test`, and the verifier for every parcel. Blood 0.0.19 has no coverage report. The driver prints test counts and verifier metrics per parcel.
 
 ## License
 
