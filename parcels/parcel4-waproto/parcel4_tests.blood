@@ -151,6 +151,34 @@ test "index list escapes" {
     assert parse_index_list(Option.Some(std.bytes.of_str("not json"))).len() == 0
 }
 
+test "record live roundtrip draws iv from Random.Fixed" {
+    provide { std.sys.Random.Fixed } {
+        let master: Vec<u8> = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+        let keys = expand_app_state_keys(master)
+        let value_fields = [
+            Field { num: 1, value: .Int64(1234567890) },
+            Field {
+                num: 7,
+                value: .Msg([Field { num: 1, value: .Str("Test User") }]),
+            },
+        ]
+        let value_bytes = encode_named("SyncActionValue", value_fields)?
+        let enc = encode_record_live(0, std.bytes.of_str("[\"setting_pushName\"]"), value_bytes.clone(), 1, keys.clone(), std.bytes.of_str("test_key_id"))?
+        assert enc.record.value_blob[0..16].to_vec() == std.rand.stream_bytes(0, 16)
+        let dec = decode_record(
+            0,
+            RecordInput { index_blob: Option.Some(enc.record.index_mac.clone()), value_blob: Option.Some(enc.record.value_blob.clone()) },
+            keys,
+            std.bytes.of_str("test_key_id"),
+            true,
+        )?
+        assert dec.value_bytes == Option.Some(value_bytes)
+        assert dec.version == Option.Some(1)
+        assert dec.index_list.len() == 1
+        assert dec.index_list[0] == "setting_pushName"
+    }
+}
+
 test "fold and apply" {
     let state = hash_state_new()
     let folded = fold_records(state, [
