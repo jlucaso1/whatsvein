@@ -1,0 +1,198 @@
+namespace parcel2_noise
+
+test "handshake message builders and parsers keep present empty fields" {
+    let client = ClientHelloMsg {
+        ephemeral: .Some(std.bytes.of_str("eph")),
+        static_enc: .Some([]),
+        payload: .None,
+    }
+    let encoded = encode_client_hello_msg(client.clone())
+    let parsed = parse_client_hello_msg(encoded)?
+    assert parsed == client
+    let server = ServerHelloMsg {
+        ephemeral: .Some(filled32_test(9)),
+        static_enc: .Some(std.bytes.of_str("static")),
+        payload: .Some(std.bytes.of_str("payload")),
+    }
+    let encoded_server = encode_server_hello_msg(server.clone())
+    assert parse_server_hello_body(encoded_server.clone())? == server
+    assert parse_server_hello(encoded_server)? == server
+    let finish = ClientFinishMsg {
+        static_enc: .Some(std.bytes.of_str("s")),
+        payload: .Some([]),
+    }
+    assert parse_client_finish_msg(encode_client_finish_msg(finish.clone()))? == finish
+    let env = parse_handshake_envelope(encoded)?
+    assert env.client_hello.is_some()
+    assert env.server_hello.is_none()
+    assert env.client_finish.is_none()
+}
+
+priv fn filled32_test(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out.push(b)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+test "server hello body and xx form requirements" {
+    let body_only = ServerHelloMsg {
+        ephemeral: .Some(filled32_test(1)),
+        static_enc: .None,
+        payload: .None,
+    }
+    let encoded = encode_server_hello_msg(body_only)
+    assert parse_server_hello_body(encoded.clone())?.payload.is_none()
+    let xx_failed = try {
+        let _m = parse_server_hello(encoded)?
+        false
+    } catch {
+        err => err is .IncompleteResponse
+    }
+    assert xx_failed
+    let no_hello = encode_client_hello_msg(ClientHelloMsg { ephemeral: .Some(filled32_test(2)), static_enc: .None, payload: .None })
+    let missing = try {
+        let _m = parse_server_hello_body(no_hello)?
+        false
+    } catch {
+        err => err is .IncompleteResponse
+    }
+    assert missing
+    let short_eph = ServerHelloMsg {
+        ephemeral: .Some(std.bytes.of_str("short")),
+        static_enc: .Some([]),
+        payload: .Some([]),
+    }
+    let bad_len = try {
+        let _m = parse_server_hello(encode_server_hello_msg(short_eph))?
+        "ok"
+    } catch {
+        err => match err {
+            .InvalidLength { name, expected, got } => {
+                assert name == "server ephemeral key"
+                assert expected == 32
+                assert got == 5
+                "bad"
+            }
+            _ => "other"
+        }
+    }
+    assert bad_len == "bad"
+}
+
+test "proto parser skips unknown fields and last duplicate wins" {
+    let with_unknown = encode_client_hello_msg(ClientHelloMsg {
+        ephemeral: .Some(filled32_test(7)),
+        static_enc: .None,
+        payload: .None,
+    })
+    let extended = std.bytes.Bytes.new()
+    extended.push_bytes(with_unknown.view_of())
+    extended.push_bytes(b"\x78\x01\x82\x01\x02hi\x29\x00\x00\x00\x00\x00\x00\x00\x00")
+    let parsed = parse_client_hello_msg(extended.view_of())?
+    assert parsed.ephemeral == .Some(filled32_test(7))
+    let inner = std.bytes.Bytes.new()
+    proto_put_bytes_field(mut inner, 1, std.bytes.of_str("first").view_of())
+    proto_put_bytes_field(mut inner, 1, std.bytes.of_str("second").view_of())
+    let outer = Bytes_wrap_for_test(inner)
+    let dup = parse_client_hello_msg(outer)?
+    assert dup.ephemeral == .Some(std.bytes.of_str("second"))
+}
+
+priv fn Bytes_wrap_for_test(inner: std.bytes.Bytes) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    proto_put_bytes_field(mut out, 2, inner.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "proto parser rejects malformed wire data without trapping" {
+    let cases: Vec<Vec<u8>> = [
+        vec_of(b"\x00"),
+        vec_of(b"\x0f\x00"),
+        vec_of(b"\x12\x05ab"),
+        vec_of(b"\x12\x80"),
+        vec_of(b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f"),
+    ]
+    let all_failed = true
+    for case in cases {
+        let failed = try {
+            let _env = parse_handshake_envelope(case.view_of())?
+            false
+        } catch {
+            err => err is .ProtoDecode(_)
+        }
+        if !failed {
+            all_failed = false
+        }
+    }
+    assert all_failed
+    let truncated = try {
+        let _f = proto_decode(b"\x0a\x03ab")?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert truncated == "unexpected end of buffer"
+}
+
+test "details and cert chain round trip with noncanonical varints" {
+    let details = CertDetailsMsg {
+        serial: .Some(7),
+        issuer_serial: .Some(0),
+        key: .Some(filled32_test(4)),
+        not_before: .Some(1700000000),
+        not_after: .Some(1800000000),
+    }
+    let encoded = encode_details(details.clone())
+    assert parse_details(encoded)? == details
+    let manual = std.bytes.Bytes.new()
+    manual.push_bytes(b"\x08\x85\x80\x80\x80\x00")
+    let parsed = parse_details(manual.view_of())?
+    assert parsed.serial == .Some(5)
+    let leaf = NoiseCertificateMsg {
+        details: .Some(encode_details(details.clone())),
+        signature: .Some(filled64_test(6)),
+    }
+    let inter = NoiseCertificateMsg {
+        details: .Some(encode_details(CertDetailsMsg {
+            serial: .Some(0),
+            issuer_serial: .Some(0),
+            key: .Some(filled32_test(8)),
+            not_before: .Some(1),
+            not_after: .Some(2),
+        })),
+        signature: .Some(filled64_test(3)),
+    }
+    let chain = encode_cert_chain(.Some(leaf.clone()), .Some(inter.clone()))
+    let parsed_chain = parse_cert_chain(chain)?
+    assert parsed_chain.leaf == .Some(encode_certificate(leaf))
+    assert parsed_chain.intermediate == .Some(encode_certificate(inter))
+    let chain_no_leaf = parse_cert_chain(encode_cert_chain(.None, .None))?
+    assert chain_no_leaf.leaf.is_none()
+    assert chain_no_leaf.intermediate.is_none()
+}
+
+priv fn vec_of(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn filled64_test(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 64 {
+            out.push(b)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}

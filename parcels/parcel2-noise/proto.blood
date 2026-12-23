@@ -1,0 +1,437 @@
+namespace parcel2_noise
+
+@derive(Eq)
+pub struct ProtoField {
+    pub number: u64
+    pub wire: u64
+    pub data: Vec<u8>
+    pub value: u64
+}
+
+priv fn proto_fail(msg: str) -> ProtoError {
+    .Decode(msg.clone())
+}
+
+pub fn proto_read_varint(data: [u8], mut pos: u64) -> u64 fails { ProtoError } {
+    loop (shift: u64 = 0, acc: u64 = 0) {
+        if pos >= data.len() {
+            fail proto_fail("unexpected end of buffer".clone())
+        }
+        if shift > 63 {
+            fail proto_fail("variable length integer overflow".clone())
+        }
+        let byte = data[pos].to_u64()
+        pos += 1
+        if shift == 63 && (byte & 127) > 1 {
+            fail proto_fail("variable length integer overflow".clone())
+        }
+        let next = acc | ((byte & 127) << shift)
+        if (byte & 128) == 0 {
+            break next
+        }
+        continue(shift + 7, next)
+    }
+}
+
+pub fn proto_decode(data: [u8]) -> Vec<ProtoField> fails { ProtoError } {
+    let out: Vec<ProtoField> = []
+    let pos: u64 = 0
+    while pos < data.len() {
+        let tag = proto_read_varint(data, mut pos)?
+        let number = tag >> 3
+        let wire = tag & 7
+        if number == 0 {
+            fail proto_fail("invalid field number".clone())
+        }
+        match wire {
+            0 => {
+                let value = proto_read_varint(data, mut pos)?
+                out.push(ProtoField { number, wire, data: [], value })
+            }
+            1 => {
+                if pos + 8 > data.len() {
+                    fail proto_fail("unexpected end of buffer".clone())
+                }
+                let bytes = std.bytes.Bytes.new()
+                bytes.push_bytes(data[pos..pos + 8])
+                pos += 8
+                out.push(ProtoField { number, wire, data: std.bytes.Bytes.into_vec(bytes), value: 0 })
+            }
+            2 => {
+                let n = proto_read_varint(data, mut pos)?
+                if n > data.len() - pos {
+                    fail proto_fail("unexpected end of buffer".clone())
+                }
+                let bytes = std.bytes.Bytes.new()
+                bytes.push_bytes(data[pos..pos + n])
+                pos += n
+                out.push(ProtoField { number, wire, data: std.bytes.Bytes.into_vec(bytes), value: 0 })
+            }
+            5 => {
+                if pos + 4 > data.len() {
+                    fail proto_fail("unexpected end of buffer".clone())
+                }
+                let bytes = std.bytes.Bytes.new()
+                bytes.push_bytes(data[pos..pos + 4])
+                pos += 4
+                out.push(ProtoField { number, wire, data: std.bytes.Bytes.into_vec(bytes), value: 0 })
+            }
+            _ => fail proto_fail("invalid wire type".clone())
+        }
+    }
+    out
+}
+
+pub fn proto_put_varint(mut out: std.bytes.Bytes, value: u64) {
+    loop (remaining: u64 = value) {
+        if remaining < 128 {
+            out.push_byte(remaining.to_u8())
+            break
+        } else {
+            out.push_byte(((remaining & 127) | 128).to_u8())
+            continue(remaining >> 7)
+        }
+    }
+}
+
+pub fn proto_put_bytes_field(mut out: std.bytes.Bytes, number: u64, data: [u8]) {
+    proto_put_varint(mut out, (number << 3) | 2)
+    proto_put_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+pub fn proto_put_varint_field(mut out: std.bytes.Bytes, number: u64, value: u64) {
+    proto_put_varint(mut out, (number << 3) | 0)
+    proto_put_varint(mut out, value)
+}
+
+priv fn fields_handshake(data: [u8]) -> Vec<ProtoField> fails { HandshakeError } {
+    try { proto_decode(data)? } catch {
+        err => fail .ProtoDecode(err)
+    }
+}
+
+priv fn fields_proto(data: [u8]) -> Vec<ProtoField> fails { ProtoError } {
+    proto_decode(data)?
+}
+
+priv fn wrong_wire() -> HandshakeError {
+    .ProtoDecode(.Decode("invalid wire type".clone()))
+}
+
+priv fn outer_inner(data: [u8], outer: u64) -> Vec<u8> fails { HandshakeError } {
+    let found: Option<Vec<u8>> = .None
+    for entry in fields_handshake(data)? {
+        if entry.number == outer {
+            if entry.wire != 2 {
+                fail wrong_wire()
+            }
+            found = .Some(entry.data.clone())
+        }
+    }
+    match found {
+        .Some(inner) => inner
+        .None => fail .IncompleteResponse
+    }
+}
+
+pub struct HandshakeEnvelope {
+    pub client_hello: Option<Vec<u8>>
+    pub server_hello: Option<Vec<u8>>
+    pub client_finish: Option<Vec<u8>>
+}
+
+pub fn parse_handshake_envelope(data: [u8]) -> HandshakeEnvelope fails { HandshakeError } {
+    let env = HandshakeEnvelope { client_hello: .None, server_hello: .None, client_finish: .None }
+    for entry in fields_handshake(data)? {
+        if entry.wire != 2 {
+            fail wrong_wire()
+        }
+        match entry.number {
+            2 => env.client_hello = .Some(entry.data.clone())
+            3 => env.server_hello = .Some(entry.data.clone())
+            4 => env.client_finish = .Some(entry.data.clone())
+            _ => {}
+        }
+    }
+    env
+}
+
+@derive(Eq)
+pub struct ClientHelloMsg {
+    pub ephemeral: Option<Vec<u8>>
+    pub static_enc: Option<Vec<u8>>
+    pub payload: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct ServerHelloMsg {
+    pub ephemeral: Option<Vec<u8>>
+    pub static_enc: Option<Vec<u8>>
+    pub payload: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct ClientFinishMsg {
+    pub static_enc: Option<Vec<u8>>
+    pub payload: Option<Vec<u8>>
+}
+
+priv fn put_optional(mut out: std.bytes.Bytes, number: u64, value: Option<Vec<u8>>) {
+    match value {
+        .Some(data) => proto_put_bytes_field(mut out, number, data.view_of())
+        .None => {}
+    }
+}
+
+priv fn wrap_outer(outer: u64, inner: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    proto_put_bytes_field(mut out, outer, inner.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_client_hello_msg(msg: ClientHelloMsg) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_optional(mut inner, 1, msg.ephemeral.clone())
+    put_optional(mut inner, 2, msg.static_enc.clone())
+    put_optional(mut inner, 3, msg.payload.clone())
+    wrap_outer(2, std.bytes.Bytes.into_vec(move inner))
+}
+
+pub fn encode_server_hello_msg(msg: ServerHelloMsg) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_optional(mut inner, 1, msg.ephemeral.clone())
+    put_optional(mut inner, 2, msg.static_enc.clone())
+    put_optional(mut inner, 3, msg.payload.clone())
+    wrap_outer(3, std.bytes.Bytes.into_vec(move inner))
+}
+
+pub fn encode_client_finish_msg(msg: ClientFinishMsg) -> Vec<u8> {
+    let inner = std.bytes.Bytes.new()
+    put_optional(mut inner, 1, msg.static_enc)
+    put_optional(mut inner, 2, msg.payload)
+    wrap_outer(4, std.bytes.Bytes.into_vec(move inner))
+}
+
+priv fn parse_hello_fields(data: [u8], outer: u64) -> (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) fails { HandshakeError } {
+    let inner = outer_inner(data, outer)?
+    let ephemeral: Option<Vec<u8>> = .None
+    let static_enc: Option<Vec<u8>> = .None
+    let payload: Option<Vec<u8>> = .None
+    for entry in fields_handshake(inner.view_of())? {
+        match entry.number {
+            1 | 2 | 3 => {
+                if entry.wire != 2 {
+                    fail wrong_wire()
+                }
+                match entry.number {
+                    1 => ephemeral = .Some(entry.data.clone())
+                    2 => static_enc = .Some(entry.data.clone())
+                    _ => payload = .Some(entry.data.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+    (ephemeral, static_enc, payload)
+}
+
+pub fn parse_client_hello_msg(data: [u8]) -> ClientHelloMsg fails { HandshakeError } {
+    let (ephemeral, static_enc, payload) = parse_hello_fields(data, 2)?
+    ClientHelloMsg { ephemeral, static_enc, payload }
+}
+
+pub fn parse_server_hello_body(data: [u8]) -> ServerHelloMsg fails { HandshakeError } {
+    let (ephemeral, static_enc, payload) = parse_hello_fields(data, 3)?
+    match ephemeral.clone() {
+        .Some(key) => {
+            if key.len() != 32 {
+                fail .InvalidLength { name: "server ephemeral key".clone(), expected: 32, got: key.len() }
+            }
+        }
+        .None => {}
+    }
+    ServerHelloMsg { ephemeral, static_enc, payload }
+}
+
+pub fn parse_server_hello(data: [u8]) -> ServerHelloMsg fails { HandshakeError } {
+    let msg = parse_server_hello_body(data)?
+    if msg.ephemeral.is_none() || msg.static_enc.is_none() || msg.payload.is_none() {
+        fail .IncompleteResponse
+    }
+    msg
+}
+
+pub fn parse_client_finish_msg(data: [u8]) -> ClientFinishMsg fails { HandshakeError } {
+    let inner = outer_inner(data, 4)?
+    let static_enc: Option<Vec<u8>> = .None
+    let payload: Option<Vec<u8>> = .None
+    for entry in fields_handshake(inner.view_of())? {
+        match entry.number {
+            1 => {
+                if entry.wire != 2 {
+                    fail wrong_wire()
+                }
+                static_enc = .Some(entry.data.clone())
+            }
+            2 => {
+                if entry.wire != 2 {
+                    fail wrong_wire()
+                }
+                payload = .Some(entry.data.clone())
+            }
+            _ => {}
+        }
+    }
+    ClientFinishMsg { static_enc, payload }
+}
+
+@derive(Eq)
+pub struct CertDetailsMsg {
+    pub serial: Option<u64>
+    pub issuer_serial: Option<u64>
+    pub key: Option<Vec<u8>>
+    pub not_before: Option<u64>
+    pub not_after: Option<u64>
+}
+
+pub fn encode_details(msg: CertDetailsMsg) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match msg.serial {
+        .Some(v) => proto_put_varint_field(mut out, 1, v)
+        .None => {}
+    }
+    match msg.issuer_serial {
+        .Some(v) => proto_put_varint_field(mut out, 2, v)
+        .None => {}
+    }
+    match msg.key.clone() {
+        .Some(data) => proto_put_bytes_field(mut out, 3, data.view_of())
+        .None => {}
+    }
+    match msg.not_before {
+        .Some(v) => proto_put_varint_field(mut out, 4, v)
+        .None => {}
+    }
+    match msg.not_after {
+        .Some(v) => proto_put_varint_field(mut out, 5, v)
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn parse_details(data: [u8]) -> CertDetailsMsg fails { ProtoError } {
+    let msg = CertDetailsMsg { serial: .None, issuer_serial: .None, key: .None, not_before: .None, not_after: .None }
+    for entry in fields_proto(data)? {
+        match entry.number {
+            1 => {
+                if entry.wire != 0 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.serial = .Some(entry.value)
+            }
+            2 => {
+                if entry.wire != 0 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.issuer_serial = .Some(entry.value)
+            }
+            3 => {
+                if entry.wire != 2 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.key = .Some(entry.data.clone())
+            }
+            4 => {
+                if entry.wire != 0 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.not_before = .Some(entry.value)
+            }
+            5 => {
+                if entry.wire != 0 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.not_after = .Some(entry.value)
+            }
+            _ => {}
+        }
+    }
+    msg
+}
+
+@derive(Eq)
+pub struct NoiseCertificateMsg {
+    pub details: Option<Vec<u8>>
+    pub signature: Option<Vec<u8>>
+}
+
+pub fn encode_certificate(msg: NoiseCertificateMsg) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_optional(mut out, 1, msg.details.clone())
+    put_optional(mut out, 2, msg.signature.clone())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn parse_certificate(data: [u8]) -> NoiseCertificateMsg fails { ProtoError } {
+    let msg = NoiseCertificateMsg { details: .None, signature: .None }
+    for entry in fields_proto(data)? {
+        match entry.number {
+            1 => {
+                if entry.wire != 2 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.details = .Some(entry.data.clone())
+            }
+            2 => {
+                if entry.wire != 2 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.signature = .Some(entry.data.clone())
+            }
+            _ => {}
+        }
+    }
+    msg
+}
+
+@derive(Eq)
+pub struct CertChainMsg {
+    pub leaf: Option<Vec<u8>>
+    pub intermediate: Option<Vec<u8>>
+}
+
+pub fn encode_cert_chain(leaf: Option<NoiseCertificateMsg>, intermediate: Option<NoiseCertificateMsg>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match leaf {
+        .Some(cert) => proto_put_bytes_field(mut out, 1, encode_certificate(cert.clone()).view_of())
+        .None => {}
+    }
+    match intermediate {
+        .Some(cert) => proto_put_bytes_field(mut out, 2, encode_certificate(cert.clone()).view_of())
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn parse_cert_chain(data: [u8]) -> CertChainMsg fails { ProtoError } {
+    let msg = CertChainMsg { leaf: .None, intermediate: .None }
+    for entry in fields_proto(data)? {
+        match entry.number {
+            1 => {
+                if entry.wire != 2 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.leaf = .Some(entry.data.clone())
+            }
+            2 => {
+                if entry.wire != 2 {
+                    fail proto_fail("invalid wire type".clone())
+                }
+                msg.intermediate = .Some(entry.data.clone())
+            }
+            _ => {}
+        }
+    }
+    msg
+}
