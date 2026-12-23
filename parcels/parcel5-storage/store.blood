@@ -1,0 +1,162 @@
+namespace parcel5_storage
+
+pub service Storage {
+    fn get(kind: str, key: str) -> Option<Vec<u8>>;
+    fn put(kind: str, key: str, value: Vec<u8>);
+    fn delete(kind: str, key: str);
+    fn contains(kind: str, key: str) -> bool;
+}
+
+pub fn memory_storage() -> std.sync.Shared<std.sync.Mutex<std.Map<str, Vec<u8>>>> {
+    std.sync.Shared.new(std.sync.Mutex.new(std.Map.new()))
+}
+
+pub layer Storage.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<std.Map<str, Vec<u8>>>>,
+): Storage {
+    fn get(kind: str, key: str) -> Option<Vec<u8>> {
+        let full = "${kind}:${key}"
+        cell.with_mutex { mut m => m.lookup(full) }
+    }
+    fn put(kind: str, key: str, value: Vec<u8>) {
+        let full = "${kind}:${key}"
+        cell.with_mutex { mut m => m.insert(full, value.clone()) }
+    }
+    fn delete(kind: str, key: str) {
+        let full = "${kind}:${key}"
+        cell.with_mutex { mut m =>
+            let _removed = m.remove(full)
+        }
+    }
+    fn contains(kind: str, key: str) -> bool {
+        let full = "${kind}:${key}"
+        cell.with_mutex { mut m => m.contains(full) }
+    }
+}
+
+fn id_key(id: u32) -> str {
+    "${id}"
+}
+
+pub fn load_session_record(address: str) -> SessionRecord needs { Storage } fails { StorageError } {
+    match Storage.get("session", address) {
+        .Some(bytes) => decode_session_record(bytes)?,
+        .None => SessionRecord { current: Option.None, previous: [], reservation: reservation_new() },
+    }
+}
+
+pub fn load_session_record_live(address: str, incarnation: [u8; 16]) -> SessionRecord needs { Storage } fails { StorageError } {
+    match Storage.get("session", address) {
+        .Some(bytes) => decode_session_record_live(bytes, incarnation)?,
+        .None => SessionRecord { current: Option.None, previous: [], reservation: reservation_new() },
+    }
+}
+
+pub fn store_session_record(address: str, record: SessionRecord) needs { Storage } {
+    Storage.put("session", address, encode_session_record(record))
+}
+
+pub fn store_session_record_live(address: str, record: SessionRecord, incarnation: Option<[u8; 16]>) needs { Storage } {
+    Storage.put("session", address, encode_session_record_with_incarnation(record, incarnation))
+}
+
+pub fn delete_session_record(address: str) needs { Storage } {
+    Storage.delete("session", address)
+}
+
+pub fn load_sender_key_record(address: str) -> SenderKeyRecord needs { Storage } fails { StorageError } {
+    match Storage.get("sender", address) {
+        .Some(bytes) => decode_sender_key_record(bytes)?,
+        .None => SenderKeyRecord { states: [], reservation: reservation_new(), legacy_receiver_recovery_disabled: false },
+    }
+}
+
+pub fn load_sender_key_record_live(address: str, incarnation: [u8; 16]) -> SenderKeyRecord needs { Storage } fails { StorageError } {
+    match Storage.get("sender", address) {
+        .Some(bytes) => decode_sender_key_record_live(bytes, incarnation)?,
+        .None => SenderKeyRecord { states: [], reservation: reservation_new(), legacy_receiver_recovery_disabled: false },
+    }
+}
+
+pub fn store_sender_key_record(address: str, record: SenderKeyRecord) needs { Storage } {
+    Storage.put("sender", address, encode_sender_key_record(record))
+}
+
+pub fn store_sender_key_record_live(address: str, record: SenderKeyRecord, incarnation: Option<[u8; 16]>) needs { Storage } {
+    Storage.put("sender", address, encode_sender_key_record_with_incarnation(record, incarnation))
+}
+
+pub fn delete_sender_key_record(address: str) needs { Storage } {
+    Storage.delete("sender", address)
+}
+
+pub fn load_pre_key(id: u32) -> Option<PreKeyRecord> needs { Storage } fails { StorageError } {
+    match Storage.get("prekey", id_key(id)) {
+        .Some(bytes) => Option.Some(decode_pre_key(bytes)?),
+        .None => Option.None,
+    }
+}
+
+pub fn store_pre_key(record: PreKeyRecord) needs { Storage } {
+    Storage.put("prekey", id_key(record.id), encode_pre_key(record))
+}
+
+pub fn delete_pre_key(id: u32) needs { Storage } {
+    Storage.delete("prekey", id_key(id))
+}
+
+pub fn contains_pre_key(id: u32) -> bool needs { Storage } {
+    Storage.contains("prekey", id_key(id))
+}
+
+pub fn load_signed_pre_key(id: u32) -> Option<SignedPreKeyRecord> needs { Storage } fails { StorageError } {
+    match Storage.get("signedprekey", id_key(id)) {
+        .Some(bytes) => Option.Some(decode_signed_pre_key(bytes)?),
+        .None => Option.None,
+    }
+}
+
+pub fn store_signed_pre_key(record: SignedPreKeyRecord) needs { Storage } {
+    Storage.put("signedprekey", id_key(record.id), encode_signed_pre_key(record))
+}
+
+pub fn delete_signed_pre_key(id: u32) needs { Storage } {
+    Storage.delete("signedprekey", id_key(id))
+}
+
+pub fn contains_signed_pre_key(id: u32) -> bool needs { Storage } {
+    Storage.contains("signedprekey", id_key(id))
+}
+
+pub fn load_identity_key_pair() -> Option<KeyPair> needs { Storage } fails { StorageError } {
+    match Storage.get("identity", "self") {
+        .Some(bytes) => Option.Some(decode_identity_key_pair(bytes)?),
+        .None => Option.None,
+    }
+}
+
+pub fn store_identity_key_pair(pair: KeyPair) needs { Storage } {
+    Storage.put("identity", "self", encode_identity_key_pair(pair))
+}
+
+pub fn signed_pre_key_timestamp_seconds(wall_ns: i64) -> u64 {
+    if wall_ns < 0 {
+        0
+    } else {
+        (wall_ns / 1000000000).to_u64()
+    }
+}
+
+pub fn new_signed_pre_key(id: u32, key_pair: KeyPair, signature: [u8; 64]) -> SignedPreKeyRecord needs { std.sys.Clock } {
+    SignedPreKeyRecord {
+        id,
+        key_pair,
+        signature,
+        timestamp: signed_pre_key_timestamp_seconds(std.time.wall_ns()),
+    }
+}
+
+pub fn store_new_signed_pre_key(id: u32, key_pair: KeyPair, signature: [u8; 64]) needs { Storage, std.sys.Clock } {
+    let record = new_signed_pre_key(id, key_pair, signature)
+    store_signed_pre_key(record)
+}

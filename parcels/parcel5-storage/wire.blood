@@ -1,0 +1,282 @@
+namespace parcel5_storage
+
+pub fn write_varint(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push_byte(((v & 127) | 128).to_u8())
+        v >>= 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+pub fn write_uint_field(mut out: std.bytes.Bytes, number: u32, value: u64) {
+    write_varint(mut out, number.to_u64() << 3)
+    write_varint(mut out, value)
+}
+
+pub fn write_bytes_field(mut out: std.bytes.Bytes, number: u32, data: [u8]) {
+    write_varint(mut out, (number.to_u64() << 3) | 2)
+    write_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+pub fn write_fixed64_field(mut out: std.bytes.Bytes, number: u32, value: u64) {
+    write_varint(mut out, (number.to_u64() << 3) | 1)
+    let i: u64 = 0
+    while i < 8 {
+        out.push_byte(((value >> (8 * i)) & 255).to_u8())
+        i += 1
+    }
+}
+
+@derive(Eq)
+pub enum ProtoValue {
+    Varint(u64)
+    Bytes(Vec<u8>)
+    Fixed64(u64)
+    Fixed32
+}
+
+pub struct StorageReader {
+    pub data: Vec<u8>
+    pub pos: u64
+}
+
+pub fn StorageReader.new_storage(data: Vec<u8>) -> StorageReader fails { StorageError } {
+    if data.len() > MAX_STORAGE_SIZE {
+        fail .Encoding("stored protobuf size limit")
+    }
+    StorageReader { data: data.clone(), pos: 0 }
+}
+
+pub fn StorageReader.read_varint(mut r: StorageReader) -> u64 fails { StorageError } {
+    if r.pos >= r.data.len() {
+        fail .Encoding("truncated varint")
+    }
+    let first = r.data[r.pos].to_u64()
+    r.pos += 1
+    if first < 128 {
+        return first
+    }
+    r.read_varint_tail(first & 127)?
+}
+
+pub fn StorageReader.read_varint_tail(mut r: StorageReader, value: u64) -> u64 fails { StorageError } {
+    let acc = value
+    let i: u64 = 1
+    while i < 10 {
+        if r.pos >= r.data.len() {
+            fail .Encoding("truncated varint")
+        }
+        let byte = r.data[r.pos].to_u64()
+        r.pos += 1
+        if i == 9 && byte > 1 {
+            fail .Encoding("varint overflow")
+        }
+        acc |= (byte & 127) << (7 * i)
+        if byte & 128 == 0 {
+            return acc
+        }
+        i += 1
+    }
+    fail .Encoding("varint overflow")
+}
+
+pub fn StorageReader.take(mut r: StorageReader, size: u64) -> Vec<u8> fails { StorageError } {
+    if size > r.data.len() - r.pos {
+        fail .Encoding("truncated field")
+    }
+    let out = r.data.slice(r.pos, r.pos + size)
+    r.pos += size
+    out
+}
+
+pub fn StorageReader.next(mut r: StorageReader) -> Option<(u32, ProtoValue)> fails { StorageError } {
+    if r.pos >= r.data.len() {
+        return .None
+    }
+    let tag = r.read_varint()?
+    let field = tag >> 3
+    if field > 4294967295 {
+        fail .Encoding("field number overflow")
+    }
+    if field == 0 || field > 536870911 {
+        fail .Encoding("invalid field number")
+    }
+    let number = field.to_u32()
+    let value = match tag & 7 {
+        0 => ProtoValue.Varint(r.read_varint()?),
+        1 => {
+            let bytes = r.take(8)?
+            let v = 0u64
+            let i: u64 = 0
+            while i < 8 {
+                v |= bytes[i].to_u64() << (8 * i)
+                i += 1
+            }
+            ProtoValue.Fixed64(v)
+        }
+        2 => {
+            let size = r.read_varint()?
+            ProtoValue.Bytes(r.take(size)?)
+        }
+        5 => {
+            let _unused = r.take(4)?
+            ProtoValue.Fixed32
+        }
+        _ => fail .Encoding("unsupported wire type"),
+    }
+    .Some((number, value))
+}
+
+pub fn scan_storage_fields(data: Vec<u8>) -> Vec<(u32, ProtoValue)> fails { StorageError } {
+    let r = StorageReader.new_storage(data.clone())?
+    let out: Vec<(u32, ProtoValue)> = []
+    let count: u64 = 0
+    loop {
+        let next = r.next()?
+        match next {
+            .Some(field) => {
+                if count == MAX_STORED_FIELDS {
+                    fail .Encoding("stored protobuf field budget exceeded")
+                }
+                count += 1
+                out.push(field)
+            }
+            .None => break,
+        }
+    }
+    out
+}
+
+pub fn proto_as_bytes(value: ProtoValue) -> Vec<u8> fails { StorageError } {
+    match value {
+        .Bytes(bytes) => bytes.clone(),
+        _ => fail .Encoding("expected bytes"),
+    }
+}
+
+pub fn proto_as_u32(value: ProtoValue) -> u32 fails { StorageError } {
+    match value {
+        .Varint(number) => {
+            if number > 4294967295 {
+                fail .Encoding("u32 overflow")
+            }
+            number.to_u32()
+        }
+        _ => fail .Encoding("expected varint"),
+    }
+}
+
+pub fn field_last_value(fields: [(u32, ProtoValue)], number: u32) -> Option<ProtoValue> {
+    let found: Option<ProtoValue> = .None
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == number {
+            found = .Some(fields[i].1.clone())
+        }
+        i += 1
+    }
+    found
+}
+
+pub fn field_number(fields: [(u32, ProtoValue)], number: u32) -> u32 fails { StorageError } {
+    match field_last_value(fields, number) {
+        .Some(value) => proto_as_u32(value)?,
+        .None => 0,
+    }
+}
+
+pub fn field_data(fields: [(u32, ProtoValue)], number: u32) -> Option<Vec<u8>> fails { StorageError } {
+    match field_last_value(fields, number) {
+        .Some(value) => Option.Some(proto_as_bytes(value)?),
+        .None => Option.None,
+    }
+}
+
+pub fn field_required(fields: [(u32, ProtoValue)], number: u32) -> Vec<u8> fails { StorageError } {
+    match field_data(fields, number)? {
+        .Some(bytes) => bytes,
+        .None => fail .Encoding("missing required field"),
+    }
+}
+
+pub fn slice32(data: [u8], start: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn slice16(data: [u8], start: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn slice64(data: [u8], start: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+pub fn array32(data: [u8]) -> [u8; 32] fails { StorageError } {
+    if data.len() != 32 {
+        fail .Encoding("invalid byte length")
+    }
+    slice32(data, 0)
+}
+
+pub fn array16(data: [u8]) -> [u8; 16] fails { StorageError } {
+    if data.len() != 16 {
+        fail .Encoding("invalid byte length")
+    }
+    slice16(data, 0)
+}
+
+pub fn array64(data: [u8]) -> [u8; 64] fails { StorageError } {
+    if data.len() != 64 {
+        fail .Encoding("invalid byte length")
+    }
+    slice64(data, 0)
+}
+
+pub fn tagged_key(public: [u8; 32]) -> [u8; 33] {
+    let out: [u8; 33] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    out[0] = 5
+    let i: u64 = 0
+    while i < 32 {
+        out[i + 1] = public[i]
+        i += 1
+    }
+    out
+}
+
+pub fn decode_public(data: [u8]) -> [u8; 32] fails { StorageError } {
+    if data.len() == 33 && data[0] == 5 {
+        return slice32(data, 1)
+    }
+    if data.len() == 32 {
+        return slice32(data, 0)
+    }
+    fail .Encoding("invalid public key")
+}
+
+pub fn field_public(fields: [(u32, ProtoValue)], number: u32) -> [u8; 32] fails { StorageError } {
+    decode_public(field_required(fields, number)?)?
+}
+
+pub fn field_raw32(fields: [(u32, ProtoValue)], number: u32) -> [u8; 32] fails { StorageError } {
+    array32(field_required(fields, number)?)?
+}

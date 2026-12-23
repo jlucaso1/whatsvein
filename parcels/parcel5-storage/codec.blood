@@ -1,0 +1,374 @@
+namespace parcel5_storage
+
+pub fn encode_message_key(key: MessageKey) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 1, key.index().to_u64())
+    match key {
+        .Seed { index: _, seed } => {
+            write_bytes_field(mut out, 100, seed)
+        }
+        .Derived { index: _, cipher, mac, iv } => {
+            write_bytes_field(mut out, 2, cipher)
+            write_bytes_field(mut out, 3, mac)
+            write_bytes_field(mut out, 4, iv)
+        }
+        .Stored { index: _, cipher, mac, iv, seed } => {
+            write_bytes_field(mut out, 2, cipher)
+            write_bytes_field(mut out, 3, mac)
+            write_bytes_field(mut out, 4, iv)
+            write_bytes_field(mut out, 100, seed)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn message_key_table(fields: [(u32, ProtoValue)]) -> Vec<(u32, ProtoValue)> {
+    let kept: Vec<(u32, ProtoValue)> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        let n = fields[i].0
+        if n >= 1 && n <= 4 || n == 100 {
+            let pos: u64 = 0
+            let found = false
+            while pos < kept.len() {
+                if kept[pos].0 == n {
+                    kept[pos] = fields[i].clone()
+                    found = true
+                    break
+                }
+                pos += 1
+            }
+            if !found {
+                kept.push(fields[i].clone())
+            }
+        }
+        i += 1
+    }
+    kept
+}
+
+pub fn decode_message_key(input: Vec<u8>) -> MessageKey fails { StorageError } {
+    let all = scan_storage_fields(input)?
+    let fields = message_key_table(all)
+    let index = field_number(fields.clone(), 1)?
+    let cipher = field_data(fields.clone(), 2)?
+    let mac = field_data(fields.clone(), 3)?
+    let iv = field_data(fields.clone(), 4)?
+    let material: Option<DerivedMessageKey> = .None
+    match cipher {
+        .Some(c) => {
+            match mac {
+                .Some(m) => {
+                    match iv {
+                        .Some(v) => {
+                            if c.len() == 32 && m.len() == 32 && v.len() == 16 {
+                                material = .Some(DerivedMessageKey { cipher: slice32(c, 0), mac: slice32(m, 0), iv: slice16(v, 0) })
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    match material {
+        .Some(mat) => {
+            let stored_seed: Option<[u8; 32]> = .None
+            match field_last_value(fields.clone(), 100) {
+                .Some(ProtoValue.Bytes(b)) => {
+                    if b.len() == 32 {
+                        stored_seed = .Some(slice32(b, 0))
+                    }
+                }
+                _ => {}
+            }
+            match stored_seed {
+                .Some(seed) => MessageKey.Stored { index, cipher: mat.cipher, mac: mat.mac, iv: mat.iv, seed },
+                .None => MessageKey.Derived { index, cipher: mat.cipher, mac: mat.mac, iv: mat.iv },
+            }
+        }
+        .None => {
+            let seed = array32(field_required(fields.clone(), 100)?)?
+            MessageKey.Seed { index, seed }
+        }
+    }
+}
+
+pub fn encode_chain(chain: Chain) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_bytes_field(mut out, 1, tagged_key(chain.ratchet))
+    match chain.private {
+        .Some(priv_key) => {
+            write_bytes_field(mut out, 2, priv_key)
+        }
+        .None => {}
+    }
+    let pos = std.bytes.Bytes.new()
+    write_uint_field(mut pos, 1, chain.index.to_u64())
+    if !chain.exhausted {
+        write_bytes_field(mut pos, 2, chain.key)
+    }
+    write_bytes_field(mut out, 3, std.bytes.Bytes.view_of(pos))
+    let i: u64 = 0
+    while i < chain.skipped.len() {
+        write_bytes_field(mut out, 4, encode_message_key(chain.skipped[i]))
+        i += 1
+    }
+    match chain.message_key_limit {
+        .Some(limit) => {
+            write_uint_field(mut out, 100, limit.to_u64())
+        }
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn decode_chain_role(input: Vec<u8>, sender: bool) -> Chain fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let ratchet = field_public(fields.clone(), 1)?
+    let private: Option<[u8; 32]> = .None
+    if sender {
+        match field_data(fields.clone(), 2)? {
+            .Some(b) => {
+                if !b.is_empty() {
+                    private = .Some(array32(b)?)
+                }
+            }
+            .None => {}
+        }
+    }
+    let index_value: Option<ProtoValue> = .None
+    let key_value: Option<ProtoValue> = .None
+    match field_data(fields.clone(), 3)? {
+        .Some(pos_bytes) => {
+            let pos_fields = scan_storage_fields(pos_bytes)?
+            let i: u64 = 0
+            while i < pos_fields.len() {
+                if pos_fields[i].0 == 1 {
+                    index_value = .Some(pos_fields[i].1.clone())
+                }
+                if pos_fields[i].0 == 2 {
+                    key_value = .Some(pos_fields[i].1.clone())
+                }
+                i += 1
+            }
+        }
+        .None => {}
+    }
+    let index = match index_value {
+        .Some(v) => proto_as_u32(v)?,
+        .None => 0,
+    }
+    let zero_key: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let key = zero_key
+    let exhausted = true
+    match key_value {
+        .Some(v) => {
+            key = array32(proto_as_bytes(v)?)?
+            exhausted = false
+        }
+        .None => {}
+    }
+    let skipped: Vec<MessageKey> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == 4 {
+            let key_bytes = proto_as_bytes(fields[i].1.clone())?
+            skipped.push(decode_message_key(key_bytes)?)
+        }
+        i += 1
+    }
+    let limit: Option<u32> = match field_last_value(fields.clone(), 100) {
+        .Some(v) => Option.Some(proto_as_u32(v)?),
+        .None => Option.None,
+    }
+    Chain { ratchet, private, index, key, exhausted, skipped, message_key_limit: limit }
+}
+
+pub fn decode_chain_sender(input: Vec<u8>) -> Chain fails { StorageError } {
+    decode_chain_role(input, true)?
+}
+
+pub fn decode_chain_receiver(input: Vec<u8>) -> Chain fails { StorageError } {
+    decode_chain_role(input, false)?
+}
+
+pub fn encode_pending_pre_key(pending: PendingPreKey) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match pending.pre_key_id {
+        .Some(id) => {
+            write_uint_field(mut out, 1, id.to_u64())
+        }
+        .None => {}
+    }
+    write_bytes_field(mut out, 2, tagged_key(pending.base_key))
+    match pending.signed_pre_key_id {
+        .Some(id) => {
+            write_uint_field(mut out, 3, id.to_i64().to_u64())
+        }
+        .None => {}
+    }
+    match pending.kyber_pre_key_id {
+        .Some(id) => {
+            write_uint_field(mut out, 4, id.to_u64())
+        }
+        .None => {}
+    }
+    match pending.kyber_ciphertext {
+        .Some(ct) => {
+            write_bytes_field(mut out, 5, ct)
+        }
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn decode_pending_pre_key(input: Vec<u8>) -> PendingPreKey fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let signed: Option<i32> = .None
+    match field_last_value(fields.clone(), 3) {
+        .Some(ProtoValue.Varint(n)) => {
+            signed = .Some(n.to_i32())
+        }
+        .Some(_) => {
+            fail .Encoding("signed prekey id")
+        }
+        .None => {}
+    }
+    PendingPreKey {
+        pre_key_id: match field_last_value(fields.clone(), 1) {
+            .Some(_) => Option.Some(field_number(fields.clone(), 1)?),
+            .None => Option.None,
+        },
+        signed_pre_key_id: signed,
+        base_key: field_public(fields.clone(), 2)?,
+        kyber_pre_key_id: match field_last_value(fields.clone(), 4) {
+            .Some(_) => Option.Some(field_number(fields.clone(), 4)?),
+            .None => Option.None,
+        },
+        kyber_ciphertext: field_data(fields.clone(), 5)?,
+    }
+}
+
+pub fn encode_session_state(state: SessionState) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 1, state.version.to_u64())
+    write_bytes_field(mut out, 2, tagged_key(state.local_identity))
+    write_bytes_field(mut out, 3, tagged_key(state.remote_identity))
+    write_bytes_field(mut out, 4, state.root)
+    write_uint_field(mut out, 5, state.previous_counter.to_u64())
+    match state.sender.clone() {
+        .Some(chain) => {
+            write_bytes_field(mut out, 6, encode_chain(chain))
+        }
+        .None => {}
+    }
+    let i: u64 = 0
+    while i < state.receivers.len() {
+        write_bytes_field(mut out, 7, encode_chain(state.receivers[i].clone()))
+        i += 1
+    }
+    match state.pending_key_exchange.clone() {
+        .Some(exchange) => {
+            write_bytes_field(mut out, 8, exchange)
+        }
+        .None => {}
+    }
+    match state.pending_pre_key.clone() {
+        .Some(pending) => {
+            write_bytes_field(mut out, 9, encode_pending_pre_key(pending))
+        }
+        .None => {}
+    }
+    write_uint_field(mut out, 10, state.remote_registration.to_u64())
+    write_uint_field(mut out, 11, state.local_registration.to_u64())
+    write_uint_field(mut out, 12, if state.needs_refresh { 1 } else { 0 })
+    match state.alice_base_key {
+        .Some(base) => {
+            if state.alice_base_key_tagged {
+                write_bytes_field(mut out, 13, tagged_key(base))
+            } else {
+                write_bytes_field(mut out, 13, base)
+            }
+        }
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn session_state_size(state: SessionState) -> u64 {
+    encode_session_state(state).len()
+}
+
+pub fn decode_session_state(input: Vec<u8>) -> SessionState fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let version = field_number(fields.clone(), 1)?
+    let receivers: Vec<Chain> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == 7 {
+            let chain_bytes = proto_as_bytes(fields[i].1.clone())?
+            receivers.push(decode_chain_receiver(chain_bytes)?)
+        }
+        i += 1
+    }
+    let exchange: Option<Vec<u8>> = .None
+    match field_data(fields.clone(), 8)? {
+        .Some(b) => {
+            let _scanned = scan_storage_fields(b.clone())?
+            exchange = .Some(b)
+        }
+        .None => {}
+    }
+    let local_identity = field_public(fields.clone(), 2)?
+    let remote_identity = field_public(fields.clone(), 3)?
+    let root = field_raw32(fields.clone(), 4)?
+    let previous_counter = field_number(fields.clone(), 5)?
+    let remote_registration = field_number(fields.clone(), 10)?
+    let local_registration = field_number(fields.clone(), 11)?
+    let needs_refresh = field_number(fields.clone(), 12)? != 0
+    let alice_data = field_data(fields.clone(), 13)?
+    let alice_base_key: Option<[u8; 32]> = .None
+    match alice_data.clone() {
+        .Some(b) => {
+            alice_base_key = .Some(decode_public(b)?)
+        }
+        .None => {}
+    }
+    let alice_base_key_tagged = match alice_data {
+        .Some(b) => b.len() == 33,
+        .None => true,
+    }
+    let sender: Option<Chain> = .None
+    match field_data(fields.clone(), 6)? {
+        .Some(b) => {
+            sender = .Some(decode_chain_sender(b)?)
+        }
+        .None => {}
+    }
+    let pending: Option<PendingPreKey> = .None
+    match field_data(fields.clone(), 9)? {
+        .Some(b) => {
+            pending = .Some(decode_pending_pre_key(b)?)
+        }
+        .None => {}
+    }
+    SessionState {
+        version,
+        local_identity,
+        remote_identity,
+        root,
+        previous_counter,
+        pending_key_exchange: exchange,
+        remote_registration,
+        local_registration,
+        needs_refresh,
+        alice_base_key,
+        alice_base_key_tagged,
+        sender,
+        receivers,
+        pending_pre_key: pending,
+    }
+}

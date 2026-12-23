@@ -1,0 +1,68 @@
+namespace parcel5_storage
+
+pub fn encode_pre_key(record: PreKeyRecord) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 1, record.id.to_u64())
+    write_bytes_field(mut out, 2, record.key_pair.public)
+    write_bytes_field(mut out, 3, record.key_pair.private)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_pre_key(input: Vec<u8>) -> PreKeyRecord fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    PreKeyRecord {
+        id: field_number(fields.clone(), 1)?,
+        key_pair: KeyPair {
+            public: field_public(fields.clone(), 2)?,
+            private: field_raw32(fields.clone(), 3)?,
+        },
+    }
+}
+
+pub fn encode_signed_pre_key(record: SignedPreKeyRecord) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 1, record.id.to_u64())
+    write_bytes_field(mut out, 2, record.key_pair.public)
+    write_bytes_field(mut out, 3, record.key_pair.private)
+    write_bytes_field(mut out, 4, record.signature)
+    write_fixed64_field(mut out, 5, record.timestamp)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_signed_pre_key(input: Vec<u8>) -> SignedPreKeyRecord fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let timestamp: u64 = 0
+    match field_last_value(fields.clone(), 5) {
+        .Some(ProtoValue.Fixed64(v)) => {
+            timestamp = v
+        }
+        .Some(_) => {
+            fail .Encoding("timestamp must be fixed64")
+        }
+        .None => {}
+    }
+    SignedPreKeyRecord {
+        id: field_number(fields.clone(), 1)?,
+        key_pair: KeyPair {
+            public: field_public(fields.clone(), 2)?,
+            private: field_raw32(fields.clone(), 3)?,
+        },
+        signature: array64(field_required(fields.clone(), 4)?)?,
+        timestamp,
+    }
+}
+
+pub fn encode_identity_key_pair(pair: KeyPair) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_bytes_field(mut out, 1, tagged_key(pair.public))
+    write_bytes_field(mut out, 2, pair.private)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_identity_key_pair(input: Vec<u8>) -> KeyPair fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    KeyPair {
+        public: field_public(fields.clone(), 1)?,
+        private: field_raw32(fields.clone(), 2)?,
+    }
+}

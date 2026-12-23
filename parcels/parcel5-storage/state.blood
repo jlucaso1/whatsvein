@@ -1,0 +1,296 @@
+namespace parcel5_storage
+
+@derive(Copy, Eq)
+pub struct KeyPair {
+    pub public: [u8; 32]
+    pub private: [u8; 32]
+}
+
+@derive(Copy, Eq)
+pub struct DerivedMessageKey {
+    pub cipher: [u8; 32]
+    pub mac: [u8; 32]
+    pub iv: [u8; 16]
+}
+
+@derive(Copy)
+pub enum MessageKey {
+    Seed { index: u32, seed: [u8; 32] }
+    Derived { index: u32, cipher: [u8; 32], mac: [u8; 32], iv: [u8; 16] }
+    Stored { index: u32, cipher: [u8; 32], mac: [u8; 32], iv: [u8; 16], seed: [u8; 32] }
+}
+
+pub fn hkdf_sha256_zero_salt80(ikm: [u8]) -> Vec<u8> {
+    let zero_salt: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let prk = std.crypto.hkdf_sha256_extract(zero_salt, ikm)
+    let info: [u8] = b"WhisperMessageKeys"
+    let first = std.bytes.Bytes.new()
+    first.push_bytes(info)
+    first.push_byte(1)
+    let t1 = std.crypto.hmac_sha256(prk, first.view_of())
+    let second = std.bytes.Bytes.new()
+    second.push_bytes(t1)
+    second.push_bytes(info)
+    second.push_byte(2)
+    let t2 = std.crypto.hmac_sha256(prk, second.view_of())
+    let third = std.bytes.Bytes.new()
+    third.push_bytes(t2)
+    third.push_bytes(info)
+    third.push_byte(3)
+    let t3 = std.crypto.hmac_sha256(prk, third.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(t1)
+    out.push_bytes(t2)
+    let i: u64 = 0
+    while i < 16 {
+        out.push_byte(t3[i])
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn expand_seed_material(seed: [u8; 32]) -> DerivedMessageKey {
+    let material = hkdf_sha256_zero_salt80(seed)
+    DerivedMessageKey { cipher: slice32(material, 0), mac: slice32(material, 32), iv: slice16(material, 64) }
+}
+
+pub fn MessageKey.index(key: MessageKey) -> u32 {
+    match key {
+        .Seed { index, seed: _ } => index
+        .Derived { index, cipher: _, mac: _, iv: _ } => index
+        .Stored { index, cipher: _, mac: _, iv: _, seed: _ } => index
+    }
+}
+
+pub fn MessageKey.expanded(key: MessageKey) -> DerivedMessageKey {
+    match key {
+        .Seed { index: _, seed } => expand_seed_material(seed),
+        .Derived { index: _, cipher, mac, iv } => DerivedMessageKey { cipher, mac, iv },
+        .Stored { index: _, cipher, mac, iv, seed: _ } => DerivedMessageKey { cipher, mac, iv },
+    }
+}
+
+pub fn MessageKey.retained_seed(key: MessageKey) -> Option<[u8; 32]> {
+    match key {
+        .Seed { index: _, seed } => Option.Some(seed),
+        .Derived { index: _, cipher: _, mac: _, iv: _ } => Option.None,
+        .Stored { index: _, cipher, mac, iv, seed } => {
+            let expanded = expand_seed_material(seed)
+            if expanded.cipher == cipher && expanded.mac == mac && expanded.iv == iv {
+                .Some(seed)
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+pub fn message_key_eq(a: MessageKey, b: MessageKey) -> bool {
+    if a.index() != b.index() {
+        return false
+    }
+    let seed_a = a.retained_seed()
+    let seed_b = b.retained_seed()
+    match seed_a {
+        .Some(sa) => {
+            match seed_b {
+                .Some(sb) => sa == sb,
+                .None => false,
+            }
+        }
+        .None => {
+            match seed_b {
+                .Some(_) => false,
+                .None => a.expanded() == b.expanded(),
+            }
+        }
+    }
+}
+
+pub struct Chain {
+    pub ratchet: [u8; 32]
+    pub private: Option<[u8; 32]>
+    pub index: u32
+    pub key: [u8; 32]
+    pub exhausted: bool
+    pub skipped: Vec<MessageKey>
+    pub message_key_limit: Option<u32>
+}
+
+pub fn chain_step(key: [u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let one: [u8; 1] = [1]
+    let two: [u8; 1] = [2]
+    (std.crypto.hmac_sha256(key, one), std.crypto.hmac_sha256(key, two))
+}
+
+pub fn step_chain(mut chain: Chain) -> MessageKey fails { StorageError } {
+    if chain.exhausted {
+        fail .MissingKey
+    }
+    if chain.index == 4294967295 {
+        fail .CounterExhausted
+    }
+    let (seed, next_key) = chain_step(chain.key)
+    let message = MessageKey.Seed { index: chain.index, seed }
+    chain.key = next_key
+    chain.index += 1
+    message
+}
+
+@derive(Eq)
+pub struct PendingPreKey {
+    pub pre_key_id: Option<u32>
+    pub signed_pre_key_id: Option<i32>
+    pub base_key: [u8; 32]
+    pub kyber_pre_key_id: Option<u32>
+    pub kyber_ciphertext: Option<Vec<u8>>
+}
+
+pub struct SessionState {
+    pub version: u32
+    pub local_identity: [u8; 32]
+    pub remote_identity: [u8; 32]
+    pub root: [u8; 32]
+    pub previous_counter: u32
+    pub pending_key_exchange: Option<Vec<u8>>
+    pub remote_registration: u32
+    pub local_registration: u32
+    pub needs_refresh: bool
+    pub alice_base_key: Option<[u8; 32]>
+    pub alice_base_key_tagged: bool
+    pub sender: Option<Chain>
+    pub receivers: Vec<Chain>
+    pub pending_pre_key: Option<PendingPreKey>
+}
+
+@derive(Copy, Eq)
+pub struct Reservation {
+    pub ceiling: Option<u32>
+    pub incarnation: Option<[u8; 16]>
+    pub committed: bool
+    pub waived: bool
+}
+
+pub fn reservation_new() -> Reservation {
+    Reservation { ceiling: .None, incarnation: .None, committed: false, waived: false }
+}
+
+pub fn reservation_prepare(mut r: Reservation, next_counter: u32, count: u32, incarnation: [u8; 16]) -> u32 fails { StorageError } {
+    if count == 0 || count > 2000 {
+        fail .Encoding("invalid reservation size")
+    }
+    let ceiling64 = next_counter.to_u64() + count.to_u64()
+    if ceiling64 > 4294967295 {
+        fail .CounterExhausted
+    }
+    let ceiling = ceiling64.to_u32()
+    match r.ceiling {
+        .Some(old) => {
+            if ceiling < old {
+                fail .Encoding("reservation cannot decrease")
+            }
+        }
+        .None => {}
+    }
+    r.ceiling = .Some(ceiling)
+    r.incarnation = .Some(incarnation)
+    r.committed = false
+    r.waived = false
+    ceiling
+}
+
+pub fn reservation_permits(r: Reservation, index: u32) -> bool {
+    if r.waived {
+        return true
+    }
+    if !r.committed {
+        return false
+    }
+    match r.ceiling {
+        .Some(ceiling) => index < ceiling,
+        .None => false,
+    }
+}
+
+pub fn reservation_mark_committed(mut r: Reservation) {
+    r.committed = true
+}
+
+pub fn reservation_waive(mut r: Reservation) {
+    r.ceiling = .None
+    r.incarnation = .None
+    r.committed = false
+    r.waived = true
+}
+
+pub fn reservation_rebase(mut r: Reservation) {
+    match r.ceiling {
+        .Some(ceiling) => {
+            if ceiling > 64 {
+                r.ceiling = .Some(64)
+            }
+        }
+        .None => {}
+    }
+    r.committed = false
+    r.incarnation = .None
+}
+
+pub fn reservation_reset_chain(mut r: Reservation) {
+    r.ceiling = .None
+    r.incarnation = .None
+    r.committed = false
+}
+
+pub fn reservation_requires_durable_commit(r: Reservation) -> bool {
+    !r.waived && r.ceiling.is_some() && !r.committed
+}
+
+pub struct SessionRecord {
+    pub current: Option<SessionState>
+    pub previous: Vec<Vec<u8>>
+    pub reservation: Reservation
+}
+
+@derive(Copy, Eq)
+pub enum SessionMatch {
+    Current
+    Archived(u64)
+}
+
+@derive(Copy, Eq)
+pub struct SenderMessageKey {
+    pub iteration: u32
+    pub seed: [u8; 32]
+}
+
+@derive(Eq)
+pub struct SenderKeyState {
+    pub id: u32
+    pub iteration: u32
+    pub chain_key: [u8; 32]
+    pub signing_public: [u8; 32]
+    pub signing_private: Option<[u8; 32]>
+    pub skipped: Vec<SenderMessageKey>
+}
+
+@derive(Eq)
+pub struct SenderKeyRecord {
+    pub states: Vec<SenderKeyState>
+    pub reservation: Reservation
+    pub legacy_receiver_recovery_disabled: bool
+}
+
+@derive(Copy, Eq)
+pub struct PreKeyRecord {
+    pub id: u32
+    pub key_pair: KeyPair
+}
+
+@derive(Copy, Eq)
+pub struct SignedPreKeyRecord {
+    pub id: u32
+    pub key_pair: KeyPair
+    pub signature: [u8; 64]
+    pub timestamp: u64
+}

@@ -1,0 +1,298 @@
+namespace parcel5_storage
+
+pub fn decode_reservation(fields: [(u32, ProtoValue)], live: Option<[u8; 16]>) -> (Reservation, bool) fails { StorageError } {
+    let ceiling: Option<u32> = .None
+    let incarnation: Option<[u8; 16]> = .None
+    let token_count: u64 = 0
+    let i: u64 = 0
+    while i < fields.len() {
+        let n = fields[i].0
+        if n == 100 {
+            match ceiling {
+                .Some(_) => {
+                    fail .Encoding("duplicate reservation ceiling")
+                }
+                .None => {}
+            }
+            ceiling = .Some(proto_as_u32(fields[i].1.clone())?)
+        }
+        if n == 101 {
+            token_count += 1
+            match fields[i].1.clone() {
+                ProtoValue.Bytes(b) => {
+                    if b.len() == 16 {
+                        incarnation = .Some(slice16(b, 0))
+                    } else {
+                        incarnation = .None
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1
+    }
+    if token_count != 1 {
+        incarnation = .None
+    }
+    let trusted = match live {
+        .Some(expected) => incarnation == .Some(expected),
+        .None => false,
+    }
+    (Reservation { ceiling, incarnation, committed: trusted, waived: false }, trusted)
+}
+
+pub fn encode_reservation_fields(mut out: std.bytes.Bytes, reservation: Reservation, incarnation_arg: Option<[u8; 16]>) {
+    match reservation.ceiling {
+        .Some(ceiling) => {
+            if ceiling > 0 {
+                write_uint_field(mut out, 100, ceiling.to_u64())
+                let token = match incarnation_arg {
+                    .Some(t) => Option.Some(t),
+                    .None => reservation.incarnation,
+                }
+                match token {
+                    .Some(t) => {
+                        write_bytes_field(mut out, 101, t)
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+pub fn burn_sender_chain(move chain: Chain, ceiling: u32) -> Chain fails { StorageError } {
+    if ceiling > chain.index && ceiling - chain.index > 2000 {
+        fail .Encoding("reservation burn exceeds limit")
+    }
+    while chain.index < ceiling {
+        let stepped = step_chain(mut chain)?
+        match stepped {
+            _ => {}
+        }
+    }
+    chain
+}
+
+pub fn encode_session_record(record: SessionRecord) -> Vec<u8> {
+    encode_session_record_with_incarnation(record, record.reservation.incarnation)
+}
+
+pub fn encode_session_record_with_incarnation(record: SessionRecord, incarnation_arg: Option<[u8; 16]>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match record.current.clone() {
+        .Some(state) => {
+            write_bytes_field(mut out, 1, encode_session_state(state))
+        }
+        .None => {}
+    }
+    let i: u64 = 0
+    while i < record.previous.len() {
+        write_bytes_field(mut out, 2, record.previous[i].clone())
+        i += 1
+    }
+    encode_reservation_fields(mut out, record.reservation, incarnation_arg)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn decode_session_record_with_live(input: Vec<u8>, live: Option<[u8; 16]>) -> SessionRecord fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let decoded = decode_reservation(fields.clone(), live)?
+    let reservation = decoded.0
+    let trusted = decoded.1
+    let current: Option<SessionState> = .None
+    match field_data(fields.clone(), 1)? {
+        .Some(b) => {
+            current = .Some(decode_session_state(b)?)
+        }
+        .None => {}
+    }
+    let previous: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == 2 && previous.len() < 40 {
+            let b = proto_as_bytes(fields[i].1.clone())?
+            let _validated = decode_session_state(b.clone())?
+            previous.push(b)
+        }
+        i += 1
+    }
+    if !trusted {
+        match reservation.ceiling {
+            .Some(ceiling) => {
+                match current.clone() {
+                    .Some(state) => {
+                        match state.sender.clone() {
+                            .Some(chain) => {
+                                let burned = burn_sender_chain(chain, ceiling)?
+                                state.sender = .Some(burned)
+                                current = .Some(state)
+                                reservation.incarnation = .None
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    SessionRecord { current, previous, reservation }
+}
+
+pub fn decode_session_record(input: Vec<u8>) -> SessionRecord fails { StorageError } {
+    decode_session_record_with_live(input, .None)?
+}
+
+pub fn decode_session_record_live(input: Vec<u8>, incarnation: [u8; 16]) -> SessionRecord fails { StorageError } {
+    decode_session_record_with_live(input, .Some(incarnation))?
+}
+
+pub fn encode_sender_key_record(record: SenderKeyRecord) -> Vec<u8> {
+    encode_sender_key_record_with_incarnation(record, record.reservation.incarnation)
+}
+
+pub fn encode_sender_key_record_with_incarnation(record: SenderKeyRecord, incarnation_arg: Option<[u8; 16]>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < record.states.len() {
+        write_bytes_field(mut out, 1, encode_sender_key_state(record.states[i].clone()))
+        i += 1
+    }
+    encode_reservation_fields(mut out, record.reservation, incarnation_arg)
+    if record.legacy_receiver_recovery_disabled {
+        write_uint_field(mut out, 102, 1)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_sender_key_state(state: SenderKeyState) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 1, state.id.to_u64())
+    let pos = std.bytes.Bytes.new()
+    write_uint_field(mut pos, 1, state.iteration.to_u64())
+    write_bytes_field(mut pos, 2, state.chain_key)
+    write_bytes_field(mut out, 2, std.bytes.Bytes.view_of(pos))
+    let signing = std.bytes.Bytes.new()
+    write_bytes_field(mut signing, 1, tagged_key(state.signing_public))
+    match state.signing_private {
+        .Some(priv_key) => {
+            write_bytes_field(mut signing, 2, priv_key)
+        }
+        .None => {}
+    }
+    write_bytes_field(mut out, 3, std.bytes.Bytes.view_of(signing))
+    let i: u64 = 0
+    while i < state.skipped.len() {
+        let skipped = std.bytes.Bytes.new()
+        write_uint_field(mut skipped, 1, state.skipped[i].iteration.to_u64())
+        write_bytes_field(mut skipped, 2, state.skipped[i].seed)
+        write_bytes_field(mut out, 4, std.bytes.Bytes.view_of(skipped))
+        i += 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn decode_sender_key_state(input: Vec<u8>) -> SenderKeyState fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let id = field_number(fields.clone(), 1)?
+    let chain_fields = scan_storage_fields(field_required(fields.clone(), 2)?)?
+    let signing_fields = scan_storage_fields(field_required(fields.clone(), 3)?)?
+    let signing_private: Option<[u8; 32]> = .None
+    match field_data(signing_fields.clone(), 2)? {
+        .Some(b) => {
+            if b.len() == 32 {
+                signing_private = Option.Some(slice32(b, 0))
+            }
+        }
+        .None => {}
+    }
+    let skipped: Vec<SenderMessageKey> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == 4 {
+            let key_fields = scan_storage_fields(proto_as_bytes(fields[i].1.clone())?)?
+            skipped.push(SenderMessageKey {
+                iteration: field_number(key_fields.clone(), 1)?,
+                seed: field_raw32(key_fields.clone(), 2)?,
+            })
+        }
+        i += 1
+    }
+    SenderKeyState {
+        id,
+        iteration: field_number(chain_fields.clone(), 1)?,
+        chain_key: field_raw32(chain_fields.clone(), 2)?,
+        signing_public: field_public(signing_fields.clone(), 1)?,
+        signing_private,
+        skipped,
+    }
+}
+
+fn decode_sender_record_with_live(input: Vec<u8>, live: Option<[u8; 16]>) -> SenderKeyRecord fails { StorageError } {
+    let fields = scan_storage_fields(input)?
+    let decoded = decode_reservation(fields.clone(), live)?
+    let reservation = decoded.0
+    let trusted = decoded.1
+    let states: Vec<SenderKeyState> = []
+    let legacy: Option<bool> = .None
+    let i: u64 = 0
+    while i < fields.len() {
+        if fields[i].0 == 1 && states.len() < 5 {
+            states.push(decode_sender_key_state(proto_as_bytes(fields[i].1.clone())?)?)
+        }
+        if fields[i].0 == 102 {
+            match legacy {
+                .Some(_) => {
+                    fail .Encoding("duplicate sender-key recovery policy")
+                }
+                .None => {}
+            }
+            legacy = .Some(match proto_as_u32(fields[i].1.clone())? {
+                0 => false,
+                1 => true,
+                _ => fail .Encoding("invalid sender-key recovery policy"),
+            })
+        }
+        i += 1
+    }
+    if !trusted && !states.is_empty() {
+        match reservation.ceiling {
+            .Some(ceiling) => {
+                let first = states[0].clone()
+                if ceiling > first.iteration && ceiling - first.iteration > 2000 {
+                    fail .Encoding("sender reservation burn exceeds limit")
+                }
+                while first.iteration < ceiling {
+                    if first.iteration == 4294967295 {
+                        fail .CounterExhausted
+                    }
+                    let two: [u8; 1] = [2]
+                    first.chain_key = std.crypto.hmac_sha256(first.chain_key, two)
+                    first.iteration += 1
+                }
+                states[0] = first
+                reservation.incarnation = .None
+            }
+            .None => {}
+        }
+    }
+    SenderKeyRecord {
+        states,
+        reservation,
+        legacy_receiver_recovery_disabled: match legacy {
+            .Some(v) => v,
+            .None => false,
+        },
+    }
+}
+
+pub fn decode_sender_key_record(input: Vec<u8>) -> SenderKeyRecord fails { StorageError } {
+    decode_sender_record_with_live(input, .None)?
+}
+
+pub fn decode_sender_key_record_live(input: Vec<u8>, incarnation: [u8; 16]) -> SenderKeyRecord fails { StorageError } {
+    decode_sender_record_with_live(input, .Some(incarnation))?
+}

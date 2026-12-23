@@ -1,7 +1,169 @@
 namespace parcel5_storage
 
-test "limits match parcel 3" {
+priv fn fill32(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+priv fn fill16(byte: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+priv fn sample_state() -> SessionState {
+    let chain = Chain {
+        ratchet: fill32(4),
+        private: Option.Some(fill32(6)),
+        index: 3,
+        key: fill32(8),
+        exhausted: false,
+        skipped: [MessageKey.Seed { index: 1, seed: fill32(23) }],
+        message_key_limit: Option.None,
+    }
+    chain.message_key_limit = Option.Some(5000)
+    SessionState {
+        version: 3,
+        local_identity: fill32(1),
+        remote_identity: fill32(2),
+        root: fill32(3),
+        previous_counter: 2,
+        pending_key_exchange: Option.None,
+        remote_registration: 42,
+        local_registration: 41,
+        needs_refresh: false,
+        alice_base_key: Option.Some(fill32(46)),
+        alice_base_key_tagged: false,
+        sender: Option.Some(chain),
+        receivers: [],
+        pending_pre_key: Option.None,
+    }
+}
+
+test "limits match the sealed constants" {
     assert parcel5_storage.MAX_SKIPPED == 2000
     assert parcel5_storage.MAX_ARCHIVED_SESSIONS == 40
-    assert parcel5_storage.MAX_RECORD_SIZE == 128 * 1024 * 1024
+    assert parcel5_storage.MAX_STORAGE_SIZE == 128 * 1024 * 1024
+    assert parcel5_storage.MAX_STORED_FIELDS == 131072
+}
+
+test "error strings match the oracle taxonomy" {
+    assert parcel5_storage.StorageError.Encoding("stored protobuf size limit").code() == "Encoding"
+    assert parcel5_storage.StorageError.Encoding("stored protobuf size limit").message() == "invalid encoding: stored protobuf size limit"
+    assert parcel5_storage.StorageError.Crypto.message() == "cryptographic operation failed"
+    assert parcel5_storage.StorageError.CounterExhausted.message() == "counter exhausted"
+    assert parcel5_storage.StorageError.MissingKey.message() == "required session or key is missing"
+}
+
+test "session state encode and decode round trip" {
+    let state = sample_state()
+    let encoded = parcel5_storage.encode_session_state(state.clone())
+    let decoded = parcel5_storage.decode_session_state(encoded.clone())?
+    assert parcel5_storage.encode_session_state(decoded.clone()) == encoded
+    assert decoded.version == 3
+    assert decoded.alice_base_key_tagged == false
+    assert decoded.remote_registration == 42
+}
+
+test "stored message key seed retention follows expansion" {
+    let seed = fill32(17)
+    let material = parcel5_storage.expand_seed_material(seed)
+    let valid = parcel5_storage.MessageKey.Stored {
+        index: 5,
+        cipher: material.cipher,
+        mac: material.mac,
+        iv: material.iv,
+        seed,
+    }
+    assert valid.retained_seed() == Option.Some(seed)
+    let seed_form = parcel5_storage.MessageKey.Seed { index: 5, seed }
+    assert parcel5_storage.message_key_eq(seed_form, valid)
+    let bad = parcel5_storage.MessageKey.Stored {
+        index: 5,
+        cipher: fill32(99),
+        mac: material.mac,
+        iv: material.iv,
+        seed,
+    }
+    assert bad.retained_seed() == Option.None
+    assert bad.expanded().cipher == fill32(99)
+}
+
+test "archive push keeps newest 40" {
+    let prev: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < 45 {
+        prev = parcel5_storage.push_latest_archive(prev, [i.to_u8()])
+        i += 1
+    }
+    assert prev.len() == 40
+    assert prev[0][0] == 44
+    assert prev[39][0] == 5
+}
+
+test "promote archived installs candidate and archives burned current" {
+    let record = parcel5_storage.SessionRecord {
+        current: Option.Some(sample_state()),
+        previous: [parcel5_storage.encode_session_state(sample_state())],
+        reservation: parcel5_storage.Reservation {
+            ceiling: Option.Some(4),
+            incarnation: Option.None,
+            committed: false,
+            waived: false,
+        },
+    }
+    let candidate = sample_state()
+    candidate.version = 4
+    record = parcel5_storage.promote_archived(record, 0, candidate)?
+    assert record.current.is_some()
+    assert record.previous.len() == 1
+    assert record.reservation.ceiling == Option.None
+    let promoted = match record.current.clone() {
+        Option.Some(s) => s,
+        Option.None => fail parcel5_storage.StorageError.MissingKey,
+    }
+    assert promoted.version == 4
+}
+
+test "storage memory round trip and delete" {
+    provide { parcel5_storage.Storage.Memory(parcel5_storage.memory_storage()) } {
+        let record = parcel5_storage.SessionRecord {
+            current: Option.Some(sample_state()),
+            previous: [],
+            reservation: parcel5_storage.reservation_new(),
+        }
+        parcel5_storage.store_session_record("5511@s.whatsapp.net", record.clone())
+        let got = parcel5_storage.load_session_record("5511@s.whatsapp.net")?
+        assert parcel5_storage.encode_session_record(got) == parcel5_storage.encode_session_record(record)
+        parcel5_storage.delete_session_record("5511@s.whatsapp.net")
+        let gone = parcel5_storage.load_session_record("5511@s.whatsapp.net")?
+        assert gone.current.is_none()
+    }
+}
+
+test "signed prekey clock stamps zero under fixed clock" {
+    provide { std.sys.Clock.Fixed } {
+        let pair = parcel5_storage.KeyPair { public: fill32(31), private: fill32(32) }
+        let signature: [u8; 64] = [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+        let record = parcel5_storage.new_signed_pre_key(3, pair, signature)
+        assert record.timestamp == 0
+        let decoded = parcel5_storage.decode_signed_pre_key(parcel5_storage.encode_signed_pre_key(record))?
+        assert decoded.id == 3
+    }
+}
+
+test "sender key name round trip" {
+    let name = parcel5_storage.sender_key_name("group", "sender")
+    assert name == "group:sender"
+    assert parcel5_storage.sender_key_split_at(name, 5) == Option.Some(("group", "sender"))
+    assert parcel5_storage.sender_key_split_at(name, 4) == Option.None
 }

@@ -1,0 +1,154 @@
+namespace parcel5_storage
+
+pub fn push_latest_archive(previous: Vec<Vec<u8>>, bytes: Vec<u8>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [bytes.clone()]
+    let keep = if previous.len() > 39 { 39 } else { previous.len() }
+    let i: u64 = 0
+    while i < keep {
+        out.push(previous[i].clone())
+        i += 1
+    }
+    out
+}
+
+pub fn install_session(record: SessionRecord, state: SessionState) -> SessionRecord {
+    let previous = record.previous.clone()
+    match record.current.clone() {
+        .Some(old) => {
+            previous = push_latest_archive(previous, encode_session_state(old))
+        }
+        .None => {}
+    }
+    let reservation = record.reservation
+    let reset = reservation
+    reservation_reset_chain(mut reset)
+    SessionRecord { current: Option.Some(state.clone()), previous, reservation: reset }
+}
+
+pub fn materialize_reservation(record: SessionRecord) -> SessionRecord fails { StorageError } {
+    let out = record.clone()
+    match out.current.clone() {
+        .Some(state) => {
+            match state.sender.clone() {
+                .Some(chain) => {
+                    if !chain.exhausted {
+                        let target = match out.reservation.ceiling {
+                            .Some(c) => c,
+                            .None => 0,
+                        }
+                        if chain.index < target {
+                            if target - chain.index > 2000 {
+                                fail .Encoding("reservation burn exceeds limit")
+                            }
+                            let burned = chain.clone()
+                            while burned.index < target {
+                                let two: [u8; 1] = [2]
+                                burned.key = std.crypto.hmac_sha256(burned.key, two)
+                                burned.index += 1
+                            }
+                            state.sender = Option.Some(burned)
+                            out.current = Option.Some(state)
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+pub fn promote_archived(record: SessionRecord, index: u64, candidate: SessionState) -> SessionRecord fails { StorageError } {
+    let rec = materialize_reservation(record)?
+    if index >= rec.previous.len() {
+        fail .Encoding("archive index out of range")
+    }
+    let kept: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < rec.previous.len() {
+        if i != index {
+            kept.push(rec.previous[i].clone())
+        }
+        i += 1
+    }
+    rec.previous = kept
+    install_session(rec, candidate)
+}
+
+pub fn matches_selection(state: SessionState, selection: Option<(u32, [u8; 32])>) -> bool {
+    match selection {
+        .None => true,
+        .Some(selected) => state.version == selected.0 && state.alice_base_key == Option.Some(selected.1),
+    }
+}
+
+pub fn archive_candidates(record: SessionRecord, selection: Option<(u32, [u8; 32])>) -> Vec<u64> fails { StorageError } {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < record.previous.len() {
+        let state = decode_session_state(record.previous[i].clone())?
+        if matches_selection(state, selection) {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn matching_session(record: SessionRecord, version: u32, base_key: [u8; 32]) -> Option<SessionMatch> fails { StorageError } {
+    match record.current.clone() {
+        .Some(state) => {
+            if state.version == version && state.alice_base_key == Option.Some(base_key) {
+                return Option.Some(SessionMatch.Current)
+            }
+        }
+        .None => {}
+    }
+    let i: u64 = 0
+    while i < record.previous.len() {
+        let state = decode_session_state(record.previous[i].clone())?
+        if state.version == version && state.alice_base_key == Option.Some(base_key) {
+            return Option.Some(SessionMatch.Archived(i))
+        }
+        i += 1
+    }
+    Option.None
+}
+
+pub fn prekey_existing_match(record: SessionRecord, version: u32, base_key: [u8; 32], remote_identity: [u8; 32]) -> Option<SessionMatch> fails { StorageError } {
+    match record.current.clone() {
+        .Some(state) => {
+            if state.version == version && state.alice_base_key == Option.Some(base_key) && state.remote_identity == remote_identity {
+                return Option.Some(SessionMatch.Current)
+            }
+        }
+        .None => {}
+    }
+    let i: u64 = 0
+    while i < record.previous.len() {
+        let state = decode_session_state(record.previous[i].clone())?
+        if state.version == version && state.alice_base_key == Option.Some(base_key) && state.remote_identity == remote_identity {
+            return Option.Some(SessionMatch.Archived(i))
+        }
+        i += 1
+    }
+    Option.None
+}
+
+pub fn sender_key_name(group: str, sender: str) -> str {
+    "${group}:${sender}"
+}
+
+pub fn sender_key_split_at(key: str, group_len: u64) -> Option<(str, str)> {
+    if group_len >= key.len() {
+        return Option.None
+    }
+    if !key.is_char_boundary(group_len) {
+        return Option.None
+    }
+    if key.byte(group_len) != 58 {
+        return Option.None
+    }
+    Option.Some((key[0..group_len].clone(), key[group_len + 1..key.len()].clone()))
+}
