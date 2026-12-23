@@ -1,0 +1,141 @@
+namespace parcel2_noise
+
+priv fn filled32(b: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = b
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn filled64(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 64 {
+            out.push(b)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+test "base point encoding and field basics" {
+    let (bx, by) = base_point()
+    let enc = pt_encode(pt_from_affine(bx, by))
+    assert enc[0] == 0x58
+    assert enc[1] == 0x66
+    assert enc[31] == 0x66
+    let a = fe_small(12345)
+    let b = fe_small(6789)
+    let prod = fe_mul(a, b)
+    assert fe_mul(prod, fe_inv(a)) == b
+    assert fe_add(fe_small(2), fe_neg(fe_small(2))) == fe_zero()
+    let big = fe_from_checked([236, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127])
+    assert big is .Some(_)
+    let p_minus_1 = fe_neg(fe_one())
+    assert fe_from_checked(fe_to_bytes(p_minus_1)) is .Some(_)
+}
+
+test "edwards scalar multiplication matches the x25519 ladder" {
+    let secret = filled32(0x42)
+    let (bx, by) = base_point()
+    let a0 = sc_reduce(clamp_key(secret))
+    let (ax, ay) = pt_to_affine(pt_scalar_mul(a0, pt_from_affine(bx, by)))
+    let u = fe_mul(fe_add(fe_one(), ay), fe_inv(fe_sub(fe_one(), ay)))
+    assert fe_to_bytes(u) == public_key(secret)
+}
+
+test "xeddsa sign and verify round trip" {
+    let secret = filled32(0x11)
+    let public = public_key(secret)
+    let rand = filled64(0x5a)
+    let sig = xeddsa_sign(secret, b"certificate details bytes", rand)
+    assert sig.len() == 64
+    assert xeddsa_verify(public, b"certificate details bytes", sig)
+    assert xeddsa_sign(secret, b"certificate details bytes", rand) == sig
+    let other_sig = xeddsa_sign(secret, b"certificate details bytes", filled64(0xa5))
+    assert other_sig != sig
+    assert xeddsa_verify(public, b"certificate details bytes", other_sig)
+    assert xeddsa_verify(public, b"", xeddsa_sign(secret, b"", rand))
+    let long_msg: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 1000 {
+            long_msg.push((i & 255).to_u8())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    assert xeddsa_verify(public, long_msg.view_of(), xeddsa_sign(secret, long_msg.view_of(), rand))
+}
+
+test "xeddsa rejects tampering and malformed inputs" {
+    let secret = filled32(0x22)
+    let public = public_key(secret)
+    let sig = xeddsa_sign(secret, b"msg", filled64(3))
+    let flipped = sig.clone()
+    flipped[40] = flipped[40] ^ 1
+    assert !xeddsa_verify(public, b"msg", flipped)
+    assert !xeddsa_verify(public, b"msg!", sig)
+    assert !xeddsa_verify(public_key(filled32(0x23)), b"msg", sig)
+    assert !xeddsa_verify(public, b"msg", sig.view_of()[0..63])
+    let extended: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 65 {
+            extended.push(if i < 64 { sig[i] } else { 0u8 })
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    assert !xeddsa_verify(public, b"msg", extended)
+    let bad_r = sig.clone()
+    bad_r[31] = bad_r[31] ^ 128
+    assert !xeddsa_verify(public, b"msg", bad_r)
+    let minus_one: [u8; 32] = [237, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    assert !xeddsa_verify(minus_one, b"msg", sig)
+    let all_ff: [u8; 32] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+    assert !xeddsa_verify(all_ff, b"msg", sig)
+    let zero_u: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert !xeddsa_verify(zero_u, b"msg", sig)
+    let one_u = filled32(0)
+    one_u[0] = 1
+    assert !xeddsa_verify(one_u, b"msg", sig)
+}
+
+priv fn add_l_to_s(sig: Vec<u8>) -> Vec<u8> {
+    let out = sig.clone()
+    let sign_bit = out[63] & 128
+    out[63] = out[63] & 127
+    loop (i: u64 = 0, carry: u64 = 0) {
+        if i < 32 {
+            let t = out[32 + i].to_u64() + L_LIMBS_AS_BYTES[i] + carry
+            out[32 + i] = (t & 255).to_u8()
+            continue(i + 1, t >> 8)
+        } else {
+            break
+        }
+    }
+    out[63] = out[63] | sign_bit
+    out
+}
+
+priv const L_LIMBS_AS_BYTES: [u64; 32] = [237, 211, 245, 92, 26, 99, 18, 88, 214, 156, 247, 162, 222, 249, 222, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16]
+
+test "xeddsa accepts s plus l and rejects s at or above 2 to the 253" {
+    let secret = filled32(0x33)
+    let public = public_key(secret)
+    let sig = xeddsa_sign(secret, b"msg", filled64(9))
+    let shifted = add_l_to_s(sig.clone())
+    assert xeddsa_verify(public, b"msg", shifted)
+    let too_big = sig.clone()
+    too_big[63] = (too_big[63] & 128) | 32
+    assert !xeddsa_verify(public, b"msg", too_big)
+}

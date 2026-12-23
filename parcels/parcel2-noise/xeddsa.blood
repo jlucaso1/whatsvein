@@ -1,0 +1,624 @@
+namespace parcel2_noise
+
+priv const P_LIMBS: [u64; 8] = [4294967277, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 2147483647]
+priv const L_LIMBS: [u64; 8] = [1559614445, 1477600026, 2734136534, 350157278, 0, 0, 0, 268435456]
+priv const D_LIMBS: [u64; 8] = [324630691, 1978355146, 1094834347, 7342669, 2004478104, 2361868409, 728759923, 1375956206]
+priv const EXP_P_MINUS_2: [u8; 32] = [235, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+priv const EXP_P_PLUS_3_OVER_8: [u8; 32] = [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 15]
+priv const EXP_P_MINUS_1_OVER_4: [u8; 32] = [251, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 31]
+
+@derive(Copy, Eq)
+priv struct Fe {
+    priv v: [u64; 8]
+}
+
+@derive(Copy, Eq)
+priv struct Sc {
+    priv v: [u64; 8]
+}
+
+@derive(Copy, Eq)
+priv struct Pt {
+    priv px: Fe
+    priv py: Fe
+    priv pz: Fe
+    priv pt: Fe
+}
+
+priv fn limbs_ge(a: [u64; 8], b: [u64; 8]) -> bool {
+    loop (i: u64 = 7) {
+        if a[i] != b[i] {
+            break a[i] > b[i]
+        }
+        if i == 0 {
+            break true
+        }
+        continue(i - 1)
+    }
+}
+
+priv fn norm8(v0: [u64; 8]) -> [u64; 8] {
+    let v = v0
+    loop (i: u64 = 0) {
+        if i < 7 {
+            let carry = v[i] >> 32
+            v[i] = v[i] & 4294967295
+            v[i + 1] = v[i + 1] + carry
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    v[7] = v[7] & 4294967295
+    v
+}
+
+priv fn sub_limbs(a: [u64; 8], b: [u64; 8]) -> [u64; 8] {
+    let out: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0, borrow: u64 = 0) {
+        if i < 8 {
+            if a[i] >= b[i] + borrow {
+                out[i] = a[i] - b[i] - borrow
+                continue(i + 1, 0)
+            } else {
+                out[i] = a[i] + 4294967296 - b[i] - borrow
+                continue(i + 1, 1)
+            }
+        } else {
+            break out
+        }
+    }
+}
+
+priv fn fe_zero() -> Fe {
+    Fe { v: [0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn fe_one() -> Fe {
+    Fe { v: [1, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn fe_small(n: u64) -> Fe {
+    Fe { v: [n & 4294967295, n >> 32, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn fe_p() -> Fe {
+    Fe { v: P_LIMBS }
+}
+
+priv fn fe_reduce8(v0: [u64; 8]) -> Fe {
+    let v = norm8(v0)
+    loop (again: u64 = 0) {
+        if again < 2 && limbs_ge(v, P_LIMBS) {
+            v = norm8(sub_limbs(v, P_LIMBS))
+            continue(again + 1)
+        } else {
+            break Fe { v }
+        }
+    }
+}
+
+priv fn fe_add(a: Fe, b: Fe) -> Fe {
+    let s: [u64; 8] = [a.v[0] + b.v[0], a.v[1] + b.v[1], a.v[2] + b.v[2], a.v[3] + b.v[3], a.v[4] + b.v[4], a.v[5] + b.v[5], a.v[6] + b.v[6], a.v[7] + b.v[7]]
+    fe_reduce8(s)
+}
+
+priv fn fe_sub(a: Fe, b: Fe) -> Fe {
+    let shifted: [u64; 8] = [a.v[0] + P_LIMBS[0], a.v[1] + P_LIMBS[1], a.v[2] + P_LIMBS[2], a.v[3] + P_LIMBS[3], a.v[4] + P_LIMBS[4], a.v[5] + P_LIMBS[5], a.v[6] + P_LIMBS[6], a.v[7] + P_LIMBS[7]]
+    let s = norm8(shifted)
+    let d = sub_limbs(s, b.v)
+    fe_reduce8(d)
+}
+
+priv fn fe_neg(a: Fe) -> Fe {
+    if a == fe_zero() {
+        fe_zero()
+    } else {
+        fe_sub(fe_p(), a)
+    }
+}
+
+priv fn reduce16(x0: [u64; 16]) -> Fe {
+    let x = x0
+    loop (fold: u64 = 0) {
+        if fold < 2 {
+            let lo: [u64; 16] = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7] & 2147483647, 0, 0, 0, 0, 0, 0, 0, 0]
+            let hi: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+            loop (i: u64 = 0) {
+                if i < 9 {
+                    let here = if 7 + i < 16 { x[7 + i] } else { 0 }
+                    let above = if 8 + i < 16 { x[8 + i] } else { 0 }
+                    hi[i] = (here >> 31) | ((above << 1) & 4294967295)
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            let addend: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            loop (i: u64 = 0, carry: u64 = 0) {
+                if i < 9 {
+                    let t = hi[i] * 19 + carry
+                    addend[i] = t & 4294967295
+                    continue(i + 1, t >> 32)
+                } else {
+                    break
+                }
+            }
+            let summed: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            loop (i: u64 = 0, carry: u64 = 0) {
+                if i < 16 {
+                    let t = lo[i] + addend[i] + carry
+                    summed[i] = t & 4294967295
+                    continue(i + 1, t >> 32)
+                } else {
+                    break
+                }
+            }
+            x = summed
+            continue(fold + 1)
+        } else {
+            break
+        }
+    }
+    fe_reduce8([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]])
+}
+
+priv fn fe_mul(a: Fe, b: Fe) -> Fe {
+    let out: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 8 {
+            let carry: u64 = 0
+            loop (j: u64 = 0) {
+                if j < 8 {
+                    let p = a.v[i] * b.v[j]
+                    let t = out[i + j] + (p & 4294967295) + carry
+                    out[i + j] = t & 4294967295
+                    carry = (t >> 32) + (p >> 32)
+                    continue(j + 1)
+                } else {
+                    break
+                }
+            }
+            out[i + 8] = out[i + 8] + carry
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    loop (k: u64 = 0) {
+        if k < 15 {
+            let carry = out[k] >> 32
+            out[k] = out[k] & 4294967295
+            out[k + 1] = out[k + 1] + carry
+            continue(k + 1)
+        } else {
+            break
+        }
+    }
+    out[15] = out[15] & 4294967295
+    reduce16(out)
+}
+
+priv fn fe_mul_small(a: Fe, n: u64) -> Fe {
+    let out: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0, carry: u64 = 0) {
+        if i < 8 {
+            let t = a.v[i] * n + carry
+            out[i] = t & 4294967295
+            continue(i + 1, t >> 32)
+        } else {
+            break
+        }
+    }
+    reduce16(out)
+}
+
+priv fn exp_bit(exp: [u8], i: u64) -> u64 {
+    (exp[i >> 3].to_u64() >> (i & 7)) & 1
+}
+
+priv fn fe_pow(base: Fe, exp: [u8], nbits: u64) -> Fe {
+    let result = fe_one()
+    loop (i: u64 = nbits) {
+        if i == 0 {
+            break result
+        }
+        let idx = i - 1
+        result = fe_mul(result, result)
+        if exp_bit(exp, idx) == 1 {
+            result = fe_mul(result, base)
+        }
+        continue(idx)
+    }
+}
+
+priv fn fe_inv(a: Fe) -> Fe {
+    fe_pow(a, EXP_P_MINUS_2, 255)
+}
+
+priv fn fe_sqrt(xx: Fe) -> Option<Fe> {
+    let x = fe_pow(xx, EXP_P_PLUS_3_OVER_8, 252)
+    if fe_mul(x, x) == xx {
+        return .Some(x)
+    }
+    let big_i = fe_pow(fe_small(2), EXP_P_MINUS_1_OVER_4, 253)
+    x = fe_mul(x, big_i)
+    if fe_mul(x, x) == xx {
+        .Some(x)
+    } else {
+        .None
+    }
+}
+
+priv fn fe_is_zero(a: Fe) -> bool {
+    a == fe_zero()
+}
+
+priv fn fe_is_odd(a: Fe) -> bool {
+    (a.v[0] & 1) == 1
+}
+
+priv fn fe_to_bytes(a: Fe) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 8 {
+            let limb = a.v[i]
+            out[i * 4] = (limb & 255).to_u8()
+            out[i * 4 + 1] = ((limb >> 8) & 255).to_u8()
+            out[i * 4 + 2] = ((limb >> 16) & 255).to_u8()
+            out[i * 4 + 3] = ((limb >> 24) & 255).to_u8()
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn fe_from_checked(data: [u8]) -> Option<Fe> {
+    let v: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 8 {
+            v[i] = data[i * 4].to_u64() | (data[i * 4 + 1].to_u64() << 8) | (data[i * 4 + 2].to_u64() << 16) | (data[i * 4 + 3].to_u64() << 24)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    if limbs_ge(v, P_LIMBS) {
+        .None
+    } else {
+        .Some(Fe { v })
+    }
+}
+
+priv fn fe_d() -> Fe {
+    Fe { v: D_LIMBS }
+}
+
+priv fn sc_zero() -> Sc {
+    Sc { v: [0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn sc_one() -> Sc {
+    Sc { v: [1, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn sc_is_zero(a: Sc) -> bool {
+    a == sc_zero()
+}
+
+priv fn sc_bit(a: Sc, i: u64) -> u64 {
+    (a.v[i >> 5] >> (i & 31)) & 1
+}
+
+priv fn sc_sub_raw(a: [u64; 8], b: [u64; 8]) -> [u64; 8] {
+    sub_limbs(a, b)
+}
+
+priv fn sc_cond_sub_l(v0: [u64; 8]) -> Sc {
+    let v = norm8(v0)
+    if limbs_ge(v, L_LIMBS) {
+        Sc { v: norm8(sub_limbs(v, L_LIMBS)) }
+    } else {
+        Sc { v }
+    }
+}
+
+priv fn sc_add(a: Sc, b: Sc) -> Sc {
+    let s: [u64; 8] = [a.v[0] + b.v[0], a.v[1] + b.v[1], a.v[2] + b.v[2], a.v[3] + b.v[3], a.v[4] + b.v[4], a.v[5] + b.v[5], a.v[6] + b.v[6], a.v[7] + b.v[7]]
+    sc_cond_sub_l(s)
+}
+
+priv fn sc_sub(a: Sc, b: Sc) -> Sc {
+    if limbs_ge(a.v, b.v) {
+        Sc { v: sc_sub_raw(a.v, b.v) }
+    } else {
+        let diff = Sc { v: sc_sub_raw(b.v, a.v) }
+        Sc { v: sc_sub_raw(L_LIMBS, diff.v) }
+    }
+}
+
+priv fn sc_neg(a: Sc) -> Sc {
+    if sc_is_zero(a) {
+        sc_zero()
+    } else {
+        Sc { v: sc_sub_raw(L_LIMBS, a.v) }
+    }
+}
+
+priv fn sc_double(a: Sc) -> Sc {
+    let s: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0, carry: u64 = 0) {
+        if i < 8 {
+            let t = (a.v[i] << 1) + carry
+            s[i] = t & 4294967295
+            continue(i + 1, t >> 32)
+        } else {
+            break
+        }
+    }
+    sc_cond_sub_l(s)
+}
+
+priv fn sc_mul(a: Sc, b: Sc) -> Sc {
+    let result = sc_zero()
+    loop (i: u64 = 256) {
+        if i == 0 {
+            break result
+        }
+        let idx = i - 1
+        result = sc_double(result)
+        if sc_bit(b, idx) == 1 {
+            result = sc_add(result, a)
+        }
+        continue(idx)
+    }
+}
+
+priv fn data_bit(data: [u8], i: u64) -> u64 {
+    (data[i >> 3].to_u64() >> (i & 7)) & 1
+}
+
+priv fn sc_reduce(data: [u8]) -> Sc {
+    let result = sc_zero()
+    let total = data.len() * 8
+    loop (i: u64 = total) {
+        if i == 0 {
+            break result
+        }
+        let idx = i - 1
+        result = sc_double(result)
+        if data_bit(data, idx) == 1 {
+            result = sc_add(result, sc_one())
+        }
+        continue(idx)
+    }
+}
+
+priv fn sc_to_bytes(a: Sc) -> [u8; 32] {
+    let f = Fe { v: a.v }
+    fe_to_bytes(f)
+}
+
+priv fn pt_identity() -> Pt {
+    Pt { px: fe_zero(), py: fe_one(), pz: fe_one(), pt: fe_zero() }
+}
+
+priv fn pt_from_affine(x: Fe, y: Fe) -> Pt {
+    Pt { px: x, py: y, pz: fe_one(), pt: fe_mul(x, y) }
+}
+
+priv fn pt_double(p: Pt) -> Pt {
+    let a = fe_mul(p.px, p.px)
+    let b = fe_mul(p.py, p.py)
+    let c = fe_mul_small(fe_mul(p.pz, p.pz), 2)
+    let d = fe_neg(a)
+    let e = fe_sub(fe_sub(fe_mul(fe_add(p.px, p.py), fe_add(p.px, p.py)), a), b)
+    let g = fe_add(d, b)
+    let f = fe_sub(g, c)
+    let h = fe_sub(d, b)
+    Pt {
+        px: fe_mul(e, f),
+        py: fe_mul(g, h),
+        pz: fe_mul(f, g),
+        pt: fe_mul(e, h),
+    }
+}
+
+priv fn pt_add(p: Pt, q: Pt) -> Pt {
+    let a = fe_mul(p.px, q.px)
+    let b = fe_mul(p.py, q.py)
+    let c = fe_mul(fe_mul(fe_d(), p.pt), q.pt)
+    let d = fe_mul(p.pz, q.pz)
+    let e = fe_sub(fe_sub(fe_mul(fe_add(p.px, p.py), fe_add(q.px, q.py)), a), b)
+    let f = fe_sub(d, c)
+    let g = fe_add(d, c)
+    let h = fe_add(b, a)
+    Pt {
+        px: fe_mul(e, f),
+        py: fe_mul(g, h),
+        pz: fe_mul(f, g),
+        pt: fe_mul(e, h),
+    }
+}
+
+priv fn pt_to_affine(p: Pt) -> (Fe, Fe) {
+    let inv_z = fe_inv(p.pz)
+    (fe_mul(p.px, inv_z), fe_mul(p.py, inv_z))
+}
+
+priv fn pt_encode(p: Pt) -> [u8; 32] {
+    let (x, y) = pt_to_affine(p)
+    let out = fe_to_bytes(y)
+    if fe_is_odd(x) {
+        out[31] = out[31] | 128
+    }
+    out
+}
+
+priv fn pt_scalar_mul(s: Sc, base: Pt) -> Pt {
+    let result = pt_identity()
+    loop (i: u64 = 256) {
+        if i == 0 {
+            break result
+        }
+        let idx = i - 1
+        result = pt_double(result)
+        if sc_bit(s, idx) == 1 {
+            result = pt_add(result, base)
+        }
+        continue(idx)
+    }
+}
+
+priv fn base_point() -> (Fe, Fe) {
+    let y = fe_mul(fe_small(4), fe_inv(fe_small(5)))
+    let yy = fe_mul(y, y)
+    let xx = fe_mul(fe_sub(yy, fe_one()), fe_inv(fe_add(fe_mul(fe_d(), yy), fe_one())))
+    let x = match fe_sqrt(xx) {
+        .Some(v) => v
+        .None => fe_zero()
+    }
+    if fe_is_odd(x) {
+        (fe_neg(x), y)
+    } else {
+        (x, y)
+    }
+}
+
+priv fn montgomery_to_edwards(public: [u8; 32], sign: u64) -> Option<(Fe, Fe)> {
+    let u = match fe_from_checked(public) {
+        .Some(v) => v
+        .None => return .None
+    }
+    if u == fe_neg(fe_one()) {
+        return .None
+    }
+    let y = fe_mul(fe_sub(u, fe_one()), fe_inv(fe_add(u, fe_one())))
+    let yy = fe_mul(y, y)
+    let den = fe_add(fe_mul(fe_d(), yy), fe_one())
+    if fe_is_zero(den) {
+        return .None
+    }
+    let xx = fe_mul(fe_sub(yy, fe_one()), fe_inv(den))
+    let x = match fe_sqrt(xx) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let want_odd = sign == 1
+    if fe_is_odd(x) != want_odd {
+        x = fe_neg(x)
+    }
+    let pext = pt_from_affine(x, y)
+    let p8 = pt_double(pt_double(pt_double(pext)))
+    let (x8, y8) = pt_to_affine(p8)
+    if fe_is_zero(x8) && y8 == fe_one() {
+        return .None
+    }
+    .Some((x, y))
+}
+
+priv fn sha512_reduce(parts_a: [u8], parts_b: [u8], parts_c: [u8], parts_d: [u8]) -> Sc {
+    let hasher = std.crypto.Sha512.new()
+    hasher.update(parts_a)
+    hasher.update(parts_b)
+    hasher.update(parts_c)
+    hasher.update(parts_d)
+    sc_reduce(hasher.finish())
+}
+
+pub fn xeddsa_sign(secret: [u8; 32], msg: [u8], randomness: [u8]) -> Vec<u8> {
+    let clamped = clamp_key(secret)
+    let (bx, by) = base_point()
+    let base = pt_from_affine(bx, by)
+    let a0 = sc_reduce(clamped)
+    let apt = pt_scalar_mul(a0, base)
+    let (ax, ay) = pt_to_affine(apt)
+    let sign = if fe_is_odd(ax) { 1u64 } else { 0u64 }
+    let a = if sign == 1 { sc_neg(a0) } else { a0 }
+    let a_enc = fe_to_bytes(ay)
+    a_enc[31] = a_enc[31] & 127
+    let prefix: [u8; 32] = [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+    let a_bytes = sc_to_bytes(a)
+    let r = sha512_reduce(prefix, a_bytes, msg, randomness)
+    let rpt = pt_scalar_mul(r, base)
+    let r_bytes = pt_encode(rpt)
+    let h = sha512_reduce(r_bytes, a_enc, msg, b"")
+    let s = sc_add(r, sc_mul(h, a))
+    let s_bytes = sc_to_bytes(s)
+    if sign == 1 {
+        s_bytes[31] = s_bytes[31] | 128
+    }
+    let result: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 32 {
+            result.push(r_bytes[i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    loop (i: u64 = 0) {
+        if i < 32 {
+            result.push(s_bytes[i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    result
+}
+
+pub fn xeddsa_verify(public: [u8; 32], msg: [u8], sig: [u8]) -> bool {
+    if sig.len() != 64 {
+        return false
+    }
+    let sign = ((sig[63] >> 7) & 1).to_u64()
+    let s_masked: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            s_masked[i] = sig[32 + i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    s_masked[31] = s_masked[31] & 127
+    if (s_masked[31] & 96) != 0 {
+        return false
+    }
+    let (ax0, ay) = match montgomery_to_edwards(public, sign) {
+        .Some(point) => point
+        .None => return false
+    }
+    let ax = if sign == 1 { fe_neg(ax0) } else { ax0 }
+    let a_enc = pt_encode(pt_from_affine(ax, ay))
+    let r_part: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            r_part[i] = sig[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let h = sha512_reduce(r_part, a_enc, msg, b"")
+    let s_scalar = sc_reduce(s_masked)
+    let (bx, by) = base_point()
+    let left = pt_scalar_mul(s_scalar, pt_from_affine(bx, by))
+    let ha = pt_scalar_mul(h, pt_from_affine(ax, ay))
+    let (hx, hy) = pt_to_affine(ha)
+    let neg_ha = pt_from_affine(fe_neg(hx), hy)
+    let recomputed = pt_encode(pt_add(left, neg_ha))
+    let diff: u8 = 0
+    loop (i: u64 = 0) {
+        if i < 32 {
+            diff = diff | (recomputed[i] ^ sig[i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    diff == 0
+}
