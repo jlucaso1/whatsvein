@@ -1,0 +1,164 @@
+namespace parcel3_libsignal
+
+pub fn sample_signal_message() -> SignalMessage {
+    SignalMessage {
+        ratchet: filled32(0x11),
+        counter: 5,
+        previous_counter: 2,
+        ciphertext: hex32("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),
+        mac: slice8(filled32(0xAB), 0),
+    }
+}
+
+test "signal message encode decode v3 and v4" {
+    let msg = sample_signal_message()
+    let encoded3 = msg.encode()
+    assert encoded3[0] == 0x33
+    assert SignalMessage.decode(encoded3)? == msg
+    let encoded4 = msg.encode_with_version(4)
+    assert encoded4[0] == 0x44
+    assert SignalMessage.decode(encoded4)? == msg
+    let unsigned = msg.unsigned_with_version(3)
+    assert unsigned.len() == encoded3.len() - 8
+}
+
+test "signal decode crafted duplicate and unknown fields" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x33)
+    write_bytes_field(mut out, 1, tagged_key(filled32(0x33)))
+    write_uint_field(mut out, 2, 1)
+    write_uint_field(mut out, 2, 9)
+    write_uint_field(mut out, 99, 12345)
+    write_bytes_field(mut out, 4, [0xDE, 0xAD, 0xBE, 0xEF])
+    out.push_bytes([1, 1, 1, 1, 1, 1, 1, 1])
+    let decoded = SignalMessage.decode(std.bytes.Bytes.into_vec(move out))?
+    assert decoded.counter == 9
+    assert decoded.previous_counter == 0
+    assert decoded.ratchet == filled32(0x33)
+}
+
+test "signal decode errors are typed" {
+    let empty = try { SignalMessage.decode([])?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert empty == "missing version"
+    let v2 = try { SignalMessage.decode([0x23])?; "ok" } catch {
+        SignalError.Version => "unsupported protocol version",
+        _ => "other",
+    }
+    assert v2 == "unsupported protocol version"
+    let trailer = try { SignalMessage.decode([0x33])?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert trailer == "missing authentication trailer"
+    let no_ratchet_bytes: Vec<u8> = [0x33, 0x10, 0x03, 1, 1, 1, 1, 1, 1, 1, 1]
+    let no_ratchet = try { SignalMessage.decode(no_ratchet_bytes)?; "ok" } catch {
+        SignalError.MissingKey => "required session or key is missing",
+        _ => "other",
+    }
+    assert no_ratchet == "required session or key is missing"
+    let field_zero: Vec<u8> = [0x33, 0x00, 0x01, 1, 1, 1, 1, 1, 1, 1, 1]
+    let field_zero_result = try { SignalMessage.decode(field_zero)?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert field_zero_result == "invalid field number"
+}
+
+test "prekey message roundtrips" {
+    let inner = sample_signal_message().encode()
+    let with_opk = PreKeySignalMessage {
+        registration: 1111,
+        pre_key_id: .Some(9),
+        signed_pre_key_id: 7,
+        base_key: filled32(0x22),
+        identity: filled32(0x11),
+        message: inner.clone(),
+        kyber_pre_key_id: .None,
+        kyber_ciphertext: .None,
+    }
+    assert PreKeySignalMessage.decode(with_opk.encode())? == with_opk
+    let without_opk = PreKeySignalMessage { pre_key_id: .None, ..with_opk }
+    let decoded = PreKeySignalMessage.decode(without_opk.encode())?
+    assert decoded.pre_key_id.is_none()
+    assert decoded == without_opk
+}
+
+test "prekey decode errors" {
+    let inner = sample_signal_message().encode()
+    let kyber_only = PreKeySignalMessage {
+        registration: 1111,
+        pre_key_id: .Some(9),
+        signed_pre_key_id: 7,
+        base_key: filled32(0x22),
+        identity: filled32(0x11),
+        message: inner.clone(),
+        kyber_pre_key_id: .Some(3),
+        kyber_ciphertext: .None,
+    }
+    let result = try { PreKeySignalMessage.decode(kyber_only.encode())?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert result == "incomplete kyber prekey fields"
+    let at_limit = PreKeySignalMessage { kyber_pre_key_id: .Some(16777215), kyber_ciphertext: .Some([0xEE, 0xEE]), ..kyber_only }
+    let result2 = try { PreKeySignalMessage.decode(at_limit.encode())?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert result2 == "kyber prekey id out of range"
+}
+
+test "sender distribution and message roundtrip" {
+    let dist = SenderKeyDistribution {
+        id: 0x1234567,
+        iteration: 41,
+        chain_key: filled32(0x5C),
+        signing_key: filled32(0x33),
+    }
+    let encoded = dist.encode()
+    assert encoded[0] == 0x33
+    assert SenderKeyDistribution.decode(encoded)? == dist
+    let msg = SenderKeyMessage {
+        id: 0x1234567,
+        iteration: 41,
+        ciphertext: [0x99, 0x99, 0x99, 0x99],
+        signature: filled64(0x77),
+    }
+    assert SenderKeyMessage.decode(msg.encode())? == msg
+    let v4_version = try { SenderKeyDistribution.decode([0x44, 8, 5])?; "ok" } catch {
+        SignalError.Version => "unsupported protocol version",
+        _ => "other",
+    }
+    assert v4_version == "unsupported protocol version"
+}
+
+pub fn filled64(byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+test "tagged key decode matrix" {
+    let raw = filled32(0x11)
+    let tagged = tagged_key(raw)
+    assert decode_public(tagged)? == raw
+    assert decode_public(raw)? == raw
+    let wrong = tagged
+    wrong[0] = 4
+    let result = try { decode_public(wrong)?; "ok" } catch {
+        SignalError.Encoding(detail) => detail,
+        _ => "other",
+    }
+    assert result == "invalid public key"
+}
+
+
+
+

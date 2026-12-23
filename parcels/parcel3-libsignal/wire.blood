@@ -1,0 +1,480 @@
+namespace parcel3_libsignal
+
+pub const MAX_MESSAGE_SIZE: u64 = 16777216
+pub const KYBER_PRE_KEY_ID_LIMIT: u32 = 16777215
+
+pub fn write_varint(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push_byte(((v & 127) | 128).to_u8())
+        v >>= 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+pub fn write_uint_field(mut out: std.bytes.Bytes, number: u32, value: u64) {
+    write_varint(mut out, number.to_u64() << 3)
+    write_varint(mut out, value)
+}
+
+pub fn write_bytes_field(mut out: std.bytes.Bytes, number: u32, data: [u8]) {
+    write_varint(mut out, (number.to_u64() << 3) | 2)
+    write_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+@derive(Eq)
+pub enum ProtoValue {
+    Varint(u64)
+    Bytes(Vec<u8>)
+    Fixed64(u64)
+    Fixed32
+}
+
+pub struct ProtoReader {
+    pub data: Vec<u8>
+    pub pos: u64
+}
+
+pub fn ProtoReader.new(data: Vec<u8>) -> ProtoReader fails { SignalError } {
+    if data.len() > MAX_MESSAGE_SIZE {
+        fail .Encoding("protobuf size limit")
+    }
+    ProtoReader { data: data.clone(), pos: 0 }
+}
+
+pub fn ProtoReader.read_varint(mut r: ProtoReader) -> u64 fails { SignalError } {
+    if r.pos >= r.data.len() {
+        fail .Encoding("truncated varint")
+    }
+    let first = r.data[r.pos].to_u64()
+    r.pos += 1
+    if first < 128 {
+        return first
+    }
+    r.read_varint_tail(first & 127)?
+}
+
+pub fn ProtoReader.read_varint_tail(mut r: ProtoReader, value: u64) -> u64 fails { SignalError } {
+    let acc = value
+    let i: u64 = 1
+    while i < 10 {
+        if r.pos >= r.data.len() {
+            fail .Encoding("truncated varint")
+        }
+        let byte = r.data[r.pos].to_u64()
+        r.pos += 1
+        if i == 9 && byte > 1 {
+            fail .Encoding("varint overflow")
+        }
+        acc |= (byte & 127) << (7 * i)
+        if byte & 128 == 0 {
+            return acc
+        }
+        i += 1
+    }
+    fail .Encoding("varint overflow")
+}
+
+pub fn ProtoReader.take(mut r: ProtoReader, size: u64) -> Vec<u8> fails { SignalError } {
+    if size > r.data.len() - r.pos {
+        fail .Encoding("truncated field")
+    }
+    let out = r.data.slice(r.pos, r.pos + size)
+    r.pos += size
+    out
+}
+
+pub fn ProtoReader.next(mut r: ProtoReader) -> Option<(u32, ProtoValue)> fails { SignalError } {
+    if r.pos >= r.data.len() {
+        return .None
+    }
+    let tag = r.read_varint()?
+    let field = tag >> 3
+    if field > 4294967295 {
+        fail .Encoding("field number overflow")
+    }
+    if field == 0 || field > 536870911 {
+        fail .Encoding("invalid field number")
+    }
+    let number = field.to_u32()
+    let value = match tag & 7 {
+        0 => ProtoValue.Varint(r.read_varint()?),
+        1 => {
+            let bytes = r.take(8)?
+            let v = 0u64
+            let i: u64 = 0
+            while i < 8 {
+                v |= bytes[i].to_u64() << (8 * i)
+                i += 1
+            }
+            ProtoValue.Fixed64(v)
+        }
+        2 => {
+            let size = r.read_varint()?
+            ProtoValue.Bytes(r.take(size)?)
+        }
+        5 => {
+            let _unused = r.take(4)?
+            ProtoValue.Fixed32
+        }
+        _ => fail .Encoding("unsupported wire type"),
+    }
+    .Some((number, value))
+}
+
+pub fn proto_as_bytes(value: ProtoValue) -> Vec<u8> fails { SignalError } {
+    match value {
+        .Bytes(bytes) => bytes.clone(),
+        _ => fail .Encoding("expected bytes"),
+    }
+}
+
+pub fn proto_as_u32(value: ProtoValue) -> u32 fails { SignalError } {
+    match value {
+        .Varint(number) => {
+            if number > 4294967295 {
+                fail .Encoding("u32 overflow")
+            }
+            number.to_u32()
+        }
+        _ => fail .Encoding("expected varint"),
+    }
+}
+
+pub fn bytes_range(data: [u8], start: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < len {
+        out.push(data[start + i])
+        i += 1
+    }
+    out
+}
+
+pub fn tagged_key(public: [u8; 32]) -> [u8; 33] {
+    serialize_public(public)
+}
+
+pub fn decode_public(data: [u8]) -> [u8; 32] fails { SignalError } {
+    if data.len() == 33 && data[0] == 5 {
+        return slice32(data, 1)
+    }
+    if data.len() == 32 {
+        return slice32(data, 0)
+    }
+    fail .Encoding("invalid public key")
+}
+
+priv fn versioned_body_end(data: [u8], trailer: u64, pairwise: bool) -> u64 fails { SignalError } {
+    if data.is_empty() {
+        fail .Encoding("missing version")
+    }
+    let version = data[0] >> 4
+    let supported = if pairwise { version == 3 || version == 4 } else { version == 3 }
+    if !supported {
+        fail .Version
+    }
+    if data.len() - 1 < trailer {
+        fail .Encoding("missing authentication trailer")
+    }
+    data.len() - trailer
+}
+
+@derive(Eq)
+pub struct SignalMessage {
+    pub ratchet: [u8; 32]
+    pub counter: u32
+    pub previous_counter: u32
+    pub ciphertext: Vec<u8>
+    pub mac: [u8; 8]
+}
+
+pub fn SignalMessage.write_prefix(mut out: std.bytes.Bytes, version: u8, ratchet: [u8; 32], counter: u32, previous_counter: u32, ciphertext_len: u64) {
+    out.push_byte((version << 4) | version)
+    write_bytes_field(mut out, 1, tagged_key(ratchet))
+    write_uint_field(mut out, 2, counter.to_u64())
+    write_uint_field(mut out, 3, previous_counter.to_u64())
+    write_varint(mut out, (4 << 3) | 2)
+    write_varint(mut out, ciphertext_len)
+}
+
+pub fn SignalMessage.unsigned_with_version(msg: SignalMessage, version: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    SignalMessage.write_prefix(mut out, version, msg.ratchet, msg.counter, msg.previous_counter, msg.ciphertext.len())
+    out.push_bytes(msg.ciphertext)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SignalMessage.encode_with_version(msg: SignalMessage, version: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(msg.unsigned_with_version(version))
+    out.push_bytes(msg.mac)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SignalMessage.encode(msg: SignalMessage) -> Vec<u8> {
+    msg.encode_with_version(3)
+}
+
+pub fn SignalMessage.decode(data: [u8]) -> SignalMessage fails { SignalError } {
+    let body_end = versioned_body_end(data, 8, true)?
+    let body = bytes_range(data, 1, body_end - 1)
+    let reader = ProtoReader.new(body)?
+    let ratchet: Option<[u8; 32]> = .None
+    let counter: Option<u32> = .None
+    let previous_counter = 0u32
+    let ciphertext: Option<Vec<u8>> = .None
+    let next = reader.next()?
+    while next is .Some(pair) {
+        let (number, value) = pair
+        match number {
+            1 => ratchet = .Some(decode_public(proto_as_bytes(value)?)?),
+            2 => counter = .Some(proto_as_u32(value)?),
+            3 => previous_counter = proto_as_u32(value)?,
+            4 => ciphertext = .Some(proto_as_bytes(value)?),
+            _ => {}
+        }
+        next = reader.next()?
+    }
+    let mac = slice8(data, data.len() - 8)
+    SignalMessage {
+        ratchet: match ratchet { .Some(key) => key, .None => fail .MissingKey },
+        counter: match counter { .Some(n) => n, .None => fail .Encoding("missing counter") },
+        previous_counter,
+        ciphertext: match ciphertext { .Some(bytes) => bytes, .None => fail .Encoding("missing ciphertext") },
+        mac,
+    }
+}
+
+pub fn slice8(data: [u8], start: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 8 {
+        out[i] = data[start + i]
+        i += 1
+    }
+    out
+}
+
+@derive(Eq)
+pub struct PreKeySignalMessage {
+    pub registration: u32
+    pub pre_key_id: Option<u32>
+    pub signed_pre_key_id: u32
+    pub base_key: [u8; 32]
+    pub identity: [u8; 32]
+    pub message: Vec<u8>
+    pub kyber_pre_key_id: Option<u32>
+    pub kyber_ciphertext: Option<Vec<u8>>
+}
+
+pub fn PreKeySignalMessage.encode_prefix(msg: PreKeySignalMessage, version: u8, message_len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte((version << 4) | version)
+    match msg.pre_key_id {
+        .Some(id) => write_uint_field(mut out, 1, id.to_u64()),
+        .None => {}
+    }
+    write_bytes_field(mut out, 2, tagged_key(msg.base_key))
+    write_bytes_field(mut out, 3, tagged_key(msg.identity))
+    write_varint(mut out, (4 << 3) | 2)
+    write_varint(mut out, message_len)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn PreKeySignalMessage.encode_suffix(msg: PreKeySignalMessage) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    write_uint_field(mut out, 5, msg.registration.to_u64())
+    write_uint_field(mut out, 6, msg.signed_pre_key_id.to_u64())
+    match msg.kyber_pre_key_id {
+        .Some(id) => write_uint_field(mut out, 7, id.to_u64()),
+        .None => {}
+    }
+    match msg.kyber_ciphertext {
+        .Some(ciphertext) => write_bytes_field(mut out, 8, ciphertext),
+        .None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn PreKeySignalMessage.encode_with_version(msg: PreKeySignalMessage, version: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(msg.encode_prefix(version, msg.message.len()))
+    out.push_bytes(msg.message)
+    out.push_bytes(msg.encode_suffix())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn PreKeySignalMessage.encode(msg: PreKeySignalMessage) -> Vec<u8> {
+    msg.encode_with_version(3)
+}
+
+pub fn PreKeySignalMessage.decode(data: [u8]) -> PreKeySignalMessage fails { SignalError } {
+    let body_end = versioned_body_end(data, 0, true)?
+    let body = bytes_range(data, 1, body_end - 1)
+    let reader = ProtoReader.new(body)?
+    let registration = 0u32
+    let pre_key_id: Option<u32> = .None
+    let signed_pre_key_id: Option<u32> = .None
+    let base_key: Option<[u8; 32]> = .None
+    let identity: Option<[u8; 32]> = .None
+    let message: Option<Vec<u8>> = .None
+    let kyber_pre_key_id: Option<u32> = .None
+    let kyber_ciphertext: Option<Vec<u8>> = .None
+    let next = reader.next()?
+    while next is .Some(pair) {
+        let (number, value) = pair
+        match number {
+            1 => pre_key_id = .Some(proto_as_u32(value)?),
+            2 => base_key = .Some(decode_public(proto_as_bytes(value)?)?),
+            3 => identity = .Some(decode_public(proto_as_bytes(value)?)?),
+            4 => message = .Some(proto_as_bytes(value)?),
+            5 => registration = proto_as_u32(value)?,
+            6 => signed_pre_key_id = .Some(proto_as_u32(value)?),
+            7 => kyber_pre_key_id = .Some(proto_as_u32(value)?),
+            8 => kyber_ciphertext = .Some(proto_as_bytes(value)?),
+            _ => {}
+        }
+        next = reader.next()?
+    }
+    let message_bytes = match message { .Some(bytes) => bytes, .None => fail .MissingKey }
+    let kyber_id_present = kyber_pre_key_id.is_some()
+    let kyber_ct_present = kyber_ciphertext.is_some()
+    if kyber_id_present != kyber_ct_present {
+        fail .Encoding("incomplete kyber prekey fields")
+    }
+    match kyber_pre_key_id {
+        .Some(id) => {
+            if id >= KYBER_PRE_KEY_ID_LIMIT {
+                fail .Encoding("kyber prekey id out of range")
+            }
+        }
+        .None => {}
+    }
+    let _inner = SignalMessage.decode(message_bytes)?
+    PreKeySignalMessage {
+        registration,
+        pre_key_id,
+        signed_pre_key_id: match signed_pre_key_id { .Some(n) => n, .None => fail .MissingKey },
+        base_key: match base_key { .Some(key) => key, .None => fail .MissingKey },
+        identity: match identity { .Some(key) => key, .None => fail .MissingKey },
+        message: message_bytes,
+        kyber_pre_key_id,
+        kyber_ciphertext,
+    }
+}
+
+@derive(Eq)
+pub struct SenderKeyDistribution {
+    pub id: u32
+    pub iteration: u32
+    pub chain_key: [u8; 32]
+    pub signing_key: [u8; 32]
+}
+
+pub fn SenderKeyDistribution.encode(dist: SenderKeyDistribution) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x33)
+    write_uint_field(mut out, 1, dist.id.to_u64())
+    write_uint_field(mut out, 2, dist.iteration.to_u64())
+    write_bytes_field(mut out, 3, dist.chain_key)
+    write_bytes_field(mut out, 4, tagged_key(dist.signing_key))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SenderKeyDistribution.decode(data: [u8]) -> SenderKeyDistribution fails { SignalError } {
+    let body_end = versioned_body_end(data, 0, false)?
+    let body = bytes_range(data, 1, body_end - 1)
+    let reader = ProtoReader.new(body)?
+    let id: Option<u32> = .None
+    let iteration: Option<u32> = .None
+    let chain_key: Option<[u8; 32]> = .None
+    let signing_key: Option<[u8; 32]> = .None
+    let next = reader.next()?
+    while next is .Some(pair) {
+        let (number, value) = pair
+        match number {
+            1 => id = .Some(proto_as_u32(value)?),
+            2 => iteration = .Some(proto_as_u32(value)?),
+            3 => {
+                let bytes = proto_as_bytes(value)?
+                if bytes.len() != 32 {
+                    fail .Encoding("invalid byte length")
+                }
+                chain_key = .Some(slice32(bytes, 0))
+            }
+            4 => signing_key = .Some(decode_public(proto_as_bytes(value)?)?),
+            _ => {}
+        }
+        next = reader.next()?
+    }
+    SenderKeyDistribution {
+        id: match id { .Some(n) => n, .None => fail .MissingKey },
+        iteration: match iteration { .Some(n) => n, .None => fail .MissingKey },
+        chain_key: match chain_key { .Some(key) => key, .None => fail .MissingKey },
+        signing_key: match signing_key { .Some(key) => key, .None => fail .MissingKey },
+    }
+}
+
+@derive(Eq)
+pub struct SenderKeyMessage {
+    pub id: u32
+    pub iteration: u32
+    pub ciphertext: Vec<u8>
+    pub signature: [u8; 64]
+}
+
+pub fn SenderKeyMessage.write_prefix(mut out: std.bytes.Bytes, id: u32, iteration: u32, ciphertext_len: u64) {
+    out.push_byte(0x33)
+    write_uint_field(mut out, 1, id.to_u64())
+    write_uint_field(mut out, 2, iteration.to_u64())
+    write_varint(mut out, (3 << 3) | 2)
+    write_varint(mut out, ciphertext_len)
+}
+
+pub fn SenderKeyMessage.unsigned(msg: SenderKeyMessage) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    SenderKeyMessage.write_prefix(mut out, msg.id, msg.iteration, msg.ciphertext.len())
+    out.push_bytes(msg.ciphertext)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SenderKeyMessage.encode(msg: SenderKeyMessage) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(msg.unsigned())
+    out.push_bytes(msg.signature)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn SenderKeyMessage.decode(data: [u8]) -> SenderKeyMessage fails { SignalError } {
+    let body_end = versioned_body_end(data, 64, false)?
+    let body = bytes_range(data, 1, body_end - 1)
+    let reader = ProtoReader.new(body)?
+    let id: Option<u32> = .None
+    let iteration: Option<u32> = .None
+    let ciphertext: Option<Vec<u8>> = .None
+    let next = reader.next()?
+    while next is .Some(pair) {
+        let (number, value) = pair
+        match number {
+            1 => id = .Some(proto_as_u32(value)?),
+            2 => iteration = .Some(proto_as_u32(value)?),
+            3 => ciphertext = .Some(proto_as_bytes(value)?),
+            _ => {}
+        }
+        next = reader.next()?
+    }
+    let signature: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        signature[i] = data[body_end + i]
+        i += 1
+    }
+    SenderKeyMessage {
+        id: match id { .Some(n) => n, .None => fail .MissingKey },
+        iteration: match iteration { .Some(n) => n, .None => fail .MissingKey },
+        ciphertext: match ciphertext { .Some(bytes) => bytes, .None => fail .MissingKey },
+        signature,
+    }
+}
