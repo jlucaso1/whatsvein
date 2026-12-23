@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -3667,6 +3667,519 @@ def gen_slice7a(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice7a kind {kind}")
 
 
+S7B_HELPERS = r'''
+priv fn us_mode(w: str) -> parcel8_iq_stanza.UsyncMode {
+    parcel8_iq_stanza.usync_mode_from_wire_opt(w) ?? parcel8_iq_stanza.UsyncMode.Query
+}
+
+priv fn us_ctx(w: str) -> parcel8_iq_stanza.UsyncContext {
+    parcel8_iq_stanza.usync_context_from_wire_opt(w) ?? parcel8_iq_stanza.UsyncContext.Interactive
+}
+
+priv fn us_addr(w: str) -> parcel8_iq_stanza.UsyncAddressingMode {
+    parcel8_iq_stanza.usync_addressing_mode_from_wire_opt(w) ?? parcel8_iq_stanza.UsyncAddressingMode.Pn
+}
+
+priv fn us_ou16(v: Option<u16>) -> str {
+    match v {
+        Option.Some(n) => "${n}",
+        Option.None => "null",
+    }
+}
+
+priv fn us_subkey(e: parcel8_iq_stanza.UsyncSubprotocolError) -> str {
+    "${us_ou16(e.code.clone())}:${ostr(e.text.clone())}:${ou32(e.backoff.clone())}"
+}
+
+priv fn us_err(v: Option<parcel8_iq_stanza.UsyncSubprotocolError>) -> str {
+    match v {
+        Option.Some(e) => us_subkey(e.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn us_level(v: Option<parcel8_iq_stanza.VerifiedLevel>) -> str {
+    match v {
+        Option.Some(l) => l.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn us_vn(v: Option<parcel8_iq_stanza.VerifiedName>) -> str {
+    match v.clone() {
+        Option.Some(n) => {
+            let cert: str = match n.certificate.clone() {
+                Option.Some(b) => hex_of(b.clone()),
+                Option.None => "null",
+            }
+            "${ostr(n.name.clone())}|${ostr(n.serial.clone())}|${ostr(n.issuer.clone())}|${us_level(n.verified_level.clone())}|${cert}"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn us_outcome(r: parcel8_iq_stanza.UsyncProtocolResult) -> str {
+    match r.clone() {
+        parcel8_iq_stanza.UsyncProtocolResult.ContactValue(v) => "V:${v.contact_type}|${ostr(v.username.clone())}|${ostr(v.content.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.ContactError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.DevicesValue(v) => {
+            let listpart: str = match v.device_list.clone() {
+                Option.Some(l) => {
+                    let devs = ""
+                    for d in l.devices.clone() {
+                        if !devs.is_empty() { devs.push(",") }
+                        devs.push("${d.id}:${ou32(d.key_index.clone())}:${bstr(d.is_hosted)}")
+                    }
+                    "list:${ostr(l.hash.clone())}|${devs}"
+                },
+                Option.None => "null",
+            }
+            let kipart: str = match v.key_index.clone() {
+                Option.Some(k) => {
+                    let kb: str = match k.signed_key_index_bytes.clone() {
+                        Option.Some(b) => hex_of(b.clone()),
+                        Option.None => "null",
+                    }
+                    let exp: str = match k.expected_timestamp.clone() {
+                        Option.Some(t) => "${t}",
+                        Option.None => "null",
+                    }
+                    "${k.timestamp}|${kb}|${exp}"
+                },
+                Option.None => "null",
+            }
+            "V:${listpart}|ki:${kipart}"
+        },
+        parcel8_iq_stanza.UsyncProtocolResult.DevicesError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.StatusValue(v) => "V:${ostr(v.status.clone())}|${oi64(v.timestamp.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.StatusError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.TextStatusValue(v) => "V:${ostr(v.text.clone())}|${ostr(v.emoji.clone())}|${ou32(v.ephemeral_duration_seconds.clone())}|${ostr(v.last_update_time.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.TextStatusError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.DisappearingModeValue(v) => "V:${v.duration_seconds}|${v.setting_timestamp}|${bstr(v.ephemerality_disabled)}",
+        parcel8_iq_stanza.UsyncProtocolResult.DisappearingModeError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.BusinessValue(v) => "V:${us_vn(v.verified_name.clone())}|${ojstr(v.pn_jid.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.BusinessError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.PictureValue(v) => "V:${v}",
+        parcel8_iq_stanza.UsyncProtocolResult.PictureError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.LidValue(v) => "V:${ojstr(v.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.LidError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.UsernameValue(v) => "V:${ostr(v.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.UsernameError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.BotValue(v) => {
+            let ps = ""
+            for p in v.prompts.clone() {
+                if !ps.is_empty() { ps.push(",") }
+                ps.push("${p.emoji}=${p.text}")
+            }
+            let cs = ""
+            for c in v.commands.clone() {
+                if !cs.is_empty() { cs.push(",") }
+                cs.push("${c.name}=${c.description}")
+            }
+            let meta: str = match v.is_meta_created.clone() {
+                Option.Some(b) => bstr(b),
+                Option.None => "null",
+            }
+            let posing: str = match v.posing_as_professional.clone() {
+                Option.Some(t) => t.debug(),
+                Option.None => "null",
+            }
+            "V:${v.name}|${v.attributes}|${v.description}|${v.category}|${bstr(v.is_default)}|${v.persona_id}|prompts:${ps}|commands:${cs}|cmdsdesc:${v.commands_description}|meta:${meta}|creator:${ostr(v.creator_name.clone())}|${ostr(v.creator_profile_url.clone())}|posing:${posing}"
+        },
+        parcel8_iq_stanza.UsyncProtocolResult.BotError(e) => "E:${us_subkey(e.clone())}",
+        parcel8_iq_stanza.UsyncProtocolResult.FeaturesValue(list) => {
+            let parts = ""
+            for f in list.clone() {
+                if !parts.is_empty() { parts.push(";") }
+                parts.push("${f.feature.wire()}=${f.value}")
+            }
+            "V:${parts}"
+        },
+        parcel8_iq_stanza.UsyncProtocolResult.FeaturesError(e) => "E:${us_subkey(e.clone())}",
+    }
+}
+
+priv fn us_response_key(r: parcel8_iq_stanza.UsyncResponse) -> str {
+    let states = ""
+    for s in r.protocol_states.clone() {
+        if !states.is_empty() { states.push(";") }
+        states.push("${s.protocol.wire()}:${ou32(s.refresh_seconds.clone())}:${us_err(s.error.clone())}")
+    }
+    let users = ""
+    for u in r.users.clone() {
+        if !users.is_empty() { users.push(";") }
+        let protos = ""
+        for p in u.protocols.clone() {
+            if !protos.is_empty() { protos.push(";") }
+            protos.push("${parcel8_iq_stanza.usync_protocol_result_kind(p.clone()).wire()}=${us_outcome(p.clone())}")
+        }
+        users.push("${ojstr(u.id.clone())}|${ojstr(u.pn_jid.clone())}|${protos}")
+    }
+    "states:${states}|users:${users}"
+}
+
+priv fn us_ison_key(list: Vec<parcel8_iq_stanza.IsOnWhatsAppResult>) -> str {
+    let parts = ""
+    for r in list.clone() {
+        if !parts.is_empty() { parts.push(";") }
+        parts.push("${r.jid.render()}|${ojstr(r.lid.clone())}|${ojstr(r.pn_jid.clone())}|${bstr(r.is_registered)}|${us_err(r.contact_error.clone())}|${us_err(r.lid_error.clone())}|${bstr(r.is_business)}|${us_err(r.business_error.clone())}|${us_vn(r.verified_name.clone())}|${ostr(r.username.clone())}|${us_err(r.username_error.clone())}")
+    }
+    parts
+}
+
+priv fn us_userinfo_key(list: Vec<parcel8_iq_stanza.UserInfo>) -> str {
+    let items = list.clone()
+    items.sort_by { (a: parcel8_iq_stanza.UserInfo, b: parcel8_iq_stanza.UserInfo) -> Ordering => a.jid.render().cmp(b.jid.render()) }
+    let parts = ""
+    for r in items.clone() {
+        if !parts.is_empty() { parts.push(";") }
+        let devs = ""
+        for d in r.devices.clone() {
+            if !devs.is_empty() { devs.push(",") }
+            devs.push("${d}")
+        }
+        parts.push("${r.jid.render()}|${ojstr(r.pn_jid.clone())}|${ojstr(r.lid.clone())}|${us_err(r.lid_error.clone())}|${ostr(r.status.clone())}|${us_err(r.status_error.clone())}|${ostr(r.picture_id.clone())}|${us_err(r.picture_error.clone())}|${bstr(r.is_business)}|${us_err(r.business_error.clone())}|${us_vn(r.verified_name.clone())}|${devs}|${us_err(r.devices_error.clone())}|${ostr(r.username.clone())}|${us_err(r.username_error.clone())}")
+    }
+    parts
+}
+
+priv fn us_mapping_key(m: parcel8_iq_stanza.UsyncLidMapping) -> str {
+    "${m.phone_number}:${m.lid}"
+}
+
+priv fn us_udl_key(l: parcel8_iq_stanza.UserDeviceList) -> str {
+    let devs = ""
+    for d in l.devices.clone() {
+        if !devs.is_empty() { devs.push(",") }
+        devs.push("${d.device}:${ou32(d.key_index.clone())}:${bstr(d.is_hosted)}")
+    }
+    let kb: str = match l.key_index_bytes.clone() {
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }
+    "${l.user.render()}|${devs}|${ostr(l.phash.clone())}|${kb}"
+}
+
+priv fn us_lists_key(list: Vec<parcel8_iq_stanza.UserDeviceList>) -> str {
+    let parts = ""
+    for l in list.clone() {
+        if !parts.is_empty() { parts.push(";") }
+        parts.push(us_udl_key(l.clone()))
+    }
+    "lists:${parts}"
+}
+
+priv fn us_devlist_key(r: parcel8_iq_stanza.DeviceListResponse) -> str {
+    let maps = ""
+    for m in r.lid_mappings.clone() {
+        if !maps.is_empty() { maps.push(";") }
+        maps.push(us_mapping_key(m.clone()))
+    }
+    "${us_lists_key(r.device_lists.clone())}|mappings:${maps}"
+}
+
+priv fn us_lidquery_key(r: parcel8_iq_stanza.LidQueryResponse) -> str {
+    let maps = ""
+    for m in r.lid_mappings.clone() {
+        if !maps.is_empty() { maps.push(";") }
+        maps.push(us_mapping_key(m.clone()))
+    }
+    let errs = ""
+    for j in r.errored_jids.clone() {
+        if !errs.is_empty() { errs.push(",") }
+        errs.push(j.render())
+    }
+    "mappings:${maps}|errored:${errs}"
+}
+
+priv fn us_username_key(r: parcel8_iq_stanza.UsernameLookup) -> str {
+    match r.clone() {
+        parcel8_iq_stanza.UsernameLookup.NotFound => "NotFound",
+        parcel8_iq_stanza.UsernameLookup.KeyRequired { username } => "KeyRequired:${ostr(username.clone())}",
+        parcel8_iq_stanza.UsernameLookup.Found(u) => "Found:${u.jid.render()}|${ojstr(u.pn_jid.clone())}|${ostr(u.username.clone())}|${bstr(u.is_business)}|${us_vn(u.verified_name.clone())}",
+    }
+}
+
+priv fn us_jids_key(list: Vec<parcel8_iq_stanza.Jid>) -> str {
+    let parts = ""
+    for j in list.clone() {
+        if !parts.is_empty() { parts.push(",") }
+        parts.push(j.render())
+    }
+    parts
+}
+'''
+
+
+def gen_slice7b(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def key_lines(call: str, want: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    def want_lines(call: str, expect: dict) -> list[str]:
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        err = expect["error"]
+        if err.get("diagnostic"):
+            return [
+                f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+                f"assert got == {blood_str(err['code'])}",
+                f"let gotm = try {{ {call} }} catch {{ e => e.message() }}",
+                f"assert gotm.starts_with({blood_str(err['prefix'])})",
+            ]
+        return key_lines(call, err_key(err))
+
+    feature_variants = {
+        "document": "Document", "encrypt": "Encrypt", "encrypt_blist": "EncryptBlocklist",
+        "encrypt_contact": "EncryptContact", "encrypt_group_gen2": "EncryptGroupGen2",
+        "encrypt_image": "EncryptImage", "encrypt_location": "EncryptLocation",
+        "encrypt_url": "EncryptUrl", "encrypt_v2": "EncryptV2", "voip": "Voip",
+        "multi_agent": "MultiAgent",
+    }
+
+    def protocol_expr(p: dict) -> str:
+        t = p["type"]
+        if t == "contact":
+            return f"{P}.UsyncProtocol.Contact {{ addressing_mode: us_addr({blood_str(p.get('addressing_mode', 'pn'))}) }}"
+        if t == "feature":
+            feats = ", ".join(f"{P}.UsyncFeature.{feature_variants[f]}" for f in p["features"])
+            return f"{P}.UsyncProtocol.Features([{feats}])"
+        variants = {
+            "devices": "DevicesV2", "status": "Status", "text_status": "TextStatus",
+            "disappearing_mode": "DisappearingMode", "business": "BusinessVerifiedName",
+            "picture": "Picture", "lid": "Lid", "username": "Username", "bot": "BotProfileV1",
+        }
+        return f"{P}.UsyncProtocol.{variants[t]}"
+
+    def hint_expr(h: dict) -> str:
+        e = f"{P}.usync_device_sync_hint_new()"
+        if h.get("device_hash") is not None:
+            e = f"{P}.usync_device_sync_hint_with_device_hash({e}, {blood_str(h['device_hash'])})"
+        if h.get("timestamp") is not None:
+            e = f"{P}.usync_device_sync_hint_with_timestamp({e}, {h['timestamp']})"
+        if h.get("expected_timestamp") is not None:
+            e = f"{P}.usync_device_sync_hint_with_expected_timestamp({e}, {h['expected_timestamp']})"
+        return e
+
+    def user_expr(u: dict) -> str:
+        if u.get("id") is not None:
+            e = f"{P}.usync_user_from_jid(pj({blood_str(u['id'])}))"
+        elif u.get("phone") is not None:
+            e = f"{P}.usync_user_from_phone({blood_str(u['phone'])})"
+        elif u.get("username") is not None:
+            e = f"{P}.usync_user_from_username({blood_str(u['username'])})"
+        elif u.get("pn_jid") is not None:
+            e = f"{P}.usync_user_from_pn_jid(pj({blood_str(u['pn_jid'])}))"
+        else:
+            e = f"{P}.usync_user_from_jid(pj({blood_str('s.whatsapp.net')}))"
+        if u.get("id") is not None:
+            e = f"{P}.usync_user_with_id({e}, pj({blood_str(u['id'])}))"
+        if u.get("pn_jid") is not None:
+            e = f"{P}.usync_user_with_pn_jid({e}, pj({blood_str(u['pn_jid'])}))"
+        if u.get("phone") is not None:
+            e = f"{P}.usync_user_with_phone({e}, {blood_str(u['phone'])})"
+        if u.get("known_lid") is not None:
+            e = f"{P}.usync_user_with_known_lid({e}, pj({blood_str(u['known_lid'])}))"
+        if u.get("device_sync") is not None:
+            e = f"{P}.usync_user_with_device_sync({e}, {hint_expr(u['device_sync'])})"
+        if u.get("persona_id") is not None:
+            e = f"{P}.usync_user_with_persona_id({e}, {blood_str(u['persona_id'])})"
+        if u.get("username") is not None:
+            e = f"{P}.usync_user_with_username({e}, {blood_str(u['username'])})"
+        if u.get("username_pin") is not None:
+            e = f"{P}.usync_user_with_username_pin({e}, {blood_str(u['username_pin'])})"
+        if u.get("contact_type") is not None:
+            e = f"{P}.usync_user_with_contact_type({e}, {blood_str(u['contact_type'])})"
+        if u.get("tc_token_hex") is not None:
+            e = f"{P}.usync_user_with_tc_token({e}, hexv({blood_str(u['tc_token_hex'])}))"
+        return e
+
+    def query_new_expr(inp: dict) -> str:
+        protos = ", ".join(protocol_expr(p) for p in inp["protocols"])
+        users = ", ".join(user_expr(u) for u in inp["users"])
+        return f"{P}.usync_query_new(us_mode({blood_str(inp['mode'])}), us_ctx({blood_str(inp['context'])}), [{protos}], [{users}])"
+
+    def jids_expr(jids: list) -> str:
+        return "[" + ", ".join(f"pj({blood_str(j)})" for j in jids) + "]"
+
+    wire_fns = {
+        "usync.mode_wire": "usync_mode_from_wire_opt",
+        "usync.context_wire": "usync_context_from_wire_opt",
+        "usync.addressing_wire": "usync_addressing_mode_from_wire_opt",
+        "usync.kind_wire": "usync_protocol_kind_from_wire_opt",
+        "usync.feature_wire": "usync_feature_from_wire_opt",
+    }
+    default_fns = {
+        "usync.mode_wire": "usync_mode_default",
+        "usync.context_wire": "usync_context_default",
+        "usync.addressing_wire": "usync_addressing_mode_default",
+    }
+    if kind in wire_fns or kind == "usync.bot_type_wire":
+        lines = []
+        for row in case["table"]:
+            want = "null" if row["debug"] is None else f"{row['debug']}|{row['wire']}"
+            if row["input"] == "__default__":
+                lines.append(f"let v = {P}.{default_fns[kind]}()")
+                lines.append(f'assert "${{v.debug()}}|${{v.wire()}}" == {blood_str(want)}')
+            elif kind == "usync.bot_type_wire":
+                lines.append(f"let v = {P}.usync_bot_professional_type_from_wire({blood_str(row['input'])})")
+                lines.append(f'assert "${{v.debug()}}|${{v.wire()}}" == {blood_str(want)}')
+            else:
+                lines.append(f"let got: str = match {P}.{wire_fns[kind]}({blood_str(row['input'])}) {{ Option.Some(v) => \"${{v.debug()}}|${{v.wire()}}\", Option.None => \"null\" }}")
+                lines.append(f"assert got == {blood_str(want)}")
+        return lines
+
+    if kind == "usync.query_validation":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return [
+            f"let got: str = try {{ let q = {query_new_expr(case['input'])}?; \"ok\" }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    if kind == "usync.query_build":
+        return key_lines(
+            f"query_key({P}.usync_query_build_info_query({query_new_expr(case['input'])}?, {blood_str(case['sid'])}))",
+            query_key_of(case["query"]),
+        )
+
+    if kind == "usync.query_spec":
+        dummy = query_new_expr({
+            "mode": "query", "context": "interactive",
+            "protocols": [{"type": "status"}],
+            "users": [{"id": "13135550100@s.whatsapp.net", "pn_jid": None, "phone": None, "known_lid": None, "device_sync": None, "persona_id": None, "username": None, "username_pin": None, "contact_type": None, "tc_token_hex": None}],
+        })
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return [
+            f"let got: str = try {{ let s = {P}.usync_query_spec_new({dummy}?, \"\")?; \"ok\" }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    if kind == "usync.response_parse":
+        return want_lines(f"us_response_key({P}.parse_usync_response({blood_node(case['node'])})?)", case["expect"])
+
+    if kind == "usync.ison_build":
+        inp = case["input"]
+        users = ", ".join(
+            f"{P}.IsOnWhatsAppUser {{ jid: pj({blood_str(u['jid'])}), known_lid: {opt_blood_str(u['known_lid'])} }}"
+            for u in inp["users"]
+        )
+        qt = f"{P}.IsOnWhatsAppQueryType.Pn" if inp["query_type"] == "pn" else f"{P}.IsOnWhatsAppQueryType.Lid"
+        return [
+            f"let spec = {P}.is_on_whatsapp_new([{users}], {blood_str('test-sid')}, {qt})",
+            f"assert query_key({P}.is_on_whatsapp_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+
+    if kind == "usync.ison_parse":
+        return want_lines(
+            f"us_ison_key({P}.is_on_whatsapp_parse({P}.is_on_whatsapp_new([], {blood_str('test-sid')}, {P}.IsOnWhatsAppQueryType.Pn), {blood_node(case['node'])})?)",
+            case["expect"],
+        )
+
+    if kind == "usync.username_new":
+        inp = case["input"]
+        want = query_key_of(case["query"]) if case["expect"]["ok"] else err_key(case["expect"]["error"])
+        return [
+            f"let got: str = try {{ let s = {P}.username_lookup_new({blood_str(inp['username'])}, {opt_blood_str(inp['pin'])}, {blood_str('sid-1')})?; query_key({P}.username_lookup_build(s)) }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    if kind == "usync.username_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        spec_line = f"let s = {P}.username_lookup_new({blood_str('example.handle')}, Option.None, {blood_str('sid-1')})?"
+        if expect["ok"] or not expect["error"].get("diagnostic"):
+            return [
+                spec_line,
+                f"let got: str = try {{ us_username_key({P}.username_lookup_parse(s, {blood_node(case['node'])})?) }} {err_catch}",
+                f"assert got == {blood_str(want)}",
+            ]
+        err = expect["error"]
+        return [
+            spec_line,
+            f"let got = try {{ us_username_key({P}.username_lookup_parse(s, {blood_node(case['node'])})?) }} catch {{ e => e.code() }}",
+            f"assert got == {blood_str(err['code'])}",
+            f"let gotm = try {{ us_username_key({P}.username_lookup_parse(s, {blood_node(case['node'])})?) }} catch {{ e => e.message() }}",
+            f"assert gotm.starts_with({blood_str(err['prefix'])})",
+        ]
+
+    if kind == "usync.userinfo_build":
+        inp = case["input"]
+        spec_expr = f"{P}.user_info_new({jids_expr(inp['jids'])}, {blood_str('sid')})"
+        if inp["tc_tokens"]:
+            entries = ", ".join(
+                f"{P}.UsyncTcTokenEntry {{ key: {blood_str(e['key'])}, token: hexv({blood_str(e['token_hex'])}) }}"
+                for e in inp["tc_tokens"]
+            )
+            spec_expr = f"{P}.user_info_with_tc_tokens({spec_expr}, [{entries}])"
+        return [
+            f"let spec = {spec_expr}",
+            f"assert query_key({P}.user_info_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+
+    if kind == "usync.userinfo_parse":
+        return want_lines(
+            f"us_userinfo_key({P}.user_info_parse({P}.user_info_new([], {blood_str('test-sid')}), {blood_node(case['node'])})?)",
+            case["expect"],
+        )
+
+    if kind == "usync.devicelist_build":
+        inp = case["input"]
+        if inp["hashes"]:
+            entries = ", ".join(
+                f"{P}.UsyncDeviceHashEntry {{ jid: pj({blood_str(e['jid'])}), device_hash: {blood_str(e['device_hash'])}, timestamp: {e['timestamp']} }}"
+                for e in inp["hashes"]
+            )
+            spec_expr = f"{P}.device_list_with_hashes({jids_expr(inp['jids'])}, {blood_str(inp['sid'])}, [{entries}])"
+        else:
+            spec_expr = f"{P}.device_list_new({jids_expr(inp['jids'])}, {blood_str(inp['sid'])})"
+        return [
+            f"let spec = {spec_expr}",
+            f"assert query_key({P}.device_list_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+
+    if kind == "usync.devicelist_parse":
+        return want_lines(
+            f"us_devlist_key({P}.device_list_parse({P}.device_list_new([], {blood_str('test-sid')}), {blood_node(case['node'])})?)",
+            case["expect"],
+        )
+
+    if kind == "usync.devicelist_complete":
+        sid = "sid-complete"
+        return want_lines(
+            f"us_devlist_key({P}.complete_device_list_parse({P}.device_list_new({jids_expr(case['input']['jids'])}, {blood_str(sid)}), {blood_node(case['node'])})?)",
+            case["expect"],
+        )
+
+    if kind == "usync.lidquery_build":
+        return [
+            f"let spec = {P}.lid_query_new({jids_expr(case['input']['jids'])}, {blood_str('test-sid')})",
+            f"assert query_key({P}.lid_query_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+
+    if kind == "usync.lidquery_parse":
+        return want_lines(
+            f"us_lidquery_key({P}.lid_query_parse({P}.lid_query_new([], {blood_str('test-sid')}), {blood_node(case['node'])})?)",
+            case["expect"],
+        )
+
+    if kind == "usync.flat_devices":
+        if case["op"] == "flat_lists":
+            call = f"us_lists_key({P}.usync_device_lists_from_response({blood_node(case['node'])})?)"
+        else:
+            call = f"us_jids_key({P}.usync_device_jids_from_response({blood_node(case['node'])})?)"
+        return want_lines(call, case["expect"])
+
+    raise ValueError(f"unknown slice7b kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -3701,6 +4214,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice6(fx, check)
     elif kind.startswith("prekeys."):
         body = gen_slice7a(fx, check)
+    elif kind.startswith("usync."):
+        body = gen_slice7b(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -3738,7 +4253,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

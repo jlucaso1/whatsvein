@@ -20,6 +20,7 @@ mod receipt;
 mod specs;
 mod stanza_helpers;
 mod tctoken;
+mod usync;
 mod wire_tags;
 
 use common::Checks;
@@ -67,6 +68,7 @@ fn main() {
     blocklist::gen(&out, &mut checks);
     contacts::gen(&out, &mut checks);
     prekeys::gen(&out, &mut checks);
+    usync::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

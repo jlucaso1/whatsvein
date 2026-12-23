@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-1382 checks in `checks.json`. 1378 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. The first 1231 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 7a and wrote identical prekeys fixtures and checks both times. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
+1588 checks in `checks.json`. 1584 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. The first 1382 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 7b and wrote identical usync fixtures and checks both times. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
@@ -196,6 +196,28 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | tc_token.notification | 5 |
 | tc_token.parse | 8 |
 | tc_token.should_send | 1 |
+| usync.addressing_wire | 1 |
+| usync.bot_type_wire | 1 |
+| usync.context_wire | 1 |
+| usync.devicelist_build | 5 |
+| usync.devicelist_complete | 7 |
+| usync.devicelist_parse | 14 |
+| usync.feature_wire | 1 |
+| usync.flat_devices | 3 |
+| usync.ison_build | 5 |
+| usync.ison_parse | 20 |
+| usync.kind_wire | 1 |
+| usync.lidquery_build | 3 |
+| usync.lidquery_parse | 6 |
+| usync.mode_wire | 1 |
+| usync.query_build | 6 |
+| usync.query_spec | 1 |
+| usync.query_validation | 33 |
+| usync.response_parse | 67 |
+| usync.username_new | 7 |
+| usync.username_parse | 10 |
+| usync.userinfo_build | 4 |
+| usync.userinfo_parse | 9 |
 | wire.connect_failure_reason | 1 |
 | wire.info_bulletin | 1 |
 | wire.notification_type | 1 |
@@ -242,8 +264,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/spec.rs` | 125 | 0 | P. The `IqSpec` contract is rebuilt as build and parse function pairs per spec. The trait itself, the stream spec trait and `ContextualRejection` are out. |
 | `iq/targets.rs` | 54 | 0 | C. Constants and target mapping. |
 | `iq/tctoken.rs` | 1009 | 38 | C for bucket math, expiry, should-send, cutoffs, clamping, issue spec build and parse, notification parse, cs token compute and build, and token choice. P for the wrappers that read the current time. The candidate takes `now` as an argument, matching the oracle `_at` forms. |
-| `iq/usync.rs` | 3129 | 57 | F in slices 1 to 7a. Slice 7b in PUBLIC_SPEC section 24 covers the is-on-WhatsApp, username lookup, user info, device list, complete device list and LID query specs with their projections. Out parts are the stream consume forms, the serde forms and the warn logging calls. |
-| `iq/usync/query.rs` | 2659 | 19 | F in slices 1 to 7a. Slice 7b in PUBLIC_SPEC section 24 covers the typed query model with validation and build, the query spec, and the neutral response parse for every protocol result. Out parts are the stream consume form and the serde forms. |
+| `iq/usync.rs` | 3129 | 57 | C in slice 7b. PUBLIC_SPEC section 24 pins the is-on-WhatsApp, username lookup, user info, device list, complete device list and LID query specs with their projections. Out parts are the stream consume forms, the serde forms and the warn logging calls. |
+| `iq/usync/query.rs` | 2659 | 19 | C in slice 7b. PUBLIC_SPEC section 24 pins the typed query model with validation and build, the query spec, and the neutral response parse for every protocol result. Out parts are the stream consume form and the serde forms. |
 
 ### stanza
 
@@ -291,6 +313,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `wacore/src/types/events.rs` (connect failure reason and logout message records) | C. The two records named in the spec. The rest of the file is F. |
 | `wacore/src/types/presence.rs` (`ChatActivity` serde names) | F. Serde names are not pinned. Wire child nodes are pinned. |
 | `wacore/src/prekeys.rs` (`PreKeyUtils` fetch parse and bundle shape) | P in slice 7a. The lenient outcome parse for primary bundles and rejected devices is pinned in PUBLIC_SPEC section 23.5. Companion ADV validation, the primary signature fallback and the key bundle digest computation are out. |
+| `wacore/src/usync.rs` (`UsyncResponseError`, `UsyncLidMapping`, `UsyncDevice`, `UserDeviceList`) | C in slice 7b. PUBLIC_SPEC section 24 pins the response error wrapper and the flat device forms. |
 | `wacore/binary` node and JID values | P. Parsed through the candidate string attribute model. Binary wire encoding stays parcel 1. The diagnostics node summary used in `Disconnected` messages is F. |
 
 ## Pinned asymmetries
@@ -365,6 +388,12 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Digest field reads use the extract helpers. A registration with string content gives reg id 0 and still succeeds. A registration longer than 4 bytes reads its first 4 bytes. The bundle user parse instead requires exact bytes lengths for registration and identity.
 - Kyber parse treats a malformed `pqkey` at one parent as absent with no fallback to `pq` at that parent. The id limit is exclusive, so 16777215 itself is out of range.
 - Upload, rotate and PQ set and add parses always succeed. Their builds carry the pinned behavior.
+- Usync attribute reads record bad u64, i64, bool and JID values and fail at the finish step with Binary. Reads that return before the finish step drop the record. A bad disappearing mode `t` gives MissingSettingTime. A bad device id digit gives MissingDeviceId. A bad picture id gives MissingAttribute. The business pn_jid read has no finish step, so a malformed value there gives absent and the response still parses.
+- Usync status keeps the 401 empty special case. No string content with code 401 gives present empty text. Empty string content gives absent even with code 401. Attribute `ts` is ignored. Only `t` reads as the timestamp.
+- Usync validated queries reject empty inputs, duplicate kinds and unused user inputs. Legacy spec builds skip validation on the unchecked path and accept empty user lists.
+- A username value outcome outranks the contact attribute even when empty. A username error keeps the contact username next to the error. Business PN disclosure in projections is scoped to a LID id and passes a digit and family filter. The username lookup PN read has no such filter.
+- Device list LID mappings collect for every user before device skipping. Companion degradation keeps only device 0 and drops the phash. The complete parse rejects unvalidated companions before missing user validation.
+- User info results are a map in the oracle. The candidate list replaces an equal JID in place. Sealed keys sort by rendered JID on both sides.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -391,6 +420,10 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Upload and rotate build cases construct oracle public keys from fixed bytes. The candidate takes the raw bytes those keys serialize to.
 - Bundle user build cases construct the oracle value by struct fields. The `from_bundle` extraction from a libsignal bundle is out. The build output still comes from the oracle node build on that value.
 - Companion ADV validation has no fixture case. A companion bundle with a bad shape is skipped before the ADV check in the oracle and by the shape rules in the candidate. The sealed cases pin that skip and the rejected device naming. They do not pin companion acceptance.
+- Slice 7b types need no replica for the wire tables, validation, builds or parses. The extractor calls the public oracle forms directly. Those are `UsyncQuery::new`, `UsyncQuerySpec` build and parse (the neutral parse is `pub(crate)` in the oracle and is reached through the spec parse), the is-on-WhatsApp, username lookup, user info, device list, complete device list and LID query spec forms, and the flat device forms in `usync.rs` at the crate root. Error code, message and debug text come from the oracle error value on every error case, except Binary AttrList cases where the runner pins the code and the message prefix. The extractor ran twice and wrote byte-identical usync fixtures and checks. The first 1382 checks in `checks.json` are deep equal to the slice 7a seal.
+- MissingUserIdentity has no fixture case. Every public Rust user constructor sets an identity field, so the extractor cannot build the empty user. The candidate parcel tests pin it with a struct literal user that has all fields absent.
+- The user info outcome is a map in the oracle and its order varies between runs. The extractor sorts entries by rendered JID for the sealed key. The candidate list keeps response order with replace in place. The runner sorts the candidate list by rendered JID before joining the key.
+- Device hash hints and tc tokens are maps in the oracle specs. The candidate holds them as entry lists and takes the first equal key. Sealed build cases carry single matching entries, so the lookup itself is pinned. Duplicate keys cannot occur in the oracle maps.
 
 ## Declared gaps
 
@@ -408,6 +441,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Key bundle digest computation and prekey record public key extraction in `prekeys.rs` at the crate root. The digest spec parse in slice 7a reads the server hash. Local computation stays out.
 - The direct binary encode for prekey uploads. The upload node tree build is pinned in slice 7a. Parcel 1 owns wire encoding.
 - Libsignal extraction constructors for bundle user and Kyber nodes. Candidate forms take the fields directly.
+- Usync stream consume forms (`consume_usync_response` and the `IqStreamSpec` impls), serde forms of the query, user and response records, and warn logging calls. The tree parse forms in slice 7b are pinned.
 - Sub-second precision of the profile picture timeout. The candidate takes whole seconds, as the keepalive spec does in slice 1.
 - The Binary variant of ProtocolNodeError. No field in slice 6 reads through a required string attribute, so the variant never arises in these parses.
 - Receipt dispatch in the client. The pure receipt helpers are slice 3.
@@ -425,11 +459,11 @@ Every expected value was produced by running the oracle extractor at the pin abo
 3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20.
 4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21. Receipt pure helpers were slice 3 in section 17.
 5. Privacy settings, blocklist, contacts profile picture. Slice 6, PUBLIC_SPEC section 22.
-6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24, declared next. Its checks land with its contract update.
+6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24.
 7. AB props and props stream reading, then MEX response parse.
 8. Bot list, business profile, contextual contracts.
 9. Call and group call stanzas.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b, usync under PUBLIC_SPEC section 24, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 1382 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 1588 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
