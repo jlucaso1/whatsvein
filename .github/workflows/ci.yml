@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.19 (pinned, SHA-256 verified)
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          grep 'blood-0.0.19-linux-x86_64.tar.gz' tools/SHA256SUMS.txt | sha256sum -c -
+          mkdir -p tools/blood-0.0.19
+          tar -xzf blood-0.0.19-linux-x86_64.tar.gz -C tools/blood-0.0.19 --strip-components=1 || tar -xzf blood-0.0.19-linux-x86_64.tar.gz -C tools/blood-0.0.19
+          ls tools/blood-0.0.19
+          echo "$PWD/tools/blood-0.0.19" >> "$GITHUB_PATH"
+      - name: Blood version
+        run: blood --version
+      - name: Check parcels
+        run: |
+          for p in parcels/parcel0-spike parcels/parcel1-binary parcels/parcel2-noise; do
+            echo "== $p"; (cd "$p" && blood check)
+          done
+      - name: Test parcel 0
+        run: cd parcels/parcel0-spike && blood test
+      - name: Verifier selftest
+        run: python3 verifier/selftest.py
+      - name: Verifier parcel 0 (sealed contract)
+        run: python3 verifier/verify.py
