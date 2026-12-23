@@ -196,3 +196,24 @@ priv fn filled64_test(b: u8) -> Vec<u8> {
     }
     out
 }
+
+test "envelope parser skips unknown varint fields and details serials are u32" {
+    let env_bytes = std.bytes.Bytes.new()
+    env_bytes.push_bytes(b"\x78\x96\x01")
+    proto_put_bytes_field(mut env_bytes, 2, std.bytes.of_str("hello").view_of())
+    let env = parse_handshake_envelope(env_bytes.view_of())?
+    assert env.client_hello == .Some(std.bytes.of_str("hello"))
+    let big_serial = std.bytes.Bytes.new()
+    proto_put_varint_field(mut big_serial, 1, 4294967296)
+    let failed = try {
+        let _d = parse_details(big_serial.view_of())?
+        false
+    } catch {
+        err => err is .Decode(_)
+    }
+    assert failed
+    let max_serial = std.bytes.Bytes.new()
+    proto_put_varint_field(mut max_serial, 1, 4294967295)
+    assert parse_details(max_serial.view_of())?.serial == .Some(4294967295)
+}
+

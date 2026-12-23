@@ -219,3 +219,24 @@ test "noise cipher uses the explicit counter including max" {
     cipher.decrypt_in_place_with_counter(7, mut buf)?
     assert buf == std.bytes.of_str("in place")
 }
+
+test "failed decrypt_into consumes the counter, keeps the hash and appends nothing" {
+    let s = NoiseState.new_xx(b"")
+    s.mix_key(b"k")?
+    let good = s.encrypt(b"data")?
+    let hash_before = s.hash()
+    let bad = good.clone()
+    bad[1] = bad[1] ^ 1
+    let out = std.bytes.Bytes.new()
+    out.push_str("keep")
+    let failed = try {
+        s.decrypt_into(bad.view_of(), mut out)?
+        false
+    } catch {
+        err => err is .Decrypt(_)
+    }
+    assert failed
+    assert s.counter() == 2
+    assert s.hash() == hash_before
+    assert out.view_of() == b"keep"
+}

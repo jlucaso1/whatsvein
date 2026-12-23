@@ -144,13 +144,17 @@ pub struct HandshakeEnvelope {
 pub fn parse_handshake_envelope(data: [u8]) -> HandshakeEnvelope fails { HandshakeError } {
     let env = HandshakeEnvelope { client_hello: .None, server_hello: .None, client_finish: .None }
     for entry in fields_handshake(data)? {
-        if entry.wire != 2 {
-            fail wrong_wire()
-        }
         match entry.number {
-            2 => env.client_hello = .Some(entry.data.clone())
-            3 => env.server_hello = .Some(entry.data.clone())
-            4 => env.client_finish = .Some(entry.data.clone())
+            2 | 3 | 4 => {
+                if entry.wire != 2 {
+                    fail wrong_wire()
+                }
+                match entry.number {
+                    2 => env.client_hello = .Some(entry.data.clone())
+                    3 => env.server_hello = .Some(entry.data.clone())
+                    _ => env.client_finish = .Some(entry.data.clone())
+                }
+            }
             _ => {}
         }
     }
@@ -328,11 +332,17 @@ pub fn parse_details(data: [u8]) -> CertDetailsMsg fails { ProtoError } {
                 if entry.wire != 0 {
                     fail proto_fail("invalid wire type".clone())
                 }
+                if entry.value > 4294967295 {
+                    fail proto_fail("variable length integer overflow".clone())
+                }
                 msg.serial = .Some(entry.value)
             }
             2 => {
                 if entry.wire != 0 {
                     fail proto_fail("invalid wire type".clone())
+                }
+                if entry.value > 4294967295 {
+                    fail proto_fail("variable length integer overflow".clone())
                 }
                 msg.issuer_serial = .Some(entry.value)
             }
