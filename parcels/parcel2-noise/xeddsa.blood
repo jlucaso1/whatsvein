@@ -547,9 +547,6 @@ pub fn xeddsa_sign(secret: [u8; 32], msg: [u8], randomness: [u8]) -> Vec<u8> {
     let h = sha512_reduce(r_bytes, a_enc, msg, b"")
     let s = sc_add(r, sc_mul(h, a))
     let s_bytes = sc_to_bytes(s)
-    if sign == 1 {
-        s_bytes[31] = s_bytes[31] | 128
-    }
     let result: Vec<u8> = []
     loop (i: u64 = 0) {
         if i < 32 {
@@ -574,7 +571,6 @@ pub fn xeddsa_verify(public: [u8; 32], msg: [u8], sig: [u8]) -> bool {
     if sig.len() != 64 {
         return false
     }
-    let sign = ((sig[63] >> 7) & 1).to_u64()
     let s_masked: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     loop (i: u64 = 0) {
         if i < 32 {
@@ -584,15 +580,13 @@ pub fn xeddsa_verify(public: [u8; 32], msg: [u8], sig: [u8]) -> bool {
             break
         }
     }
-    s_masked[31] = s_masked[31] & 127
-    if (s_masked[31] & 96) != 0 {
+    if (s_masked[31] & 224) != 0 {
         return false
     }
-    let (ax0, ay) = match montgomery_to_edwards(public, sign) {
+    let (ax, ay) = match montgomery_to_edwards(public, 0) {
         .Some(point) => point
         .None => return false
     }
-    let ax = if sign == 1 { fe_neg(ax0) } else { ax0 }
     let a_enc = pt_encode(pt_from_affine(ax, ay))
     let r_part: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     loop (i: u64 = 0) {
