@@ -16,6 +16,7 @@ ROOTS = [
     "ClientPayload",
     "SyncdPatch",
     "SyncdSnapshot",
+    "SyncdMutations",
     "SyncActionData",
     "ADVKeyIndexList",
     "QP.FilterClause",
