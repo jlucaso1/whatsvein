@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 
+mod blocklist;
 mod businessnotif;
 mod chatstate;
+mod contacts;
 mod common;
 mod devicenotif;
 mod errors;
@@ -12,6 +14,7 @@ mod jids;
 mod mediaconn;
 mod message_stanza;
 mod newsletter;
+mod privacysettings;
 mod receipt;
 mod specs;
 mod stanza_helpers;
@@ -59,6 +62,9 @@ fn main() {
     groupnotif::gen(&out, &mut checks);
     devicenotif::gen(&out, &mut checks);
     businessnotif::gen(&out, &mut checks);
+    privacysettings::gen(&out, &mut checks);
+    blocklist::gen(&out, &mut checks);
+    contacts::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

@@ -875,6 +875,135 @@ priv fn bn_notif_key(n: parcel8_iq_stanza.BusinessNotification) -> str {
 }
 '''
 
+S6_HELPERS = r'''
+priv fn pv_disallowed_wire(s: str) -> str {
+    match parcel8_iq_stanza.disallowed_list_action_from_wire(s.clone()) {
+        Option.Some(a) => a.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn pv_action_of(s: str) -> parcel8_iq_stanza.DisallowedListAction {
+    match parcel8_iq_stanza.disallowed_list_action_from_wire(s.clone()) {
+        Option.Some(a) => a,
+        Option.None => parcel8_iq_stanza.DisallowedListAction.Add,
+    }
+}
+
+priv fn pv_disallowed_debug(s: str) -> str {
+    match parcel8_iq_stanza.disallowed_list_action_from_wire(s.clone()) {
+        Option.Some(a) => a.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn pv_settings_key(r: parcel8_iq_stanza.PrivacySettingsResponse) -> str {
+    let parts = ""
+    for s in r.settings.clone() {
+        if parts.len() > 0 { parts.push(";") }
+        parts.push("${s.category.wire()}=${s.value.wire()}")
+    }
+    "[${parts}]"
+}
+
+priv fn bl_action_of(s: str) -> parcel8_iq_stanza.BlocklistAction {
+    match parcel8_iq_stanza.blocklist_action_from_wire(s.clone()) {
+        Option.Some(a) => a,
+        Option.None => parcel8_iq_stanza.BlocklistAction.Block,
+    }
+}
+
+priv fn bl_action_wire(s: str) -> str {
+    match parcel8_iq_stanza.blocklist_action_from_wire(s.clone()) {
+        Option.Some(a) => a.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn bl_action_debug(s: str) -> str {
+    match parcel8_iq_stanza.blocklist_action_from_wire(s.clone()) {
+        Option.Some(a) => a.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn bl_entry_key(e: parcel8_iq_stanza.BlocklistEntry) -> str {
+    "${e.jid.render()}|${ou64(e.timestamp.clone())}|${ostr(e.username.clone())}"
+}
+
+priv fn bl_entries_key(entries: Vec<parcel8_iq_stanza.BlocklistEntry>) -> str {
+    let parts = ""
+    for e in entries.clone() {
+        if parts.len() > 0 { parts.push(";") }
+        parts.push(bl_entry_key(e.clone()))
+    }
+    "[${parts}]"
+}
+
+priv fn bl_item_key(r: parcel8_iq_stanza.BlocklistItemRequest) -> str {
+    "${r.jid.render()}|${r.action.wire()}|${ojstr(r.pn_jid.clone())}"
+}
+
+priv fn bl_outcome_key(o: parcel8_iq_stanza.GetBlocklistOutcome) -> str {
+    match o {
+        parcel8_iq_stanza.GetBlocklistOutcome.Match => "Match",
+        parcel8_iq_stanza.GetBlocklistOutcome.Mismatch(m) => "Mismatch|${ostr(m.dhash.clone())}|${bl_entries_key(m.entries.clone())}",
+    }
+}
+
+priv fn pp_type_of(s: str) -> parcel8_iq_stanza.ProfilePictureType {
+    match parcel8_iq_stanza.profile_picture_type_from_wire(s.clone()) {
+        Option.Some(t) => t,
+        Option.None => parcel8_iq_stanza.ProfilePictureType.Preview,
+    }
+}
+
+priv fn pp_type_wire(s: str) -> str {
+    match parcel8_iq_stanza.profile_picture_type_from_wire(s.clone()) {
+        Option.Some(t) => t.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn pp_type_debug(s: str) -> str {
+    match parcel8_iq_stanza.profile_picture_type_from_wire(s.clone()) {
+        Option.Some(t) => t.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn pp_lookup_key(l: parcel8_iq_stanza.ProfilePictureLookup) -> str {
+    let main: str = match l.clone() {
+        parcel8_iq_stanza.ProfilePictureLookup.Found(p) => "Found|${p.id}|${p.url}|${ostr(p.direct_path.clone())}|${ostr(p.hash.clone())}",
+        parcel8_iq_stanza.ProfilePictureLookup.Unchanged => "Unchanged",
+        parcel8_iq_stanza.ProfilePictureLookup.NotFound => "NotFound",
+        parcel8_iq_stanza.ProfilePictureLookup.NotAuthorized => "NotAuthorized",
+    }
+    let found_id = match parcel8_iq_stanza.profile_picture_found(l.clone()) {
+        Option.Some(p) => p.id.clone(),
+        Option.None => "null",
+    }
+    let into_id = match parcel8_iq_stanza.profile_picture_into_found(l.clone()) {
+        Option.Some(p) => p.id.clone(),
+        Option.None => "null",
+    }
+    "${main}|${bstr(parcel8_iq_stanza.profile_picture_is_found(l.clone()))}|${bstr(parcel8_iq_stanza.profile_picture_is_unchanged(l.clone()))}|${bstr(parcel8_iq_stanza.profile_picture_is_not_found(l.clone()))}|${bstr(parcel8_iq_stanza.profile_picture_is_not_authorized(l.clone()))}|${found_id}|${into_id}"
+}
+
+priv fn pp_err_key(e: parcel8_iq_stanza.ProfilePictureError) -> str {
+    match e.clone() {
+        parcel8_iq_stanza.ProfilePictureError.Rejection(inner) => {
+            let k: str = match inner {
+                parcel8_iq_stanza.IqError.ServerError { code, text, error_type, backoff } => "ERR|Rejection|ServerError|${code}|${text}|${ostr(error_type)}|${ou32(backoff)}",
+                _ => "ERR|Rejection|${inner.code()}|${inner.message()}|${inner.debug()}",
+            }
+            k
+        },
+        _ => "ERR|${e.code()}|${e.message()}|${e.debug()}",
+    }
+}
+'''
+
 
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -1005,7 +1134,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -3024,6 +3153,265 @@ def gen_businessnotif(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown businessnotif kind {kind}")
 
 
+def gen_slice6(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+    dummy_iq = blood_node({"tag": "iq", "attrs": [], "content": None})
+
+    def key_lines(call: str, want: str, catch: str = err_catch) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    if kind == "privacy.category_wire":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"let c = {P}.privacy_category_from_wire({blood_str(row['input'])})\n"
+                f"    assert c.wire() == {blood_str(row['wire'])}\n"
+                f"    assert c.debug() == {blood_str(row['debug'])}"
+            )
+        return lines
+    if kind == "privacy.value_wire":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"let v = {P}.privacy_value_from_wire({blood_str(row['input'])})\n"
+                f"    assert v.wire() == {blood_str(row['wire'])}\n"
+                f"    assert v.debug() == {blood_str(row['debug'])}"
+            )
+        return lines
+    if kind == "privacy.disallowed_action_wire":
+        lines = []
+        for row in case["table"]:
+            wire = row["wire"] if row["wire"] is not None else "null"
+            debug = row["debug"] if row["debug"] is not None else "null"
+            lines.append(
+                f"assert pv_disallowed_wire({blood_str(row['input'])}) == {blood_str(wire)}\n"
+                f"    assert pv_disallowed_debug({blood_str(row['input'])}) == {blood_str(debug)}"
+            )
+        lines.append(f"assert {P}.disallowed_list_action_default().wire() == {blood_str(case['default_wire'])}")
+        return lines
+    if kind == "privacy.category_valid":
+        return [
+            f"assert {P}.privacy_category_is_valid_value({P}.privacy_category_from_wire({blood_str(r['category'])}), {P}.privacy_value_from_wire({blood_str(r['value'])})) == {bstr(r['expect'])}"
+            for r in case["table"]
+        ]
+    if kind == "privacy.supports_disallowed":
+        return [
+            f"assert {P}.privacy_category_supports_disallowed_list({P}.privacy_category_from_wire({blood_str(r['input'])})) == {bstr(r['expect'])}"
+            for r in case["table"]
+        ]
+    if kind == "privacy.settings_build":
+        return [
+            f"let spec = {P}.privacy_settings_new()",
+            f"assert query_key({P}.privacy_settings_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "privacy.settings_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pv_settings_key({P}.privacy_settings_parse({P}.privacy_settings_new(), {blood_node(case['node'])})?)", want)
+    if kind == "privacy.settings_get":
+        settings = ", ".join(
+            f"{P}.PrivacySetting {{ category: {P}.privacy_category_from_wire({blood_str(c)}), value: {P}.privacy_value_from_wire({blood_str(v)}) }}"
+            for c, v in case["settings"]
+        )
+        return [
+            f"let resp = {P}.PrivacySettingsResponse {{ settings: [{settings}] }}",
+            f"let cat = {P}.privacy_category_from_wire({blood_str(case['query'])})",
+            f"let got: str = match {P}.privacy_settings_get(resp.clone(), cat.clone()) {{ Option.Some(s) => \"${{s.category.wire()}}=${{s.value.wire()}}\", Option.None => \"null\" }}",
+            f"assert got == {blood_str(case['expect_setting'] or 'null')}",
+            f"let gotv: str = match {P}.privacy_settings_get_value(resp.clone(), cat.clone()) {{ Option.Some(v) => v.wire(), Option.None => \"null\" }}",
+            f"assert gotv == {blood_str(case['expect_value'] or 'null')}",
+        ]
+    if kind == "privacy.set_build":
+        inp = case["input"]
+        if inp["disallowed"] is not None:
+            dis = inp["disallowed"]
+            users = ", ".join(
+                f"{P}.DisallowedListUserEntry {{ action: pv_action_of({blood_str(u['action'])}), jid: pj({blood_str(u['jid'])}), pn_jid: {opt_blood_jid(u['pn_jid'])} }}"
+                for u in dis["users"]
+            )
+            spec_expr = (
+                f"{P}.set_privacy_setting_with_disallowed_list({P}.privacy_category_from_wire({blood_str(inp['category'])}), "
+                f"{P}.DisallowedListUpdate {{ dhash: {blood_str(dis['dhash'])}, users: [{users}] }})"
+            )
+        else:
+            spec_expr = (
+                f"{P}.set_privacy_setting_new({P}.privacy_category_from_wire({blood_str(inp['category'])}), "
+                f"{P}.privacy_value_from_wire({blood_str(inp['value'])}))"
+            )
+        return [
+            f"let spec = {spec_expr}",
+            f"assert query_key({P}.set_privacy_setting_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "privacy.set_parse":
+        return [
+            f"let spec = {P}.set_privacy_setting_new({P}.privacy_category_from_wire({blood_str('last')}), {P}.privacy_value_from_wire({blood_str('all')}))",
+            f"assert ostr({P}.set_privacy_setting_parse(spec, {blood_node(case['node'])}).dhash) == {blood_str(case['expect']['dhash'] if case['expect']['dhash'] is not None else 'null')}",
+        ]
+    if kind == "privacy.disappearing_build":
+        return [
+            f"let spec = {P}.set_default_disappearing_mode_new({case['duration']})",
+            f"assert query_key({P}.set_default_disappearing_mode_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.set_default_disappearing_mode_parse(spec, {dummy_iq})",
+        ]
+
+    if kind == "blocklist.action_wire":
+        lines = []
+        for row in case["table"]:
+            wire = row["wire"] if row["wire"] is not None else "null"
+            debug = row["debug"] if row["debug"] is not None else "null"
+            lines.append(
+                f"assert bl_action_wire({blood_str(row['input'])}) == {blood_str(wire)}\n"
+                f"    assert bl_action_debug({blood_str(row['input'])}) == {blood_str(debug)}"
+            )
+        return lines
+    if kind == "blocklist.item_build":
+        inp = case["input"]
+        return [
+            f"let req = {P}.BlocklistItemRequest {{ jid: pj({blood_str(inp['jid'])}), action: bl_action_of({blood_str(inp['action'])}), pn_jid: {opt_blood_jid(inp['pn_jid'])} }}",
+            f"assert node_key({P}.blocklist_item_request_to_node(req)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "blocklist.item_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"bl_item_key({P}.parse_blocklist_item_request({blood_node(case['node'])})?)", want)
+    if kind == "blocklist.entry_build":
+        inp = case["input"]
+        return [
+            f"let e = {P}.BlocklistEntry {{ jid: pj({blood_str(inp['jid'])}), timestamp: {opt_blood_u64(inp['timestamp'])}, username: {opt_blood_str(inp['username'])} }}",
+            f"assert node_key({P}.blocklist_entry_to_node(e)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "blocklist.entry_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"bl_entry_key({P}.parse_blocklist_entry({blood_node(case['node'])})?)", want)
+    if kind == "blocklist.response_parse":
+        return [
+            f"let resp = {P}.parse_blocklist_response({blood_node(case['node'])})",
+            f"assert bl_entries_key(resp.entries.clone()) == {blood_str(case['expect']['key'])}",
+        ]
+    if kind == "blocklist.response_build":
+        entries = ", ".join(
+            f"{P}.BlocklistEntry {{ jid: pj({blood_str(e['jid'])}), timestamp: {opt_blood_u64(e['timestamp'])}, username: {opt_blood_str(e['username'])} }}"
+            for e in case["input"]
+        )
+        return [
+            f"let resp = {P}.BlocklistResponse {{ entries: [{entries}] }}",
+            f"assert node_key({P}.blocklist_response_to_node(resp)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "blocklist.get_build":
+        return [
+            f"let spec = {P}.get_blocklist_new()",
+            f"assert query_key({P}.get_blocklist_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "blocklist.get_parse":
+        return [
+            f"assert bl_entries_key({P}.get_blocklist_parse({P}.get_blocklist_new(), {blood_node(case['node'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if kind == "blocklist.conditional_build":
+        return [
+            f"let spec = {P}.get_blocklist_conditional_new({opt_blood_str(case['dhash_input'])})",
+            f"assert query_key({P}.get_blocklist_conditional_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "blocklist.conditional_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(
+            f"bl_outcome_key({P}.get_blocklist_conditional_parse({P}.get_blocklist_conditional_new({opt_blood_str(case['dhash_input'])}), {blood_node(case['node'])})?)",
+            want,
+        )
+    if kind == "blocklist.update_build":
+        item_node = case["query"]["content"]["nodes"][0]
+        attrs = dict(item_node["attrs"])
+        return [
+            f"let spec = {P}.UpdateBlocklistSpec {{ request: {P}.BlocklistItemRequest {{ jid: pj({blood_str(attrs['jid'])}), action: bl_action_of({blood_str(attrs['action'])}), pn_jid: {opt_blood_jid(attrs.get('pn_jid'))} }} }}",
+            f"assert query_key({P}.update_blocklist_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.update_blocklist_parse(spec, {dummy_iq})",
+        ]
+
+    if kind == "contacts.picture_type_wire":
+        lines = []
+        for row in case["table"]:
+            wire = row["wire"] if row["wire"] is not None else "null"
+            debug = row["debug"] if row["debug"] is not None else "null"
+            lines.append(
+                f"assert pp_type_wire({blood_str(row['input'])}) == {blood_str(wire)}\n"
+                f"    assert pp_type_debug({blood_str(row['input'])}) == {blood_str(debug)}"
+            )
+        return lines
+    if kind == "contacts.get_build":
+        inp = case["input"]
+        if inp["is_community"]:
+            expr = f"{P}.profile_picture_community(pj({blood_str(inp['jid'])}), pp_type_of({blood_str(inp['type'])}))"
+        else:
+            expr = f"{P}.profile_picture_new(pj({blood_str(inp['jid'])}), pp_type_of({blood_str(inp['type'])}))"
+        if inp["existing_id"] is not None:
+            expr = f"{P}.profile_picture_with_existing_id({expr}, {blood_str(inp['existing_id'])})"
+        if inp["common_gid"] is not None:
+            expr = f"{P}.profile_picture_with_common_gid({expr}, pj({blood_str(inp['common_gid'])}))"
+        if inp["invite"] is not None:
+            expr = f"{P}.profile_picture_with_invite({expr}, {blood_str(inp['invite'])})"
+        if inp["persona_id"] is not None:
+            expr = f"{P}.profile_picture_with_persona_id({expr}, {blood_str(inp['persona_id'])})"
+        if inp["tc_token_hex"] is not None:
+            expr = f'{P}.profile_picture_with_tc_token({expr}, hexv("{inp["tc_token_hex"]}"))'
+        if inp["timeout_ms"] is not None:
+            expr = f"{P}.profile_picture_with_timeout({expr}, {inp['timeout_ms'] // 1000})"
+        return [
+            f"let spec = {expr}",
+            f"assert query_key({P}.profile_picture_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "contacts.get_parse":
+        inp = case["input"]
+        if inp["is_community"]:
+            expr = f"{P}.profile_picture_community(pj({blood_str(inp['jid'])}), pp_type_of({blood_str(inp['type'])}))"
+        else:
+            expr = f"{P}.profile_picture_new(pj({blood_str(inp['jid'])}), pp_type_of({blood_str(inp['type'])}))"
+        if inp["existing_id"] is not None:
+            expr = f"{P}.profile_picture_with_existing_id({expr}, {blood_str(inp['existing_id'])})"
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else expect["error_key"]
+        return key_lines(
+            f"pp_lookup_key({P}.profile_picture_parse({expr}, {blood_node(case['node'])})?)",
+            want,
+            'catch { e => pp_err_key(e) }',
+        )
+    if kind == "contacts.set_build":
+        inp = case["input"]
+        via = inp["via"]
+        if via == "new":
+            image = "Option.None" if inp["image_hex"] is None else f'Option.Some(hexv("{inp["image_hex"]}"))'
+            expr = f"{P}.set_profile_picture_new({opt_blood_jid(inp['target'])}, {image})"
+        elif via == "for_own":
+            expr = f'{P}.set_profile_picture_for_own(hexv("{inp["image_hex"]}"))'
+        elif via == "remove_own":
+            expr = f"{P}.set_profile_picture_remove_own()"
+        elif via == "for_group":
+            expr = f'{P}.set_profile_picture_for_group(pj({blood_str(inp["target"])}), hexv("{inp["image_hex"]}"))'
+        elif via == "remove_group":
+            expr = f"{P}.set_profile_picture_remove_group(pj({blood_str(inp['target'])}))"
+        else:
+            raise ValueError(f"unknown set_build via {via}")
+        return [
+            f"let spec = {expr}",
+            f"assert query_key({P}.set_profile_picture_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "contacts.set_parse":
+        image = "Option.Some(hexv(\"ffd8\"))" if case["image_present"] else "Option.None"
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else expect["error_key"]
+        return [
+            f"let spec = {P}.set_profile_picture_new(Option.None, {image})",
+            f"let got: str = try {{ let r = {P}.set_profile_picture_parse(spec, {blood_node(case['node'])})?; r.id }} catch {{ e => pp_err_key(e) }}",
+            f"assert got == {blood_str(want)}",
+        ]
+    raise ValueError(f"unknown slice6 kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -3054,6 +3442,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_devicenotif(fx, check)
     elif kind.startswith("businessnotif."):
         body = gen_businessnotif(fx, check)
+    elif kind.startswith("privacy.") or kind.startswith("blocklist.") or kind.startswith("contacts."):
+        body = gen_slice6(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -3091,7 +3481,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
