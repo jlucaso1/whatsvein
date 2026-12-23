@@ -96,7 +96,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/contextual_tests.rs` | 173 | 4 | F with `contextual.rs`. |
 | `iq/devices.rs` | 77 | 1 | C. Remove companion device build. |
 | `iq/dirty.rs` | 250 | 7 | C. Dirty bit parse and clean build. |
-| `iq/groups.rs` | 7929 | 125 | F. Group IQ specs. Later slice. Only the target constants from `iq/targets.rs` are pinned here. |
+| `iq/groups.rs` | 7929 | 125 | F in slice 1. Slice 4a in PUBLIC_SPEC section 18 covers this file. The constants, enums, create node, metadata, overview, participating, batch, participant action, toggle, link, join, membership request, picture and report specs are in that slice. Contextual response parses for subject set, linked join and V4 accept stay out of slice 4a. Only the target constants from `iq/targets.rs` are pinned in slice 1. |
 | `iq/join_shapes.rs` | 40 | 0 | P. The four success shape constants are pinned as data through the passive parse cases. No code reads them at runtime in the port. |
 | `iq/keepalive.rs` | 89 | 3 | C. |
 | `iq/mediaconn.rs` | 632 | 6 | C. Host and response parse and build, sorting, debug redaction. |
@@ -203,7 +203,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Declared gaps
 
-- Group IQ, group notifications and normalized group actions. The largest hand written slice left.
+- Group notifications and normalized group actions. Slice 4b, sealed separately after group IQ slice 4a. Group IQ itself is PUBLIC_SPEC section 18.
 - Call and group call stanzas. VoIP surface.
 - AB props, props catalog and MEX operations. Generated tables plus the stream reader.
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
@@ -217,14 +217,15 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Remaining slices in order
 
-1. Group IQ specs and group notification stanzas.
-2. Device notification, business notification and receipt stanzas.
-3. Privacy settings, blocklist, contacts profile picture.
-4. Prekeys IQ and usync.
-5. AB props and props stream reading, then MEX response parse.
-6. Bot list, business profile, contextual contracts.
-7. Call and group call stanzas.
+1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
+2. Group notification stanzas (`stanza/groups.rs`), with normalization, conformance, create, link, unlink and suggestion siblings as needed. Slice 4b, sealed separately after slice 4a.
+3. Device notification, business notification and receipt stanzas.
+4. Privacy settings, blocklist, contacts profile picture.
+5. Prekeys IQ and usync.
+6. AB props and props stream reading, then MEX response parse.
+7. Bot list, business profile, contextual contracts.
+8. Call and group call stanzas.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. The candidate in `parcels/parcel8-iq-stanza` passes all 257 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18. Slice 4b, group notifications, is declared next and stays out of slice 4a. The candidate in `parcels/parcel8-iq-stanza` passes the sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

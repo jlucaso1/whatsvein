@@ -25,7 +25,7 @@ In scope, all pure functions below.
 
 Out of scope for this parcel. Each item is a named remaining slice in `coverage.md`.
 
-- Group IQ (`iq/groups.rs`), stanza group notifications and normalized group actions, creates, links, unlinks and suggestions.
+- Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b, sealed separately after the group IQ slice 4a in section 18. Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`), MEX operations and debug shapes (`iq/mex*.rs`), usync (`iq/usync.rs`, `iq/usync/query.rs`).
 - Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
@@ -399,3 +399,279 @@ Candidate additions to section 14.
 - `collect_simple_message_ids(node, stanza_id, is_view)`.
 - `ReceiptMessageInfo`, `receipt_is_self_fanout(info)`, `should_send_delivery_receipt(info)`.
 - `downgrade_for_feature_incapable(node, parsed)`.
+
+## 18. Group IQ slice 4a
+
+This section is slice 4a of the group work. It covers `iq/groups.rs` only. Stanza group notifications (`stanza/groups.rs`, 2143 lines) and the normalization, conformance, create, link, unlink and suggestion siblings under `stanza/groups/` stay out of this slice. They are slice 4b, sealed separately after this slice. `coverage.md` names that split. Nothing in slice 4b is silently dropped.
+
+The namespace is `w:g2` for every spec in this section. Each spec builds an `InfoQuery` with an explicit group JID or the empty group server JID. Parse functions take the response node as given. The envelope check from section 4 does not run inside these parse functions, matching the oracle `IqSpec.parse_response`.
+
+### 18.1 Constants and wire enums
+
+Constants are `GROUP_IQ_NAMESPACE` value `w:g2`, `GROUP_SUBJECT_MAX_LENGTH` 100, `GROUP_DESCRIPTION_MAX_LENGTH` 2048, `GROUP_SIZE_LIMIT` 257, `BATCH_GROUP_INFO_LIMIT` 10000, `BATCH_PROFILE_PICTURES_LIMIT` 1000, `GROUP_INFO_PARTICIPANT_LIMIT` 19999, `GROUP_EPHEMERAL_EXPIRATION_MAX` 2147483647, `GROUP_SETTING_TRIGGER_MAX` 20, `GROUP_EVOLUTION_VERSION_MAX` 100 and `EPHEMERAL_TRIGGER_MAX` 20.
+
+Wire enums. Each `from_wire` helper returns an option and gives absent for unknown strings, except where a parse rule below says the error is kept.
+
+- `MemberLinkMode` wires are `admin_link` and `all_member_link`. There is no default variant.
+- `MemberAddMode` wires are `admin_add` and `all_member_add`. The default variant is `AdminAdd`.
+- `MembershipApprovalMode` wires are `off` default and `on`.
+- `MemberShareHistoryMode` wires are `admin_share` default and `all_member_share`.
+- `GroupAppealStatus` wires are `approved`, `in_review`, `none` and `rejected`.
+- `AddressingMode` wires are `pn` default and `lid`.
+- `ParticipantType` wires are `member` default, `admin` and `superadmin`. `participant_type_from_opt` maps absent and `member` to `Member`, `admin` to `Admin`, `superadmin` to `SuperAdmin`, and any other present string to `UnknownParticipantType`. `participant_type_is_admin` is true for `Admin` and `SuperAdmin`.
+- `GroupQueryRequestType` has one variant, `Interactive` with wire `interactive`.
+- `PictureType` wires are `preview` and `image`.
+
+`jid_is_lid(j)` is true only when the server is exactly `Lid`. It is not the LID family rule.
+
+Error code enums from the oracle macro. `InviteInfoError` codes are 400 `BadRequest`, 401 `NotAuthorized`, 404 `NotFound`, 406 `NotAcceptable`, 410 `Gone`, 416 `ParentGroupSuspended`, 423 `Locked` and 436 `GrowthLocked`. `GroupJoinError` codes are 304 `AlreadyMember`, 400 `BadRequest`, 403 `Forbidden`, 404 `NotFound`, 405 `NotAllowed`, 409 `Conflict`, 410 `Gone`, 412 `CommunityFull`, 419 `GroupFull` and 423 `Locked`. Each has a `from_code` that keeps any other code in `Unknown(code)`, a `code()` that returns the payload for `Unknown`, and a display form. The display form is the description and the code in parentheses, such as `bad request (400)`. `Unknown` displays as `unknown error ({code})`. Descriptions are `bad request`, `not authorized`, `group not found`, `not acceptable`, `invite link was reset`, `parent group suspended`, `group locked` and `invite link unavailable` for invite info, then `already a member`, `bad request`, `forbidden`, `group not found`, `removed from group`, `conflict`, `invite link was reset`, `community is full`, `group is full` and `group locked` for group join.
+
+### 18.2 Validated strings
+
+`GroupSubject` and `GroupDescription` wrap a string. The candidate names the wrapped field `text`. `group_subject_new(s)` and `group_description_new(s)` count characters, not bytes, and fail with `StringLengthError` when the count passes the maximum for the type. `group_subject_unchecked(s)` never fails. Parses use the unchecked form. `StringLengthError` holds `name`, `max` and `actual`. Its code is `StringLengthError`, its message is `{name} exceeds {max} characters`, and its debug form is the struct form with quoted name. Names are `Group subject` and `Group description`.
+
+### 18.3 GroupNodeError
+
+`GroupNodeError.debug()` equals `message()` for every variant, matching the oracle Debug impl. Codes are variant names. Messages are the oracle thiserror strings.
+
+- `UnknownParticipantType(s)` is `unknown participant type: {s}`.
+- `UnexpectedTag { expected, actual }` is `expected <{expected}>, got <{actual}>`.
+- `UnexpectedGroupTag(s)` is `expected <group> or <community>, got <{s}>`.
+- `UnexpectedParticipatingTag(s)` is `expected <groups> or <communities>, got <{s}>`.
+- `MissingParticipating { container, child }` is `missing <{container}> or direct <{child}> participating result`.
+- `MissingId` is `missing required attribute id`.
+- `MissingCreateResult` is `missing group or community create result`.
+- `MissingInviteResult` is `missing group or community invite result`.
+- `MissingMembershipRequests` is `missing membership_approval_requests`.
+- `InvalidMembershipJid(inner)` is `invalid jid in membership request: {inner message}`.
+- `InvalidGroupJid(inner)` is `invalid group jid: {inner message}`.
+- `MissingJoinResult` is `expected <group>, <community>, or <membership_approval_request> in join response`.
+- `UnexpectedBatchError(s)` is `unexpected batch group error code '{s}' (expected 403 or 404)`.
+- `InvalidTruncated(s)` is `invalid truncated value '{s}' (expected 'true')`.
+- `MissingTruncatedSize` is `missing required attribute size on truncated group`.
+- `MissingReporterAttribute { message_id, attribute }` is `reporter of {message_id} has no {attribute}`.
+- `TooManyParticipants(n)` is `group-info participant count exceeds 19999: {n}`.
+- `MissingNodeAttribute { node, attribute }` is `{node} missing required '{attribute}' attribute`.
+- `InvalidAppealStatus(s)` is `invalid appeal status '{s}'`.
+- `MissingParticipantJid` is `participant missing required 'jid' attribute`.
+- `MissingAddRequestAttribute(s)` is `<add_request> missing required '{s}' attribute`.
+- `InvalidAddRequestExpiration(kind)` is `<add_request> 'expiration' is not a u64: {kind message}` with the section 2 kind messages.
+- `InvalidInteger { name, value, kind }` is `invalid '{name}' attribute '{value}': {kind message}`.
+- `AttributeOverflow { name, maximum, value }` is `'{name}' attribute exceeds {maximum}: {value}`.
+- `Binary(s)` passes `s` through. It comes from attribute parser failures inside the oracle. The oracle diagnostic rendering of key names inside those messages is out of scope, as the diagnostic text in section 3 is. The candidate renders the key plainly. Checks pin the code and the message prefix for the list form, and the full message where the oracle form is plain.
+- `Structure(inner)` passes the inner `IqParseError` message through. It comes from `required_child` and `required_attr`.
+- `Jid(inner)` passes the inner `JidError` message through.
+- `Wire { enum_name, value }` is `unknown {enum_name}: {value}`.
+- `Context(s)` and `Rejection(s)` pass `s` through. No candidate parse in this slice produces them. The contextual response parses that produce them in the oracle are out of scope for this slice.
+
+Two attribute helpers cause most `InvalidInteger` and `AttributeOverflow` results.
+
+- `group_optional_u64_attr(node, name)` gives absent when the attribute is absent. A present value parses as a Rust u64. A bad value fails with `InvalidInteger` naming the attribute, the raw value and the parse kind.
+- `group_optional_bounded_u32_attr(node, name, maximum)` uses the rule above, then fails with `AttributeOverflow` when the value passes u32 max or passes `maximum`. The `maximum` field holds the bound passed by the caller in both cases.
+
+`node_content_as_string(node)` gives the string when the content is `String`. It gives the bytes decoded as UTF-8 when the content is `Bytes` and the bytes are valid UTF-8. Invalid UTF-8 bytes give absent in the candidate. The oracle lossy replacement is out of scope. All other content gives absent.
+
+Protocol bool coercion for participant details and the suspended node accepts `1`, `true`, `True`, `t`, `T` and `TRUE` as true, and `0`, `false`, `False`, `f`, `F` and `FALSE` as false. Any other present string is a parse failure for that attribute.
+
+### 18.4 Group id parse
+
+`parse_group_id(s)` parses `s` as a JID when `s` contains `@`. Without `@` it builds a group JID with user `s` and server `Group`, device and agent 0. It then fails with `JidError.InvalidFormat(s)` holding the original string when the result is not a group JID. Callers that return `GroupNodeError` wrap that failure in the `Jid` variant.
+
+### 18.5 Participant response and details
+
+`GroupParticipantDetails` holds `participant_label`, `participant_label_mtime`, `join_time`, `group_history_sent`, `display_name` and `is_addressable`. The default is all absent options with `is_addressable` true.
+
+Parse from a `participant` node reads as follows. A tag other than `participant` fails with `UnexpectedTag`. The `jid` attribute reads as an optional JID. Absent or unreadable gives `MissingParticipantJid`. `phone_number` and `lid` read as optional JIDs, with unreadable values giving absent. `username` reads the `username` attribute first, then `participant_username`. `type` reads through `participant_type_from_opt` with errors dropped to `Member`, so an unknown type string gives `Member`.
+
+Details parse reads `participant_label` and `display_name` as optional strings. It reads `group_history_sent` and `addressable` as protocol bools. A present bool that fails coercion fails the whole details parse with `Binary`. Absent `addressable` gives true. `participant_label_mtime` and `join_time` read through `group_optional_u64_attr`. The result is absent when the details equal the default. A present `group_history_sent` of false, a present label, or `addressable` false each keep the details present.
+
+Build writes `participant` with attributes in order `jid`, `phone_number`, `lid`, `username`, then `type` only when the participant type is not `Member`, then details attributes in order `participant_label`, `participant_label_mtime`, `join_time`, `group_history_sent` as `true` or `false`, `display_name`, and `addressable` set to `false` only when `is_addressable` is false. Content is empty.
+
+### 18.6 Ephemeral settings
+
+`GroupEphemeralSettings` holds `expiration` and `trigger` options. Parse requires tag `ephemeral`, else `UnexpectedTag`. `expiration` reads bounded by `GROUP_EPHEMERAL_EXPIRATION_MAX` and `trigger` reads bounded by `GROUP_SETTING_TRIGGER_MAX`. Build writes `ephemeral` with `expiration` then `trigger` when present. Content is empty.
+
+### 18.7 Group metadata
+
+`GroupMetadataResponse` holds every field the oracle struct holds, in oracle order. `subject` is an unchecked `GroupSubject` option from parse.
+
+Parse requires tag `group` or `community`, else `UnexpectedGroupTag`. It reads `id` as a required string, else `MissingId`, then through `parse_group_id`. It reads `subject`, `notify`, `creator`, `creator_pn`, `creator_username`, `creator_country_code`, `creation` as an optional u64 that drops bad values to absent, `p_v_id`, `a_v_id` and `open_thread_id` as optional strings, and `s_t` as an optional u64 that drops bad values, `s_o` and `s_o_pn` as optional JIDs, and `s_o_username` as an optional string. `addressing_mode` reads the attribute or `pn` when absent, then through the `AddressingMode` wire parse. An unknown value fails with `Wire`. `size` reads bounded by `GROUP_INFO_PARTICIPANT_LIMIT`.
+
+Participants collect from direct `participant` children in order. Parse errors propagate. A count over `GROUP_INFO_PARTICIPANT_LIMIT` fails with `TooManyParticipants(count)`. Presence of `missing_participant_identification`, `locked` and `announcement` children sets the matching bools.
+
+The `ephemeral` child parses through section 18.6 when present. `membership_approval` is true only when a `membership_approval_mode` child holds a `group_join` child whose `state` attribute equals `on`. `member_add_mode`, `member_link_mode` and `member_share_history_mode` read the string content of the `member_add_mode`, `member_link_mode` and `member_share_group_history_mode` children through their wire parses with errors dropped to absent.
+
+Description fields read from the `description` child when present. The text is the string content of its `body` child. The id, owner, owner PN and owner username come from `id`, `participant`, `participant_pn` and `participant_username`. The time is `t` parsed as a u64 with bad values giving absent.
+
+Community and flag children read as follows. A `parent` child sets `is_parent_group`. Its `default_membership_approval_mode` attribute equal to `request_required` sets `parent_membership_approval_required`. A `linked_parent` child gives `parent_group_jid` from its optional `jid`. Presence of `default_sub_group`, `general_chat`, `allow_non_admin_sub_group_creation`, `no_frequently_forwarded`, `support`, `allow_admin_reports`, `hidden_group`, `incognito`, `group_history`, `auto_add_disabled`, `capi`, `group_safety_check` and `participant_label_enabled` sets the matching bool. A `growth_locked` child gives `GrowthLockInfo` with `type` or empty string and `expiration` parsed as u64 or 0. A `suspended` child sets `is_suspended`. Its `can_auto_file` attribute reads as a protocol bool, absent gives false, and a bad bool fails with `Binary`. An `appeal_status` child requires a `type` attribute, else `MissingNodeAttribute`, and an unknown value fails with `InvalidAppealStatus`. An `appeal_update_time` child requires a parseable `value` through `group_optional_u64_attr`, else `MissingNodeAttribute` naming `appeal_update_time` and `value` after the integer parse rule. An `evolution_version` child requires `value` bounded by `GROUP_EVOLUTION_VERSION_MAX`, else `MissingNodeAttribute` naming `evolution_version` and `value`. A `limit_sharing_enabled` child sets the bool, and its `trigger` reads bounded by `GROUP_SETTING_TRIGGER_MAX` when present.
+
+Build writes children in this order. Participants first. Then `missing_participant_identification`, `locked`, `announcement`, `ephemeral`, `membership_approval_mode` with a `group_join` child carrying `state` `on` when approval is true, `member_add_mode` string content, `member_link_mode` string content, `description`, `parent`, `linked_parent`, `default_sub_group`, `general_chat`, `allow_non_admin_sub_group_creation`, `no_frequently_forwarded`, `member_share_group_history_mode` string content, `growth_locked` with `type` and `expiration`, `support`, `suspended` with `can_auto_file` `true` only when the flag is true, `appeal_status` with `type`, `appeal_update_time` with `value`, `allow_admin_reports`, `hidden_group`, `incognito`, `group_history`, `auto_add_disabled`, `capi`, `evolution_version` with `value`, `group_safety_check`, `participant_label_enabled`, and `limit_sharing_enabled` with `trigger` when present and the bool is true. The description child appears when any description field is present. Its attributes are `id`, `participant`, `participant_pn`, `participant_username` and `t` in that order when present, with a `body` string child when description text is present. The parent child carries `default_membership_approval_mode` `request_required` only when the approval flag is true.
+
+Build writes the `group` node attributes in order `id`, `addressing_mode`, then `subject`, `notify`, `creator`, `creator_pn`, `creator_username`, `creator_country_code`, `creation`, `p_v_id`, `a_v_id`, `open_thread_id`, `s_t`, `s_o`, `s_o_pn`, `s_o_username` and `size` when present. The addressing mode attribute is always written.
+
+### 18.8 Overview data
+
+`GroupOverviewData` holds `id`, `subject`, `size`, `is_parent_group`, `parent_group_jid`, `is_default_sub_group` and `is_general_chat`. Parse requires tag `group` or `community`, else `UnexpectedGroupTag`. It reads `id` required through `parse_group_id`, `subject` optional, and `size` bounded by `GROUP_INFO_PARTICIPANT_LIMIT`. A `linked_parent` child requires a readable `jid` through the required JID rule. A missing attribute fails with `Binary` carrying `Missing required attribute: jid`. A bad value fails with `Binary` carrying `JID parsing error: {inner message}`. Detail children, participant children included, are never read. Build writes `id`, `subject` and `size` attributes in that order, with children `parent`, `linked_parent`, `default_sub_group` and `general_chat` when set.
+
+`GroupParticipatingOverviewResponse` and `GroupParticipatingResponse` wrap group and overview lists. Build writes a `groups` node with the group nodes as children. Parse reads a `groups` node with `group` children or a `communities` node with `community` children. Any other tag fails with `UnexpectedParticipatingTag`.
+
+### 18.9 Create options and the create node
+
+`GroupParticipantOptions` holds `jid`, `phone_number` and `privacy`. `group_participant_options_new(jid)` sets the options absent. `group_participant_options_from_phone(pn)` is `new` with the phone JID as the jid. With helpers set one field and return the options.
+
+`normalize_participants(list)` drops `phone_number` when the participant JID is not exactly a LID JID. Order and other fields stay.
+
+`GroupCreateOptions` holds `subject` string, `participants`, `member_link_mode`, `member_add_mode`, `membership_approval_mode`, `ephemeral_expiration`, `is_parent`, `closed`, `allow_non_admin_sub_group_creation`, `create_general_chat`, `linked_parent`, `hidden_group` and `description`. `group_create_options_new(subject)` sets participants empty, link mode `AdminLink`, add mode `AllMemberAdd`, approval mode `Off`, ephemeral expiration 0, all bools false, and the last two options absent. With helpers set the participant list, append one participant, and set link mode, add mode and ephemeral expiration.
+
+The oracle generates the inline description id from randomness. The candidate build takes `description_id` as an explicit argument, matching the explicit request id rule from section 4. `generate_description_id_live()` draws 4 bytes from `std.sys.Random` under `needs` and formats them as 8 uppercase hex digits. `build_create_group_node_live(options)` needs `std.sys.Random` and fails with `std.os.Errno`.
+
+`build_create_group_node(options, description_id)` writes a `create` node with attribute `subject`. Children appear in this order when set. A `member_link_mode` node with string content. A `member_add_mode` node with string content. One `participant` node per normalized participant, with `jid` then `phone_number` attributes, and a `privacy` child with lowercase hex string content when privacy bytes are present. An `ephemeral` node with attribute `expiration`. A `membership_approval_mode` node with a `group_join` child carrying `state`. A `linked_parent` node with attribute `jid` when a linked parent is set. Otherwise, when `is_parent` is true, a `parent` node with `default_membership_approval_mode` `request_required` when closed, then `allow_non_admin_sub_group_creation` and `create_general_chat` empty nodes when set. A `hidden_group` empty node when set. A `description` node with attribute `id` set to the given description id and a `body` string child when a description is set. When both linked parent and is_parent are set, only the linked parent child appears.
+
+`group_create_build(spec, description_id)` is a set IQ to the empty group server JID with the create node as content. Its parse reads a `group` or `community` child, else `MissingCreateResult`, parses it as metadata, then overlays request flags. Overlay sets `is_parent_group` and ORs the closed and allow-non-admin flags only when the request asked for a parent and neither the response nor the request carries a linked parent. `is_hidden_group` ORs with the request hidden flag in all cases.
+
+`community_create_build(spec)` is a set IQ to the empty group server JID. The create node carries `subject` and children `parent` with the closed attribute when set, `allow_non_admin_sub_group_creation` when set, and `create_general_chat` when set. Its parse reads the create result like the group create parse. Overlay runs only when the response has no `parent_group_jid`. It sets `is_parent_group` and ORs the closed and allow-non-admin flags from the request.
+
+### 18.10 Query and participating specs
+
+`GroupQueryRequest` build is a `query` node with attribute `request` set to `interactive`. Parse of that node is not part of the candidate API.
+
+`group_query_build(spec)` is a get IQ to the group JID. The query node carries `phash` after `request` when the spec phash is present. Parse gives `Full(metadata)` for a `group` or `community` child and `NotModified` when neither child is present. `GroupMetadataOutcome` is that pair.
+
+`GroupParticipatingRequest` holds `include_participants` and `include_description`. The new form sets both true. The overview form sets both false. Build writes a `participating` node with empty `participants` and `description` children for the flags that are true. Parse requires tag `participating`, else `UnexpectedTag`, and reads the flags from child presence.
+
+The participating builds are get IQs to the empty group server JID. The full build carries the new participating request. The overview build carries the overview participating request.
+
+Participating parse reads containers in three shapes. A response node tagged with the container is parsed as the container. A response with a container child parses that child. Otherwise direct children with the child tag are collected, and an empty result fails with `MissingParticipating`. The full community form parses the `communities` container and sets `is_parent_group` true on every entry. The community specs read as follows.
+
+- `group_participating_parse` reads the groups shape when present, else the community form.
+- `community_participating_parse` reads the communities shape when present, else the groups shape filtered to parent groups.
+- `group_participating_overview_parse` combines the groups and communities shapes when either is present. Communities entries get `is_parent_group` true. When neither shape is present it tries the community overview parse, which fails as the direct rule states.
+- `community_participating_overview_parse` reads the communities shape when present, else the groups overview shape filtered to parent groups.
+
+The refresh parse returns batch metadata rows. When the response itself is a `groups` or `communities` node, rows come from it. Otherwise every `groups` and `communities` child in order contributes rows during the walk, direct `group` and `community` children only set flags, and direct rows append after the walk, groups before communities. No shape at all fails with `MissingParticipating` naming `groups` and `group`. A container whose content is bytes or string fails with `MissingParticipating` naming that container and child. A container with child nodes but no recognized rows fails the same way. An empty container succeeds with no rows. The batch row rule is in section 18.13.
+
+### 18.11 Subject, description and leave
+
+`set_group_subject_build(spec)` is a set IQ to the group JID with a `subject` node holding the subject text as string content. `set_group_subject_parse(spec, node)` always succeeds. The contextual parse with the request node is out of scope for this slice, as in section 7 for passive mode.
+
+`SetGroupDescriptionIq` holds the group JID, a description option, the new id and a previous id option. `set_group_description_new(group, description, id, prev)` takes the id explicitly. `set_group_description_new_live(group, description, prev)` needs `std.sys.Random` and fails with `std.os.Errno`, drawing the id like `generate_description_id_live`. Build is a set IQ to the group JID. With a description, the node carries `id` then `prev` when present, with a `body` string child. Without a description, the node carries `id`, then `delete` set to `true`, then `prev` when present, with no children. Parse always succeeds.
+
+`leave_group_build(spec)` is a set IQ to the empty group server JID with a `leave` node holding a `group` child with attribute `id`. Parse always succeeds.
+
+### 18.12 Participant actions
+
+`ParticipantChangeResponse` holds `jid`, `status`, `error`, `phone_number`, `username` and `add_request`. Parse requires tag `participant`, else `UnexpectedTag`. The `jid` reads as an optional JID with absent or bad giving `MissingParticipantJid`. `status` reads the `type` attribute. `error` reads the `error` attribute. `phone_number` reads as an optional JID. `username` reads the `username` attribute only. An `add_request` child requires `code`, else `MissingAddRequestAttribute`. It requires `expiration` present, else `MissingAddRequestAttribute`, and parseable as a Rust u64, else `InvalidAddRequestExpiration`. `participant_change_is_ok(r)` is true when `error` is absent. Build writes attributes in order `jid`, `type` from status, `error`, `phone_number`, `username`, with an `add_request` child carrying `code` and `expiration` when present.
+
+`AddRequestInfo` holds `code` and `expiration`.
+
+Action specs. Each builds a set IQ to the group JID with participant children carrying `jid`. Each parse reads its action child through the `Structure` rule and collects `ParticipantChangeResponse` values from its `participant` children.
+
+- `add_participants_build` uses action `add`. Participants come from `GroupParticipantOptions`. The `phone_number` attribute appears only when the JID is exactly LID and a phone number is present. A `privacy` child with lowercase hex string content appears when privacy bytes are present.
+- `remove_participants_build` uses action `remove`.
+- `remove_participants_including_linked_groups_build` uses action `remove` with attribute `linked_groups` set to `true` on the action node.
+- `promote_participants_build` uses action `promote`.
+- `demote_participants_build` uses action `demote`.
+- `cancel_membership_requests_build` uses action `cancel_membership_requests`.
+- `revoke_request_code_build` uses action `revoke`.
+- `membership_request_action_build` wraps the action, `approve` or `reject`, in a `membership_requests_action` node. Its parse requires the outer node, then the inner action node for the requested side, then collects participants from the inner node.
+
+Constructors are `new(group, jids)` for the JID list specs, `add_participants_new(group, jids)` and `add_participants_with_options(group, options)` for add, and `membership_request_action_approve(group, jids)` with `membership_request_action_reject(group, jids)` for the membership action. Invite link spec. `get_group_invite_link_build` is a get IQ unless `reset` is true, then a set IQ, to the group JID with an `invite` node. Parse fails with `Structure` when the `invite` child or its `code` attribute is missing, and returns `https://chat.whatsapp.com/{code}`.
+
+### 18.13 Batch specs
+
+A batch row node reads its shape from attributes before any metadata parse. An `error` attribute requires `id` through `required_attr` and `parse_group_id`. Code `403` gives `Forbidden`, code `404` gives `NotFound`, and any other value fails with `UnexpectedBatchError`. A `truncated` attribute other than `true` fails with `InvalidTruncated`. Absent gives false. A truncated row requires `id` and a `size` bounded by `GROUP_INFO_PARTICIPANT_LIMIT`, with a missing size failing with `MissingTruncatedSize`. A non-truncated, non-error row is full.
+
+`BatchGroupMetadataResult` is `Full(metadata)`, `Truncated { id, size, is_parent_group }`, `Forbidden(jid)` and `NotFound(jid)`. A full row in a communities container sets `is_parent_group` true after parsing. A truncated row carries the container flag.
+
+`BatchGroupOverviewResult` is `Full(overview)`, `Truncated { id, size }`, `Forbidden(jid)` and `NotFound(jid)`.
+
+`batch_group_build(spec)` is a get IQ to the empty group server JID with a `query` node holding one `group` node per JID, each with attribute `jid`. `batch_get_group_info_parse` requires a `groups` child, then runs the refresh entry rule from section 18.10 on every `groups` container in order. `batch_get_group_overview_parse` requires the first `groups` child and maps only its direct `group` children through the batch shape rule with the overview parser for full rows. The refresh entry validation of section 18.10 does not run in the overview batch parse.
+
+### 18.14 Property toggles and small specs
+
+Each toggle build is a set IQ to the group JID with one empty child node. Parse always succeeds.
+
+- Locked uses `locked` and `unlocked`.
+- Announcement uses `announcement` and `not_announcement`.
+- No frequently forwarded uses `no_frequently_forwarded` and `frequently_forwarded_ok`.
+- Allow admin reports uses `allow_admin_reports` and `not_allow_admin_reports`.
+- Group history uses `group_history` and `no_group_history`.
+
+`set_group_ephemeral_build` writes an `ephemeral` node with `expiration` when an expiration is present, plus `trigger` only when a trigger is present and at most `EPHEMERAL_TRIGGER_MAX`. Without an expiration it writes `not_ephemeral` and ignores the trigger. Constructors are enable, enable with trigger, and disable forms. The enable forms expect a nonzero expiration. The oracle type enforces that. The candidate stores the given u32.
+
+`set_group_membership_approval_build` writes `membership_approval_mode` with a `group_join` child carrying `state` from the mode wire. `set_member_add_mode_build` writes a `member_add_mode` node with string content from the mode wire. `acknowledge_group_build` writes an `ack` node. `delete_community_build` writes a `delete_parent` node to the parent JID. `report_group_messages_build` writes a `reports` node with one `report` child per message id, attribute `message_id`.
+
+### 18.15 Link, unlink and linked queries
+
+`LinkedGroupResult` holds `jid` and `error`. The error reads the `error` attribute parsed as a Rust u32 with bad values giving absent.
+
+`LinkSubgroup` holds `jid` and `hidden_group`, with visible and hidden constructors. `link_subgroups_build` is a set IQ to the parent JID. It writes `links` with a `link` child carrying `link_type` `sub_group`. Each group child carries `jid`, with a `hidden_group` child when hidden. Parse requires `links`, then `link` inside it, then reads each `group` child. The `jid` attribute is required through the `Structure` rule and parses as a JID through the `Jid` rule.
+
+`unlink_subgroups_build` is a set IQ to the parent JID. It writes `unlink` with `unlink_type` `sub_group`. Each group child carries `jid`, plus attribute `remove_orphaned_members` set to `true` when the flag is set. Parse requires `unlink`, then reads group children like the link parse.
+
+`query_linked_group_build` is a get IQ to the parent JID with a `query_linked` node carrying `type` `sub_group` and `jid`. Parse requires `linked_group`, then `group` inside it, then parses metadata.
+
+`get_linked_groups_participants_build` is a get IQ to the parent JID with a `linked_groups_participants` node. Parse requires that child. Direct `participant` children win when any exist. Otherwise participants collect from each `group` child in order.
+
+### 18.16 Join flows
+
+`JoinGroupResult` is `Joined(jid)` or `PendingApproval(jid)`. `join_group_result_jid(r)` returns the inner JID.
+
+The shared join parse reads a `group` or `community` child first. It requires `jid` on that child through the `Structure` rule and parses it with `InvalidGroupJid` on failure, giving `Joined`. It then reads a `membership_approval_request` child the same way, giving `PendingApproval`. Otherwise it fails with `MissingJoinResult`.
+
+`accept_group_invite_build` is a set IQ to the empty group server JID with an `invite` node carrying `code`. Its parse is the shared join parse.
+
+`accept_group_invite_v4_build` is a set IQ to the group JID with an `accept` node carrying `code`, `expiration` as a decimal i64, and `admin` rendered, in that order. Its plain parse runs the shared join parse when a `group` or `community` child is present. Otherwise exactly one `membership_approval_request` child gives `PendingApproval` for the spec group. Any other count, zero included, gives `Joined` for the spec group. The contextual parse is out of scope for this slice.
+
+`join_linked_group_build` is a set IQ to the parent JID with a `join_linked_group` node carrying `jid`. Its plain parse gives `Joined` for the spec subgroup when the response content is empty. It gives `Joined` from the group id when the response holds exactly one `linked_group` child holding exactly one `group` child with a parseable `id`. Any other shape falls through to the shared join parse. The contextual parse is out of scope for this slice.
+
+`get_group_invite_info_build` is a get IQ to the empty group server JID with an `invite` node carrying `code`. Parse reads a `group` or `community` child, else `MissingInviteResult`, then parses metadata.
+
+### 18.17 Membership requests
+
+`get_membership_requests_build` is a get IQ to the group JID with a `membership_approval_requests` node. Parse requires that child, else `MissingMembershipRequests`. Each `membership_approval_request` child requires `jid` through the `Structure` rule, parses it with `InvalidMembershipJid` on failure, and reads `request_time` as a u64 parse with bad values giving absent.
+
+### 18.18 Profile pictures
+
+`PictureType` is in section 18.1. `GroupPictureEntry` holds `jid`, `picture_type`, `existing_id` and `is_parent_group`, with a new constructor for the first two fields and with helpers for the last two.
+
+`get_group_profile_pictures_build` is a get IQ to the spec destination or the empty group server JID. The `pictures` node carries `linked_groups_membership_hint` when a hint is present. Picture children carry attributes in order `type`, `query` set to `url`, then `parent_group_jid` when the entry is a parent group else `sub_group_jid`, then `id` when an existing id is present.
+
+Parse requires `pictures`. Each `picture` child reads its JID from `sub_group_jid`, then `parent_group_jid`, then `jid`. A child with none of the three is skipped. A present JID string goes through `parse_group_id` with errors kept. `status` parses as a Rust u16 with bad values giving absent. `url`, `direct_path` belong to the matching attributes, and the `id` attribute gives `photo_id`.
+
+`GroupProfilePicture` holds the group JID, url, direct path, photo id and status options. `group_profile_picture_is_unchanged` is status 304. `group_profile_picture_is_not_found` is status 204. `group_profile_picture_is_found` is a present url. `group_profile_picture_outcome` gives `Unchanged` for 304, `NotFound` for 204, `Error` for a status at least 400, `Found` with url, direct path and photo id when a url is present, and `NotFound` otherwise, in that order.
+
+### 18.19 Reported messages
+
+`get_reported_group_messages_build` is a get IQ to the group JID with a `reports` node. Parse reads `addressing_mode` from the response node itself through the wire parse with errors dropped to absent. It requires the `reports` child through the `Structure` rule. Each `report` child requires `message_id`. Each `reporter` child requires a readable `jid`, else `MissingReporterAttribute` naming `jid`, and a readable `timestamp` u64, else `MissingReporterAttribute` naming `timestamp`. Bad JID and bad integer values count as missing here because both reads are optional reads. `phone_number` reads as an optional JID and `username` as an optional string.
+
+`ReportedGroupMessages` holds the addressing mode option and the report list. `ReportedGroupMessage` holds `message_id` and reporters. `GroupMessageReporter` holds `jid`, `timestamp`, `phone_number` and `username`.
+
+### 18.20 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- Constants from section 18.1.
+- Wire enums `MemberLinkMode`, `MemberAddMode`, `MembershipApprovalMode`, `MemberShareHistoryMode`, `GroupAppealStatus`, `AddressingMode`, `ParticipantType`, `GroupQueryRequestType` and `PictureType`, each with `wire()`. Helpers `member_link_mode_from_wire`, `member_add_mode_from_wire`, `member_add_mode_default`, `membership_approval_mode_from_wire`, `membership_approval_mode_default`, `member_share_history_mode_from_wire`, `member_share_history_mode_default`, `group_appeal_status_from_wire`, `addressing_mode_from_wire`, `participant_type_from_opt`, `participant_type_is_admin`, `participant_type_default` and `jid_is_lid`. The `from_wire` helpers return options except `addressing_mode_from_wire`, which fails with `GroupNodeError.Wire` on unknown values, and `participant_type_from_opt`, which fails with `UnknownParticipantType` on unknown present values.
+- `InviteInfoError` and `GroupJoinError` with `from_code`, `code()` and `message()`. Constructors are `invite_info_error_from_code` and `group_join_error_from_code`.
+- `StringLengthError` with `code()`, `message()` and `debug()`. `GroupSubject` and `GroupDescription` structs with `text`, constructors `group_subject_new`, `group_subject_unchecked`, `group_description_new`, `group_description_unchecked`, and `group_subject_text` plus `group_description_text` readers.
+- `GroupNodeError` with `code()`, `message()` and `debug()`.
+- `group_optional_u64_attr`, `group_optional_bounded_u32_attr`, `node_content_as_string`, `parse_group_id`, `GrowthLockInfo`.
+- `GroupParticipantDetails` with `group_participant_details_default`, `parse_group_participant_details`, `GroupParticipantResponse` with `parse_group_participant_response` and `group_participant_response_to_node`.
+- `GroupEphemeralSettings` with `parse_group_ephemeral_settings` and `group_ephemeral_settings_to_node`.
+- `GroupMetadataResponse` with `parse_group_metadata_response` and `group_metadata_to_node`.
+- `GroupOverviewData` with `parse_group_overview_data` and `group_overview_to_node`. `GroupParticipatingResponse` with `groups` and `parse_group_participating_response_node`, `group_participating_response_to_node`. `GroupParticipatingOverviewResponse` with `groups` and `parse_group_participating_overview_response_node`, `group_participating_overview_response_to_node`.
+- `GroupParticipantOptions` with `group_participant_options_new`, `group_participant_options_from_phone`, `group_participant_options_with_phone_number`, `group_participant_options_with_privacy`. `normalize_participants`. `GroupCreateOptions` with `group_create_options_new`, `group_create_options_with_participant`, `group_create_options_with_participants`, `group_create_options_with_member_link_mode`, `group_create_options_with_member_add_mode`, `group_create_options_with_ephemeral_expiration`. `build_create_group_node`, `build_create_group_node_live`, `generate_description_id_live`.
+- `GroupCreateIq` with `group_create_new`, `group_create_build`, `group_create_parse`. `CommunityCreateIq` with `community_create_new`, `community_create_build`, `community_create_parse`.
+- `GroupQueryIq` with `group_query_new`, `group_query_with_phash`, `group_query_build`, `group_query_parse`. `GroupMetadataOutcome`.
+- `GroupParticipatingRequest` with `group_participating_request_new`, `group_participating_request_overview`, `group_participating_request_to_node`, `parse_group_participating_request`. Unit specs `GroupParticipatingIq`, `GroupParticipatingOverviewIq`, `CommunityParticipatingIq`, `CommunityParticipatingOverviewIq`, `GroupParticipatingRefreshIq` with `new` constructors named after the spec in snake form, build functions `group_participating_build`, `group_participating_overview_build`, `community_participating_build`, `community_participating_overview_build`, `group_participating_refresh_build`, and parse functions `group_participating_parse`, `group_participating_overview_parse`, `community_participating_parse`, `community_participating_overview_parse`, `group_participating_refresh_parse`.
+- `SetGroupSubjectIq` with `set_group_subject_new`, `set_group_subject_build`, `set_group_subject_parse`. `SetGroupDescriptionIq` with `set_group_description_new`, `set_group_description_new_live`, `set_group_description_build`, `set_group_description_parse`. `LeaveGroupIq` with `leave_group_new`, `leave_group_build`, `leave_group_parse`.
+- `AddRequestInfo`, `ParticipantChangeResponse` with `parse_participant_change_response`, `participant_change_response_to_node`, `participant_change_is_ok`. Action specs `AddParticipantsIq`, `RemoveParticipantsIq`, `RemoveParticipantsIncludingLinkedGroupsIq`, `PromoteParticipantsIq`, `DemoteParticipantsIq`, `CancelMembershipRequestsIq`, `RevokeRequestCodeIq`, `MembershipRequestActionIq`, each with snake form constructors and `build` plus `parse` functions named after the spec with the snake form. Add constructors are `add_participants_new` and `add_participants_with_options`.
+- `GetGroupInviteLinkIq` with `get_group_invite_link_new`, `get_group_invite_link_build`, `get_group_invite_link_parse`.
+- Toggle specs `SetGroupLockedIq`, `SetGroupAnnouncementIq`, `SetGroupEphemeralIq`, `SetGroupMembershipApprovalIq`, `SetNoFrequentlyForwardedIq`, `SetAllowAdminReportsIq`, `SetGroupHistoryIq`, `SetMemberAddModeIq`, each with snake form constructors and build functions. Locked constructors are `set_group_locked_lock` and `set_group_locked_unlock`. Announcement constructors are `set_group_announcement_announce` and `set_group_announcement_unannounce`. Ephemeral constructors are `set_group_ephemeral_enable`, `set_group_ephemeral_enable_with_trigger` and `set_group_ephemeral_disable`. Membership action constructors are `membership_request_action_approve` and `membership_request_action_reject`.
+- `LinkedGroupResult`, `LinkSubgroup` with `link_subgroup_visible` and `link_subgroup_hidden`, `LinkSubgroupsResponse`, `UnlinkSubgroupsResponse`, `LinkSubgroupsIq` with `link_subgroups_new` and `link_subgroups_new_with_groups`, `link_subgroups_build`, `link_subgroups_parse`. `UnlinkSubgroupsIq` with `unlink_subgroups_new`, `unlink_subgroups_build`, `unlink_subgroups_parse`. `DeleteCommunityIq` with `delete_community_new`, `delete_community_build`, `delete_community_parse`. `QueryLinkedGroupIq` with `query_linked_group_new`, `query_linked_group_build`, `query_linked_group_parse`. `GetLinkedGroupsParticipantsIq` with `get_linked_groups_participants_new`, `get_linked_groups_participants_build`, `get_linked_groups_participants_parse`.
+- `JoinGroupResult` with `join_group_result_jid`. `parse_join_group_response`. `AcceptGroupInviteIq` with `accept_group_invite_new`, `accept_group_invite_build`, `accept_group_invite_parse`. `AcceptGroupInviteV4Iq` with `accept_group_invite_v4_new`, `accept_group_invite_v4_build`, `accept_group_invite_v4_parse`. `JoinLinkedGroupIq` with `join_linked_group_new`, `join_linked_group_build`, `join_linked_group_parse`. `GetGroupInviteInfoIq` with `get_group_invite_info_new`, `get_group_invite_info_build`, `get_group_invite_info_parse`.
+- `GetMembershipRequestsIq` with `get_membership_requests_new`, `get_membership_requests_build`, `get_membership_requests_parse`. `MembershipRequest`. `AcknowledgeGroupIq` with `acknowledge_group_new`, `acknowledge_group_build`, `acknowledge_group_parse`.
+- `BatchGroupMetadataResult`, `BatchGroupOverviewResult`, `BatchGetGroupInfoIq` with `batch_get_group_info_new`, `batch_get_group_info_build`, `batch_get_group_info_parse`. `BatchGetGroupOverviewIq` with `batch_get_group_overview_new`, `batch_get_group_overview_build`, `batch_get_group_overview_parse`.
+- `GroupProfilePictureOutcome`, `GroupProfilePictureOutcome` helpers `group_profile_picture_is_unchanged`, `group_profile_picture_is_not_found`, `group_profile_picture_is_found`, `group_profile_picture_outcome`. `PictureType`. `GroupPictureEntry` with `group_picture_entry_new`, `group_picture_entry_with_existing_id`, `group_picture_entry_as_parent_group`. `GetGroupProfilePicturesIq` with `get_group_profile_pictures_new`, `get_group_profile_pictures_with_type`, `get_group_profile_pictures_with_entries`, `get_group_profile_pictures_with_to_jid`, `get_group_profile_pictures_with_membership_hint`, `get_group_profile_pictures_build`, `get_group_profile_pictures_parse`.
+- `GroupMessageReporter`, `ReportedGroupMessage`, `ReportedGroupMessages`. `ReportGroupMessagesIq` with `report_group_messages_new`, `report_group_messages_build`, `report_group_messages_parse`. `GetReportedGroupMessagesIq` with `get_reported_group_messages_new`, `get_reported_group_messages_build`, `get_reported_group_messages_parse`.
