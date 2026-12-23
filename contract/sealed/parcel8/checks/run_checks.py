@@ -1005,6 +1005,93 @@ priv fn pp_err_key(e: parcel8_iq_stanza.ProfilePictureError) -> str {
 '''
 
 
+S7A_HELPERS = r'''
+priv fn pk_signed_key(v: parcel8_iq_stanza.SignedPreKeyNode) -> str {
+    "${v.id}|${hex_of(v.public_bytes.clone())}|${hex_of(v.signature.clone())}"
+}
+
+priv fn pk_onetime_key(v: parcel8_iq_stanza.OneTimePreKeyNode) -> str {
+    "${v.id}|${hex_of(v.public_bytes.clone())}"
+}
+
+priv fn pk_kyber_key(v: Option<parcel8_iq_stanza.KyberPreKeyNode>) -> str {
+    match v {
+        Option.Some(k) => "${k.id}|${hex_of(k.public.clone())}|${hex_of(k.signature.clone())}",
+        Option.None => "null",
+    }
+}
+
+priv fn pk_fetch_bundle_key(b: parcel8_iq_stanza.PreKeyFetchBundle) -> str {
+    let one_time: str = match b.one_time_pre_key.clone() {
+        Option.Some(v) => "${v.id}:${hex_of(v.public_bytes.clone())}",
+        Option.None => "null",
+    }
+    "${b.jid.render()}|${b.registration_id}|${hex_of(b.identity_key.clone())}|${pk_signed_key(b.signed_pre_key.clone())}|${one_time}|${pk_kyber_key(b.kyber_pre_key.clone())}"
+}
+
+priv fn pk_fetch_outcome_key(o: parcel8_iq_stanza.PreKeyFetchOutcome) -> str {
+    let bs = o.bundles.clone()
+    bs.sort_by { (a: parcel8_iq_stanza.PreKeyFetchBundle, b: parcel8_iq_stanza.PreKeyFetchBundle) -> Ordering => a.jid.render().cmp(b.jid.render()) }
+    let bparts = ""
+    for b in bs.clone() {
+        if bparts.len() > 0 { bparts.push(";") }
+        bparts.push(pk_fetch_bundle_key(b.clone()))
+    }
+    let rparts = ""
+    for r in o.rejected.clone() {
+        if rparts.len() > 0 { rparts.push(";") }
+        rparts.push("${r.jid.render()}:${r.code}")
+    }
+    "bundles:[${bparts}]|rejected:[${rparts}]"
+}
+
+priv fn pk_identity_entries_key(entries: Vec<parcel8_iq_stanza.IdentityKeyEntry>) -> str {
+    let parts = ""
+    for e in entries.clone() {
+        if parts.len() > 0 { parts.push(";") }
+        let one: str = match e.identity.clone() {
+            parcel8_iq_stanza.IdentityKeyResult.Key(bytes) => "${e.jid.render()}|Key:${hex_of(bytes.clone())}",
+            parcel8_iq_stanza.IdentityKeyResult.Failed(err) => match err.clone() {
+                parcel8_iq_stanza.IdentityKeyUserError.Server { code, text } => "${e.jid.render()}|Server:${code}:${text}:${bstr(parcel8_iq_stanza.identity_key_user_error_is_refusal(err.clone()))}",
+                parcel8_iq_stanza.IdentityKeyUserError.Malformed => "${e.jid.render()}|Malformed:${bstr(parcel8_iq_stanza.identity_key_user_error_is_refusal(err.clone()))}",
+            },
+        }
+        parts.push(one)
+    }
+    "[${parts}]"
+}
+
+priv fn pk_u32_join(v: Vec<u32>) -> str {
+    let parts = ""
+    for x in v {
+        if parts.len() > 0 { parts.push(",") }
+        parts.push("${x.to_u64()}")
+    }
+    parts
+}
+
+priv fn pk_digest_key(r: parcel8_iq_stanza.DigestKeyBundleResponse) -> str {
+    "${r.reg_id}|${hex_of(r.identity.clone())}|${r.skey_id}|${hex_of(r.skey_pubkey.clone())}|${hex_of(r.skey_signature.clone())}|[${pk_u32_join(r.prekey_ids.clone())}]|[${pk_u32_join(r.pq_prekey_ids.clone())}]|${ou32(r.pq_last_resort_id.clone())}|${hex_of(r.hash.clone())}|${bstr(parcel8_iq_stanza.digest_key_bundle_is_pq_hash(r.clone()))}"
+}
+
+priv fn pk_bundle_user_key(u: parcel8_iq_stanza.PreKeyBundleUserNode) -> str {
+    let one_time: str = match u.one_time_pre_key.clone() {
+        Option.Some(v) => "${v.id}:${hex_of(v.public_bytes.clone())}",
+        Option.None => "null",
+    }
+    let device_identity: str = match u.device_identity.clone() {
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }
+    "${u.jid.render()}|${u.registration_id}|${hex_of(u.identity_key.clone())}|${pk_signed_key(u.signed_pre_key.clone())}|${one_time}|${pk_kyber_key(u.kyber_pre_key.clone())}|${device_identity}"
+}
+
+priv fn pk_count_key(r: parcel8_iq_stanza.PreKeyCountResponse) -> str {
+    "${r.count}"
+}
+'''
+
+
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
@@ -1134,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -3412,6 +3499,174 @@ def gen_slice6(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice6 kind {kind}")
 
 
+def gen_slice7a(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+    dummy_iq = blood_node({"tag": "iq", "attrs": [], "content": None})
+
+    def key_lines(call: str, want: str, catch: str = err_catch) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    def kyber_expr(k: dict) -> str:
+        return (
+            f'{P}.KyberPreKeyNode {{ id: {k["id"]}, public: hexv("{k["public_hex"]}"), '
+            f'signature: hexv("{k["signature_hex"]}") }}'
+        )
+
+    def signed_expr(v: dict) -> str:
+        return (
+            f'{P}.SignedPreKeyNode {{ id: {v["id"]}, public_bytes: hexv("{v["public_hex"]}"), '
+            f'signature: hexv("{v["signature_hex"]}") }}'
+        )
+
+    def onetime_expr(v: dict) -> str:
+        return f'{P}.OneTimePreKeyNode {{ id: {v["id"]}, public_bytes: hexv("{v["public_hex"]}") }}'
+
+    def account_expr(entries: list) -> str:
+        inner = ", ".join(
+            f'{P}.PreKeyAccountIdentity {{ jid: pj({blood_str(e["jid"])}), key: hexv("{e["key_hex"]}") }}'
+            for e in entries
+        )
+        return f"[{inner}]"
+
+    if kind == "prekeys.reason_wire":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"let r = {P}.pre_key_fetch_reason_from_wire({blood_str(row['input'])})\n"
+                f"    assert r.wire() == {blood_str(row['wire'])}\n"
+                f"    assert r.debug() == {blood_str(row['debug'])}"
+            )
+        return lines
+    if kind == "prekeys.count_build":
+        return [
+            f"let spec = {P}.pre_key_count_new()",
+            f"assert query_key({P}.pre_key_count_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "prekeys.count_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_count_key({P}.pre_key_count_parse({P}.pre_key_count_new(), {blood_node(case['node'])})?)", want)
+    if kind == "prekeys.fetch_build":
+        inp = case["input"]
+        jids_expr = "[" + ", ".join(f"pj({blood_str(j)})" for j in inp["jids"]) + "]"
+        if inp["reason_wire"] is not None:
+            expr = f"{P}.pre_key_fetch_with_reason({jids_expr}, {P}.pre_key_fetch_reason_from_wire({blood_str(inp['reason_wire'])}))"
+        else:
+            expr = f"{P}.pre_key_fetch_new({jids_expr})"
+        expr = f"{P}.pre_key_fetch_with_pq_support({expr}, {bstr(inp['pq_support'])})"
+        if inp["account_identities"]:
+            expr = f"{P}.pre_key_fetch_with_account_identities({expr}, {account_expr(inp['account_identities'])})"
+        return [
+            f"let spec = {expr}",
+            f"assert query_key({P}.pre_key_fetch_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "prekeys.fetch_parse":
+        spec_expr = f"{P}.pre_key_fetch_new([])"
+        if case["account_identities"]:
+            spec_expr = f"{P}.pre_key_fetch_with_account_identities({spec_expr}, {account_expr(case['account_identities'])})"
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_fetch_outcome_key({P}.pre_key_fetch_parse({spec_expr}, {blood_node(case['node'])})?)", want)
+    if kind == "prekeys.identity_build":
+        jids_expr = "[" + ", ".join(f"pj({blood_str(j)})" for j in case["input"]["jids"]) + "]"
+        return [
+            f"let spec = {P}.identity_keys_new({jids_expr})",
+            f"assert query_key({P}.identity_keys_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "prekeys.identity_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_identity_entries_key({P}.identity_keys_parse({P}.identity_keys_new([]), {blood_node(case['node'])})?)", want)
+    if kind == "prekeys.digest_build":
+        return [
+            f"let spec = {P}.digest_key_bundle_new()",
+            f"assert query_key({P}.digest_key_bundle_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "prekeys.digest_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_digest_key({P}.digest_key_bundle_parse({P}.digest_key_bundle_new(), {blood_node(case['node'])})?)", want)
+    if kind == "prekeys.upload_build":
+        inp = case["input"]
+        entries = ", ".join(
+            f'{P}.PreKeyUploadEntry {{ id: {e["id"]}, public: hexv("{e["public_hex"]}") }}'
+            for e in inp["pre_keys"]
+        )
+        return [
+            f'let spec = {P}.pre_key_upload_new({inp["registration_id"]}, hexv("{inp["identity_hex"]}"), {inp["signed_id"]}, hexv("{inp["signed_public_hex"]}"), hexv("{inp["signed_signature_hex"]}"), [{entries}])',
+            f"assert query_key({P}.pre_key_upload_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.pre_key_upload_parse(spec, {dummy_iq})",
+        ]
+    if kind == "prekeys.rotate_build":
+        inp = case["input"]
+        return [
+            f'let spec = {P}.rotate_signed_pre_key_new({inp["id"]}, hexv("{inp["public_hex"]}"), hexv("{inp["signature_hex"]}"))',
+            f"assert query_key({P}.rotate_signed_pre_key_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.rotate_signed_pre_key_parse(spec, {dummy_iq})",
+        ]
+    if kind == "prekeys.kyber_build":
+        return [
+            f"let key = {kyber_expr(case['input'])}",
+            f"assert node_key({P}.kyber_pre_key_to_node(key, {blood_str(case['tag'])})) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "prekeys.kyber_parse":
+        return [f"assert pk_kyber_key({P}.parse_kyber_pre_key({blood_node(case['node'])})) == {blood_str(case['expect']['key'])}"]
+    if kind == "prekeys.kyber_bundle":
+        return [f"assert pk_kyber_key({P}.kyber_pre_key_from_bundle_node({blood_node(case['node'])})) == {blood_str(case['expect']['key'])}"]
+    if kind == "prekeys.pq_set_build":
+        inp = case["input"]
+        keys = "[" + ", ".join(kyber_expr(k) for k in inp["keys"]) + "]"
+        return [
+            f"let spec = {P}.pq_pre_key_set_new({kyber_expr(inp['last_resort'])}, {keys})",
+            f"assert query_key({P}.pq_pre_key_set_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.pq_pre_key_set_parse(spec, {dummy_iq})",
+        ]
+    if kind == "prekeys.pq_add_build":
+        keys = "[" + ", ".join(kyber_expr(k) for k in case["input"]["keys"]) + "]"
+        return [
+            f"let spec = {P}.pq_pre_key_add_new({keys})",
+            f"assert query_key({P}.pq_pre_key_add_build(spec)) == {blood_str(query_key_of(case['query']))}",
+            f"assert {P}.pq_pre_key_add_parse(spec, {dummy_iq})",
+        ]
+    if kind == "prekeys.signed_build":
+        return [
+            f"let v = {signed_expr(case['input'])}",
+            f"assert node_key({P}.signed_pre_key_to_node(v)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "prekeys.signed_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_signed_key({P}.parse_signed_pre_key_node({blood_node(case['node'])})?)", want)
+    if kind == "prekeys.onetime_build":
+        return [
+            f"let v = {onetime_expr(case['input'])}",
+            f"assert node_key({P}.one_time_pre_key_to_node(v)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "prekeys.onetime_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_onetime_key({P}.parse_one_time_pre_key_node({blood_node(case['node'])})?)", want)
+    if kind == "prekeys.bundle_build":
+        inp = case["input"]
+        one_time = "Option.None" if inp["one_time"] is None else f"Option.Some({onetime_expr(inp['one_time'])})"
+        kyber = "Option.None" if inp["kyber"] is None else f"Option.Some({kyber_expr(inp['kyber'])})"
+        device = "Option.None" if inp["device_identity_hex"] is None else f'Option.Some(hexv("{inp["device_identity_hex"]}"))'
+        return [
+            f'let u = {P}.PreKeyBundleUserNode {{ jid: pj({blood_str(inp["jid"])}), registration_id: {inp["registration_id"]}, identity_key: hexv("{inp["identity_hex"]}"), signed_pre_key: {signed_expr(inp["signed"])}, one_time_pre_key: {one_time}, kyber_pre_key: {kyber}, device_identity: {device} }}',
+            f"assert node_key({P}.pre_key_bundle_user_to_node(u)) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "prekeys.bundle_parse":
+        expect = case["expect"]
+        want = expect["key"] if expect["ok"] else err_key(expect["error"])
+        return key_lines(f"pk_bundle_user_key({P}.parse_pre_key_bundle_user_node({blood_node(case['node'])})?)", want)
+    raise ValueError(f"unknown slice7a kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -3444,6 +3699,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_businessnotif(fx, check)
     elif kind.startswith("privacy.") or kind.startswith("blocklist.") or kind.startswith("contacts."):
         body = gen_slice6(fx, check)
+    elif kind.startswith("prekeys."):
+        body = gen_slice7a(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -3481,7 +3738,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}
