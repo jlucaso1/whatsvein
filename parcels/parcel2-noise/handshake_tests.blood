@@ -1,0 +1,342 @@
+namespace parcel2_noise
+
+priv fn filled32_hs(b: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = b
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn rand64_hs(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i < 64 {
+            out.push(b)
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn vec_hs(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn chain_hs(root: KeyPair, inter: KeyPair, server_public: [u8; 32]) -> Vec<u8> {
+    let inter_details = CertDetailsMsg {
+        serial: .Some(222),
+        issuer_serial: .None,
+        key: .Some(vec_hs(inter.public)),
+        not_before: .Some(1600000000),
+        not_after: .Some(1900000000),
+    }
+    let leaf_details = CertDetailsMsg {
+        serial: .Some(111),
+        issuer_serial: .Some(222),
+        key: .Some(vec_hs(server_public)),
+        not_before: .Some(1650000000),
+        not_after: .Some(1850000000),
+    }
+    let inter_raw = encode_details(inter_details)
+    let leaf_raw = encode_details(leaf_details)
+    encode_cert_chain(
+        .Some(NoiseCertificateMsg {
+            details: .Some(leaf_raw.clone()),
+            signature: .Some(xeddsa_sign(inter.secret, leaf_raw.view_of(), rand64_hs(0x62))),
+        }),
+        .Some(NoiseCertificateMsg {
+            details: .Some(inter_raw.clone()),
+            signature: .Some(xeddsa_sign(root.secret, inter_raw.view_of(), rand64_hs(0x61))),
+        }),
+    )
+}
+
+test "xx strict handshake completes and transports run both ways" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let inter = KeyPair.from_secret(filled32_hs(0xb2))
+    let chain = chain_hs(root, inter, server_kp.public)
+    let client_payload = std.bytes.of_str("client payload")
+    let client = XxClient.new(client_kp, client_payload, WA_HEADER, filled32_hs(0x33), .Strict, root.public)
+    let hello1 = client.build_client_hello()
+    let hello2 = client.build_client_hello()
+    assert hello1 == hello2
+    let server = XxServer.new_xx(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let server_hello = server.respond(hello1.view_of())?
+    let (done, finish_msg) = client.finish_with_client_finish(server_hello.view_of())?
+    let server_done = server.finish(encode_client_finish_msg(finish_msg).view_of())?
+    assert done.peer_static == server_kp.public
+    assert server_done.peer_static == client_kp.public
+    assert done.peer_payload == chain
+    assert server_done.peer_payload == std.bytes.of_str("client payload")
+    match done.server_cert_chain.clone() {
+        .Some(verified) => assert verified.leaf_key == server_kp.public
+        .None => assert false
+    }
+    let w1 = done.write.seal(std.bytes.of_str("one"))?
+    assert server_done.read.open(w1)? == std.bytes.of_str("one")
+    let w2 = done.write.seal(std.bytes.of_str("two"))?
+    assert server_done.read.open(w2)? == std.bytes.of_str("two")
+    let r1 = server_done.write.seal(std.bytes.of_str("reply"))?
+    assert done.read.open(r1)? == std.bytes.of_str("reply")
+}
+
+test "xx bypass accepts any payload and reports no chain" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let inter = KeyPair.from_secret(filled32_hs(0xb2))
+    let chain = chain_hs(root, inter, server_kp.public)
+    let client = XxClient.new(client_kp, std.bytes.of_str("cp"), WA_HEADER, filled32_hs(0x33), .DangerSkipCertChainVerify, root.public)
+    let hello = client.build_client_hello()
+    let server = XxServer.new_xx(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let server_hello = server.respond(hello.view_of())?
+    let (done, finish_msg) = client.finish_with_client_finish(server_hello.view_of())?
+    assert done.server_cert_chain.is_none()
+    assert done.peer_payload == chain
+    let server_done = server.finish(encode_client_finish_msg(finish_msg).view_of())?
+    assert server_done.peer_static == client_kp.public
+}
+
+test "xx strict wrong root and tampering fail closed with wrapped errors" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let inter = KeyPair.from_secret(filled32_hs(0xb2))
+    let wrong_root = KeyPair.from_secret(filled32_hs(0xe5))
+    let chain = chain_hs(root, inter, server_kp.public)
+    let client = XxClient.new(client_kp, std.bytes.of_str("cp"), WA_HEADER, filled32_hs(0x33), .Strict, wrong_root.public)
+    let hello = client.build_client_hello()
+    let server = XxServer.new_xx(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let server_hello = server.respond(hello.view_of())?
+    let msg = try {
+        let _d = client.finish_with_client_finish(server_hello.view_of())?
+        "ok"
+    } catch {
+        err => err.message()
+    }
+    assert msg == "Server certificate verification failed: Error verifying server cert: Server certificate verification failed: intermediate signature failed XEdDSA verify"
+    let client2 = XxClient.new(client_kp, std.bytes.of_str("cp"), WA_HEADER, filled32_hs(0x33), .Strict, root.public)
+    let hello2 = client2.build_client_hello()
+    let server2 = XxServer.new_xx(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let server_hello2 = server2.respond(hello2.view_of())?
+    let parsed = parse_server_hello(server_hello2.view_of())?
+    let tampered_static = parsed.static_enc.clone() ?? []
+    tampered_static[0] = tampered_static[0] ^ 1
+    let tampered = encode_server_hello_msg(ServerHelloMsg {
+        ephemeral: parsed.ephemeral.clone(),
+        static_enc: .Some(tampered_static),
+        payload: parsed.payload.clone(),
+    })
+    let code = try {
+        let _d = client2.finish_with_client_finish(tampered.view_of())?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert code == "Decrypt"
+    let client3 = XxClient.new(client_kp, std.bytes.of_str("cp"), WA_HEADER, filled32_hs(0x33), .Strict, root.public)
+    let early = try {
+        let _d = client3.finish_with_client_finish(server_hello2.view_of())?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert early == "IncompleteResponse"
+}
+
+test "xx with edge routing prologue completes" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let inter = KeyPair.from_secret(filled32_hs(0xb2))
+    let chain = chain_hs(root, inter, server_kp.public)
+    let (prologue, used) = handshake_header(.Some(std.bytes.of_str("edge-route")))
+    assert used
+    let client = XxClient.new(client_kp, std.bytes.of_str("cp"), prologue.view_of(), filled32_hs(0x33), .Strict, root.public)
+    let hello = client.build_client_hello()
+    let server = XxServer.new_xx(server_kp, chain.clone(), prologue.view_of(), filled32_hs(0x44))
+    let server_hello = server.respond(hello.view_of())?
+    let (done, finish_msg) = client.finish_with_client_finish(server_hello.view_of())?
+    assert done.peer_static == server_kp.public
+    let server_done = server.finish(encode_client_finish_msg(finish_msg).view_of())?
+    assert server_done.peer_payload == std.bytes.of_str("cp")
+}
+
+test "ik handshake completes when the cached static is right" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let client = IkClient.new(client_kp, std.bytes.of_str("ik payload"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let hello = client.build_client_hello()?
+    let responder = IkResponder.new(server_kp, std.bytes.of_str("server cert bytes ignored"), WA_HEADER, filled32_hs(0x44))
+    let server_hello = responder.respond(hello.view_of())?
+    let outcome = client.finish(server_hello.view_of())?
+    match outcome {
+        .Continue(cont) => {
+            let server_done = responder.finish()?
+            assert server_done.peer_static == client_kp.public
+            assert server_done.peer_payload == std.bytes.of_str("ik payload")
+            let sealed = cont.write.seal(std.bytes.of_str("ping"))?
+            assert server_done.read.open(sealed)? == std.bytes.of_str("ping")
+            let reply = server_done.write.seal(std.bytes.of_str("pong"))?
+            assert cont.read.open(reply)? == std.bytes.of_str("pong")
+        }
+        .Fallback(_) => assert false
+    }
+}
+
+test "ik build twice diverges and wrong cached static fails both sides" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let client = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let first = client.build_client_hello()?
+    let second = client.build_client_hello()?
+    assert first != second
+    let wrong_kp = KeyPair.from_secret(filled32_hs(0x99))
+    let bad_client = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), wrong_kp.public, .Strict, root.public)
+    let bad_hello = bad_client.build_client_hello()?
+    let responder = IkResponder.new(server_kp, std.bytes.of_str("s"), WA_HEADER, filled32_hs(0x44))
+    let resp_failed = try {
+        let _r = responder.respond(bad_hello.view_of())?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert resp_failed == "Decrypt"
+    let client2 = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let hello2 = client2.build_client_hello()?
+    let responder2 = IkResponder.new(server_kp, std.bytes.of_str("s"), WA_HEADER, filled32_hs(0x44))
+    let genuine = responder2.respond(hello2.view_of())?
+    let bad_client2 = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), wrong_kp.public, .Strict, root.public)
+    let _bad_hello2 = bad_client2.build_client_hello()?
+    let client_failed = try {
+        let _o = bad_client2.finish(genuine.view_of())?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert client_failed == "Decrypt"
+}
+
+test "ik fallback to xxfallback completes and plain xx is rejected" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let inter = KeyPair.from_secret(filled32_hs(0xb2))
+    let chain = chain_hs(root, inter, server_kp.public)
+    let client = IkClient.new(client_kp, std.bytes.of_str("original ik payload"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let hello = client.build_client_hello()?
+    let responder = IkResponder.new(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let (xx_server, fallback_hello) = responder.respond_fallback(hello.view_of(), filled32_hs(0x44))?
+    let outcome = client.finish(fallback_hello.view_of())?
+    match outcome {
+        .Fallback(fb) => {
+            assert fb.payload == std.bytes.of_str("original ik payload")
+            let fb_client = fb.into_xx_client()
+            let (done, finish_msg) = fb_client.finish_with_client_finish(fallback_hello.view_of())?
+            assert done.peer_static == server_kp.public
+            assert done.server_cert_chain.is_some()
+            let server_done = xx_server.finish(encode_client_finish_msg(finish_msg).view_of())?
+            assert server_done.peer_payload == std.bytes.of_str("original ik payload")
+            let sealed = done.write.seal(std.bytes.of_str("after fallback"))?
+            assert server_done.read.open(sealed)? == std.bytes.of_str("after fallback")
+        }
+        .Continue(_) => assert false
+    }
+    let client2 = IkClient.new(client_kp, std.bytes.of_str("p2"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let hello2 = client2.build_client_hello()?
+    let plain_server = XxServer.new_xx(server_kp, chain.clone(), WA_HEADER, filled32_hs(0x44))
+    let plain_hello = plain_server.respond(hello2.view_of())?
+    let outcome2 = client2.finish(plain_hello.view_of())?
+    match outcome2 {
+        .Fallback(fb2) => {
+            let fb_client2 = fb2.into_xx_client()
+            let code = try {
+                let _d = fb_client2.finish_with_client_finish(plain_hello.view_of())?
+                "ok"
+            } catch {
+                err => err.code()
+            }
+            assert code == "Decrypt"
+        }
+        .Continue(_) => assert false
+    }
+}
+
+test "ik finish signals fallback on present empty static and never wraps parse errors" {
+    let client_kp = KeyPair.from_secret(filled32_hs(0x11))
+    let server_kp = KeyPair.from_secret(filled32_hs(0x22))
+    let root = KeyPair.from_secret(filled32_hs(0xa1))
+    let client = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let _hello = client.build_client_hello()?
+    let synthetic = encode_server_hello_msg(ServerHelloMsg {
+        ephemeral: .Some(vec_hs(filled32_hs(0x44))),
+        static_enc: .Some([]),
+        payload: .Some(std.bytes.of_str("anything")),
+    })
+    let outcome = client.finish(synthetic.view_of())?
+    match outcome {
+        .Fallback(fb) => assert fb.server_hello_raw == synthetic
+        .Continue(_) => assert false
+    }
+    let client2 = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let _hello2 = client2.build_client_hello()?
+    let code = try {
+        let _o = client2.finish(b"\x1a\x05ab")?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert code == "ProtoDecode"
+    let client3 = IkClient.new(client_kp, std.bytes.of_str("p"), WA_HEADER, filled32_hs(0x33), server_kp.public, .Strict, root.public)
+    let early = try {
+        let _o = client3.finish(synthetic.view_of())?
+        "ok"
+    } catch {
+        err => err.code()
+    }
+    assert early == "IncompleteResponse"
+}
+
+test "select pattern follows the cached chain rules and boundaries" {
+    let leaf_key = filled32_hs(0x77)
+    let chain = VerifiedChain {
+        intermediate_key: filled32_hs(0x55),
+        intermediate_not_before: 100,
+        intermediate_not_after: 200,
+        leaf_key,
+        leaf_not_before: 100,
+        leaf_not_after: 200,
+        signature_verified: true,
+    }
+    assert select_pattern(true, .Some(chain), 0, 100, .Strict) == .Ik(leaf_key)
+    assert select_pattern(true, .Some(chain), 0, 150, .Strict) == .Ik(leaf_key)
+    assert select_pattern(true, .Some(chain), 0, 200, .Strict) == .Xx
+    assert select_pattern(true, .Some(chain), 0, 99, .Strict) == .Xx
+    assert select_pattern(false, .Some(chain), 0, 150, .Strict) == .Xx
+    assert select_pattern(true, .Some(chain), 1, 150, .Strict) == .Xx
+    assert select_pattern(true, .None, 0, 150, .Strict) == .Xx
+    assert select_pattern(true, .Some(chain), 0, 150, .DangerSkipCertChainVerify) == .Xx
+    let unverified = chain
+    unverified.signature_verified = false
+    assert select_pattern(true, .Some(unverified), 0, 150, .Strict) == .Xx
+    let inter_expired = chain
+    inter_expired.intermediate_not_after = 120
+    assert select_pattern(true, .Some(inter_expired), 0, 150, .Strict) == .Xx
+    let leaf_not_yet = chain
+    leaf_not_yet.leaf_not_before = 151
+    assert select_pattern(true, .Some(leaf_not_yet), 0, 150, .Strict) == .Xx
+}

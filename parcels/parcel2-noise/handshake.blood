@@ -1,0 +1,451 @@
+namespace parcel2_noise
+
+pub struct HandshakeDone {
+    pub write: Transport
+    pub read: Transport
+    pub peer_static: [u8; 32]
+    pub peer_payload: Vec<u8>
+    pub server_cert_chain: Option<VerifiedChain>
+}
+
+priv fn hs_vec_of(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn opt_bytes(move v: Option<Vec<u8>>) -> Vec<u8> fails { HandshakeError } {
+    match v {
+        .Some(x) => x
+        .None => fail .IncompleteResponse
+    }
+}
+
+priv fn fixed_key(data: Vec<u8>, name: str) -> [u8; 32] fails { HandshakeError } {
+    if data.len() != 32 {
+        fail .InvalidLength { name: name.clone(), expected: 32, got: data.len() }
+    }
+    try { to_key32(data.view_of())? } catch {
+        _ => fail .InvalidLength { name: name.clone(), expected: 32, got: data.len() }
+    }
+}
+
+priv fn dh_or_crypto(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { HandshakeError } {
+    try { agreement(secret, peer)? } catch {
+        err => fail .Crypto(err.message())
+    }
+}
+
+priv fn mix_or_noise(mut s: NoiseState, secret: [u8; 32], peer: [u8; 32]) fails { HandshakeError } {
+    let shared = dh_or_crypto(secret, peer)?
+    try { s.mix_key(shared)? } catch {
+        err => fail .Noise(err)
+    }
+}
+
+priv fn encrypt_or_noise(mut s: NoiseState, plain: [u8]) -> Vec<u8> fails { HandshakeError } {
+    try { s.encrypt(plain)? } catch {
+        err => fail .Noise(err)
+    }
+}
+
+priv fn decrypt_or_noise(mut s: NoiseState, sealed: [u8]) -> Vec<u8> fails { HandshakeError } {
+    try { s.decrypt(sealed)? } catch {
+        err => fail .Noise(err)
+    }
+}
+
+priv fn split_or_noise(mut s: NoiseState) -> (Transport, Transport) fails { HandshakeError } {
+    try { s.split()? } catch {
+        err => fail .Noise(err)
+    }
+}
+
+pub struct XxClient {
+    priv state: NoiseState
+    priv ephemeral: KeyPair
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+    priv policy: CertPolicy
+    priv root_pub: [u8; 32]
+    priv stage: u8
+}
+
+priv fn xx_client_make(pattern: str, static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32], policy: CertPolicy, root_pub: [u8; 32], prebuilt: bool) -> XxClient {
+    let ephemeral = KeyPair.from_secret(ephemeral_secret)
+    let state = NoiseState.new(pattern, prologue)
+    let stage: u8 = if prebuilt { 1 } else { 0 }
+    let client = XxClient { state, ephemeral, static_kp, payload: payload.clone(), policy, root_pub, stage }
+    if prebuilt {
+        client.state.authenticate(ephemeral.public)
+    }
+    client
+}
+
+pub fn XxClient.new(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32], policy: CertPolicy, root_pub: [u8; 32]) -> XxClient {
+    xx_client_make(PATTERN_XX, static_kp, payload, prologue, ephemeral_secret, policy, root_pub, false)
+}
+
+pub fn XxClient.new_fallback(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32], policy: CertPolicy, root_pub: [u8; 32]) -> XxClient {
+    xx_client_make(PATTERN_XXFALLBACK, static_kp, payload, prologue, ephemeral_secret, policy, root_pub, true)
+}
+
+pub fn XxClient.build_client_hello(mut c: XxClient) -> Vec<u8> {
+    if c.stage == 0 {
+        c.state.authenticate(c.ephemeral.public)
+        c.stage = 1
+    }
+    encode_client_hello_msg(ClientHelloMsg {
+        ephemeral: .Some(hs_vec_of(c.ephemeral.public)),
+        static_enc: .None,
+        payload: .None,
+    })
+}
+
+priv fn xx_client_finish_core(mut c: XxClient, server_hello_raw: [u8]) -> (HandshakeDone, ClientFinishMsg) fails { HandshakeError } {
+    if c.stage != 1 {
+        fail .IncompleteResponse
+    }
+    let msg = try { parse_server_hello(server_hello_raw)? } catch {
+        err => {
+            let wrapped = "Error parsing server hello: ".clone()
+            wrapped.push(err.message())
+            fail .CertVerification(wrapped)
+        }
+    }
+    let server_eph = fixed_key(opt_bytes(msg.ephemeral.clone())?, "server ephemeral key")?
+    let static_ct = opt_bytes(msg.static_enc.clone())?
+    let payload_ct = opt_bytes(msg.payload.clone())?
+    c.stage = 3
+    c.state.authenticate(server_eph)
+    mix_or_noise(mut c.state, c.ephemeral.secret, server_eph)?
+    let static_pt = decrypt_or_noise(mut c.state, static_ct.view_of())?
+    if static_pt.len() != 32 {
+        fail .InvalidKeyLength { name: "server static key".clone(), expected: 32, got: static_pt.len() }
+    }
+    let server_static = fixed_key(static_pt, "server static key")?
+    mix_or_noise(mut c.state, c.ephemeral.secret, server_static)?
+    let cert_bytes = decrypt_or_noise(mut c.state, payload_ct.view_of())?
+    let verified = try { verify_chain(cert_bytes.view_of(), server_static, c.policy, c.root_pub)? } catch {
+        err => {
+            let wrapped = "Error verifying server cert: ".clone()
+            wrapped.push(err.message())
+            fail .CertVerification(wrapped)
+        }
+    }
+    let encrypted_static = encrypt_or_noise(mut c.state, c.static_kp.public)?
+    mix_or_noise(mut c.state, c.static_kp.secret, server_eph)?
+    let encrypted_payload = encrypt_or_noise(mut c.state, c.payload.view_of())?
+    let (write, read) = split_or_noise(mut c.state)?
+    c.stage = 2
+    let chain_field: Option<VerifiedChain> = match c.policy {
+        .Strict => .Some(verified)
+        .DangerSkipCertChainVerify => .None
+    }
+    (
+        HandshakeDone {
+            write,
+            read,
+            peer_static: server_static,
+            peer_payload: cert_bytes,
+            server_cert_chain: chain_field,
+        },
+        ClientFinishMsg {
+            static_enc: .Some(encrypted_static),
+            payload: .Some(encrypted_payload),
+        },
+    )
+}
+
+pub fn XxClient.finish_with_client_finish(mut c: XxClient, server_hello_raw: [u8]) -> (HandshakeDone, ClientFinishMsg) fails { HandshakeError } {
+    xx_client_finish_core(mut c, server_hello_raw)?
+}
+
+pub fn XxClient.finish(move c: XxClient, server_hello_raw: [u8]) -> HandshakeDone fails { HandshakeError } {
+    let (done, _finish) = xx_client_finish_core(mut c, server_hello_raw)?
+    done
+}
+
+pub struct IkContinue {
+    pub write: Transport
+    pub read: Transport
+}
+
+pub struct IkFallback {
+    pub ephemeral: KeyPair
+    pub static_kp: KeyPair
+    pub payload: Vec<u8>
+    pub prologue: Vec<u8>
+    pub policy: CertPolicy
+    pub root_pub: [u8; 32]
+    pub server_hello_raw: Vec<u8>
+}
+
+pub enum IkOutcome {
+    Continue(IkContinue)
+    Fallback(IkFallback)
+}
+
+pub fn IkFallback.into_xx_client(f: IkFallback) -> XxClient {
+    XxClient.new_fallback(f.static_kp, f.payload.clone(), f.prologue.view_of(), f.ephemeral.secret, f.policy, f.root_pub)
+}
+
+pub struct IkClient {
+    priv state: NoiseState
+    priv ephemeral: KeyPair
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+    priv prologue: Vec<u8>
+    priv server_static_pub: [u8; 32]
+    priv policy: CertPolicy
+    priv root_pub: [u8; 32]
+    priv stage: u8
+}
+
+pub fn IkClient.new(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32], server_static_pub: [u8; 32], policy: CertPolicy, root_pub: [u8; 32]) -> IkClient {
+    let ephemeral = KeyPair.from_secret(ephemeral_secret)
+    let state = NoiseState.new_ik(prologue)
+    state.authenticate(server_static_pub)
+    IkClient {
+        state,
+        ephemeral,
+        static_kp,
+        payload: payload.clone(),
+        prologue: hs_vec_of(prologue),
+        server_static_pub,
+        policy,
+        root_pub,
+        stage: 0,
+    }
+}
+
+pub fn IkClient.build_client_hello(mut c: IkClient) -> Vec<u8> fails { HandshakeError } {
+    c.state.authenticate(c.ephemeral.public)
+    mix_or_noise(mut c.state, c.ephemeral.secret, c.server_static_pub)?
+    let encrypted_static = encrypt_or_noise(mut c.state, c.static_kp.public)?
+    mix_or_noise(mut c.state, c.static_kp.secret, c.server_static_pub)?
+    let encrypted_payload = encrypt_or_noise(mut c.state, c.payload.view_of())?
+    c.stage = 1
+    encode_client_hello_msg(ClientHelloMsg {
+        ephemeral: .Some(hs_vec_of(c.ephemeral.public)),
+        static_enc: .Some(encrypted_static),
+        payload: .Some(encrypted_payload),
+    })
+}
+
+pub fn IkClient.finish(mut c: IkClient, server_hello_raw: [u8]) -> IkOutcome fails { HandshakeError } {
+    if c.stage != 1 {
+        fail .IncompleteResponse
+    }
+    let msg = parse_server_hello_body(server_hello_raw)?
+    if msg.static_enc.is_some() {
+        c.stage = 2
+        return .Fallback(IkFallback {
+            ephemeral: c.ephemeral,
+            static_kp: c.static_kp,
+            payload: c.payload.clone(),
+            prologue: c.prologue.clone(),
+            policy: c.policy,
+            root_pub: c.root_pub,
+            server_hello_raw: hs_vec_of(server_hello_raw),
+        })
+    }
+    let server_eph = fixed_key(opt_bytes(msg.ephemeral.clone())?, "server ephemeral key")?
+    let payload_ct = opt_bytes(msg.payload.clone())?
+    c.stage = 3
+    c.state.authenticate(server_eph)
+    mix_or_noise(mut c.state, c.ephemeral.secret, server_eph)?
+    mix_or_noise(mut c.state, c.static_kp.secret, server_eph)?
+    let _discarded = decrypt_or_noise(mut c.state, payload_ct.view_of())?
+    let (write, read) = split_or_noise(mut c.state)?
+    c.stage = 2
+    .Continue(IkContinue { write, read })
+}
+
+pub struct XxServer {
+    priv state: NoiseState
+    priv ephemeral: KeyPair
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+    priv stage: u8
+}
+
+priv fn xx_server_make(pattern: str, static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32]) -> XxServer {
+    XxServer {
+        state: NoiseState.new(pattern, prologue),
+        ephemeral: KeyPair.from_secret(ephemeral_secret),
+        static_kp,
+        payload: payload.clone(),
+        stage: 0,
+    }
+}
+
+pub fn XxServer.new_xx(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32]) -> XxServer {
+    xx_server_make(PATTERN_XX, static_kp, payload, prologue, ephemeral_secret)
+}
+
+pub fn XxServer.new_fallback(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32]) -> XxServer {
+    xx_server_make(PATTERN_XXFALLBACK, static_kp, payload, prologue, ephemeral_secret)
+}
+
+pub fn XxServer.respond(mut s: XxServer, client_hello_raw: [u8]) -> Vec<u8> fails { HandshakeError } {
+    if s.stage != 0 {
+        fail .IncompleteResponse
+    }
+    let msg = parse_client_hello_msg(client_hello_raw)?
+    let client_eph = fixed_key(opt_bytes(msg.ephemeral.clone())?, "client ephemeral key")?
+    s.stage = 3
+    s.state.authenticate(client_eph)
+    s.state.authenticate(s.ephemeral.public)
+    mix_or_noise(mut s.state, s.ephemeral.secret, client_eph)?
+    let encrypted_static = encrypt_or_noise(mut s.state, s.static_kp.public)?
+    mix_or_noise(mut s.state, s.static_kp.secret, client_eph)?
+    let encrypted_payload = encrypt_or_noise(mut s.state, s.payload.view_of())?
+    s.stage = 1
+    encode_server_hello_msg(ServerHelloMsg {
+        ephemeral: .Some(hs_vec_of(s.ephemeral.public)),
+        static_enc: .Some(encrypted_static),
+        payload: .Some(encrypted_payload),
+    })
+}
+
+pub fn XxServer.finish(mut s: XxServer, client_finish_raw: [u8]) -> HandshakeDone fails { HandshakeError } {
+    if s.stage != 1 {
+        fail .IncompleteResponse
+    }
+    let msg = parse_client_finish_msg(client_finish_raw)?
+    let static_ct = opt_bytes(msg.static_enc.clone())?
+    let payload_ct = opt_bytes(msg.payload.clone())?
+    s.stage = 3
+    let static_pt = decrypt_or_noise(mut s.state, static_ct.view_of())?
+    if static_pt.len() != 32 {
+        fail .InvalidKeyLength { name: "client static key".clone(), expected: 32, got: static_pt.len() }
+    }
+    let client_static = fixed_key(static_pt, "client static key")?
+    mix_or_noise(mut s.state, s.ephemeral.secret, client_static)?
+    let client_payload = decrypt_or_noise(mut s.state, payload_ct.view_of())?
+    let (read, write) = split_or_noise(mut s.state)?
+    s.stage = 2
+    HandshakeDone {
+        write,
+        read,
+        peer_static: client_static,
+        peer_payload: client_payload,
+        server_cert_chain: .None,
+    }
+}
+
+pub struct IkResponder {
+    priv state: NoiseState
+    priv ephemeral: KeyPair
+    priv static_kp: KeyPair
+    priv payload: Vec<u8>
+    priv prologue: Vec<u8>
+    priv client_static: [u8; 32]
+    priv client_payload: Vec<u8>
+    priv stage: u8
+}
+
+pub fn IkResponder.new(static_kp: KeyPair, payload: Vec<u8>, prologue: [u8], ephemeral_secret: [u8; 32]) -> IkResponder {
+    let state = NoiseState.new_ik(prologue)
+    state.authenticate(static_kp.public)
+    IkResponder {
+        state,
+        ephemeral: KeyPair.from_secret(ephemeral_secret),
+        static_kp,
+        payload: payload.clone(),
+        prologue: hs_vec_of(prologue),
+        client_static: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        client_payload: [],
+        stage: 0,
+    }
+}
+
+pub fn IkResponder.respond(mut s: IkResponder, client_hello_raw: [u8]) -> Vec<u8> fails { HandshakeError } {
+    if s.stage != 0 {
+        fail .IncompleteResponse
+    }
+    let msg = parse_client_hello_msg(client_hello_raw)?
+    let client_eph = fixed_key(opt_bytes(msg.ephemeral.clone())?, "client ephemeral key")?
+    let static_ct = opt_bytes(msg.static_enc.clone())?
+    let payload_ct = opt_bytes(msg.payload.clone())?
+    s.stage = 3
+    s.state.authenticate(client_eph)
+    mix_or_noise(mut s.state, s.static_kp.secret, client_eph)?
+    let static_pt = decrypt_or_noise(mut s.state, static_ct.view_of())?
+    if static_pt.len() != 32 {
+        fail .InvalidKeyLength { name: "client static key".clone(), expected: 32, got: static_pt.len() }
+    }
+    let client_static = fixed_key(static_pt, "client static key")?
+    s.client_static = client_static
+    mix_or_noise(mut s.state, s.static_kp.secret, client_static)?
+    s.client_payload = decrypt_or_noise(mut s.state, payload_ct.view_of())?
+    s.state.authenticate(s.ephemeral.public)
+    mix_or_noise(mut s.state, s.ephemeral.secret, client_eph)?
+    mix_or_noise(mut s.state, s.ephemeral.secret, client_static)?
+    let encrypted_payload = encrypt_or_noise(mut s.state, s.payload.view_of())?
+    s.stage = 1
+    encode_server_hello_msg(ServerHelloMsg {
+        ephemeral: .Some(hs_vec_of(s.ephemeral.public)),
+        static_enc: .None,
+        payload: .Some(encrypted_payload),
+    })
+}
+
+pub fn IkResponder.finish(mut s: IkResponder) -> HandshakeDone fails { HandshakeError } {
+    if s.stage != 1 {
+        fail .IncompleteResponse
+    }
+    let (read, write) = split_or_noise(mut s.state)?
+    s.stage = 2
+    HandshakeDone {
+        write,
+        read,
+        peer_static: s.client_static,
+        peer_payload: s.client_payload.clone(),
+        server_cert_chain: .None,
+    }
+}
+
+pub fn IkResponder.respond_fallback(mut s: IkResponder, client_hello_raw: [u8], fallback_ephemeral_secret: [u8; 32]) -> (XxServer, Vec<u8>) fails { HandshakeError } {
+    if s.stage != 0 {
+        fail .IncompleteResponse
+    }
+    let server = XxServer.new_fallback(s.static_kp, s.payload.clone(), s.prologue.view_of(), fallback_ephemeral_secret)
+    let server2 = server
+    let bytes = server2.respond(client_hello_raw)?
+    s.stage = 2
+    (server2, bytes)
+}
+
+@derive(Copy, Eq)
+pub enum HandshakePattern {
+    Xx
+    Ik([u8; 32])
+}
+
+pub fn select_pattern(registered: bool, cached: Option<VerifiedChain>, ik_failures: u64, now_secs: i64, policy: CertPolicy) -> HandshakePattern {
+    if !policy.reuses_cache() {
+        return .Xx
+    }
+    if !registered {
+        return .Xx
+    }
+    if ik_failures >= IK_FAILURE_THRESHOLD {
+        return .Xx
+    }
+    let chain = match cached {
+        .Some(v) => v
+        .None => return .Xx
+    }
+    if !chain.signature_verified {
+        return .Xx
+    }
+    if now_secs < chain.leaf_not_before || now_secs >= chain.leaf_not_after {
+        return .Xx
+    }
+    if now_secs < chain.intermediate_not_before || now_secs >= chain.intermediate_not_after {
+        return .Xx
+    }
+    .Ik(chain.leaf_key)
+}
