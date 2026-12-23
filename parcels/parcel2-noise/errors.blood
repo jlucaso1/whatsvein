@@ -48,21 +48,27 @@ pub fn NoiseError.code(e: NoiseError) -> str {
 
 pub fn NoiseError.message(e: NoiseError) -> str {
     match e {
-        .InvalidPatternLength { expected, got } => unexpected_length(expected, got, "pattern")
-        .Encrypt(m) => {
-            let out = "encryption failed: "
-            out.push(m)
+        .InvalidPatternLength { expected, got } => {
+            let out = "invalid pattern length: expected "
+            std.text.push_u64(mut out, expected)
+            out.push(", got ")
+            std.text.push_u64(mut out, got)
             out
         }
-        .Decrypt(m) => {
-            let out = "decryption failed: "
-            out.push(m)
-            out
-        }
+        .Encrypt(_) => "AES-GCM encryption failed".clone()
+        .Decrypt(_) => "AES-GCM decryption failed".clone()
         .CiphertextTooShort => "ciphertext too short to contain authentication tag".clone()
-        .HkdfExpandFailed => "HKDF expand failed".clone()
-        .InvalidKeyLength { name, expected, got } => unexpected_length(expected, got, name.clone())
-        .CounterExhausted => "noise counter exhausted".clone()
+        .HkdfExpandFailed => "HKDF expansion failed".clone()
+        .InvalidKeyLength { name, expected, got } => {
+            let out = "invalid key length for "
+            out.push(name.clone())
+            out.push(": expected ")
+            std.text.push_u64(mut out, expected)
+            out.push(", got ")
+            std.text.push_u64(mut out, got)
+            out
+        }
+        .CounterExhausted => "counter exhausted: nonce would be reused after 2^32 messages".clone()
         .FrameTooLarge { max, got } => {
             let out = "frame is too large (max: "
             std.text.push_u64(mut out, max)
@@ -97,6 +103,14 @@ pub fn HandshakeError.code(e: HandshakeError) -> str {
     }
 }
 
+pub fn NoiseError.source(e: NoiseError) -> str {
+    match e {
+        .Encrypt(m) => m.clone(),
+        .Decrypt(m) => m.clone(),
+        _ => "".clone(),
+    }
+}
+
 pub fn HandshakeError.message(e: HandshakeError) -> str {
     match e {
         .ProtoDecode(inner) => {
@@ -116,7 +130,7 @@ pub fn HandshakeError.message(e: HandshakeError) -> str {
             out
         }
         .InvalidLength { name, expected, got } => unexpected_length(expected, got, name.clone())
-        .InvalidKeyLength { name, expected, got } => unexpected_length(expected, got, name.clone())
+        .InvalidKeyLength { .. } => "Invalid key length".clone()
         .Noise(inner) => {
             let out = "Noise protocol error: "
             out.push(inner.message())
@@ -174,7 +188,7 @@ pub fn SendError.message(e: SendError) -> str {
             out
         }
         .Framing(m) => {
-            let out = "Framing: "
+            let out = "framing error: "
             out.push(m)
             out
         }
@@ -190,7 +204,7 @@ pub fn SendError.message(e: SendError) -> str {
         }
         .ChannelClosed => "ChannelClosed: channel closed".clone()
         .Cancelled => "Cancelled: cancelled".clone()
-        .Poisoned(_) => "Poisoned: external error".clone()
+        .Poisoned(_) => "sender poisoned by an earlier transport failure: external error".clone()
     }
 }
 

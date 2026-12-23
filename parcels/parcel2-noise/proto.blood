@@ -115,8 +115,18 @@ priv fn fields_proto(data: [u8]) -> Vec<ProtoField> fails { ProtoError } {
     proto_decode(data)?
 }
 
-priv fn wrong_wire() -> HandshakeError {
-    .ProtoDecode(.Decode("invalid wire type".clone()))
+priv fn wire_mismatch(number: u64, expected: u64, got: u64) -> ProtoError {
+    let msg = "wire type mismatch on field ".clone()
+    std.text.push_u64(mut msg, number)
+    msg.push(": expected ")
+    std.text.push_u64(mut msg, expected)
+    msg.push(", got ")
+    std.text.push_u64(mut msg, got)
+    .Decode(msg)
+}
+
+priv fn wrong_wire(number: u64, got: u64) -> HandshakeError {
+    .ProtoDecode(wire_mismatch(number, 2, got))
 }
 
 priv fn outer_inner(data: [u8], outer: u64) -> Vec<u8> fails { HandshakeError } {
@@ -124,7 +134,7 @@ priv fn outer_inner(data: [u8], outer: u64) -> Vec<u8> fails { HandshakeError } 
     for entry in fields_handshake(data)? {
         if entry.number == outer {
             if entry.wire != 2 {
-                fail wrong_wire()
+                fail wrong_wire(entry.number, entry.wire)
             }
             found = .Some(entry.data.clone())
         }
@@ -147,7 +157,7 @@ pub fn parse_handshake_envelope(data: [u8]) -> HandshakeEnvelope fails { Handsha
         match entry.number {
             2 | 3 | 4 => {
                 if entry.wire != 2 {
-                    fail wrong_wire()
+                    fail wrong_wire(entry.number, entry.wire)
                 }
                 match entry.number {
                     2 => env.client_hello = .Some(entry.data.clone())
@@ -226,7 +236,7 @@ priv fn parse_hello_fields(data: [u8], outer: u64) -> (Option<Vec<u8>>, Option<V
         match entry.number {
             1 | 2 | 3 => {
                 if entry.wire != 2 {
-                    fail wrong_wire()
+                    fail wrong_wire(entry.number, entry.wire)
                 }
                 match entry.number {
                     1 => ephemeral = .Some(entry.data.clone())
@@ -274,13 +284,13 @@ pub fn parse_client_finish_msg(data: [u8]) -> ClientFinishMsg fails { HandshakeE
         match entry.number {
             1 => {
                 if entry.wire != 2 {
-                    fail wrong_wire()
+                    fail wrong_wire(entry.number, entry.wire)
                 }
                 static_enc = .Some(entry.data.clone())
             }
             2 => {
                 if entry.wire != 2 {
-                    fail wrong_wire()
+                    fail wrong_wire(entry.number, entry.wire)
                 }
                 payload = .Some(entry.data.clone())
             }
@@ -330,7 +340,7 @@ pub fn parse_details(data: [u8]) -> CertDetailsMsg fails { ProtoError } {
         match entry.number {
             1 => {
                 if entry.wire != 0 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(1, 0, entry.wire)
                 }
                 if entry.value > 4294967295 {
                     fail proto_fail("variable length integer overflow".clone())
@@ -339,7 +349,7 @@ pub fn parse_details(data: [u8]) -> CertDetailsMsg fails { ProtoError } {
             }
             2 => {
                 if entry.wire != 0 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(2, 0, entry.wire)
                 }
                 if entry.value > 4294967295 {
                     fail proto_fail("variable length integer overflow".clone())
@@ -348,19 +358,19 @@ pub fn parse_details(data: [u8]) -> CertDetailsMsg fails { ProtoError } {
             }
             3 => {
                 if entry.wire != 2 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(3, 2, entry.wire)
                 }
                 msg.key = .Some(entry.data.clone())
             }
             4 => {
                 if entry.wire != 0 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(4, 0, entry.wire)
                 }
                 msg.not_before = .Some(entry.value)
             }
             5 => {
                 if entry.wire != 0 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(5, 0, entry.wire)
                 }
                 msg.not_after = .Some(entry.value)
             }
@@ -389,13 +399,13 @@ pub fn parse_certificate(data: [u8]) -> NoiseCertificateMsg fails { ProtoError }
         match entry.number {
             1 => {
                 if entry.wire != 2 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(1, 2, entry.wire)
                 }
                 msg.details = .Some(entry.data.clone())
             }
             2 => {
                 if entry.wire != 2 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(2, 2, entry.wire)
                 }
                 msg.signature = .Some(entry.data.clone())
             }
@@ -430,13 +440,13 @@ pub fn parse_cert_chain(data: [u8]) -> CertChainMsg fails { ProtoError } {
         match entry.number {
             1 => {
                 if entry.wire != 2 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(1, 2, entry.wire)
                 }
                 msg.leaf = .Some(entry.data.clone())
             }
             2 => {
                 if entry.wire != 2 {
-                    fail proto_fail("invalid wire type".clone())
+                    fail wire_mismatch(2, 2, entry.wire)
                 }
                 msg.intermediate = .Some(entry.data.clone())
             }
