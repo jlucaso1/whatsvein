@@ -9,3 +9,79 @@
 - A failure listed in `tools/known_failures.txt` still runs on CI. It does not fail CI. Remove the line when the parcel passes.
 - Source files over 800 lines are listed in `tools/size_baseline.txt`. The size guard fails on a new file over the limit or growth past the listed count.
 - Blood 0.0.19 has no coverage report. CI reports test counts and verifier metrics per parcel.
+
+## 2026-12-23 effects audit of parcels 1 to 7
+
+Baseline is commit 9d58e2e. LOC counts come from `verifier/metrics.py` over candidate `.blood` files.
+The sealed contracts for parcels 1 to 7 did not change in this work.
+The sealed check runners call the pure cores with fixture bytes, for example `contract/sealed/parcel6/checks/run_checks.py` line 200 and `contract/sealed/parcel2/checks/run_handshake.py` line 406.
+Those signatures stay.
+New live entry points draw from `std.sys.Random` or `std.sys.Clock` under `needs` and call the same cores under `fails`.
+
+| Parcel | Lines before | Lines after | LOC before | LOC after |
+|---|---|---|---|---|
+| parcel1-binary | 5732 | 5732 | 5411 | 5411 |
+| parcel2-noise | 4035 | 4120 | 3722 | 3794 |
+| parcel3-libsignal | 3557 | 3641 | 3266 | 3340 |
+| parcel4-waproto | 2876 | 2915 | 2715 | 2752 |
+| parcel5-storage | 1847 | 1847 | 1703 | 1703 |
+| parcel6-pqxdh | 1363 | 1390 | 1265 | 1289 |
+| parcel7-message | 2018 | 2025 | 1888 | 1893 |
+
+Parcel 1 is declared already correct. No file changed.
+A source scan found no clock, random, store, or net parameters.
+Public functions fail with typed errors, for example `unmarshal` at `parcels/parcel1-binary/decode.blood` line 262.
+The one trait is `ByteWriter` at `parcels/parcel1-binary/encode.blood` line 33.
+Encoders take it as a generic parameter, for example `enc_list_start` at line 68 of the same file.
+Dispatch is compile time. The two writers are `VecWriter` at line 41 and `FailWriter` at line 57.
+
+Parcel 2 was refactored.
+`KeyPair.generate_live` at `parcels/parcel2-noise/keys.blood` line 97 needs `std.sys.Random`.
+The XX, IK, and fallback constructors gained live forms at `parcels/parcel2-noise/handshake.blood` lines 104, 108, 244, 317, 321, and 398.
+`IkResponder.respond_fallback_live` is at line 459 of the same file.
+`select_pattern_live` at line 495 needs `std.sys.Clock` and computes seconds from `Clock.wall()`.
+The sealed constructor at line 85 and the other cores did not change.
+
+Parcel 3 was refactored.
+`KeyPair.generate_live` is at `parcels/parcel3-libsignal/keys.blood` line 47.
+`xeddsa_sign_live` is at `parcels/parcel3-libsignal/xeddsa.blood` line 84.
+`initialize_initiator_live` is at `parcels/parcel3-libsignal/session.blood` line 358.
+`session_decrypt_live` is at line 576 of the same file.
+The sealed cores at lines 305 and 506 did not change.
+Each live form needs `std.sys.Random` and fails with the core error plus `std.os.Errno`.
+
+Parcel 4 was refactored in one place.
+`encode_record_live` at `parcels/parcel4-waproto/record.blood` line 53 draws a 16 byte IV from `std.sys.Random`.
+The sealed core `encode_record` at line 15 did not change.
+The rest of the parcel is declared already correct.
+Wire, schema, and appstate code are pure functions of their inputs and fail with `DecodeError`, `EncodeError`, or `AppStateError`.
+
+Parcel 5 is declared already correct. No file changed.
+`Storage` is a Blood service at `parcels/parcel5-storage/store.blood` line 3 with a memory layer at line 14.
+Load and store helpers need `Storage`, starting at line 41.
+`new_signed_pre_key` at line 150 needs `std.sys.Clock`.
+The sealed runner provides `std.sys.Clock.Fixed` for that call.
+
+Parcel 6 was refactored.
+`encapsulate_live` at `parcels/parcel6-pqxdh/kem.blood` line 175 needs `std.sys.Random` and fails with `KemError` plus `std.os.Errno`.
+The sealed core `encapsulate` at line 146 did not change.
+Seed parameters elsewhere are key material, not ambient randomness.
+
+Parcel 7 was refactored with a refinement type.
+`BotTimestampMs` at `parcels/parcel7-message/constants.blood` line 9 bounds milliseconds by `TIMESTAMP_MIN_MS` and `TIMESTAMP_MAX_MS`.
+The manual range test in `bot_timestamp_ms` became `BotTimestampMs.check` at `parcels/parcel7-message/parse_info.blood` line 372.
+The rest of the parcel is declared already correct.
+Parse, classify, padding, and hash code take all inputs as data and fail with typed errors.
+
+A source scan of parcels 1 to 7 found no closure parameters and no `Result` return types in public functions.
+Every parcel already used `fails` with a named error enum.
+The gaps were ambient randomness and one ambient clock read in parcel 2, plus the manual range test in parcel 7.
+
+Local blood test counts after the changes are parcel 1 passed 26, parcel 2 passed 47, parcel 3 passed 49, parcel 4 passed 14, parcel 5 passed 9, parcel 6 passed 14, and parcel 7 passed 8.
+Local verifier results pass for parcels 3, 5, 6, and 7.
+Parcel 1 code did not change from the baseline tree that CI passed.
+Parcels 2 and 4 each hit one 30 second timeout in a sealed random invariant on this arm64 workbox.
+The same timeouts reproduce on the unmodified 9d58e2e trees, with 260 of 261 parcel 4 checks passing.
+CI on x86_64 is the oracle for those two invariants.
+CI run for the code head c382258 is https://github.com/jlucaso1/whatsvein/actions/runs/51250755434.
+That run passed every parcel job. This file is the only change after that head, so the parcel trees are unchanged.
