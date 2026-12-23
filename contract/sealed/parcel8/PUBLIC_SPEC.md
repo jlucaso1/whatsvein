@@ -29,7 +29,7 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`), MEX operations and debug shapes (`iq/mex*.rs`), usync (`iq/usync.rs`, `iq/usync/query.rs`).
 - Prekeys IQ and identity keys IQ (`iq/prekeys.rs`), privacy settings IQ (`iq/privacy.rs`), blocklist IQ (`iq/blocklist.rs`), bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`), contacts and profile picture IQ (`iq/contacts.rs`).
-- Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope. The expiry rules are a later slice.
+- Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
 - Device notification stanza and business notification stanza (`stanza/devices.rs`, `stanza/business.rs`), receipt stanza handling (`stanza/receipt.rs`).
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
@@ -339,3 +339,39 @@ Chatstate, stanza helpers, vocabularies.
 - Host sorting in media conn parse keeps wire order inside the primary class and inside the non-primary class.
 - Relay latency parsing keeps at most 8 entries and skips bad entries without spending the budget.
 - Round trip through `message_stanza_to_node` and `parse_message_stanza` keeps every field the builder writes.
+
+## 16. Trusted contact tokens
+
+Constants are `TC_TOKEN_BUCKET_DURATION` 604800, `TC_TOKEN_NUM_BUCKETS` 4 and `TC_TOKEN_MAX_DURATION` 15552000, all i64 seconds or counts.
+
+`TcTokenConfig` holds `bucket_duration`, `num_buckets`, `sender_bucket_duration` and `sender_num_buckets`, all i64. `tc_token_config_default()` is 604800, 4, 604800, 4 in field order. `tc_token_config_clamped(cfg)` clamps each duration to the range 1 to `TC_TOKEN_MAX_DURATION` and each count to at least 1.
+
+Bucket math uses truncating i64 division. `tc_token_bucket_index(ts, dur)` is `ts / dur` with the oracle precondition that the duration is at least 1 after clamping. Callers in this section always clamp first.
+
+- `tc_token_expiration_cutoff_with_at(cfg, now)` clamps the config, takes the current receiver bucket, subtracts `num_buckets - 1` with saturation at i64 min, and multiplies by the bucket duration with saturation. The subtraction saturates before the multiplication.
+- `sender_tc_token_expiration_cutoff_with_at(cfg, now)` is the same rule on the sender fields.
+- `is_tc_token_expired_with_at(token_ts, cfg, now)` is true when the token timestamp is below the receiver cutoff.
+- `is_sender_tc_token_expired_at(sender_ts, cfg, now)` is true when the sender timestamp is below the sender cutoff.
+- `should_send_new_tc_token_with_at(sender_ts, cfg, now)` is true when the sender timestamp option is absent. With a timestamp it is true when the bucket index of now under the clamped sender duration is greater than the bucket index of the sender timestamp. A sender timestamp in a later bucket than now gives false.
+
+The oracle also has wrappers that read the current time. Those stay out. The candidate takes `now` as an argument in every rule above, matching the oracle `_at` forms.
+
+`IssuePrivacyTokensSpec` holds `jids` list and `timestamp` i64. `issue_privacy_tokens_new(jids, timestamp)` is the candidate constructor. The oracle constructor without a timestamp reads the clock. The candidate always takes the timestamp.
+Build is `iq_set("privacy", empty PN, Nodes([tokens child]))`. Each token child has tag `token` and attributes `jid` rendered, `t` as decimal timestamp, and `type` set to `trusted_contact`, in that order. An empty jid list gives a `tokens` child with nodes content holding no children.
+
+`ReceivedTcToken` has `jid`, `token` bytes and `timestamp` i64. `issue_privacy_tokens_parse(spec, node)` reads the first `tokens` child. No `tokens` child gives an empty list and success. For each `token` child in order it reads `jid` as an optional JID (absent or bad gives `MissingAttribute("jid")`), then `t` as a required string attribute, then parses `t` as Rust i64. A missing `t` fails with `MissingAttribute("t")`. A bad `t` fails with `InvalidTimestamp` naming the value. A token child with no bytes content is skipped silently after those reads. Bytes content is kept as given.
+
+`ParsedTokenData` has `token` bytes and `timestamp` i64. `parse_privacy_token_notification(node)` reads the first `tokens` child. Absent gives `MissingTokens`. For each `token` child in order, a `type` attribute other than `trusted_contact` skips the child, absent type included. Then `t` reads as in the issue parse, with failures as `MissingAttribute("t")` or `InvalidNotificationTimestamp`. A child with no bytes content is skipped silently.
+
+`TcTokenParseError` has `MissingTokens`, `MissingAttribute(str)`, `InvalidTimestamp` with `value` and kind token, and `InvalidNotificationTimestamp` with `value` and kind token. Codes are the variant names. Messages are `<tokens> child not found`, `missing required attribute {name}`, `invalid timestamp '{value}': {kind message}` and `invalid timestamp '{value}' in privacy_token notification: {kind message}`. Debug equals the message for every variant, as in section 8.
+
+`compute_cs_token(salt, recipient_lid)` is HMAC-SHA256 with the salt as key over the recipient lid string bytes, returned as bytes. `build_cs_token_node(token)` builds tag `cstoken` with bytes content. The `tctoken` node build from section 7 stands.
+
+`PrivacyTokenChoice` is `TcToken`, `CsToken` and `None`. `choose_privacy_token(tc_send_enabled, nct_send_enabled, has_valid_tc_token, can_build_cs_token)` ignores the first argument. A valid tc token gives `TcToken`. Else NCT enabled with a buildable cs token gives `CsToken`. Else `None`.
+
+Candidate additions to section 14.
+
+- `TC_TOKEN_BUCKET_DURATION`, `TC_TOKEN_NUM_BUCKETS`, `TC_TOKEN_MAX_DURATION`, `TcTokenConfig`, `tc_token_config_default()`, `tc_token_config_clamped(cfg)`.
+- `tc_token_bucket_index(ts, dur)`, `is_tc_token_expired_with_at(token_ts, cfg, now)`, `is_sender_tc_token_expired_at(sender_ts, cfg, now)`, `should_send_new_tc_token_with_at(sender_ts, cfg, now)`, `tc_token_expiration_cutoff_with_at(cfg, now)`, `sender_tc_token_expiration_cutoff_with_at(cfg, now)`.
+- `IssuePrivacyTokensSpec`, `issue_privacy_tokens_new(jids, timestamp)`, `issue_privacy_tokens_build(spec)`, `ReceivedTcToken`, `issue_privacy_tokens_parse(spec, node)`, `ParsedTokenData`, `parse_privacy_token_notification(node)`, `TcTokenParseError`.
+- `compute_cs_token(salt, recipient_lid)`, `build_cs_token_node(token)`, `PrivacyTokenChoice`, `choose_privacy_token(tc_send_enabled, nct_send_enabled, has_valid, can_build)`.

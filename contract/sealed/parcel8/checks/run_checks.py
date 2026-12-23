@@ -216,6 +216,18 @@ priv fn connect_failure_key(s: {P}.ConnectFailureStanza) -> str {{
     "${{rk}}|${{ostr(s.location)}}|${{oi32(s.code)}}|${{ou64(s.expire)}}|${{ostr(s.message)}}|${{ostr(s.url)}}|${{ostr(s.logout_message_header)}}|${{ostr(s.logout_message_subtext)}}|${{ostr(s.logout_message_locale)}}|${{lk}}"
 }}
 
+priv fn choice_name(c: {P}.PrivacyTokenChoice) -> str {{
+    match c {{
+        {P}.PrivacyTokenChoice.TcToken => "TcToken",
+        {P}.PrivacyTokenChoice.CsToken => "CsToken",
+        {P}.PrivacyTokenChoice.None => "None",
+    }}
+}}
+
+priv fn cfg_key(c: {P}.TcTokenConfig) -> str {{
+    "${{c.bucket_duration}}|${{c.num_buckets}}|${{c.sender_bucket_duration}}|${{c.sender_num_buckets}}"
+}}
+
 priv fn stanza_key(s: {P}.MessageStanza) -> str {{
     "${{s.from_jid.render()}}|${{ojstr(s.to_jid)}}|${{s.id}}|${{s.timestamp}}|${{s.msg_type}}|${{ojstr(s.sender_lid)}}|${{ojstr(s.participant)}}|${{ojstr(s.participant_pn)}}|${{ostr(s.addressing_mode)}}|${{ostr(s.notify)}}"
 }}
@@ -351,7 +363,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors"):
+                     "message_stanza", "errors", "tctoken"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -1114,6 +1126,134 @@ def gen_invariant(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(kind)
 
 
+
+def blood_cfg(c: dict) -> str:
+    return (f"{P}.TcTokenConfig {{ bucket_duration: {c['bucket_duration']}, num_buckets: {c['num_buckets']}, "
+            f"sender_bucket_duration: {c['sender_bucket_duration']}, sender_num_buckets: {c['sender_num_buckets']} }}")
+
+
+def cfg_key_of(c: dict) -> str:
+    return "|".join(str(c[k]) for k in ("bucket_duration", "num_buckets", "sender_bucket_duration", "sender_num_buckets"))
+
+
+def gen_tc_token(fx: Fixtures, check: dict) -> list[str]:
+    _, case = fx.case(check)
+    kind = check["kind"]
+    if kind == "tc_token.config":
+        consts = case["constants"]
+        lines = [
+            f"assert {P}.TC_TOKEN_BUCKET_DURATION == {consts['bucket_duration']}",
+            f"assert {P}.TC_TOKEN_NUM_BUCKETS == {consts['num_buckets']}",
+            f"assert {P}.TC_TOKEN_MAX_DURATION == {consts['max_duration']}",
+        ]
+        for row in case["table"]:
+            lines.append(
+                f"let c = {blood_cfg(row['fields'])}\n"
+                f"    assert cfg_key(c) == {blood_str(cfg_key_of(row['fields']))}\n"
+                f"    assert cfg_key({P}.tc_token_config_clamped(c)) == {blood_str(cfg_key_of(row['clamped']))}"
+            )
+        lines.append(
+            f"assert cfg_key({P}.tc_token_config_default()) == {blood_str(cfg_key_of(case['table'][0]['fields']))}"
+        )
+        return lines
+    if kind == "tc_token.bucket":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"assert {P}.tc_token_bucket_index({row['ts']}, {row['dur']}) == {row['index']}"
+            )
+        return lines
+    if kind == "tc_token.expired":
+        lines = []
+        for row in case["table"]:
+            fn = "is_tc_token_expired_with_at" if row["which"] == "receiver" else "is_sender_tc_token_expired_at"
+            lines.append(
+                f"assert {P}.{fn}({row['token_ts']}, {blood_cfg(row['cfg'])}, {row['now']}) == {bstr(row['expect'])}"
+            )
+        return lines
+    if kind == "tc_token.should_send":
+        lines = []
+        for row in case["table"]:
+            ts = "Option.None" if row["sender_ts"] is None else f"Option.Some({row['sender_ts']})"
+            lines.append(
+                f"assert {P}.should_send_new_tc_token_with_at({ts}, {blood_cfg(row['cfg'])}, {row['now']}) == {bstr(row['expect'])}"
+            )
+        return lines
+    if kind == "tc_token.cutoff":
+        lines = []
+        for row in case["table"]:
+            fn = "tc_token_expiration_cutoff_with_at" if row["which"] == "receiver" else "sender_tc_token_expiration_cutoff_with_at"
+            lines.append(
+                f"assert {P}.{fn}({blood_cfg(row['cfg'])}, {row['now']}) == {row['expect']}"
+            )
+        return lines
+    if kind == "tc_token.build":
+        jids = ", ".join(f"pj({blood_str(s)})" for s in case["jids"])
+        return [
+            f"let spec = {P}.issue_privacy_tokens_new([{jids}], {case['timestamp']})",
+            f"assert query_key({P}.issue_privacy_tokens_build(spec)) == {blood_str(query_key_of(case['query']))}",
+        ]
+    if kind == "tc_token.parse":
+        expect = case["expect"]
+        if expect["ok"]:
+            want = ";".join("|".join([t["jid"], t["token"], str(t["timestamp"])]) for t in expect["tokens"])
+            body = (
+                f"let toks = {P}.issue_privacy_tokens_parse(spec, node)?\n"
+                "    let out = \"\"\n"
+                "    for tok in toks {\n"
+                "        if out.len() > 0 { out.push(\";\") }\n"
+                "        out.push(\"${tok.jid.render()}|${hex_of(tok.token)}|${tok.timestamp}\")\n"
+                "    }\n"
+                "    out"
+            )
+        else:
+            want = err_key(expect["error"])
+            body = f"let toks = {P}.issue_privacy_tokens_parse(spec, node)?\n    \"OK\""
+        return [
+            f"let node = {blood_node(case['node'])}",
+            f"let spec = {P}.issue_privacy_tokens_new([], 0)",
+            f"let key = try {{ {body} }} catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+            f"assert key == {blood_str(want)}",
+        ]
+    if kind == "tc_token.notification":
+        expect = case["expect"]
+        if expect["ok"]:
+            want = ";".join("|".join([t["token"], str(t["timestamp"])]) for t in expect["tokens"])
+            body = (
+                f"let toks = {P}.parse_privacy_token_notification(node)?\n"
+                "    let out = \"\"\n"
+                "    for tok in toks {\n"
+                "        if out.len() > 0 { out.push(\";\") }\n"
+                "        out.push(\"${hex_of(tok.token)}|${tok.timestamp}\")\n"
+                "    }\n"
+                "    out"
+            )
+        else:
+            want = err_key(expect["error"])
+            body = f"let toks = {P}.parse_privacy_token_notification(node)?\n    \"OK\""
+        return [
+            f"let node = {blood_node(case['node'])}",
+            f"let key = try {{ {body} }} catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+            f"assert key == {blood_str(want)}",
+        ]
+    if kind == "tc_token.cs_token":
+        return [
+            f"assert hex_of({P}.compute_cs_token(hexv({blood_str(case['salt'])}), {blood_str(case['recipient_lid'])})) == {blood_str(case['expect'])}"
+        ]
+    if kind == "tc_token.cs_node":
+        return [
+            f"let got = {P}.build_cs_token_node(hexv({blood_str(case['token'])}))",
+            f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+        ]
+    if kind == "tc_token.choice":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"assert choice_name({P}.choose_privacy_token({bstr(row['tc_send_enabled'])}, {bstr(row['nct_send_enabled'])}, {bstr(row['has_valid'])}, {bstr(row['can_build'])})) == {blood_str(row['expect'])}"
+            )
+        return lines
+    raise ValueError(kind)
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -1132,6 +1272,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_stanza(fx, check) if kind.startswith("stanza.") else gen_wire(fx, check)
     elif kind.startswith("message_stanza."):
         body = gen_message_stanza(fx, check)
+    elif kind.startswith("tc_token."):
+        body = gen_tc_token(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):

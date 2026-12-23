@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-209 checks in `checks.json`. 205 come from fixtures. 4 are runner invariants.
+235 checks in `checks.json`. 231 come from fixtures. 4 are runner invariants.
 
 | Kind | Count |
 |---|---:|
@@ -56,6 +56,17 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | stanza.relay_entries | 5 |
 | status_text.build | 2 |
 | targets.table | 1 |
+| tc_token.bucket | 1 |
+| tc_token.build | 3 |
+| tc_token.choice | 1 |
+| tc_token.config | 1 |
+| tc_token.cs_node | 1 |
+| tc_token.cs_token | 3 |
+| tc_token.cutoff | 1 |
+| tc_token.expired | 1 |
+| tc_token.notification | 5 |
+| tc_token.parse | 8 |
+| tc_token.should_send | 1 |
 | wire.connect_failure_reason | 1 |
 | wire.info_bulletin | 1 |
 | wire.notification_type | 1 |
@@ -101,7 +112,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/spam_report.rs` | 186 | 4 | C, with `types/spam_report.rs` node build and the `tctoken` node build from `iq/tctoken.rs`. |
 | `iq/spec.rs` | 125 | 0 | P. The `IqSpec` contract is rebuilt as build and parse function pairs per spec. The trait itself, the stream spec trait and `ContextualRejection` are out. |
 | `iq/targets.rs` | 54 | 0 | C. Constants and target mapping. |
-| `iq/tctoken.rs` | 1009 | 38 | P. Only `build_tc_token_node` is pinned, through the spam report build. Expiry, issue and token choice logic are a later slice. |
+| `iq/tctoken.rs` | 1009 | 38 | C for bucket math, expiry, should-send, cutoffs, clamping, issue spec build and parse, notification parse, cs token compute and build, and token choice. P for the wrappers that read the current time. The candidate takes `now` as an argument, matching the oracle `_at` forms. |
 | `iq/usync.rs` | 3129 | 57 | F. Usync specs. Later slice. |
 | `iq/usync/query.rs` | 2659 | 19 | F with `usync.rs`. |
 
@@ -190,7 +201,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Call and group call stanzas. VoIP surface.
 - AB props, props catalog and MEX operations. Generated tables plus the stream reader.
 - Usync, prekeys IQ, privacy, blocklist, bot list, business profile, contacts profile picture.
-- Trusted contact token expiry and issue logic.
+- Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
 - Device and business notification stanzas, receipt handling.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
@@ -202,12 +213,12 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 1. Group IQ specs and group notification stanzas.
 2. Device notification, business notification and receipt stanzas.
-3. Trusted contact token logic, privacy settings, blocklist, contacts profile picture.
+3. Privacy settings, blocklist, contacts profile picture.
 4. Prekeys IQ and usync.
 5. AB props and props stream reading, then MEX response parse.
 6. Bot list, business profile, contextual contracts.
 7. Call and group call stanzas.
 
-## First slice status
+## Slice status
 
-The candidate in `parcels/parcel8-iq-stanza` passes all 209 sealed checks through `checks/run_checks.py`, plus its own 3 tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. The candidate in `parcels/parcel8-iq-stanza` passes all 235 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

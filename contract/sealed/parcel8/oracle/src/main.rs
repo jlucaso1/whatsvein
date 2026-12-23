@@ -8,6 +8,7 @@ mod message_stanza;
 mod newsletter;
 mod specs;
 mod stanza_helpers;
+mod tctoken;
 mod wire_tags;
 
 use common::Checks;
@@ -40,6 +41,7 @@ fn main() {
     wire_tags::gen(&out, &mut checks);
     message_stanza::gen(&out, &mut checks);
     errors::gen(&out, &mut checks);
+    tctoken::gen(&out, &mut checks);
 
     checks.reg("invariant.parse_never_traps", "chatstate.json", None, "seeded random nodes fed to chatstate, message stanza and connect failure parses produce a value or a typed error, never a trap");
     checks.reg("invariant.mediaconn_sort_stable", "mediaconn.json", None, "primary hosts keep wire order and sort before fallback and other hosts");
