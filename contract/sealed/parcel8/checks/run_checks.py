@@ -803,6 +803,78 @@ priv fn dn_notif_key(n: parcel8_iq_stanza.DeviceNotification) -> str {
 }
 '''
 
+BN_HELPERS = r'''
+priv fn bn_type_wire(s: str) -> str {
+    match parcel8_iq_stanza.business_notification_type_from_wire(s.clone()) {
+        Option.Some(t) => t.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn bn_type_debug(s: str) -> str {
+    match parcel8_iq_stanza.business_notification_type_from_wire(s.clone()) {
+        Option.Some(t) => t.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn bn_level_wire(s: str) -> str {
+    parcel8_iq_stanza.verified_level_from_wire(s.clone()).wire()
+}
+
+priv fn bn_level_debug(s: str) -> str {
+    parcel8_iq_stanza.verified_level_from_wire(s.clone()).debug()
+}
+
+priv fn bn_obytes(v: Option<Vec<u8>>) -> str {
+    match v {
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn bn_level_key(v: Option<parcel8_iq_stanza.VerifiedLevel>) -> str {
+    match v {
+        Option.Some(l) => l.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn bn_vn_key(v: parcel8_iq_stanza.VerifiedName) -> str {
+    "${ostr(v.name.clone())}|${ostr(v.serial.clone())}|${ostr(v.issuer.clone())}|${bn_level_key(v.verified_level.clone())}|${bn_obytes(v.certificate.clone())}"
+}
+
+priv fn bn_vn_opt_key(v: Option<parcel8_iq_stanza.VerifiedName>) -> str {
+    match v {
+        Option.Some(x) => bn_vn_key(x.clone()),
+        Option.None => "null",
+    }
+}
+
+priv fn bn_sub_key(s: parcel8_iq_stanza.BusinessSubscription) -> str {
+    "${s.id}~${s.status}~${oi64(s.expiration_date.clone())}~${oi64(s.creation_time.clone())}"
+}
+
+priv fn bn_notif_key(n: parcel8_iq_stanza.BusinessNotification) -> str {
+    let products = ""
+    for p in n.product_ids.clone() {
+        if products.len() > 0 { products.push(",") }
+        products.push(p.clone())
+    }
+    let collections = ""
+    for c in n.collection_ids.clone() {
+        if collections.len() > 0 { collections.push(",") }
+        collections.push(c.clone())
+    }
+    let subs = ""
+    for s in n.subscriptions.clone() {
+        if subs.len() > 0 { subs.push(";") }
+        subs.push(bn_sub_key(s.clone()))
+    }
+    "${n.from.render()}|${n.stanza_id}|${n.timestamp}|${n.notification_type.wire()}|${n.notification_type.debug()}|${ojstr(n.jid.clone())}|${ostr(n.hash.clone())}|${bn_vn_opt_key(n.verified_name.clone())}|[${products}]|[${collections}]|[${subs}]|${bstr(parcel8_iq_stanza.business_notification_is_removed(n.clone()))}|${bstr(parcel8_iq_stanza.business_notification_is_verified_name_update(n.clone()))}|${bstr(parcel8_iq_stanza.business_notification_is_profile_update(n.clone()))}"
+}
+'''
+
 
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -933,7 +1005,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -2903,6 +2975,55 @@ def gen_devicenotif(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown devicenotif kind {kind}")
 
 
+def bn_expect(case: dict) -> str:
+    expect = case["expect"]
+    if expect["ok"]:
+        return expect["key"]
+    err = expect["error"]
+    return f"{err['code']}|{err['message']}|{err['debug']}"
+
+
+def gen_businessnotif(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    err_catch = 'catch { e => "${e.code()}|${e.message()}|${e.debug()}" }'
+
+    if kind == "businessnotif.type_wire":
+        lines = []
+        for row in case["table"]:
+            wire = row["wire"] if row["wire"] is not None else "null"
+            debug = row["debug"] if row["debug"] is not None else "null"
+            lines.append(
+                f"assert bn_type_wire({blood_str(row['input'])}) == {blood_str(wire)}\n"
+                f"    assert bn_type_debug({blood_str(row['input'])}) == {blood_str(debug)}"
+            )
+        return lines
+    if kind == "businessnotif.verified_level":
+        lines = []
+        for row in case["table"]:
+            lines.append(
+                f"assert bn_level_wire({blood_str(row['input'])}) == {blood_str(row['wire'])}\n"
+                f"    assert bn_level_debug({blood_str(row['input'])}) == {blood_str(row['debug'])}"
+            )
+        return lines
+
+    node = blood_node(case["node"])
+    want = blood_str(bn_expect(case))
+
+    if kind == "businessnotif.verified_name_parse":
+        return [f"assert bn_vn_key({P}.parse_verified_name({node})) == {want}"]
+
+    def key_assert(call: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {want}",
+        ]
+
+    if kind == "businessnotif.notification_parse":
+        return key_assert(f"bn_notif_key({P}.parse_business_notification({node})?)")
+    raise ValueError(f"unknown businessnotif kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -2931,6 +3052,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_groupnotif(fx, check)
     elif kind.startswith("devicenotif."):
         body = gen_devicenotif(fx, check)
+    elif kind.startswith("businessnotif."):
+        body = gen_businessnotif(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -2968,7 +3091,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

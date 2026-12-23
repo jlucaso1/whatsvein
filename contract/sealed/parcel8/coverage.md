@@ -7,10 +7,14 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-932 checks in `checks.json`. 928 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. The first 844 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 5a and wrote identical device fixtures and checks both times. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
+1014 checks in `checks.json`. 1010 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. The first 932 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 5b and wrote identical business fixtures and checks both times. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
+| businessnotif.notification_parse | 53 |
+| businessnotif.type_wire | 1 |
+| businessnotif.verified_level | 1 |
+| businessnotif.verified_name_parse | 27 |
 | chatstate.child_build | 3 |
 | chatstate.from_child | 5 |
 | chatstate.parse | 15 |
@@ -195,7 +199,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 | File | Lines | Tests | Status |
 |---|---:|---:|---|
-| `stanza/business.rs` | 707 | 12 | F in slice 1 to 5a. Slice 5b in PUBLIC_SPEC section 21 covers the business notification parse, the verified name parse with certificate fill, and the product, collection and subscription reads. |
+| `stanza/business.rs` | 707 | 12 | C in slice 5b. PUBLIC_SPEC section 21 pins the notification envelope and branch chain, the verified name parse, and the certificate protobuf fill. |
 | `stanza/call.rs` | 3778 | 70 | F. Call stanza parse and offer ack build. Out of scope for this parcel. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | C in slice 5a. PUBLIC_SPEC section 20 pins the type wire table, the key index list and device element parse and build, the operation parse with remove over add over update priority, the notification parse, the user read and the lid pn mapping. |
@@ -286,6 +290,12 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Device remove reads the key index list and its timestamp before the device child. A zero remove timestamp therefore beats a missing device error. Add accepts a zero timestamp.
 - Signed key index bytes on parse are present only for non-empty bytes content. The build writes present signed bytes as bytes content, empty bytes included.
 - The lid pn mapping uses the exact lid server on both sides. Hosted and hosted.lid JIDs do not count as lid, so a hosted from with a lid attr still gives a mapping and a hosted.lid lid attr gives none.
+- Business content branches fall through when they give no result. A remove or verified_name child with neither a readable jid nor a hash does not return, and only the first such child is read. The parsed verified name is dropped on that fallthrough.
+- Business product catalog returns Product when any product id was read and drops the collection list it also read. A profile child always returns and blocks the catalog and subscriptions branches.
+- Business timestamp text above the u64 range reads as unreadable and gives 0. A parsed value above i64 max is a TimestampOutOfRange error instead.
+- Verified name child fallback reads String content only. A first name child with bytes content gives absent even when a later name child holds a string.
+- Certificate fill follows prost decode rules. A known field with the wrong wire type fails the whole decode and fills nothing. Unknown fields and groups skip. LocalizedName entries decode and validate but their values are not read. Repeated scalar fields keep the last value.
+- Business notification type try_from fails on unknown strings. The wire_default marker does not make the conversion infallible. Verified level keeps unknown strings in Other, empty string included.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -300,6 +310,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The generated envelope program in `envelope_generated.rs` and its value runtime in `envelope_runtime.rs` are not ported as a program. The candidate reads the envelope fields directly in the oracle order. Fixture cases pin the observable order, including destination checks, the participant_pn diagnostic and the id read after actions.
 - The create node description id is random in the oracle. The extractor builds the oracle node, replaces the description id attribute with the case input id, and records that node as expect. The rest of the node must match the oracle output exactly or extraction aborts. The set description spec sets the id field after construction to the same input id.
 - Device notification types need no replica. The extractor calls the public oracle forms directly. Those are `DeviceNotification::try_parse`, `DeviceOperation::try_from_child`, and the `ProtocolNode` parse and build forms for `KeyIndexInfo` and `DeviceElement`. Error code, message and debug text come from the oracle error value on every error case. The extractor ran twice and wrote byte-identical device fixtures and checks. The first 844 checks in `checks.json` are deep equal to the slice 4b seal.
+- Business notification types need no replica. The extractor calls the public oracle forms directly. Those are `BusinessNotification::try_parse` and `VerifiedName::from_node`. Error code, message and debug text come from the oracle error value on every error case. Certificate inputs are hand-encoded protobuf byte strings in the extractor. The oracle decodes them through the waproto codec in `from_node`, so every fill and no-fill outcome is an oracle result. The extractor ran twice and wrote byte-identical business fixtures and checks. The first 932 checks in `checks.json` are deep equal to the slice 5a seal.
 
 ## Declared gaps
 
@@ -311,6 +322,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Trusted contact token wrappers that read the current time. The `_at` forms with an explicit instant are pinned.
 - Contextual response contracts and the passive contextual parse.
 - Device notification dispatch in the client, cache updates and lid learning calls. The parse and build forms in slice 5a are pinned. The calls a client makes with a parsed result stay out.
+- Business notification dispatch in the client. The parse forms in slice 5b are pinned. The calls a client makes with a parsed result stay out.
 - Receipt dispatch in the client. The pure receipt helpers are slice 3.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
 - The ProtocolText diagnostic rendering inside `IqError.ServerError` and `IqError.UnexpectedResponseType` messages and debug text (known protocol atoms from the token dictionary, short numeric normalization, or `other(len=N)`). Candidate renders those fields plainly. Checks pin codes and structured fields for the affected constructs.
@@ -324,7 +336,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 1. Group IQ specs (`iq/groups.rs`). Slice 4a, PUBLIC_SPEC section 18.
 2. Group notification stanzas (`stanza/groups.rs`) with normalization, create, link, unlink and suggestion siblings. Slice 4b, PUBLIC_SPEC section 19.
 3. Device notification stanza (`stanza/devices.rs`). Slice 5a, PUBLIC_SPEC section 20.
-4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21, declared next. Receipt pure helpers were slice 3 in section 17.
+4. Business notification stanza (`stanza/business.rs`). Slice 5b, PUBLIC_SPEC section 21. Receipt pure helpers were slice 3 in section 17.
 5. Privacy settings, blocklist, contacts profile picture.
 6. Prekeys IQ and usync.
 7. AB props and props stream reading, then MEX response parse.
@@ -333,4 +345,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b, business notifications under PUBLIC_SPEC section 21, is declared next. Its checks land with its contract update. The candidate in `parcels/parcel8-iq-stanza` passes all 932 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 1014 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
