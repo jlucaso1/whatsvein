@@ -1,0 +1,93 @@
+namespace parcel8_iq_stanza
+
+pub enum MessageStanzaError {
+    UnexpectedTag { expected: str, actual: str }
+    MissingAttribute { name: str }
+    MissingAttr(str),
+}
+
+pub fn MessageStanzaError.code(e: MessageStanzaError) -> str {
+    match e {
+        MessageStanzaError.UnexpectedTag { expected: _, actual: _ } => "UnexpectedTag",
+        MessageStanzaError.MissingAttribute { name: _ } => "MissingAttribute",
+        MessageStanzaError.MissingAttr(_) => "MissingAttr",
+    }
+}
+
+pub fn MessageStanzaError.message(e: MessageStanzaError) -> str {
+    match e {
+        MessageStanzaError.UnexpectedTag { expected, actual } => "expected <${expected}>, got <${actual}>",
+        MessageStanzaError.MissingAttribute { name } => "missing required attribute '${name}'",
+        MessageStanzaError.MissingAttr(s) => "Missing required attribute: ${s}",
+    }
+}
+
+pub fn MessageStanzaError.debug(e: MessageStanzaError) -> str {
+    match e {
+        MessageStanzaError.UnexpectedTag { expected, actual } => "UnexpectedTag { expected: ${quote_debug_str(expected)}, actual: ${quote_debug_str(actual)} }",
+        MessageStanzaError.MissingAttribute { name } => "MissingAttribute { name: ${quote_debug_str(name)} }",
+        MessageStanzaError.MissingAttr(s) => "Binary(MissingAttr(${quote_debug_str(s)}))",
+    }
+}
+
+pub struct MessageStanza {
+    pub from_jid: Jid,
+    pub to_jid: Option<Jid>,
+    pub id: str,
+    pub timestamp: str,
+    pub msg_type: str,
+    pub sender_lid: Option<Jid>,
+    pub participant: Option<Jid>,
+    pub participant_pn: Option<Jid>,
+    pub addressing_mode: Option<str>,
+    pub notify: Option<str>,
+}
+
+pub fn parse_message_stanza(node: Node) -> MessageStanza fails { MessageStanzaError } {
+    if node.tag != "message" {
+        fail MessageStanzaError.UnexpectedTag { expected: "message", actual: node.tag.clone() }
+    }
+    let from_jid: Jid = match optional_attr_jid(node.clone(), "from") {
+        Option.Some(j) => j,
+        Option.None => fail MessageStanzaError.MissingAttribute { name: "from" },
+    }
+    let to_jid = optional_attr_jid(node.clone(), "to")
+    let id = match optional_attr(node.clone(), "id") {
+        Option.Some(v) => v,
+        Option.None => fail MessageStanzaError.MissingAttr("id"),
+    }
+    let timestamp = match optional_attr(node.clone(), "t") {
+        Option.Some(v) => v,
+        Option.None => fail MessageStanzaError.MissingAttr("t"),
+    }
+    let msg_type = match optional_attr(node.clone(), "type") {
+        Option.Some(v) => v,
+        Option.None => "text",
+    }
+    MessageStanza {
+        from_jid,
+        to_jid,
+        id,
+        timestamp,
+        msg_type,
+        sender_lid: optional_attr_jid(node.clone(), "sender_lid"),
+        participant: optional_attr_jid(node.clone(), "participant"),
+        participant_pn: optional_attr_jid(node.clone(), "participant_pn"),
+        addressing_mode: optional_attr(node.clone(), "addressing_mode"),
+        notify: optional_attr(node.clone(), "notify"),
+    }
+}
+
+pub fn message_stanza_to_node(stanza: MessageStanza) -> Node {
+    let attrs: Vec<Attr> = [Attr { key: "from", value: stanza.from_jid.render() }]
+    match stanza.to_jid.clone() { Option.Some(j) => attrs.push(Attr { key: "to", value: j.render() }), Option.None => {} }
+    attrs.push(Attr { key: "id", value: stanza.id.clone() })
+    attrs.push(Attr { key: "t", value: stanza.timestamp.clone() })
+    attrs.push(Attr { key: "type", value: stanza.msg_type.clone() })
+    match stanza.sender_lid.clone() { Option.Some(j) => attrs.push(Attr { key: "sender_lid", value: j.render() }), Option.None => {} }
+    match stanza.participant.clone() { Option.Some(j) => attrs.push(Attr { key: "participant", value: j.render() }), Option.None => {} }
+    match stanza.participant_pn.clone() { Option.Some(j) => attrs.push(Attr { key: "participant_pn", value: j.render() }), Option.None => {} }
+    match stanza.addressing_mode.clone() { Option.Some(v) => attrs.push(Attr { key: "addressing_mode", value: v.clone() }), Option.None => {} }
+    match stanza.notify.clone() { Option.Some(v) => attrs.push(Attr { key: "notify", value: v.clone() }), Option.None => {} }
+    Node { tag: "message", attrs: attrs.clone(), content: NodeContent.Empty }
+}

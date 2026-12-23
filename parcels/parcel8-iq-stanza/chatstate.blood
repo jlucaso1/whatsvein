@@ -1,0 +1,92 @@
+namespace parcel8_iq_stanza
+
+@derive(Copy, Eq)
+pub enum ChatActivity {
+    Typing,
+    RecordingAudio,
+    Idle,
+}
+
+pub fn chat_activity_child(activity: ChatActivity) -> Node {
+    match activity {
+        ChatActivity.Typing => Node { tag: "composing", attrs: [], content: NodeContent.Empty },
+        ChatActivity.RecordingAudio => Node { tag: "composing", attrs: [Attr { key: "media", value: "audio" }], content: NodeContent.Empty },
+        ChatActivity.Idle => Node { tag: "paused", attrs: [], content: NodeContent.Empty },
+    }
+}
+
+pub fn chat_activity_from_child(child: Node) -> ChatActivity {
+    match child.tag.clone() {
+        "composing" => {
+            match optional_attr(child.clone(), "media") {
+                Option.Some(v) => {
+                    if v == "audio" { ChatActivity.RecordingAudio } else { ChatActivity.Typing }
+                },
+                Option.None => ChatActivity.Typing,
+            }
+        },
+        _ => ChatActivity.Idle,
+    }
+}
+
+pub enum ChatstateParseError {
+    WrongTag(str),
+    SelfEcho,
+    MissingFrom,
+}
+
+pub fn ChatstateParseError.code(e: ChatstateParseError) -> str {
+    match e {
+        ChatstateParseError.WrongTag(_) => "WrongTag",
+        ChatstateParseError.SelfEcho => "SelfEcho",
+        ChatstateParseError.MissingFrom => "MissingFrom",
+    }
+}
+
+pub fn ChatstateParseError.message(e: ChatstateParseError) -> str {
+    match e {
+        ChatstateParseError.WrongTag(tag) => "expected <chatstate>, got <${tag}>",
+        ChatstateParseError.SelfEcho => "self-echo chatstate (has 'to' but no 'from')",
+        ChatstateParseError.MissingFrom => "missing required attribute 'from'",
+    }
+}
+
+pub fn ChatstateParseError.debug(e: ChatstateParseError) -> str {
+    match e {
+        ChatstateParseError.WrongTag(tag) => "WrongTag(${quote_debug_str(tag)})",
+        ChatstateParseError.SelfEcho => "SelfEcho",
+        ChatstateParseError.MissingFrom => "MissingFrom",
+    }
+}
+
+pub enum ChatstateSource {
+    User { from: Jid }
+    Group { from: Jid, participant: Jid }
+}
+
+pub struct ChatstateStanza {
+    pub source: ChatstateSource,
+    pub state: ChatActivity,
+}
+
+pub fn parse_chatstate(node: Node) -> ChatstateStanza fails { ChatstateParseError } {
+    if node.tag != "chatstate" {
+        fail ChatstateParseError.WrongTag(node.tag.clone())
+    }
+    let from = match optional_attr_jid(node.clone(), "from") {
+        Option.Some(j) => j,
+        Option.None => {
+            match optional_attr_jid(node.clone(), "to") {
+                Option.Some(_) => fail ChatstateParseError.SelfEcho,
+                Option.None => fail ChatstateParseError.MissingFrom,
+            }
+        }
+    }
+    let source = match optional_attr_jid(node.clone(), "participant") {
+        Option.Some(participant) => ChatstateSource.Group { from: from.clone(), participant },
+        Option.None => ChatstateSource.User { from: from.clone() },
+    }
+    let kids = node_children(node.clone())
+    let state = if kids.is_empty() { ChatActivity.Idle } else { chat_activity_from_child(kids[0].clone()) }
+    ChatstateStanza { source, state }
+}

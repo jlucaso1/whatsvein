@@ -1,0 +1,287 @@
+namespace parcel8_iq_stanza
+
+pub fn notification_timestamp_secs(node: Node) -> Option<u64> {
+    match optional_attr_u64(node.clone(), "t") {
+        Option.Some(v) => {
+            if v <= 8210266876799 {
+                Option.Some(v)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct DisappearingMode {
+    pub duration: u32,
+    pub setting_timestamp: u64,
+}
+
+pub fn parse_disappearing_mode(node: Node) -> Option<DisappearingMode> {
+    let dm = match node_first_child(node.clone(), "disappearing_mode") {
+        Option.Some(n) => n,
+        Option.None => return Option.None,
+    }
+    let duration: u32 = match optional_attr_u64(dm.clone(), "duration") {
+        Option.Some(v) => {
+            if v <= 4294967295 { v.to_u32() } else { 0 }
+        },
+        Option.None => 0,
+    }
+    let setting_timestamp = match optional_attr_u64(dm.clone(), "t") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    Option.Some(DisappearingMode { duration, setting_timestamp })
+}
+
+pub enum ConnectFailureReason {
+    Generic,
+    LoggedOut,
+    TempBanned,
+    AccountLocked,
+    UnknownLogout,
+    ClientOutdated,
+    BadUserAgent,
+    CatExpired,
+    CatInvalid,
+    NotFound,
+    ClientUnknown,
+    InternalServerError,
+    ServiceUnavailable,
+    Unknown(i32),
+}
+
+pub fn ConnectFailureReason.code(r: ConnectFailureReason) -> i32 {
+    match r {
+        ConnectFailureReason.Generic => 400,
+        ConnectFailureReason.LoggedOut => 401,
+        ConnectFailureReason.TempBanned => 402,
+        ConnectFailureReason.AccountLocked => 403,
+        ConnectFailureReason.UnknownLogout => 406,
+        ConnectFailureReason.ClientOutdated => 405,
+        ConnectFailureReason.BadUserAgent => 409,
+        ConnectFailureReason.CatExpired => 413,
+        ConnectFailureReason.CatInvalid => 414,
+        ConnectFailureReason.NotFound => 415,
+        ConnectFailureReason.ClientUnknown => 418,
+        ConnectFailureReason.InternalServerError => 500,
+        ConnectFailureReason.ServiceUnavailable => 503,
+        ConnectFailureReason.Unknown(n) => n,
+    }
+}
+
+pub fn ConnectFailureReason.is_logged_out(r: ConnectFailureReason) -> bool {
+    match r {
+        ConnectFailureReason.LoggedOut => true,
+        ConnectFailureReason.AccountLocked => true,
+        ConnectFailureReason.UnknownLogout => true,
+        _ => false,
+    }
+}
+
+pub fn ConnectFailureReason.should_reconnect(r: ConnectFailureReason) -> bool {
+    match r {
+        ConnectFailureReason.ServiceUnavailable => true,
+        ConnectFailureReason.InternalServerError => true,
+        _ => false,
+    }
+}
+
+pub fn connect_failure_reason_from_code(n: i32) -> ConnectFailureReason {
+    match n {
+        400 => ConnectFailureReason.Generic,
+        401 => ConnectFailureReason.LoggedOut,
+        402 => ConnectFailureReason.TempBanned,
+        403 => ConnectFailureReason.AccountLocked,
+        406 => ConnectFailureReason.UnknownLogout,
+        405 => ConnectFailureReason.ClientOutdated,
+        409 => ConnectFailureReason.BadUserAgent,
+        413 => ConnectFailureReason.CatExpired,
+        414 => ConnectFailureReason.CatInvalid,
+        415 => ConnectFailureReason.NotFound,
+        418 => ConnectFailureReason.ClientUnknown,
+        500 => ConnectFailureReason.InternalServerError,
+        503 => ConnectFailureReason.ServiceUnavailable,
+        _ => ConnectFailureReason.Unknown(n),
+    }
+}
+
+pub fn is_logged_out(r: ConnectFailureReason) -> bool {
+    r.is_logged_out()
+}
+
+pub fn should_reconnect(r: ConnectFailureReason) -> bool {
+    r.should_reconnect()
+}
+
+pub struct LogoutMessage {
+    pub header: Option<str>,
+    pub subtext: Option<str>,
+    pub locale: Option<str>,
+}
+
+pub struct ConnectFailureStanza {
+    pub reason: Option<ConnectFailureReason>,
+    pub location: Option<str>,
+    pub code: Option<i32>,
+    pub expire: Option<u64>,
+    pub message: Option<str>,
+    pub url: Option<str>,
+    pub logout_message_header: Option<str>,
+    pub logout_message_subtext: Option<str>,
+    pub logout_message_locale: Option<str>,
+}
+
+priv fn fit_i32(v: Option<u64>) -> Option<i32> {
+    match v {
+        Option.Some(n) => {
+            if n <= 2147483647 { Option.Some(n.to_i32()) } else { Option.None }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_connect_failure(node: Node) -> ConnectFailureStanza {
+    let reason: Option<ConnectFailureReason> = match fit_i32(optional_attr_u64(node.clone(), "reason")) {
+        Option.Some(n) => Option.Some(connect_failure_reason_from_code(n)),
+        Option.None => Option.None,
+    }
+    ConnectFailureStanza {
+        reason,
+        location: optional_attr(node.clone(), "location"),
+        code: fit_i32(optional_attr_u64(node.clone(), "code")),
+        expire: optional_attr_u64(node.clone(), "expire"),
+        message: optional_attr(node.clone(), "message"),
+        url: optional_attr(node.clone(), "url"),
+        logout_message_header: optional_attr(node.clone(), "logout_message_header"),
+        logout_message_subtext: optional_attr(node.clone(), "logout_message_subtext"),
+        logout_message_locale: optional_attr(node.clone(), "logout_message_locale"),
+    }
+}
+
+pub fn connect_failure_logout_message(stanza: ConnectFailureStanza) -> Option<LogoutMessage> {
+    let has_header = match stanza.logout_message_header.clone() { Option.Some(_) => true, Option.None => false }
+    let has_subtext = match stanza.logout_message_subtext.clone() { Option.Some(_) => true, Option.None => false }
+    if !has_header && !has_subtext {
+        return Option.None
+    }
+    Option.Some(LogoutMessage {
+        header: stanza.logout_message_header.clone(),
+        subtext: stanza.logout_message_subtext.clone(),
+        locale: stanza.logout_message_locale.clone(),
+    })
+}
+
+@derive(Copy, Eq)
+pub enum RelayLatencyKind {
+    Normal,
+    Xpop,
+}
+
+pub fn RelayLatencyKind.wire(k: RelayLatencyKind) -> str {
+    match k {
+        RelayLatencyKind.Normal => "latency",
+        RelayLatencyKind.Xpop => "xlatency",
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PackedRelayLatency {
+    pub value: u32,
+}
+
+pub fn PackedRelayLatency.new(raw: u32) -> PackedRelayLatency {
+    PackedRelayLatency { value: raw }
+}
+
+pub fn PackedRelayLatency.raw(v: PackedRelayLatency) -> u32 {
+    v.value
+}
+
+pub fn PackedRelayLatency.round(v: PackedRelayLatency) -> u8 {
+    ((v.value / 33554432) % 64).to_u8()
+}
+
+pub fn PackedRelayLatency.rtt_ms(v: PackedRelayLatency) -> Option<i32> {
+    let low: u32 = v.value % 16777216
+    if low == 8388607 {
+        return Option.None
+    }
+    if low >= 8388608 {
+        Option.Some((low.to_i64() - 16777216).to_i32())
+    } else {
+        Option.Some(low.to_i32())
+    }
+}
+
+pub struct RelayLatencyEntry {
+    pub kind: RelayLatencyKind,
+    pub latency: PackedRelayLatency,
+    pub relay_name: Option<str>,
+    pub address: Vec<u8>,
+}
+
+pub fn parse_relay_latency_entries(node: Node) -> Vec<RelayLatencyEntry> {
+    let out: Vec<RelayLatencyEntry> = []
+    for child in node_children(node.clone()) {
+        if out.len() < MAX_RELAY_LATENCY_ENTRIES && child.tag == "te" {
+            let kind = RelayLatencyKind.Normal
+            let raw: u32 = 0
+            let found = false
+            match relay_attr_latency(child.clone(), "latency") {
+                Option.Some(v) => {
+                    kind = RelayLatencyKind.Normal
+                    raw = v
+                    found = true
+                },
+                Option.None => {}
+            }
+            if !found {
+                match relay_attr_latency(child.clone(), "xlatency") {
+                    Option.Some(v) => {
+                        kind = RelayLatencyKind.Xpop
+                        raw = v
+                        found = true
+                    },
+                    Option.None => {}
+                }
+            }
+            if found {
+                match node_bytes_content(child.clone()) {
+                    Option.Some(address) => {
+                        if address.len() == 6 || address.len() == 18 {
+                            out.push(RelayLatencyEntry {
+                                kind,
+                                latency: PackedRelayLatency.new(raw),
+                                relay_name: optional_attr(child.clone(), "relay_name"),
+                                address: address.clone(),
+                            })
+                        }
+                    },
+                    Option.None => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn relay_attr_latency(child: Node, key: str) -> Option<u32> {
+    match node_attr(child.clone(), key) {
+        Option.Some(s) => match rust_parse_i32_opt(s) {
+            Option.Some(v) => Option.Some(wrap_i32_to_u32(v)),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn wrap_i32_to_u32(v: i32) -> u32 {
+    if v >= 0 {
+        v.to_u32()
+    } else {
+        (4294967296 + v.to_i64()).to_u32()
+    }
+}
