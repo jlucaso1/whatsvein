@@ -1,0 +1,247 @@
+namespace parcel6_pqxdh
+
+pub const MAX_MESSAGE_SIZE_P6: u64 = 16777216
+pub const MAX_STORAGE_SIZE_P6: u64 = 134217728
+pub const MAX_STORED_FIELDS_P6: u64 = 131072
+
+pub fn p6_write_varint(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push_byte(((v & 127) | 128).to_u8())
+        v >>= 7
+    }
+    out.push_byte(v.to_u8())
+}
+
+pub fn p6_write_uint_field(mut out: std.bytes.Bytes, number: u32, value: u64) {
+    p6_write_varint(mut out, number.to_u64() << 3)
+    p6_write_varint(mut out, value)
+}
+
+pub fn p6_write_bytes_field(mut out: std.bytes.Bytes, number: u32, data: [u8]) {
+    p6_write_varint(mut out, (number.to_u64() << 3) | 2)
+    p6_write_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+pub fn p6_write_fixed64_field(mut out: std.bytes.Bytes, number: u32, value: u64) {
+    p6_write_varint(mut out, (number.to_u64() << 3) | 1)
+    let i: u64 = 0
+    while i < 8 {
+        out.push_byte(((value >> (8 * i)) & 255).to_u8())
+        i += 1
+    }
+}
+
+@derive(Eq)
+pub enum ProtoVal {
+    Varint(u64)
+    Bytes(Vec<u8>)
+    Fixed64(u64)
+    Fixed32
+}
+
+pub struct ProtoReaderP6 {
+    pub data: Vec<u8>
+    pub pos: u64
+}
+
+pub fn ProtoReaderP6.new(data: Vec<u8>) -> ProtoReaderP6 {
+    ProtoReaderP6 { data: data.clone(), pos: 0 }
+}
+
+pub fn ProtoReaderP6.read_varint(mut r: ProtoReaderP6) -> u64 fails { KemError } {
+    if r.pos >= r.data.len() {
+        fail .Encoding("truncated varint")
+    }
+    let first = r.data[r.pos].to_u64()
+    r.pos += 1
+    if first < 128 {
+        return first
+    }
+    r.read_varint_tail(first & 127)?
+}
+
+pub fn ProtoReaderP6.read_varint_tail(mut r: ProtoReaderP6, value: u64) -> u64 fails { KemError } {
+    let acc = value
+    let i: u64 = 1
+    while i < 10 {
+        if r.pos >= r.data.len() {
+            fail .Encoding("truncated varint")
+        }
+        let byte = r.data[r.pos].to_u64()
+        r.pos += 1
+        if i == 9 && byte > 1 {
+            fail .Encoding("varint overflow")
+        }
+        acc |= (byte & 127) << (7 * i)
+        if byte & 128 == 0 {
+            return acc
+        }
+        i += 1
+    }
+    fail .Encoding("varint overflow")
+}
+
+pub fn ProtoReaderP6.take(mut r: ProtoReaderP6, size: u64) -> Vec<u8> fails { KemError } {
+    if size > r.data.len() - r.pos {
+        fail .Encoding("truncated field")
+    }
+    let out = r.data.slice(r.pos, r.pos + size)
+    r.pos += size
+    out
+}
+
+pub fn ProtoReaderP6.next(mut r: ProtoReaderP6) -> Option<(u32, ProtoVal)> fails { KemError } {
+    if r.pos >= r.data.len() {
+        return .None
+    }
+    let tag = r.read_varint()?
+    let field = tag >> 3
+    if field > 4294967295 {
+        fail .Encoding("field number overflow")
+    }
+    if field == 0 || field > 536870911 {
+        fail .Encoding("invalid field number")
+    }
+    let number = field.to_u32()
+    let value = match tag & 7 {
+        0 => ProtoVal.Varint(r.read_varint()?),
+        1 => {
+            let bytes = r.take(8)?
+            let v = 0u64
+            let i: u64 = 0
+            while i < 8 {
+                v |= bytes[i].to_u64() << (8 * i)
+                i += 1
+            }
+            ProtoVal.Fixed64(v)
+        }
+        2 => {
+            let size = r.read_varint()?
+            ProtoVal.Bytes(r.take(size)?)
+        }
+        5 => {
+            let _unused = r.take(4)?
+            ProtoVal.Fixed32
+        }
+        _ => fail .Encoding("unsupported wire type"),
+    }
+    .Some((number, value))
+}
+
+pub fn p6_scan_fields(data: [u8], max_bytes: u64, size_msg: str, max_fields: u64) -> Vec<(u32, ProtoVal)> fails { KemError } {
+    if data.len() > max_bytes {
+        fail .Encoding(size_msg.clone())
+    }
+    let reader = ProtoReaderP6.new(vec_slice(data, 0, data.len()))
+    let out: Vec<(u32, ProtoVal)> = []
+    let next = reader.next()?
+    while next is .Some(pair) {
+        if out.len() >= max_fields {
+            fail .Encoding("stored protobuf field budget exceeded")
+        }
+        out.push(pair)
+        next = reader.next()?
+    }
+    out
+}
+
+pub fn p6_last_field(fields: Vec<(u32, ProtoVal)>, number: u32) -> Option<ProtoVal> {
+    let i = fields.len()
+    while i > 0 {
+        i -= 1
+        let (n, v) = fields[i].clone()
+        if n == number {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+pub fn p6_as_u32(value: ProtoVal) -> u32 fails { KemError } {
+    match value {
+        .Varint(number) => {
+            if number > 4294967295 {
+                fail .Encoding("u32 overflow")
+            }
+            number.to_u32()
+        }
+        _ => fail .Encoding("expected varint"),
+    }
+}
+
+pub fn p6_as_bytes(value: ProtoVal) -> Vec<u8> fails { KemError } {
+    match value {
+        .Bytes(bytes) => bytes.clone(),
+        _ => fail .Encoding("expected bytes"),
+    }
+}
+
+pub fn p6_number_field(fields: Vec<(u32, ProtoVal)>, number: u32) -> u32 fails { KemError } {
+    match p6_last_field(fields, number) {
+        .Some(value) => p6_as_u32(value)?,
+        .None => 0,
+    }
+}
+
+pub fn p6_raw_field(fields: Vec<(u32, ProtoVal)>, number: u32) -> Vec<u8> fails { KemError } {
+    match p6_last_field(fields, number) {
+        .Some(value) => p6_as_bytes(value)?,
+        .None => fail .Encoding("missing required field"),
+    }
+}
+
+@derive(Eq)
+pub struct KyberFields {
+    pub id: Option<u32>
+    pub ciphertext: Option<Vec<u8>>
+}
+
+pub fn encode_kyber_suffix(kyber_id: u32, ciphertext: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    p6_write_uint_field(mut out, 7, kyber_id.to_u64())
+    p6_write_bytes_field(mut out, 8, ciphertext)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_kyber_fields(body: [u8]) -> KyberFields fails { KemError } {
+    let fields = p6_scan_fields(body, MAX_MESSAGE_SIZE_P6, "protobuf size limit", 18446744073709551615)?
+    let kyber_id: Option<u32> = .None
+    let kyber_ct: Option<Vec<u8>> = .None
+    let i: u64 = 0
+    while i < fields.len() {
+        let (number, value) = fields[i].clone()
+        match number {
+            7 => kyber_id = .Some(p6_as_u32(value)?),
+            8 => kyber_ct = .Some(p6_as_bytes(value)?),
+            _ => {}
+        }
+        i += 1
+    }
+    if kyber_id.is_some() != kyber_ct.is_some() {
+        fail .Encoding("incomplete kyber prekey fields")
+    }
+    match kyber_id {
+        .Some(id) => {
+            if id >= KYBER_PRE_KEY_ID_LIMIT {
+                fail .Encoding("kyber prekey id out of range")
+            }
+        }
+        .None => {}
+    }
+    KyberFields { id: kyber_id, ciphertext: kyber_ct }
+}
+
+pub fn version_byte(version: u8) -> u8 {
+    (version << 4) | version
+}
+
+pub fn pqxdh_version_byte() -> u8 {
+    version_byte(4)
+}
+
+pub fn is_pairwise_version(byte: u8) -> bool {
+    let high = byte >> 4
+    high == 3 || high == 4
+}

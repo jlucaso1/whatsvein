@@ -1,0 +1,82 @@
+namespace parcel6_pqxdh
+
+pub fn pqxdh_info() -> Vec<u8> {
+    std.bytes.of_str(PQXDH_INFO)
+}
+
+pub fn p6_hkdf64_zero(ikm: [u8], info: [u8]) -> Vec<u8> fails { KemError } {
+    let zero_salt: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let prk = std.crypto.hkdf_sha256_extract(zero_salt, ikm)
+    let out = std.bytes.Bytes.zeroed(64)
+    let view = out.slice_mut(0, 64)
+    try { std.crypto.hkdf_sha256_expand_into(prk, info, mut view)? } catch {
+        _ => fail .Crypto
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn session_version_for(kem_present: bool) -> u32 {
+    if kem_present { PQXDH_VERSION } else { 3 }
+}
+
+pub fn initial_secrets(dh1: [u8; 32], dh2: [u8; 32], dh3: [u8; 32], dh4: Option<[u8; 32]>, kem: Option<[u8; 32]>) -> ([u8; 32], [u8; 32], u32) fails { KemError } {
+    let transcript: Vec<u8> = []
+    let p: u64 = 0
+    while p < 32 {
+        transcript.push(255)
+        p += 1
+    }
+    transcript = append_bytes(move transcript, dh1)
+    transcript = append_bytes(move transcript, dh2)
+    transcript = append_bytes(move transcript, dh3)
+    match dh4 {
+        .Some(d) => { transcript = append_bytes(move transcript, d) }
+        .None => {}
+    }
+    match kem {
+        .Some(k) => { transcript = append_bytes(move transcript, k) }
+        .None => {}
+    }
+    let z1: u64 = 0
+    let z2: u64 = 0
+    let z3: u64 = 0
+    let z4: u64 = 0
+    let i: u64 = 0
+    while i < 32 {
+        z1 |= dh1[i].to_u64()
+        z2 |= dh2[i].to_u64()
+        z3 |= dh3[i].to_u64()
+        match dh4 {
+            .Some(d) => { z4 |= d[i].to_u64() }
+            .None => {}
+        }
+        i += 1
+    }
+    let any_zero: u64 = 0
+    if z1 == 0 {
+        any_zero = 1
+    }
+    if z2 == 0 {
+        any_zero = 1
+    }
+    if z3 == 0 {
+        any_zero = 1
+    }
+    match dh4 {
+        .Some(_) => {
+            if z4 == 0 {
+                any_zero = 1
+            }
+        }
+        .None => {}
+    }
+    if any_zero == 1 {
+        fail .Crypto
+    }
+    let info: Vec<u8> = match kem {
+        .Some(_) => pqxdh_info(),
+        .None => std.bytes.of_str("WhisperText"),
+    }
+    let material = p6_hkdf64_zero(transcript, info)?
+    (take32(material, 0), take32(material, 32), session_version_for(kem.is_some()))
+}

@@ -17,8 +17,16 @@ reads hidden entropy or a clock.
   CBD and rejection sampling, compression codecs.
 - `kem.blood` - key expansion from the 64-byte seed, encapsulation with
   the FIPS 203 modulus check, implicit-rejection decapsulation.
+- `pqxdh.blood` - X3DH transcript with the appended KEM secret, HKDF
+  info selection, session version 3 or 4.
+- `record.blood` - local-storage Kyber prekey record codec.
+- `wire.blood` - protobuf field codec, Kyber wrapper fields 7 and 8,
+  version byte helpers.
+- `node.blood` - signed Kyber prekey node shape, 3-byte big-endian IDs.
+- `gates.blood` - PQ gate clamping, Kyber ID wraparound, upload
+  rejection classification.
 
 ## Status
 
-KEM core implemented and tested against the NIST ACVP ML-KEM-1024
-key generation vector. PQXDH integration follows.
+KEM core and PQXDH integration implemented. KEM matches the NIST ACVP
+ML-KEM-1024 key generation vector. Sealed parcel 6 contract follows.

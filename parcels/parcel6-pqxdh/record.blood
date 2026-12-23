@@ -1,0 +1,54 @@
+namespace parcel6_pqxdh
+
+@derive(Eq)
+pub struct KyberPreKeyRecord {
+    pub id: u32
+    pub seed: [u8; 64]
+    pub signature: [u8; 64]
+    pub timestamp: u64
+    pub last_resort: bool
+}
+
+pub fn encode_kyber_record(rec: KyberPreKeyRecord) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    p6_write_uint_field(mut out, 1, rec.id.to_u64())
+    p6_write_bytes_field(mut out, 2, rec.seed)
+    p6_write_bytes_field(mut out, 3, rec.signature)
+    p6_write_fixed64_field(mut out, 4, rec.timestamp)
+    let last: u64 = if rec.last_resort { 1 } else { 0 }
+    p6_write_uint_field(mut out, 5, last)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_kyber_record(data: [u8]) -> KyberPreKeyRecord fails { KemError } {
+    let fields = p6_scan_fields(data, MAX_STORAGE_SIZE_P6, "stored protobuf size limit", MAX_STORED_FIELDS_P6)?
+    let id = p6_number_field(fields.clone(), 1)?
+    if id >= KYBER_PRE_KEY_ID_LIMIT {
+        fail .Encoding("kyber prekey id out of range")
+    }
+    let timestamp: u64 = match p6_last_field(fields.clone(), 4) {
+        .Some(.Fixed64(v)) => v,
+        .Some(_) => fail .Encoding("timestamp must be fixed64"),
+        .None => 0,
+    }
+    let seed_bytes = p6_raw_field(fields.clone(), 2)?
+    if seed_bytes.len() != 64 {
+        fail .Encoding("invalid byte length")
+    }
+    let sig_bytes = p6_raw_field(fields.clone(), 3)?
+    if sig_bytes.len() != 64 {
+        fail .Encoding("invalid byte length")
+    }
+    let last_resort = p6_number_field(fields, 5)? != 0
+    KyberPreKeyRecord {
+        id,
+        seed: take64(seed_bytes, 0),
+        signature: take64(sig_bytes, 0),
+        timestamp,
+        last_resort,
+    }
+}
+
+pub fn valid_kyber_id(id: u32) -> bool {
+    id < KYBER_PRE_KEY_ID_LIMIT
+}

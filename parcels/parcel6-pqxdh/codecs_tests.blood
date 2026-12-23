@@ -1,0 +1,82 @@
+namespace parcel6_pqxdh
+
+pub fn repeat64_p6(byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = byte
+        i += 1
+    }
+    out
+}
+
+test "kyber record codec matches oracle bytes" {
+    let rec = KyberPreKeyRecord { id: 66051, seed: repeat64_p6(7), signature: repeat64_p6(8), timestamp: 1700000000000, last_resort: true }
+    let encoded = encode_kyber_record(rec)
+    assert encoded.len() == 147
+    assert to_hex_p6(encoded) == "088384041240070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707071a4008080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808210068e5cf8b0100002801"
+    assert decode_kyber_record(encoded)? == rec
+}
+
+test "kyber record decode rejects bad id and missing seed" {
+    let bad_id = KyberPreKeyRecord { id: 16777215, seed: repeat64_p6(7), signature: repeat64_p6(8), timestamp: 0, last_resort: false }
+    let r1 = try { decode_kyber_record(encode_kyber_record(bad_id))?; "ok" } catch { e => KemError.message(e) }
+    assert r1 == "invalid encoding: kyber prekey id out of range"
+    let truncated = hex_bytes("08838404")
+    let r2 = try { decode_kyber_record(truncated)?; "ok" } catch { e => KemError.message(e) }
+    assert r2 == "invalid encoding: missing required field"
+}
+
+test "kyber wrapper suffix and fields round trip" {
+    assert to_hex_p6(encode_kyber_suffix(7, [1, 2, 3])) == "38074203010203"
+    let body = hex_bytes("282a300338feffff074203aabbcc")
+    let fields = decode_kyber_fields(body)?
+    assert fields.id == .Some(16777214)
+    match fields.ciphertext.clone() {
+        .Some(ct) => assert to_hex_p6(ct) == "aabbcc",
+        .None => assert false,
+    }
+    let only_id = hex_bytes("38feffff07")
+    let r = try { decode_kyber_fields(only_id)?; "ok" } catch { e => KemError.message(e) }
+    assert r == "invalid encoding: incomplete kyber prekey fields"
+    let big_id_body = hex_bytes("38ffffff074203aabbcc")
+    let r2 = try { decode_kyber_fields(big_id_body)?; "ok" } catch { e => KemError.message(e) }
+    assert r2 == "invalid encoding: kyber prekey id out of range"
+}
+
+test "kyber node parse follows oracle malformed rules" {
+    let value: Vec<u8> = []
+    let i: u64 = 0
+    while i < 1568 {
+        value.push(3)
+        i += 1
+    }
+    let node = parse_kyber_node([1, 2, 3], value, repeat64_p6(8))
+    match node {
+        .Some(n) => {
+            assert n.id == 66051
+            assert n.public.len() == 1568
+        }
+        .None => assert false,
+    }
+    assert parse_kyber_node([255, 255, 255], value.clone(), repeat64_p6(8)).is_none()
+    assert parse_kyber_node([1, 2], value.clone(), repeat64_p6(8)).is_none()
+    assert kyber_node_id_bytes(66051) == [1, 2, 3]
+}
+
+test "pq gates clamp and wrap like oracle" {
+    let g1 = pq_gates_from_props(true, true, 0, -5)
+    assert g1.batch == 10 && g1.max_keys == 200 && g1.one_to_one
+    let g2 = pq_gates_from_props(true, false, 9223372036854775807, 9223372036854775807)
+    assert g2.batch == 256 && g2.max_keys == 4096 && !g2.one_to_one
+    let g3 = pq_gates_from_props(false, true, 10, 200)
+    assert !g3.one_to_one
+    let g4 = pq_gates_from_props(true, true, 10, 4)
+    assert g4.batch == 4 && g4.max_keys == 4
+    assert kyber_id_at(5, 3) == 8
+    assert kyber_id_at(16777214, 1) == 0
+    assert kyber_id_at(16777214, 3) == 2
+    assert is_request_error(400) && is_request_error(499)
+    assert !is_request_error(500) && !is_request_error(399)
+    assert upload_rejected(406) && !upload_rejected(503)
+}
