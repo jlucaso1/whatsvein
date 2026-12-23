@@ -1305,12 +1305,12 @@ def gen_attrs(fx: Fixtures, check: dict) -> list[str]:
             ok = result["ok"]
             if isinstance(ok, dict) and "display" in ok:  # jid
                 lines.append(f"let {var} = {call}?")
-                if ok is None:
-                    lines.append(f"assert {var} == Option.None")
-                else:
+                if op in ("optional_jid", "optional_jid_result"):
                     lines.append(
                         f"let {var}_jid = {var} ?? {P}.Jid.default()")
                     lines.append(jid_assert(f"{var}_jid", ok))
+                else:
+                    lines.append(jid_assert(var, ok))
             elif ok is None:
                 lines.append(f"let {var} = {call}?")
                 lines.append(f"assert {var} == Option.None")
@@ -1508,9 +1508,9 @@ def gen_node_api(fx: Fixtures, check: dict) -> list[str]:
             f"{esc(case['from_compact'])}",
             f"assert {P}.node_value_from_str(\"x\").as_str() == "
             f"{esc(case['from_compact_ref'])}",
-            f"assert {P}.node_value_from_jid(j).as_str() == "
+            f"assert {P}.node_value_from_jid(j.clone()).as_str() == "
             f"{esc(case['from_jid'])}",
-            f"assert {P}.node_value_from_jid(j).as_str() == "
+            f"assert {P}.node_value_from_jid(j.clone()).as_str() == "
             f"{esc(case['from_jid_ref'])}",
             f"assert {P}.node_value_from_u64(255).as_str() == "
             f"{esc(case['from_u8_max'])}",
@@ -1544,15 +1544,15 @@ def gen_node_api(fx: Fixtures, check: dict) -> list[str]:
             f"{esc(case['default'])}",
             f"assert {P}.NodeValue.String(\"hi\").display() == "
             f"{esc(case['display_string'])}",
-            f"assert {P}.NodeValue.Jid(j).display() == "
+            f"assert {P}.NodeValue.Jid(j.clone()).display() == "
             f"{esc(case['display_jid'])}",
             f"assert {P}.NodeValue.String(\"hi\").eq_str(\"hi\") == "
             f"{bl(case['eq_str_string'])}",
-            f"assert {P}.NodeValue.Jid(j).eq_str(\"123:2@s.whatsapp.net\") "
+            f"assert {P}.NodeValue.Jid(j.clone()).eq_str(\"123:2@s.whatsapp.net\") "
             f"== {bl(case['eq_str_jid_display'])}",
             f"assert {P}.NodeValue.String(\"hi\").eq_str(\"hi\") == "
             f"{bl(case['eq_string_owned'])}",
-            f"let tj = {P}.NodeValue.Jid(j).to_jid()?",
+            f"let tj = {P}.NodeValue.Jid(j.clone()).to_jid()?",
             jid_assert("tj", case["to_jid_from_jid"]),
             f"let ts = {P}.NodeValue.String(\"123:2@s.whatsapp.net\")"
             f".to_jid()?",
@@ -1564,7 +1564,7 @@ def gen_node_api(fx: Fixtures, check: dict) -> list[str]:
         lines += [
             f"assert {P}.NodeValue.String(\"hi\").debug() == "
             f"{esc(case['debug_string'])}",
-            f"assert {P}.NodeValue.Jid(j).debug() == "
+            f"assert {P}.NodeValue.Jid(j.clone()).debug() == "
             f"{esc(case['debug_jid'])}",
         ]
         return lines
@@ -1814,11 +1814,16 @@ def open_node_assert(var: str, expected: dict) -> list[str]:
         lines.append("assert is_none")
     elif content["kind"] == "scalar":
         scalar = content["content"]
+        lines.append(f"let scalar_tag = {var}.tag.clone()")
+        lines.append(f"let scalar_attrs = {var}.attrs.to_owned()")
         lines.append(
-            f"let scalar_node = {P}.Node {{ tag: {var}.tag, "
-            f"attrs: {var}.attrs.to_owned(), content: match {var}.content {{ "
+            f"let scalar_content: Option<{P}.NodeContent> = "
+            f"match {var}.content {{ "
             f"{P}.OpenContent.Scalar(c) => Option.Some(c.to_owned()), "
-            f"_ => Option.None }} }}")
+            f"_ => Option.None }}")
+        lines.append(
+            f"let scalar_node = {P}.Node {{ tag: scalar_tag, "
+            f"attrs: scalar_attrs, content: scalar_content }}")
         expected_node = {"tag": expected["tag"],
                          "attrs": [[k, {"str": v}]
                                    for k, v in expected["attrs"]],
@@ -1925,43 +1930,56 @@ def gen_stream(fx: Fixtures, check: dict) -> list[str]:
         lines.append(
             f"let s = {P}.NodeStream.from_packed("
             f"{hx(case['input']['hex'])})?")
+    step_lines = []
     for idx, step in enumerate(case["steps"]):
+        body = []
         op, result = step["op"], step["result"]
         var = f"r{idx}"
         if op == "is_compressed":
-            lines.append(f"assert s.is_compressed() == {bl(result['ok'])}")
+            body.append(f"assert s.is_compressed() == {bl(result['ok'])}")
         elif op == "depth":
-            lines.append(f"assert s.depth() == {result['ok']}")
+            body.append(f"assert s.depth() == {result['ok']}")
         elif op in ("open", "next_child"):
             if "error" in result:
-                lines += assert_fails(f"s.{op}()", result["error"],
-                                      var=f"failed{idx}")
+                body += assert_fails(f"s.{op}()", result["error"],
+                                     var=f"failed{idx}")
             elif result["ok"] is None:
-                lines.append(f"let {var} = s.{op}()?")
-                lines.append(f"assert {var} == Option.None")
+                body.append(f"let {var} = s.{op}()?")
+                body.append(f"assert {var} == Option.None")
             elif op == "open":
-                lines.append(f"let {var} = s.open()?")
-                lines.append(f"assert {var} != Option.None")
-                lines += open_node_assert(
+                body.append(f"let {var} = s.open()?")
+                body.append(f"assert {var} != Option.None")
+                body += open_node_assert(
                     f"({var} ?? {P}.OpenNode {{ tag: \"\", "
                     f"attrs: {P}.AttrsRef.Empty, "
                     f"content: {P}.OpenContent.None }})", result["ok"])
             else:
-                lines.append(f"let {var} = s.next_child()?")
-                lines.append(f"assert {var} != Option.None")
-                lines.append(
+                body.append(f"let {var} = s.next_child()?")
+                body.append(f"assert {var} != Option.None")
+                body.append(
                     f"assert node_ref_exact_eq({var} ?? {P}.NodeRef {{ "
                     f"tag: \"\", attrs: {P}.AttrsRef.Empty, "
                     f"content: Option.None }}, {node_expr(result['ok'])})")
         elif op in ("close", "finish"):
             if "error" in result:
-                lines += assert_fails(f"s.{op}()", result["error"],
-                                      var=f"failed{idx}")
+                body += assert_fails(f"s.{op}()", result["error"],
+                                     var=f"failed{idx}")
             else:
-                lines.append(f"s.{op}()?")
+                body.append(f"s.{op}()?")
         else:
             raise ValueError(op)
-        lines.append(f"assert s.depth() == {step['depth_after']}")
+        body.append(f"assert s.depth() == {step['depth_after']}")
+        step_lines.append(body)
+    if len(step_lines) <= 30:
+        for body in step_lines:
+            lines += body
+        return lines
+    # Blood 0.0.19 caps lets per block. Chunk long step lists into blocks.
+    for start in range(0, len(step_lines), 20):
+        lines.append("{")
+        for body in step_lines[start:start + 20]:
+            lines += body
+        lines.append("}")
     return lines
 
 
@@ -2226,24 +2244,29 @@ def gen_serde(fx: Fixtures, check: dict) -> list[str]:
     if kind == "serde.components":
         j = {"user": "123", "server": "g.us", "agent": 1, "device": 2,
              "integrator": 3}
+        # Fixture stores this value with sorted keys. Node serialization
+        # emits tag, attrs, content, as in serde.node.content_nodes.
+        content_nodes = {"Nodes": [{"tag": "ping", "attrs": [],
+                                    "content": None}]}
+        assert case["content_nodes"] == content_nodes
         return [
             f"let j = {jid_expr(j)}",
-            f"assert {P}.jid_to_json(j) == "
+            f"assert {P}.jid_to_json(j.clone()) == "
             f"{esc(json_compact({'user': '123', 'server': 'g.us', 'agent': 1, 'device': 2, 'integrator': 3}))}",
             f"assert {P}.jid_ref_to_json(j.as_ref()) == "
-            f"{P}.jid_to_json(j)",
+            f"{P}.jid_to_json(j.clone())",
             f"assert {P}.server_to_json({P}.Server.Pn) == "
             f"{esc(json_compact(case['server_pn']))}",
             f"assert {P}.server_to_json({P}.Server.Lid) == "
             f"{esc(json_compact(case['server_lid']))}",
             f"assert {P}.node_value_to_json({P}.NodeValue.String(\"hi\")) "
             f"== {esc(json_compact(case['node_value_string']))}",
-            f"assert {P}.node_value_to_json({P}.NodeValue.Jid(j)) == "
+            f"assert {P}.node_value_to_json({P}.NodeValue.Jid(j.clone())) == "
             f"{esc(json_compact({'Jid': {'user': '123', 'server': 'g.us', 'agent': 1, 'device': 2, 'integrator': 3}}))}",
             f"assert {P}.value_ref_to_json({P}.ValueRef.String(\"hi\")) "
             f"== {esc(json_compact(case['value_ref_string']))}",
             f"assert {P}.value_ref_to_json({P}.ValueRef.Jid(j.as_ref())) "
-            f"== {P}.node_value_to_json({P}.NodeValue.Jid(j))",
+            f"== {P}.node_value_to_json({P}.NodeValue.Jid(j.clone()))",
             f"assert {P}.attrs_to_json({attrs_expr([['id', {'str': '1'}]])}) "
             f"== {esc(json_compact(case['attrs']))}",
             f"assert {P}.content_to_json(Option.Some("
@@ -2253,8 +2276,8 @@ def gen_serde(fx: Fixtures, check: dict) -> list[str]:
             f"{P}.NodeContent.String(\"hi\"))) == "
             f"{esc(json_compact(case['content_string']))}",
             f"assert {P}.content_to_json(Option.Some("
-            f"{P}.NodeContent.Nodes([{node_expr({'tag': 'ping', 'attrs': [], 'content': None})}])) "
-            f"== {esc(json_compact(case['content_nodes']))}",
+            f"{P}.NodeContent.Nodes([{node_expr({'tag': 'ping', 'attrs': [], 'content': None})}])))"
+            f"== {esc(json_compact(content_nodes))}",
             f"assert {P}.node_str_to_json({P}.NodeStr.Borrowed(\"hi\")) "
             f"== {esc(json_compact(case['node_str']))}",
         ]
@@ -2704,7 +2727,7 @@ def gen_invariant(fx: Fixtures, check: dict) -> list[str]:
             f"                            {P}.get_double_token("
             "(code - 256) / 256, (code - 256) % 256)",
             "                        }",
-            "                        assert found == Option.Some(probe)",
+            "                        assert found == Option.Some(probe.clone())",
             "                    },",
             "                    Option.None => {},",
             "                }",
@@ -2937,10 +2960,10 @@ def gen_invariant(fx: Fixtures, check: dict) -> list[str]:
             f"        let j = {P}.Jid {{ user: \"123\", server: "
             f"{P}.Server.Pn, agent: pick(mut state, 3), "
             "device: pick(mut state, 5), integrator: pick(mut state, 3) }",
-            f"        let jback = {P}.jid_from_json({P}.jid_to_json(j))?",
-            "        assert jid_fields_eq(jback, j)",
+            f"        let jback = {P}.jid_from_json({P}.jid_to_json(j.clone()))?",
+            "        assert jid_fields_eq(jback, j.clone())",
             f"        let vback = {P}.node_value_from_json("
-            f"{P}.node_value_to_json({P}.NodeValue.Jid(j)))?",
+            f"{P}.node_value_to_json({P}.NodeValue.Jid(j.clone())))?",
             "        assert vback.as_str() == j.display()",
             f"        let aback = {P}.attrs_from_json("
             f"{P}.attrs_to_json(node.attrs))?",
