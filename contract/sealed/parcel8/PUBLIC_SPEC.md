@@ -27,11 +27,11 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
 - Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
-- AB props (`iq/abprops.rs` stream spec, `iq/props.rs`), MEX operations and debug shapes (`iq/mex*.rs`).
+- AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX operations and debug shapes (`iq/mex*.rs`, `iq/mex.rs`) are slice 8b.
 - Bot list IQ (`iq/bot.rs`), business profile IQ (`iq/business.rs`).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
 - Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1464,3 +1464,90 @@ All in namespace `parcel8_iq_stanza`.
 - `UsernameLookup`, `UsernameLookupUser`, `UsernameLookupSpec` with `username_lookup_new`, `username_lookup_build`, `username_lookup_parse`. Constants `USERNAME_MIN_LENGTH` and `USERNAME_MAX_LENGTH`.
 - `UsyncTcTokenEntry`, `UserInfo`, `UserInfoSpec` with `user_info_new`, `user_info_with_tc_tokens`, `user_info_build`, `user_info_parse`.
 - `UsyncLidMapping`, `UsyncDevice` with `usync_device_new`, `UserDeviceList`, `DeviceListResponse`, `UsyncDeviceHashEntry`, `DeviceListSpec` with `device_list_new`, `device_list_with_hashes`, `device_list_build`, `device_list_parse`, `complete_device_list_parse`, `LidQueryResponse`, `LidQuerySpec` with `lid_query_new`, `lid_query_build`, `lid_query_parse`, `usync_device_lists_from_response`, `usync_device_jids_from_response`.
+
+## 25. AB props slice 8a
+
+This section is slice 8a. It covers `iq/abprops.rs` and `iq/props.rs`. Item 7 in coverage.md pairs AB props and props stream reading with MEX response parse. The two halves split into slice 8a here and slice 8b for MEX response parse in `iq/mex.rs`. Generated MEX operations, unlisted operations and debug shapes stay out of both slices until a later item names them. Client dispatch, the props cache and the calls a client makes with a parsed result stay out. Nothing in this section needs a clock, randomness or a network call.
+
+Stream reading is pinned in candidate form in section 25.6. The oracle stream spec walks wire bytes inside the result element. The candidate consumes the sibling node list of that element. The two forms make the same selection and give the same result on the same children. Wire marshal and stream byte decoding stay with parcel 1.
+
+Named out parts for this slice are the byte stream forms over wire bytes, the attribute debug rendering inside the `BothCodes` and `NeitherCode` messages in section 25.1, and per-flag named accessors for catalog entries. The Rust consts are reached in the candidate by registry scoped lookup in section 25.2. Each out part is named again where it would otherwise apply.
+
+### 25.1 Errors
+
+`PropsParseError` has variants `UnexpectedTag { expected, actual }`, `MissingAttribute(name)`, `ZeroCode(name)`, `SamplingWeight(weight)`, `BothCodes(attrs)`, `NeitherCode(attrs)`, `Integer(kind)`, `Structure(inner)`, `Binary(message)`, `IncompleteGroupProperty`, `InvalidGroupCode` and `ConflictingGroupValues`. Codes are the variant names. Messages are `expected <{expected}>, got <{actual}>`, `missing {name} in prop`, `{name} must be >= 1`, `sampling_weight out of range (-10000..=10000): {weight}`, `prop has both config_code and event_code (attrs: {attrs})`, `prop has neither config_code nor event_code (attrs: {attrs})`, the section 2 integer kind message for `Integer`, the inner message for `Structure`, the payload for `Binary`, `incomplete group experiment property`, `invalid group experiment code` and `conflicting group experiment values`. Debug equals message for every variant.
+
+The `Integer` payload is the parse kind token from section 2, one of `Empty`, `InvalidDigit`, `PosOverflow` or `NegOverflow`. The `Structure` payload is an `IqParseError` from section 3. Its message passes through. The `Binary` variant exists for parity with the oracle. No candidate form in this section produces it, because candidate inputs are decoded node trees. Stream byte failures belong to the parcel 1 codec.
+
+The oracle renders the `BothCodes` and `NeitherCode` payloads with its attribute debug form. That rendering is out of scope for this parcel, like the section 3 diagnostic form. The candidate renders its own attribute list in place in the same message template. Sealed checks pin the code and the message up to `(attrs:` for those two variants.
+
+### 25.2 Catalog types, lists and lookup
+
+`AbPropType` has variants `Bool`, `Int`, `Float` and `Str`. `ab_prop_type_debug(type)` gives the variant name. `AbPropDefault` has variants `Bool(bool)`, `Int(i64)`, `Float(f64)` and `Str(str)`. `AbRegistry` has variants `Web`, `Group`, `Hybrid` and `Stale`. `ab_registry_wire(registry)` gives `web`, `group`, `hybrid` and `stale`. The first three name the oracle registry modules. `Stale` is a candidate tag for the section 25.2 stale list only.
+
+`AbCatalogEntry` holds `registry`, `name` string, `code` u32, `value_type` and `default`. Every oracle entry pairs a value type with a default of the same kind. Codes and names are unique inside one registry module. The same name and code can appear in more than one registry because the hybrid registry repeats web entries.
+
+The registry lists in oracle `ALL` order are `ab_catalog_web_all()` with 3025 entries, `ab_catalog_group_all()` with 17 entries and `ab_catalog_hybrid_all()` with 460 entries. `ab_catalog_all()` concatenates them in that order and gives 3502 entries. Cross registry duplicates stay in the combined list. Counts are `AB_CATALOG_WEB_COUNT` 3025, `AB_CATALOG_GROUP_COUNT` 17, `AB_CATALOG_HYBRID_COUNT` 460 and `AB_CATALOG_ALL_COUNT` 3502, all u32.
+
+Const entries that sit outside the oracle `ALL` lists are historical API in the oracle. The candidate lists are `ab_catalog_web_historical()` with 47 entries, `ab_catalog_group_historical()` with 2 entries and `ab_catalog_hybrid_historical()` with 8 entries, each in oracle declaration order. `ab_catalog_historical()` concatenates them in web, group, hybrid order and gives 57 entries. `AB_CATALOG_HISTORICAL_COUNT` is 57.
+
+`ab_props_stale()` gives the 90 entries of the stale module in `iq/props.rs`, in declaration order, each tagged `Stale`. `AB_PROPS_STALE_COUNT` is 90. `ab_props_watched()` gives the 40 entries of the `WATCHED` list in `iq/props.rs`, in list order, resolved to catalog entries. The first 38 carry registry `Web` and the last 2 carry registry `Stale`. `AB_PROPS_WATCHED_COUNT` is 40.
+
+`ab_catalog_by_name(entries, name)` gives the first entry with that name, or absent. `ab_catalog_by_code(entries, code)` gives the first entry with that code, or absent. `ab_catalog_const(registry, name)` searches the registry `ALL` list first and then its historical list. `ab_catalog_const_by_code(registry, code)` does the same by code. A `Stale` registry argument to the const forms searches the stale list. Every other registry argument to a list form is taken as given.
+
+### 25.3 Catalog fingerprints and provenance
+
+`ab_catalog_entry_key(entry)` gives one string in the form `{registry wire}:{name}:{code}:{type debug}:{default render}`. The code renders decimal. The default renders as `true` or `false` for `Bool`, decimal for `Int`, the Rust debug form for `Float` (examples are `2.0` and `1.2000000476837158`) and the string value as itself for `Str`.
+
+`ab_catalog_fingerprint(entries)` is a u64 FNV-1a hash. It starts at 14695981039346656037. For each entry in order it folds in the bytes of the entry key and then one newline byte. Each step XORs the byte into the hash and multiplies by 1099511628211 modulo 2^64. An empty list gives the starting value.
+
+Candidate catalog tables are generated from the oracle files at the pin. The source files are `wacore/src/iq/abprops.rs` with sha256 `284e890071d42cc87fb31542e9eac3bbdf3a2a78f882b8c836f02449b9549c0d` and `wacore/src/iq/props.rs` with sha256 `51d6532d214f2d9775b454c7d6bda57782e90dfcaeaebb7453a43c58edff8220`. The generator is `tools/gen_ab_catalog.py` in this repository. It reads those files from the sibling oracle checkout and writes the candidate chunk files. Fingerprint checks in the sealed fixtures pin the generated tables against values the extractor reads from the oracle at runtime.
+
+### 25.4 Experiment and sampling prop nodes
+
+`PropsExperimentProp` holds `config_code` u32, `config_value` string and `config_expo_key` option u32. `experiment_prop_to_node(prop)` builds a `prop` node. Attributes in order are `config_code`, `config_value` and `config_expo_key` when present. `parse_experiment_prop(node)` fails with `PropsParseError`. A tag other than `prop` gives `UnexpectedTag` with expected `prop`. Attribute `config_code` is required. Absent gives `MissingAttribute` for `config_code`. A present bad u32 gives `Integer`. A value of 0 gives `ZeroCode` for `config_code`. Attribute `config_value` is required next. Absent gives `MissingAttribute` for `config_value`. Attribute `config_expo_key` reads as an optional u32. Absent, bad digit and overflow all give absent with no error.
+
+`SamplingProp` holds `event_code` u32 and `sampling_weight` i32. `sampling_prop_to_node(prop)` builds a `prop` node with attributes `event_code` then `sampling_weight`. `parse_sampling_prop(node)` fails with `PropsParseError`. A tag other than `prop` gives `UnexpectedTag` with expected `prop`. Attribute `event_code` is required, parses as u32 and must be at least 1, with the same failures as `config_code` under its own name. Attribute `sampling_weight` is required next. Absent gives `MissingAttribute` for `sampling_weight`. A present bad i32 gives `Integer`. A value outside -10000 to 10000 inclusive gives `SamplingWeight` with that value.
+
+`AbPropConfig` has variants `Experiment(PropsExperimentProp)` and `Sampling(SamplingProp)`. `ab_prop_config_to_node(config)` builds the matching node. `parse_ab_prop_config(node)` fails with `PropsParseError`. A tag other than `prop` gives `UnexpectedTag` with expected `prop`. Presence of `config_code` and of `event_code` then decides the branch. Both present gives `BothCodes`. Config only gives the experiment parse. Event only gives the sampling parse. Neither present gives `NeitherCode`. Branch parse failures pass through.
+
+Integer reads in this section are Rust parses under section 2. A leading `+` passes for both u32 and i32. Empty text, bad digits and overflow give `Integer` with the matching kind. The i32 overflow kind is `PosOverflow` above the max and `NegOverflow` below the min.
+
+### 25.5 Props response node
+
+`PropsExperimentEntry` holds `code` u32 and `value` string. `PropsResponse` holds `ab_key` option string, `hash` option string, `refresh` option u32, `refresh_id` option u32, `delta_update` bool and `experiment_props` list of entries.
+
+`props_response_to_node(response)` builds a `props` node. Attributes in order are `protocol` set to `1`, `ab_key` when present, `hash` when present, `refresh` when present, `refresh_id` when present and `delta_update` always as `true` or `false`. Children are one `prop` node per entry in order, each with `config_code` and `config_value`. No expo key is written.
+
+`parse_props_response(node)` fails with `PropsParseError`. A tag other than `props` gives `UnexpectedTag` with expected `props`. Attributes `ab_key` and `hash` read as optional strings. Attributes `refresh` and `refresh_id` read as optional u32. Absent, bad digit and overflow give absent with no error. `delta_update` is true only when the attribute equals `true`. Each `prop` child then reads in order. A child joins the entry list only when `config_code` is present and parses as u32 above 0 and `config_value` is present. Every other child is skipped with no error, sampling props included. Non `prop` children and child content never matter.
+
+### 25.6 Props spec build, tree parse and stream consume
+
+`PROPS_NAMESPACE` is `abt` and `PROPS_PROTOCOL_VERSION` is `1`. `PropsSpec` holds `hash` option string, `refresh_id` option u32 and `retain` option list of u32. `props_spec_new()` starts with all absent. `props_spec_with_hash(hash)` sets the hash. `props_spec_with_refresh_id(refresh_id)` sets the refresh id. `props_spec_retaining(spec, codes)` gives a new spec with the retain list set to the given codes. A present retain list keeps only entries whose code is in the list. An empty retain list keeps nothing.
+
+`props_spec_build(spec)` is an `InfoQuery` get in namespace `abt` to the empty PN JID. Its content is one `props` node. Attributes in order are `protocol` set to `1`, `hash` when present and `refresh_id` when present.
+
+`props_spec_parse(spec, node)` fails with `PropsParseError`. The first `props` child is required. A missing child gives `Structure` wrapping `MissingChild` for tag `props`. The child parses by section 25.5. When the retain list is present the parsed entries are filtered by it. The result is the filtered response.
+
+`props_spec_consume(spec, siblings)` is the stream consume form over a sibling list. It fails with `PropsParseError`. Siblings walk in order. A sibling whose tag is not `props` is skipped. The first `props` sibling wins and later siblings are ignored. No `props` sibling gives `Structure` wrapping `MissingChild` for tag `props`. Header attributes read as in section 25.5. Each `prop` child of that node then reads in order with the section 25.5 selection, plus the retain filter when present. The result matches the tree parse on the same response.
+
+### 25.7 Group props spec
+
+`GroupPropsResponse` holds `hash` option string and `experiment_props` list of entries. `GroupPropsSpec` holds `group` JID. `group_props_new(group)` constructs it.
+
+`group_props_build(spec)` is an `InfoQuery` get in namespace `abt` to the empty PN JID. Its content is one `props` node with the single attribute `group` set to the rendered group JID. No protocol attribute is written.
+
+`group_props_parse(spec, node)` fails with `PropsParseError`. The first `props` child is required. A missing child gives `Structure` wrapping `MissingChild` for tag `props`. Attribute `hash` reads as an optional string. Each `prop` child then reads in order. A child with neither `config_code` nor `config_value` is skipped. A child with both reads the code as u32. A bad digit or overflow gives `Integer`. A code of 0 gives `InvalidGroupCode`. A child with exactly one of the two attributes gives `IncompleteGroupProperty`. Entries collect in first occurrence order. A repeat with the same value is ignored. A repeat with a different value gives `ConflictingGroupValues`. Non `prop` children are ignored.
+
+### 25.8 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `PropsParseError` with `code()`, `message()` and `debug()`.
+- `AbPropType` with `ab_prop_type_debug`. `AbPropDefault`, `AbRegistry` with `ab_registry_wire`, `AbCatalogEntry`.
+- Catalog lists `ab_catalog_web_all`, `ab_catalog_group_all`, `ab_catalog_hybrid_all`, `ab_catalog_all`, `ab_catalog_web_historical`, `ab_catalog_group_historical`, `ab_catalog_hybrid_historical`, `ab_catalog_historical`, `ab_props_stale`, `ab_props_watched`. Constants `AB_CATALOG_WEB_COUNT`, `AB_CATALOG_GROUP_COUNT`, `AB_CATALOG_HYBRID_COUNT`, `AB_CATALOG_ALL_COUNT`, `AB_CATALOG_HISTORICAL_COUNT`, `AB_PROPS_STALE_COUNT`, `AB_PROPS_WATCHED_COUNT`, `PROPS_NAMESPACE`, `PROPS_PROTOCOL_VERSION`.
+- `ab_catalog_by_name`, `ab_catalog_by_code`, `ab_catalog_const`, `ab_catalog_const_by_code`, `ab_catalog_entry_key`, `ab_catalog_fingerprint`.
+- `PropsExperimentProp` with `experiment_prop_to_node`, `parse_experiment_prop`. `SamplingProp` with `sampling_prop_to_node`, `parse_sampling_prop`. `AbPropConfig` with `ab_prop_config_to_node`, `parse_ab_prop_config`.
+- `PropsExperimentEntry`, `PropsResponse` with `props_response_to_node`, `parse_props_response`.
+- `PropsSpec` with `props_spec_new`, `props_spec_with_hash`, `props_spec_with_refresh_id`, `props_spec_retaining`, `props_spec_build`, `props_spec_parse`, `props_spec_consume`.
+- `GroupPropsResponse`, `GroupPropsSpec` with `group_props_new`, `group_props_build`, `group_props_parse`.
