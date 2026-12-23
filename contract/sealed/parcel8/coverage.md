@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-257 checks in `checks.json`. 253 come from fixtures. 4 are runner invariants.
+520 checks in `checks.json`. 516 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks.
 
 | Kind | Count |
 |---|---:|
@@ -22,6 +22,52 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | envelope.build | 5 |
 | envelope.parse | 13 |
 | errors.taxonomy | 22 |
+| groups.action_build | 10 |
+| groups.action_parse | 8 |
+| groups.batch_build | 4 |
+| groups.batch_overview_parse | 9 |
+| groups.batch_parse | 9 |
+| groups.community_create_build | 2 |
+| groups.community_create_parse | 2 |
+| groups.constants | 1 |
+| groups.create_build | 1 |
+| groups.create_node | 4 |
+| groups.create_parse | 3 |
+| groups.description_build | 4 |
+| groups.enum_wire | 1 |
+| groups.ephemeral_parse | 7 |
+| groups.invite_info | 3 |
+| groups.invite_link | 5 |
+| groups.join_build | 3 |
+| groups.join_parse | 15 |
+| groups.leave_build | 1 |
+| groups.link_build | 4 |
+| groups.link_parse | 5 |
+| groups.linked_participants | 4 |
+| groups.linked_query | 3 |
+| groups.membership_requests | 5 |
+| groups.metadata_parse | 22 |
+| groups.metadata_roundtrip | 2 |
+| groups.normalize | 4 |
+| groups.overview_parse | 6 |
+| groups.overview_roundtrip | 1 |
+| groups.participant_parse | 10 |
+| groups.participant_roundtrip | 2 |
+| groups.participating_build | 5 |
+| groups.participating_overview_parse | 16 |
+| groups.participating_parse | 16 |
+| groups.participating_refresh_parse | 13 |
+| groups.participating_request | 3 |
+| groups.pictures_build | 3 |
+| groups.pictures_outcome | 1 |
+| groups.pictures_parse | 3 |
+| groups.query_build | 2 |
+| groups.query_parse | 4 |
+| groups.reports | 8 |
+| groups.subject_build | 1 |
+| groups.subject_parse | 1 |
+| groups.toggle_build | 21 |
+| groups.validated | 6 |
 | invariant.envelope_get_unexpected | 1 |
 | invariant.mediaconn_sort_stable | 1 |
 | invariant.message_stanza_roundtrip | 1 |
@@ -96,7 +142,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `iq/contextual_tests.rs` | 173 | 4 | F with `contextual.rs`. |
 | `iq/devices.rs` | 77 | 1 | C. Remove companion device build. |
 | `iq/dirty.rs` | 250 | 7 | C. Dirty bit parse and clean build. |
-| `iq/groups.rs` | 7929 | 125 | F in slice 1. Slice 4a in PUBLIC_SPEC section 18 covers this file. The constants, enums, create node, metadata, overview, participating, batch, participant action, toggle, link, join, membership request, picture and report specs are in that slice. Contextual response parses for subject set, linked join and V4 accept stay out of slice 4a. Only the target constants from `iq/targets.rs` are pinned in slice 1. |
+| `iq/groups.rs` | 7929 | 125 | P in slice 4a. PUBLIC_SPEC section 18 pins the constants, enums, validated strings, create options and node, group and community create specs, metadata and overview parse and build, participant and ephemeral parse, query, participating, overview, community and refresh specs, batch specs, participant actions, subject, description and leave specs, invite link spec, property toggles, link and unlink specs, linked queries, join flows, membership requests, profile pictures and reported messages. Out parts are the contextual response parses for subject set, linked join and V4 accept, the GroupQueryRequest node parse (build only), the Binary diagnostic key rendering, and the lossy UTF-8 replacement in content reads. Only the target constants from `iq/targets.rs` were pinned in slice 1. |
 | `iq/join_shapes.rs` | 40 | 0 | P. The four success shape constants are pinned as data through the passive parse cases. No code reads them at runtime in the port. |
 | `iq/keepalive.rs` | 89 | 3 | C. |
 | `iq/mediaconn.rs` | 632 | 6 | C. Host and response parse and build, sorting, debug redaction. |
@@ -130,7 +176,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | F. Device notification parse. Later slice. |
 | `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
-| `stanza/groups.rs` | 2143 | 34 | F. Group notification parse. Later slice. |
+| `stanza/groups.rs` | 2143 | 34 | F. Group notification parse. Slice 4b, sealed separately after slice 4a. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F with group notifications. |
 | `stanza/groups/actions_normalized.rs` | 1080 | 7 | F with group notifications. |
 | `stanza/groups/actions_oracle_projection.rs` | 259 | 0 | F with group notifications. |
@@ -191,6 +237,16 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Spam report parse reads string content only. A `report_id` child with bytes content gives absent.
 - Newsletter channel groups that fail the JID equality check are skipped whole, including bad message children inside them. A group with a missing or bad `jid` attribute fails the parse before comparison.
 - Message stanza optional JID attributes that fail to parse give absent. Required JID and string attributes fail the parse.
+- Group participant type parse in metadata drops an unknown type string to Member. The standalone `participant_type_from_opt` keeps the `UnknownParticipantType` error.
+- Group metadata build omits the participant `type` attribute for Member. A roundtrip through parse and build drops an explicit `member` type.
+- Group participant details with a bad protocol bool fails the whole parse with `Binary`. The suspended node bool does the same. The oracle diagnostic key rendering inside that message is out. Checks pin the code and the message prefix.
+- Group overview linked parent JID errors are `Binary`, not `Structure`. A missing attribute gives `Missing required attribute: jid` and a bad value gives `JID parsing error: {inner}`.
+- Group description id generation is random in the oracle. The candidate create and description builds take the id explicitly. A live form draws it from `std.sys.Random` under `needs`.
+- Refresh entries append direct rows after container rows. Document order does not decide the output order when both shapes appear.
+- Batch overview parse reads the first `groups` container only. Batch full parse reads every `groups` container.
+- Accept V4 plain parse counts approval children. Exactly one gives PendingApproval. Two gives Joined. A group child takes the strict join parse instead.
+- Join linked plain parse treats empty content as Joined for the spec subgroup. A nodes list with no children is not empty content and fails in the strict join parse.
+- Group content reads for mode nodes accept string content and valid UTF-8 bytes. The oracle lossy replacement for invalid UTF-8 bytes is out. Invalid bytes give absent in the candidate.
 
 ## Replicas cross-validated (extractor honesty)
 
@@ -200,6 +256,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - The receipt delivery decision reads a candidate info record. The extractor builds the oracle `MessageInfo` from the same fields and asserts the spec formula (empty id, status chat user, newsletter early-out, then peer, not-from-me, or self-fanout with the recipient, group, status and newsletter exclusions) equals the oracle `should_send_delivery_receipt` result on every case. Mismatch aborts extraction.
 - Newsletter channel equality uses oracle `Jid` equality in the extractor. The device channel case pins that a device bearing channel JID does not equal the bare channel.
 - The IqError diagnostic text forms (ProtocolText atoms and the Disconnected node summary) are recorded in the fixtures as provenance. The runner pins codes and structured fields for those constructs and does not assert the diagnostic text. See Declared gaps.
+- Every GroupNodeError value from the extractor has debug equal to message. The extractor asserts that equality for each error case before sealing. The runner pins code, message and debug together, except the Binary list form where it pins the code and the message prefix.
+- The create node description id is random in the oracle. The extractor builds the oracle node, replaces the description id attribute with the case input id, and records that node as expect. The rest of the node must match the oracle output exactly or extraction aborts. The set description spec sets the id field after construction to the same input id.
 
 ## Declared gaps
 
@@ -212,6 +270,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Device and business notification stanzas, receipt handling.
 - Request id generation, sending, retries, timeouts and the `Disconnected` node summary text.
 - The ProtocolText diagnostic rendering inside `IqError.ServerError` and `IqError.UnexpectedResponseType` messages and debug text (known protocol atoms from the token dictionary, short numeric normalization, or `other(len=N)`). Candidate renders those fields plainly. Checks pin codes and structured fields for the affected constructs.
+- Contextual response parses for group subject set, linked join and V4 accept in `iq/groups.rs`. Plain parses are pinned in slice 4a. The GroupQueryRequest node parse is also out. Only its build is pinned.
+- The Binary attribute-list diagnostic rendering for group participant details and the suspended node. The candidate renders keys plainly. Checks pin the code and the message prefix.
 - Serde forms for `ChatActivity` and other records. JSON names are not wire behavior.
 - Oracle panics. None are pinned.
 
@@ -228,4 +288,4 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18. Slice 4b, group notifications, is declared next and stays out of slice 4a. The candidate in `parcels/parcel8-iq-stanza` passes the sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b, group notifications, is declared next and stays out of slice 4a. The candidate in `parcels/parcel8-iq-stanza` passes all 520 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.

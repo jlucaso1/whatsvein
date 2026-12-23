@@ -233,6 +233,150 @@ priv fn stanza_key(s: {P}.MessageStanza) -> str {{
 }}
 '''
 
+GROUPS_HELPERS = r'''
+priv fn obool(v: Option<bool>) -> str {
+    match v {
+        Option.Some(b) => bstr(b),
+        Option.None => "null",
+    }
+}
+
+priv fn ou16(v: Option<u16>) -> str {
+    match v {
+        Option.Some(n) => "${n}",
+        Option.None => "null",
+    }
+}
+
+priv fn gerr_key(e: parcel8_iq_stanza.GroupNodeError) -> str {
+    "${e.code()}|${e.message()}|${e.debug()}"
+}
+
+priv fn serr_key(e: parcel8_iq_stanza.IqParseError) -> str {
+    "${e.code()}|${e.message()}|${e.debug()}"
+}
+
+priv fn member_add_key(v: Option<parcel8_iq_stanza.MemberAddMode>) -> str {
+    match v {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn member_link_key(v: Option<parcel8_iq_stanza.MemberLinkMode>) -> str {
+    match v {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn share_key(v: Option<parcel8_iq_stanza.MemberShareHistoryMode>) -> str {
+    match v {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn appeal_key(v: Option<parcel8_iq_stanza.GroupAppealStatus>) -> str {
+    match v {
+        Option.Some(m) => m.wire(),
+        Option.None => "null",
+    }
+}
+
+priv fn details_key(d: Option<parcel8_iq_stanza.GroupParticipantDetails>) -> str {
+    match d {
+        Option.Some(x) => "${ostr(x.participant_label)}|${ou64(x.participant_label_mtime)}|${ou64(x.join_time)}|${obool(x.group_history_sent)}|${ostr(x.display_name)}|${bstr(x.is_addressable)}",
+        Option.None => "null",
+    }
+}
+
+priv fn participant_key(p: parcel8_iq_stanza.GroupParticipantResponse) -> str {
+    "${p.jid.render()}|${ojstr(p.phone_number)}|${ojstr(p.lid)}|${ostr(p.username)}|${p.participant_type.wire()}|${details_key(p.details.clone())}"
+}
+
+priv fn ephemeral_key(e: Option<parcel8_iq_stanza.GroupEphemeralSettings>) -> str {
+    match e {
+        Option.Some(x) => "some:${ou32(x.expiration)}:${ou32(x.trigger)}",
+        Option.None => "null",
+    }
+}
+
+priv fn metadata_key(m: parcel8_iq_stanza.GroupMetadataResponse) -> str {
+    let parts = ""
+    for p in m.participants.clone() {
+        if parts.len() > 0 { parts.push(",") }
+        parts.push(participant_key(p.clone()))
+    }
+    let subj = match m.subject.clone() {
+        Option.Some(s) => parcel8_iq_stanza.group_subject_text(s.clone()),
+        Option.None => "null",
+    }
+    let growth = match m.growth_locked.clone() {
+        Option.Some(g) => "some:${g.lock_type}:${g.expiration}",
+        Option.None => "null",
+    }
+    "${m.id.render()}|${subj}|${ostr(m.notify)}|${m.addressing_mode.wire()}|${parts}|${ojstr(m.creator)}|${ojstr(m.creator_pn)}|${ostr(m.creator_username)}|${ostr(m.creator_country_code)}|${ou64(m.creation_time)}|${ostr(m.participant_version_id)}|${ostr(m.admin_version_id)}|${ostr(m.open_thread_id)}|${bstr(m.has_missing_participant_identification)}|${ou64(m.subject_time)}|${ojstr(m.subject_owner)}|${ojstr(m.subject_owner_pn)}|${ostr(m.subject_owner_username)}|${ostr(m.description)}|${ostr(m.description_id)}|${ojstr(m.description_owner)}|${ojstr(m.description_owner_pn)}|${ostr(m.description_owner_username)}|${ou64(m.description_time)}|${bstr(m.is_locked)}|${bstr(m.is_announcement)}|${ephemeral_key(m.ephemeral.clone())}|${bstr(m.membership_approval)}|${member_add_key(m.member_add_mode.clone())}|${member_link_key(m.member_link_mode.clone())}|${ou32(m.size)}|${bstr(m.is_parent_group)}|${bstr(m.parent_membership_approval_required)}|${ojstr(m.parent_group_jid)}|${bstr(m.is_default_sub_group)}|${bstr(m.is_general_chat)}|${bstr(m.allow_non_admin_sub_group_creation)}|${bstr(m.no_frequently_forwarded)}|${share_key(m.member_share_history_mode.clone())}|${growth}|${bstr(m.is_suspended)}|${bstr(m.suspension_can_auto_file)}|${appeal_key(m.appeal_status.clone())}|${ou64(m.appeal_update_time)}|${bstr(m.is_support_group)}|${bstr(m.allow_admin_reports)}|${bstr(m.is_hidden_group)}|${bstr(m.is_incognito)}|${bstr(m.has_group_history)}|${bstr(m.is_auto_add_disabled)}|${bstr(m.has_capi)}|${ou32(m.evolution_version)}|${bstr(m.has_group_safety_check)}|${bstr(m.participant_label_enabled)}|${bstr(m.is_limit_sharing_enabled)}|${ou32(m.limit_sharing_trigger)}"
+}
+
+priv fn overview_key(o: parcel8_iq_stanza.GroupOverviewData) -> str {
+    "${o.id.render()}|${ostr(o.subject)}|${ou32(o.size)}|${bstr(o.is_parent_group)}|${ojstr(o.parent_group_jid)}|${bstr(o.is_default_sub_group)}|${bstr(o.is_general_chat)}"
+}
+
+priv fn change_key(c: parcel8_iq_stanza.ParticipantChangeResponse) -> str {
+    let ar = match c.add_request.clone() {
+        Option.Some(a) => "some:${a.code}:${a.expiration}",
+        Option.None => "null",
+    }
+    "${c.jid.render()}|${ostr(c.status)}|${ostr(c.error)}|${ojstr(c.phone_number)}|${ostr(c.username)}|${ar}"
+}
+
+priv fn join_key(r: parcel8_iq_stanza.JoinGroupResult) -> str {
+    match r {
+        parcel8_iq_stanza.JoinGroupResult.Joined(j) => "Joined|${j.render()}",
+        parcel8_iq_stanza.JoinGroupResult.PendingApproval(j) => "PendingApproval|${j.render()}",
+    }
+}
+
+priv fn batch_row_key(r: parcel8_iq_stanza.BatchGroupMetadataResult) -> str {
+    match r {
+        parcel8_iq_stanza.BatchGroupMetadataResult.Full(m) => "Full|${metadata_key(m.clone())}",
+        parcel8_iq_stanza.BatchGroupMetadataResult.Truncated { id, size, is_parent_group } => "Truncated|${id.render()}|${size}|${bstr(is_parent_group)}",
+        parcel8_iq_stanza.BatchGroupMetadataResult.Forbidden(j) => "Forbidden|${j.render()}",
+        parcel8_iq_stanza.BatchGroupMetadataResult.NotFound(j) => "NotFound|${j.render()}",
+    }
+}
+
+priv fn batch_overview_row_key(r: parcel8_iq_stanza.BatchGroupOverviewResult) -> str {
+    match r {
+        parcel8_iq_stanza.BatchGroupOverviewResult.Full(o) => "Full|${overview_key(o.clone())}",
+        parcel8_iq_stanza.BatchGroupOverviewResult.Truncated { id, size } => "Truncated|${id.render()}|${size}",
+        parcel8_iq_stanza.BatchGroupOverviewResult.Forbidden(j) => "Forbidden|${j.render()}",
+        parcel8_iq_stanza.BatchGroupOverviewResult.NotFound(j) => "NotFound|${j.render()}",
+    }
+}
+
+priv fn picture_key(p: parcel8_iq_stanza.GroupProfilePicture) -> str {
+    "${p.group_jid.render()}|${ostr(p.url)}|${ostr(p.direct_path)}|${ostr(p.photo_id)}|${ou16(p.status)}"
+}
+
+priv fn outcome_key(o: parcel8_iq_stanza.GroupProfilePictureOutcome) -> str {
+    match o {
+        parcel8_iq_stanza.GroupProfilePictureOutcome.Found { url, direct_path, photo_id } => "Found|${url}|${ostr(direct_path)}|${ostr(photo_id)}",
+        parcel8_iq_stanza.GroupProfilePictureOutcome.Unchanged => "Unchanged",
+        parcel8_iq_stanza.GroupProfilePictureOutcome.NotFound => "NotFound",
+        parcel8_iq_stanza.GroupProfilePictureOutcome.Error { code } => "Error|${code}",
+    }
+}
+
+priv fn priv_key(v: Option<Vec<u8>>) -> str {
+    match v {
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }
+}
+'''
+
 
 def esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -363,7 +507,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -1255,6 +1399,838 @@ def gen_tc_token(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(kind)
 
 
+GID = "120363000000000001@g.us"
+PID = "120363000000000002@g.us"
+
+
+def details_key_of(d) -> str:
+    if d is None:
+        return "null"
+    ghs = "null" if d["group_history_sent"] is None else bstr(d["group_history_sent"])
+    return "|".join([opt_str(d["participant_label"]), opt_str(d["participant_label_mtime"]),
+                     opt_str(d["join_time"]), ghs, opt_str(d["display_name"]),
+                     bstr(d["is_addressable"])])
+
+
+def participant_key_of(p: dict) -> str:
+    return "|".join([p["jid"], opt_str(p["phone_number"]), opt_str(p["lid"]),
+                     opt_str(p["username"]), p["participant_type"],
+                     details_key_of(p["details"])])
+
+
+def ephemeral_key_of(e) -> str:
+    if e is None:
+        return "null"
+    return f"some:{opt_str(e['expiration'])}:{opt_str(e['trigger'])}"
+
+
+def metadata_key_of(m: dict) -> str:
+    growth = "null" if m["growth_locked"] is None else f"some:{m['growth_locked']['lock_type']}:{m['growth_locked']['expiration']}"
+    parts = ",".join(participant_key_of(p) for p in m["participants"])
+    fields = [
+        m["id"], opt_str(m["subject"]), opt_str(m["notify"]), m["addressing_mode"], parts,
+        opt_str(m["creator"]), opt_str(m["creator_pn"]), opt_str(m["creator_username"]),
+        opt_str(m["creator_country_code"]), opt_str(m["creation_time"]),
+        opt_str(m["participant_version_id"]), opt_str(m["admin_version_id"]),
+        opt_str(m["open_thread_id"]), bstr(m["has_missing_participant_identification"]),
+        opt_str(m["subject_time"]), opt_str(m["subject_owner"]),
+        opt_str(m["subject_owner_pn"]), opt_str(m["subject_owner_username"]),
+        opt_str(m["description"]), opt_str(m["description_id"]),
+        opt_str(m["description_owner"]), opt_str(m["description_owner_pn"]),
+        opt_str(m["description_owner_username"]), opt_str(m["description_time"]),
+        bstr(m["is_locked"]), bstr(m["is_announcement"]), ephemeral_key_of(m["ephemeral"]),
+        bstr(m["membership_approval"]), opt_str(m["member_add_mode"]),
+        opt_str(m["member_link_mode"]), opt_str(m["size"]), bstr(m["is_parent_group"]),
+        bstr(m["parent_membership_approval_required"]), opt_str(m["parent_group_jid"]),
+        bstr(m["is_default_sub_group"]), bstr(m["is_general_chat"]),
+        bstr(m["allow_non_admin_sub_group_creation"]), bstr(m["no_frequently_forwarded"]),
+        opt_str(m["member_share_history_mode"]), growth, bstr(m["is_suspended"]),
+        bstr(m["suspension_can_auto_file"]), opt_str(m["appeal_status"]),
+        opt_str(m["appeal_update_time"]), bstr(m["is_support_group"]),
+        bstr(m["allow_admin_reports"]), bstr(m["is_hidden_group"]), bstr(m["is_incognito"]),
+        bstr(m["has_group_history"]), bstr(m["is_auto_add_disabled"]), bstr(m["has_capi"]),
+        opt_str(m["evolution_version"]), bstr(m["has_group_safety_check"]),
+        bstr(m["participant_label_enabled"]), bstr(m["is_limit_sharing_enabled"]),
+        opt_str(m["limit_sharing_trigger"]),
+    ]
+    return "|".join(fields)
+
+
+def overview_key_of(o: dict) -> str:
+    return "|".join([o["id"], opt_str(o["subject"]), opt_str(o["size"]),
+                     bstr(o["is_parent_group"]), opt_str(o["parent_group_jid"]),
+                     bstr(o["is_default_sub_group"]), bstr(o["is_general_chat"])])
+
+
+def change_key_of(c: dict) -> str:
+    ar = c["add_request"]
+    ar_s = "null" if ar is None else f"some:{ar['code']}:{ar['expiration']}"
+    return "|".join([c["jid"], opt_str(c["status"]), opt_str(c["error"]),
+                     opt_str(c["phone_number"]), opt_str(c["username"]), ar_s])
+
+
+def join_key_of(r: dict) -> str:
+    return f"{r['kind']}|{r['jid']}"
+
+
+def batch_row_key_of(r: dict) -> str:
+    if r["kind"] == "Full":
+        return "Full|" + metadata_key_of(r["metadata"])
+    if r["kind"] == "Truncated":
+        return f"Truncated|{r['id']}|{r['size']}|{bstr(r['is_parent_group'])}"
+    return f"{r['kind']}|{r['id']}"
+
+
+def batch_overview_row_key_of(r: dict) -> str:
+    if r["kind"] == "Full":
+        return "Full|" + overview_key_of(r["overview"])
+    if r["kind"] == "Truncated":
+        return f"Truncated|{r['id']}|{r['size']}"
+    return f"{r['kind']}|{r['id']}"
+
+
+def picture_key_of(p: dict) -> str:
+    return "|".join([p["group_jid"], opt_str(p["url"]), opt_str(p["direct_path"]),
+                     opt_str(p["photo_id"]), opt_str(p["status"])])
+
+
+def outcome_key_of(o: dict) -> str:
+    if o["kind"] == "Found":
+        return f"Found|{o['url']}|{opt_str(o['direct_path'])}|{opt_str(o['photo_id'])}"
+    if o["kind"] == "Error":
+        return f"Error|{o['code']}"
+    return o["kind"]
+
+
+def gerr_lines(call: str, error: dict, keyfn: str = "gerr_key") -> list[str]:
+    if error.get("diagnostic"):
+        return [
+            f'let got = try {{ {call}?; "ok" }} catch {{ e => e.code() }}',
+            f"assert got == {blood_str(error['code'])}",
+            f'let gotm = try {{ {call}?; "ok" }} catch {{ e => e.message() }}',
+            f"assert gotm.starts_with({blood_str(error['prefix'])})",
+        ]
+    want = f"{error['code']}|{error['message']}|{error['debug']}"
+    return [
+        f'let got = try {{ {call}?; "ok" }} catch {{ e => {keyfn}(e) }}',
+        f"assert got == {blood_str(want)}",
+    ]
+
+
+def blood_participant_option(o: dict) -> str:
+    expr = f"{P}.group_participant_options_new(pj({blood_str(o['jid'])}))"
+    if o.get("phone_number") is not None:
+        expr = f"{P}.group_participant_options_with_phone_number({expr}, pj({blood_str(o['phone_number'])}))"
+    if o.get("privacy_hex") is not None:
+        expr = f"{P}.group_participant_options_with_privacy({expr}, hexv({blood_str(o['privacy_hex'])}))"
+    return expr
+
+
+ENUM_VARIANTS = {
+    "MemberLinkMode": {"admin_link": "AdminLink", "all_member_link": "AllMemberLink"},
+    "MemberAddMode": {"admin_add": "AdminAdd", "all_member_add": "AllMemberAdd"},
+    "MembershipApprovalMode": {"off": "Off", "on": "On"},
+    "MemberShareHistoryMode": {"admin_share": "AdminShare", "all_member_share": "AllMemberShare"},
+    "GroupAppealStatus": {"approved": "Approved", "in_review": "InReview", "none": "NoAppeal", "rejected": "Rejected"},
+    "AddressingMode": {"pn": "Pn", "lid": "Lid"},
+    "ParticipantType": {"member": "Member", "admin": "Admin", "superadmin": "SuperAdmin"},
+    "PictureType": {"preview": "Preview", "image": "Image"},
+}
+
+
+def blood_enum_opt(enum: str, wire) -> str:
+    if wire is None:
+        return "Option.None"
+    return f"Option.Some({P}.{enum}.{ENUM_VARIANTS[enum][wire]})"
+
+
+def blood_create_options(inp: dict) -> str:
+    parts = ", ".join(blood_participant_option(p) for p in inp["participants"])
+    desc = inp["description"]
+    desc_expr = "Option.None" if desc is None else f"Option.Some({P}.group_description_unchecked({blood_str(desc)}))"
+    fields = [
+        f"subject: {blood_str(inp['subject'])}",
+        f"participants: [{parts}]",
+        f"member_link_mode: {blood_enum_opt('MemberLinkMode', inp['member_link_mode'])}",
+        f"member_add_mode: {blood_enum_opt('MemberAddMode', inp['member_add_mode'])}",
+        f"membership_approval_mode: {blood_enum_opt('MembershipApprovalMode', inp['membership_approval_mode'])}",
+        f"ephemeral_expiration: {opt_blood_u64(inp['ephemeral_expiration'])}",
+        f"is_parent: {bstr(inp['is_parent'])}",
+        f"closed: {bstr(inp['closed'])}",
+        f"allow_non_admin_sub_group_creation: {bstr(inp['allow_non_admin_sub_group_creation'])}",
+        f"create_general_chat: {bstr(inp['create_general_chat'])}",
+        f"linked_parent: {opt_blood_jid(inp['linked_parent'])}",
+        f"hidden_group: {bstr(inp['hidden_group'])}",
+        f"description: {desc_expr}",
+    ]
+    return f"{P}.GroupCreateOptions {{ " + ", ".join(fields) + " }"
+
+
+def rows_render_lines(call: str, keyfn: str, want: str, field: str = "groups") -> list[str]:
+    return [
+        f"let got = {call}",
+        'let out = ""',
+        f"for g in got.{field} {{",
+        '    if out.len() > 0 { out.push(";") }',
+        f"    out.push({keyfn}(g.clone()))",
+        "}",
+        f"assert out == {blood_str(want)}",
+    ]
+
+
+def list_render_lines(call: str, expr: str, want: str) -> list[str]:
+    return [
+        f"let got = {call}",
+        'let out = ""',
+        "for g in got {",
+        '    if out.len() > 0 { out.push(";") }',
+        f"    out.push({expr})",
+        "}",
+        f"assert out == {blood_str(want)}",
+    ]
+
+
+def gen_groups(fx: Fixtures, check: dict) -> list[str]:
+    _, case = fx.case(check)
+    kind = check["kind"]
+    op = case["op"]
+    expect = case.get("expect")
+
+    if kind == "groups.constants":
+        lines = []
+        for name, val in case["members"].items():
+            if isinstance(val, str):
+                lines.append(f"assert {P}.{name} == {blood_str(val)}")
+            else:
+                lines.append(f"assert {P}.{name} == {val}")
+        for row in case["invite_info"]:
+            lines.append(f"assert {P}.invite_info_error_from_code({row['code']}).code() == {row['from_code']}")
+            lines.append(f"assert {P}.invite_info_error_from_code({row['code']}).message() == {blood_str(row['display'])}")
+        for row in case["group_join"]:
+            lines.append(f"assert {P}.group_join_error_from_code({row['code']}).code() == {row['from_code']}")
+            lines.append(f"assert {P}.group_join_error_from_code({row['code']}).message() == {blood_str(row['display'])}")
+        return lines
+
+    if kind == "groups.enum_wire":
+        lines = []
+        for entry in case["table"]:
+            for variant, wire in entry["values"]:
+                lines.append(f"assert {P}.{entry['enum']}.{variant}.wire() == {blood_str(wire)}")
+        fn_map = {
+            "MemberLinkMode": "member_link_mode_from_wire",
+            "MemberAddMode": "member_add_mode_from_wire",
+            "MembershipApprovalMode": "membership_approval_mode_from_wire",
+            "MemberShareHistoryMode": "member_share_history_mode_from_wire",
+            "GroupAppealStatus": "group_appeal_status_from_wire",
+            "ParticipantType": "participant_type_from_wire",
+        }
+        for enum, rows in case["from_wire"].items():
+            for wire, ok in rows:
+                if ok:
+                    lines.append(f"assert {P}.{fn_map[enum]}({blood_str(wire)}) == Option.Some({P}.{enum}.{ENUM_VARIANTS[enum][wire]})")
+                else:
+                    lines.append(f"assert {P}.{fn_map[enum]}({blood_str(wire)}) == Option.None")
+        for inp, out in case["participant_type_from_opt"]:
+            if out == "ERR":
+                want = f"UnknownParticipantType|unknown participant type: {inp}|unknown participant type: {inp}"
+                lines.append(f'let got = try {{ {P}.participant_type_from_opt({opt_blood_str(inp)})?; "ok" }} catch {{ e => gerr_key(e) }}')
+                lines.append(f"assert got == {blood_str(want)}")
+            else:
+                lines.append(f"assert {P}.participant_type_from_opt({opt_blood_str(inp)})?.wire() == {blood_str(out)}")
+        for wire, is_admin in case["participant_type_is_admin"]:
+            lines.append(f"assert {P}.participant_type_is_admin({P}.ParticipantType.{ENUM_VARIANTS['ParticipantType'][wire]}) == {bstr(is_admin)}")
+        return lines
+
+    if kind == "groups.validated":
+        s = case["char"] * case["count"]
+        fn = "group_subject_new" if case["which"] == "subject" else "group_description_new"
+        if expect["ok"]:
+            return [f"let got = {P}.{fn}({blood_str(s)})?",
+                    f"assert got.text == {blood_str(s)}"]
+        e = expect["error"]
+        want = "|".join([e["code"], e["name"], str(e["max"]), str(e["actual"]), e["message"], e["debug"]])
+        return [
+            f'let got = try {{ {P}.{fn}({blood_str(s)})?; "ok" }} catch {{ e => "${{e.code()}}|${{e.name}}|${{e.max}}|${{e.actual}}|${{e.message()}}|${{e.debug()}}" }}',
+            f"assert got == {blood_str(want)}",
+        ]
+
+    if kind == "groups.normalize":
+        opts = ", ".join(blood_participant_option(o) for o in case["input"])
+        want = ",".join(f"{e['jid']}|{opt_str(e['phone_number'])}|{opt_str(e['privacy_hex'])}" for e in expect)
+        return list_render_lines(f"{P}.normalize_participants([{opts}])",
+                                 '"${g.jid.render()}|${ojstr(g.phone_number)}|${priv_key(g.privacy.clone())}"', want)
+
+    if kind == "groups.create_node":
+        return [
+            f"let got = {P}.build_create_group_node({blood_create_options(case['input'])}, {blood_str(case['description_id'])})",
+            f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.create_build":
+        return [
+            f"let got = {P}.group_create_build({P}.group_create_new({blood_create_options(case['input'])}), {blood_str(case['description_id'])})",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.create_parse":
+        lines = [f"let spec = {P}.group_create_new({blood_create_options(case['input'])})",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.group_create_parse(spec, nde)?")
+            lines.append(f"assert metadata_key(got) == {blood_str(metadata_key_of(expect['metadata']))}")
+        else:
+            lines += gerr_lines(f"{P}.group_create_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.community_create_build":
+        inp = case["input"]
+        return [
+            f"let got = {P}.community_create_build({P}.community_create_new({P}.group_subject_unchecked({blood_str(inp['subject'])}), {bstr(inp['closed'])}, {bstr(inp['allow_non_admin_sub_group_creation'])}, {bstr(inp['create_general_chat'])}))",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.community_create_parse":
+        inp = case["input"]
+        lines = [f"let spec = {P}.community_create_new({P}.group_subject_unchecked({blood_str(inp['subject'])}), {bstr(inp['closed'])}, {bstr(inp['allow_non_admin_sub_group_creation'])}, {bstr(inp['create_general_chat'])} )",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.community_create_parse(spec, nde)?")
+            lines.append(f"assert metadata_key(got) == {blood_str(metadata_key_of(expect['metadata']))}")
+        else:
+            lines += gerr_lines(f"{P}.community_create_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.metadata_parse":
+        lines = [f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.parse_group_metadata_response(nde)?")
+            lines.append(f"assert metadata_key(got) == {blood_str(metadata_key_of(expect['metadata']))}")
+        else:
+            lines += gerr_lines(f"{P}.parse_group_metadata_response(nde)", expect["error"])
+        return lines
+
+    if kind == "groups.metadata_roundtrip":
+        return [
+            f"let nde = {blood_node(case['node'])}",
+            f"let got = {P}.group_metadata_to_node({P}.parse_group_metadata_response(nde)?)",
+            f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.participant_parse":
+        lines = [f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.parse_group_participant_response(nde)?")
+            lines.append(f"assert participant_key(got) == {blood_str(participant_key_of(expect['participant']))}")
+        else:
+            lines += gerr_lines(f"{P}.parse_group_participant_response(nde)", expect["error"])
+        return lines
+
+    if kind == "groups.participant_roundtrip":
+        return [
+            f"let nde = {blood_node(case['node'])}",
+            f"let got = {P}.group_participant_response_to_node({P}.parse_group_participant_response(nde)?)",
+            f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.ephemeral_parse":
+        lines = [f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = f"{opt_str(expect['expiration'])}|{opt_str(expect['trigger'])}"
+            lines.append(f"let got = {P}.parse_group_ephemeral_settings(nde)?")
+            lines.append(f'assert "${{ou32(got.expiration)}}|${{ou32(got.trigger)}}" == {blood_str(want)}')
+        else:
+            lines += gerr_lines(f"{P}.parse_group_ephemeral_settings(nde)", expect["error"])
+        return lines
+
+    if kind == "groups.overview_parse":
+        lines = [f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.parse_group_overview_data(nde)?")
+            lines.append(f"assert overview_key(got) == {blood_str(overview_key_of(expect['overview']))}")
+        else:
+            lines += gerr_lines(f"{P}.parse_group_overview_data(nde)", expect["error"])
+        return lines
+
+    if kind == "groups.overview_roundtrip":
+        return [
+            f"let nde = {blood_node(case['node'])}",
+            f"let got = {P}.group_overview_to_node({P}.parse_group_overview_data(nde)?)",
+            f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.query_build":
+        inp = case["input"]
+        if inp["phash"] is None:
+            spec = f"{P}.group_query_new(pj({blood_str(inp['group_jid'])}))"
+        else:
+            spec = f"{P}.group_query_with_phash(pj({blood_str(inp['group_jid'])}), {opt_blood_str(inp['phash'])})"
+        return [
+            f"let got = {P}.group_query_build({spec})",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.query_parse":
+        lines = [f"let spec = {P}.group_query_new(pj({blood_str(GID)}))",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = "NotModified" if expect["kind"] == "NotModified" else "Full|" + metadata_key_of(expect["metadata"])
+            lines.append(f"let got = {P}.group_query_parse(spec, nde)?")
+            lines.append('let out = match got { parcel8_iq_stanza.GroupMetadataOutcome.Full(m) => "Full|${metadata_key(m.clone())}", parcel8_iq_stanza.GroupMetadataOutcome.NotModified => "NotModified" }')
+            lines.append(f"assert out == {blood_str(want)}")
+        else:
+            lines += gerr_lines(f"{P}.group_query_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.participating_request":
+        if "expect_node" in case:
+            ctor = (f"{P}.group_participating_request_overview()" if "overview" in case["id"]
+                    else f"{P}.group_participating_request_new()")
+            return [
+                f"let got = {P}.group_participating_request_to_node({ctor})",
+                f"assert node_key(got) == {blood_str(node_key_of(case['expect_node']))}",
+            ]
+        want = f"{bstr(expect['include_participants'])}|{bstr(expect['include_description'])}"
+        return [
+            f"let got = {P}.parse_group_participating_request({blood_node(case['node'])})?",
+            f'assert "${{bstr(got.include_participants)}}|${{bstr(got.include_description)}}" == {blood_str(want)}',
+        ]
+
+    if kind == "groups.participating_build":
+        builds = {
+            "group": ("group_participating_new", "group_participating_build"),
+            "group_overview": ("group_participating_overview_new", "group_participating_overview_build"),
+            "community": ("community_participating_new", "community_participating_build"),
+            "community_overview": ("community_participating_overview_new", "community_participating_overview_build"),
+            "refresh": ("group_participating_refresh_new", "group_participating_refresh_build"),
+        }
+        ctor, build = builds[case["spec"]]
+        return [
+            f"let got = {P}.{build}({P}.{ctor}())",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.participating_parse":
+        parses = {
+            "group": ("group_participating_new", "group_participating_parse"),
+            "community": ("community_participating_new", "community_participating_parse"),
+        }
+        ctor, parse = parses[case["spec"]]
+        lines = [f"let spec = {P}.{ctor}()", f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(metadata_key_of(g) for g in expect["groups"])
+            lines += rows_render_lines(f"{P}.{parse}(spec, nde)?", "metadata_key", want)
+        else:
+            lines += gerr_lines(f"{P}.{parse}(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.participating_overview_parse":
+        parses = {
+            "group_overview": ("group_participating_overview_new", "group_participating_overview_parse"),
+            "community_overview": ("community_participating_overview_new", "community_participating_overview_parse"),
+        }
+        ctor, parse = parses[case["spec"]]
+        lines = [f"let spec = {P}.{ctor}()", f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(overview_key_of(g) for g in expect["groups"])
+            lines += rows_render_lines(f"{P}.{parse}(spec, nde)?", "overview_key", want)
+        else:
+            lines += gerr_lines(f"{P}.{parse}(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.participating_refresh_parse":
+        lines = [f"let spec = {P}.group_participating_refresh_new()",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(batch_row_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.group_participating_refresh_parse(spec, nde)?", "batch_row_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.group_participating_refresh_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.batch_build":
+        jids = ", ".join(f"pj({blood_str(j)})" for j in case["input"]["group_jids"])
+        spec_fn = "batch_get_group_info_new" if op == "batch_build" else "batch_get_group_overview_new"
+        build_fn = "batch_get_group_info_build" if op == "batch_build" else "batch_get_group_overview_build"
+        return [
+            f"let got = {P}.{build_fn}({P}.{spec_fn}([{jids}]))",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.batch_parse":
+        lines = [f"let spec = {P}.batch_get_group_info_new([])",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(batch_row_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.batch_get_group_info_parse(spec, nde)?", "batch_row_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.batch_get_group_info_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.batch_overview_parse":
+        lines = [f"let spec = {P}.batch_get_group_overview_new([])",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(batch_overview_row_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.batch_get_group_overview_parse(spec, nde)?", "batch_overview_row_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.batch_get_group_overview_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.subject_build":
+        inp = case["input"]
+        return [
+            f"let got = {P}.set_group_subject_build({P}.set_group_subject_new(pj({blood_str(inp['group_jid'])}), {P}.group_subject_unchecked({blood_str(inp['subject'])})))",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.subject_parse":
+        return [
+            f"let spec = {P}.set_group_subject_new(pj({blood_str(GID)}), {P}.group_subject_unchecked({blood_str('x')}))",
+            f"assert {P}.set_group_subject_parse(spec, {blood_node(case['node'])}) == true",
+        ]
+
+    if kind == "groups.description_build":
+        inp = case["input"]
+        desc = "Option.None" if inp["description"] is None else f"Option.Some({P}.group_description_unchecked({blood_str(inp['description'])}))"
+        return [
+            f"let got = {P}.set_group_description_build({P}.set_group_description_new(pj({blood_str(inp['group_jid'])}), {desc}, {blood_str(inp['id'])}, {opt_blood_str(inp['prev'])}))",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.leave_build":
+        return [
+            f"let got = {P}.leave_group_build({P}.leave_group_new(pj({blood_str(case['input']['group_jid'])})))",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.action_build":
+        inp = case["input"]
+        sp = case["spec"]
+        gj = f"pj({blood_str(inp['group_jid'])})"
+        if sp == "add_plain":
+            jids = ", ".join(f"pj({blood_str(p['jid'])})" for p in inp["participants"])
+            spec = f"{P}.add_participants_new({gj}, [{jids}])"
+            build = "add_participants_build"
+        elif sp == "add_options":
+            opts = ", ".join(blood_participant_option(p) for p in inp["participants"])
+            spec = f"{P}.add_participants_with_options({gj}, [{opts}])"
+            build = "add_participants_build"
+        elif sp == "membership_approve":
+            jids = ", ".join(f"pj({blood_str(j)})" for j in inp["participants"])
+            spec = f"{P}.membership_request_action_approve({gj}, [{jids}])"
+            build = "membership_request_action_build"
+        elif sp == "membership_reject":
+            jids = ", ".join(f"pj({blood_str(j)})" for j in inp["participants"])
+            spec = f"{P}.membership_request_action_reject({gj}, [{jids}])"
+            build = "membership_request_action_build"
+        else:
+            ctor = {
+                "remove": "remove_participants_new",
+                "remove_linked": "remove_participants_including_linked_groups_new",
+                "promote": "promote_participants_new",
+                "demote": "demote_participants_new",
+                "cancel": "cancel_membership_requests_new",
+                "revoke": "revoke_request_code_new",
+            }[sp]
+            build = {
+                "remove": "remove_participants_build",
+                "remove_linked": "remove_participants_including_linked_groups_build",
+                "promote": "promote_participants_build",
+                "demote": "demote_participants_build",
+                "cancel": "cancel_membership_requests_build",
+                "revoke": "revoke_request_code_build",
+            }[sp]
+            jids = ", ".join(f"pj({blood_str(j)})" for j in inp["participants"])
+            spec = f"{P}.{ctor}({gj}, [{jids}])"
+        return [
+            f"let spec = {spec}",
+            f"let got = {P}.{build}(spec)",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.action_parse":
+        if op == "change_roundtrip":
+            return [
+                f"let nde = {blood_node(case['node'])}",
+                f"let got = {P}.participant_change_response_to_node({P}.parse_participant_change_response(nde)?)",
+                f"assert node_key(got) == {blood_str(node_key_of(case['expect']))}",
+            ]
+        dummy = {
+            "add": (f"{P}.add_participants_new(pj({blood_str(GID)}), [])", "add_participants_parse"),
+            "remove": (f"{P}.remove_participants_new(pj({blood_str(GID)}), [])", "remove_participants_parse"),
+            "membership_approve": (f"{P}.membership_request_action_approve(pj({blood_str(GID)}), [])", "membership_request_action_parse"),
+        }[case["spec"]]
+        lines = [f"let spec = {dummy[0]}", f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(change_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.{dummy[1]}(spec, nde)?", "change_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.{dummy[1]}(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.invite_link":
+        if op == "invite_link_build":
+            inp = case["input"]
+            return [
+                f"let got = {P}.get_group_invite_link_build({P}.get_group_invite_link_new(pj({blood_str(inp['group_jid'])}), {bstr(inp['reset'])}))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.get_group_invite_link_new(pj({blood_str(GID)}), false)",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.get_group_invite_link_parse(spec, nde)?")
+            lines.append(f"assert got == {blood_str(expect['url'])}")
+        else:
+            lines += gerr_lines(f"{P}.get_group_invite_link_parse(spec, nde)", expect["error"], keyfn="serr_key")
+        return lines
+
+    if kind == "groups.toggle_build":
+        inp = case["input"]
+        gj = f"pj({blood_str(inp['group_jid'])})"
+        sp = case["spec"]
+        table = {
+            "locked": (f"{P}.set_group_locked_lock({gj})", "set_group_locked_build"),
+            "unlocked": (f"{P}.set_group_locked_unlock({gj})", "set_group_locked_build"),
+            "announce": (f"{P}.set_group_announcement_announce({gj})", "set_group_announcement_build"),
+            "unannounce": (f"{P}.set_group_announcement_unannounce({gj})", "set_group_announcement_build"),
+            "ephemeral_enable": (f"{P}.set_group_ephemeral_enable({gj}, {inp.get('expiration', 0)})", "set_group_ephemeral_build"),
+            "ephemeral_trigger": (f"{P}.set_group_ephemeral_enable_with_trigger({gj}, {inp.get('expiration', 0)}, {inp.get('trigger', 0)})", "set_group_ephemeral_build"),
+            "ephemeral_trigger_skipped": (f"{P}.set_group_ephemeral_enable_with_trigger({gj}, {inp.get('expiration', 0)}, {inp.get('trigger', 0)})", "set_group_ephemeral_build"),
+            "ephemeral_disable": (f"{P}.set_group_ephemeral_disable({gj})", "set_group_ephemeral_build"),
+            "membership_on": (f"{P}.set_group_membership_approval_new({gj}, {P}.MembershipApprovalMode.On)", "set_group_membership_approval_build"),
+            "membership_off": (f"{P}.set_group_membership_approval_new({gj}, {P}.MembershipApprovalMode.Off)", "set_group_membership_approval_build"),
+            "no_freq_on": (f"{P}.set_no_frequently_forwarded_new({gj}, true)", "set_no_frequently_forwarded_build"),
+            "no_freq_off": (f"{P}.set_no_frequently_forwarded_new({gj}, false)", "set_no_frequently_forwarded_build"),
+            "admin_reports_on": (f"{P}.set_allow_admin_reports_new({gj}, true)", "set_allow_admin_reports_build"),
+            "admin_reports_off": (f"{P}.set_allow_admin_reports_new({gj}, false)", "set_allow_admin_reports_build"),
+            "group_history_on": (f"{P}.set_group_history_new({gj}, true)", "set_group_history_build"),
+            "group_history_off": (f"{P}.set_group_history_new({gj}, false)", "set_group_history_build"),
+            "member_add_admin": (f"{P}.set_member_add_mode_new({gj}, {P}.MemberAddMode.AdminAdd)", "set_member_add_mode_build"),
+            "member_add_all": (f"{P}.set_member_add_mode_new({gj}, {P}.MemberAddMode.AllMemberAdd)", "set_member_add_mode_build"),
+            "ack": (f"{P}.acknowledge_group_new({gj})", "acknowledge_group_build"),
+            "delete_community": (f"{P}.delete_community_new({gj})", "delete_community_build"),
+        }
+        if sp == "report_messages":
+            ids = ", ".join(blood_str(i) for i in inp["message_ids"])
+            spec = f"{P}.report_group_messages_new({gj}, [{ids}])"
+            build = "report_group_messages_build"
+        else:
+            spec, build = table[sp]
+        return [
+            f"let got = {P}.{build}({spec})",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.link_build":
+        inp = case["input"]
+        if op == "unlink_build":
+            jids = ", ".join(f"pj({blood_str(j)})" for j in inp["subgroup_jids"])
+            spec = f"{P}.unlink_subgroups_new(pj({blood_str(inp['parent_jid'])}), [{jids}], {bstr(inp['remove_orphan_members'])})"
+            build = "unlink_subgroups_build"
+        elif "visible" in case["id"]:
+            jids = ", ".join(f"pj({blood_str(g['jid'])})" for g in inp["groups"])
+            spec = f"{P}.link_subgroups_new(pj({blood_str(inp['parent_jid'])}), [{jids}])"
+            build = "link_subgroups_build"
+        else:
+            exprs = []
+            for g in inp["groups"]:
+                fn = "link_subgroup_hidden" if g["hidden_group"] else "link_subgroup_visible"
+                exprs.append(f"{P}.{fn}(pj({blood_str(g['jid'])}))")
+            spec = f"{P}.link_subgroups_new_with_groups(pj({blood_str(inp['parent_jid'])}), [{', '.join(exprs)}])"
+            build = "link_subgroups_build"
+        return [
+            f"let got = {P}.{build}({spec})",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.link_parse":
+        if case["spec"] == "link":
+            dummy = (f"{P}.link_subgroups_new(pj({blood_str(PID)}), [])", "link_subgroups_parse")
+        else:
+            dummy = (f"{P}.unlink_subgroups_new(pj({blood_str(PID)}), [], false)", "unlink_subgroups_parse")
+        lines = [f"let spec = {dummy[0]}", f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(f"{r['jid']}|{opt_str(r['error'])}" for r in expect["rows"])
+            lines += rows_render_lines(f"{P}.{dummy[1]}(spec, nde)?", '"${g.jid.render()}|${ou32(g.error)}"', want)
+            # rows_render_lines wraps expr in keyfn call; fix by using list_render on .groups instead
+            lines = [f"let spec = {dummy[0]}", f"let nde = {blood_node(case['node'])}"]
+            lines += list_render_lines(f"{P}.{dummy[1]}(spec, nde)?.groups", '"${g.jid.render()}|${ou32(g.error)}"', want)
+        else:
+            lines += gerr_lines(f"{P}.{dummy[1]}(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.linked_query":
+        if op == "linked_query_build":
+            inp = case["input"]
+            return [
+                f"let got = {P}.query_linked_group_build({P}.query_linked_group_new(pj({blood_str(inp['parent_jid'])}), pj({blood_str(inp['subgroup_jid'])})))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.query_linked_group_new(pj({blood_str(PID)}), pj({blood_str(GID)}))",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.query_linked_group_parse(spec, nde)?")
+            lines.append(f"assert metadata_key(got) == {blood_str(metadata_key_of(expect['metadata']))}")
+        else:
+            lines += gerr_lines(f"{P}.query_linked_group_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.linked_participants":
+        if op == "linked_participants_build":
+            return [
+                f"let got = {P}.get_linked_groups_participants_build({P}.get_linked_groups_participants_new(pj({blood_str(case['input']['parent_jid'])})))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.get_linked_groups_participants_new(pj({blood_str(PID)}))",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(participant_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.get_linked_groups_participants_parse(spec, nde)?", "participant_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.get_linked_groups_participants_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.join_build":
+        inp = case["input"]
+        if op == "invite_build":
+            spec = f"{P}.accept_group_invite_new({blood_str(inp['code'])})"
+            build = "accept_group_invite_build"
+        elif op == "invite_v4_build":
+            spec = f"{P}.accept_group_invite_v4_new(pj({blood_str(inp['group_jid'])}), {blood_str(inp['code'])}, {inp['expiration']}, pj({blood_str(inp['admin_jid'])}))"
+            build = "accept_group_invite_v4_build"
+        else:
+            spec = f"{P}.join_linked_group_new(pj({blood_str(inp['parent_jid'])}), pj({blood_str(inp['subgroup_jid'])}))"
+            build = "join_linked_group_build"
+        return [
+            f"let got = {P}.{build}({spec})",
+            f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+        ]
+
+    if kind == "groups.join_parse":
+        specs = {
+            "join_parse": (f"{P}.accept_group_invite_new({blood_str('CODE42')})", "accept_group_invite_parse"),
+            "invite_v4_parse": (f"{P}.accept_group_invite_v4_new(pj({blood_str(GID)}), {blood_str('CODE42')}, 0, pj({blood_str('111@lid')}))", "accept_group_invite_v4_parse"),
+            "join_linked_parse": (f"{P}.join_linked_group_new(pj({blood_str(PID)}), pj({blood_str(GID)}))", "join_linked_group_parse"),
+        }
+        spec, parse = specs[op]
+        lines = [f"let spec = {spec}", f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.{parse}(spec, nde)?")
+            lines.append(f"assert join_key(got) == {blood_str(join_key_of(expect['result']))}")
+        else:
+            lines += gerr_lines(f"{P}.{parse}(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.invite_info":
+        if op == "invite_info_build":
+            return [
+                f"let got = {P}.get_group_invite_info_build({P}.get_group_invite_info_new({blood_str(case['input']['code'])}))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.get_group_invite_info_new({blood_str('CODE42')})",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            lines.append(f"let got = {P}.get_group_invite_info_parse(spec, nde)?")
+            lines.append(f"assert metadata_key(got) == {blood_str(metadata_key_of(expect['metadata']))}")
+        else:
+            lines += gerr_lines(f"{P}.get_group_invite_info_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.membership_requests":
+        if op == "membership_requests_build":
+            return [
+                f"let got = {P}.get_membership_requests_build({P}.get_membership_requests_new(pj({blood_str(case['input']['group_jid'])})))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.get_membership_requests_new(pj({blood_str(GID)}))",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(f"{r['jid']}|{opt_str(r['request_time'])}" for r in expect["rows"])
+            lines += list_render_lines(f"{P}.get_membership_requests_parse(spec, nde)?", '"${g.jid.render()}|${ou64(g.request_time)}"', want)
+        else:
+            lines += gerr_lines(f"{P}.get_membership_requests_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.pictures_build":
+        inp = case["input"]
+        exprs = []
+        for e in inp["entries"]:
+            expr = f"{P}.group_picture_entry_new(pj({blood_str(e['jid'])}), {P}.PictureType.{ENUM_VARIANTS['PictureType'][e['picture_type']]})"
+            if e["existing_id"] is not None:
+                expr = f"{P}.group_picture_entry_with_existing_id({expr}, {blood_str(e['existing_id'])})"
+            if e["is_parent_group"]:
+                expr = f"{P}.group_picture_entry_as_parent_group({expr}, true)"
+            exprs.append(expr)
+        lines = [f"let spec0 = {P}.get_group_profile_pictures_with_entries([{', '.join(exprs)}])"]
+        cur = "spec0"
+        n = 0
+        if inp["to_jid"] is not None:
+            n += 1
+            lines.append(f"let spec{n} = {P}.get_group_profile_pictures_with_to_jid({cur}.clone(), pj({blood_str(inp['to_jid'])}))")
+            cur = f"spec{n}"
+        if inp["membership_hint"] is not None:
+            n += 1
+            lines.append(f"let spec{n} = {P}.get_group_profile_pictures_with_membership_hint({cur}.clone(), pj({blood_str(inp['membership_hint'])}))")
+            cur = f"spec{n}"
+        lines.append(f"let got = {P}.get_group_profile_pictures_build({cur})")
+        lines.append(f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}")
+        return lines
+
+    if kind == "groups.pictures_parse":
+        lines = [f"let spec = {P}.get_group_profile_pictures_new([])",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            want = ";".join(picture_key_of(r) for r in expect["rows"])
+            lines += list_render_lines(f"{P}.get_group_profile_pictures_parse(spec, nde)?", "picture_key(g.clone())", want)
+        else:
+            lines += gerr_lines(f"{P}.get_group_profile_pictures_parse(spec, nde)", expect["error"])
+        return lines
+
+    if kind == "groups.pictures_outcome":
+        lines = []
+        for row in case["table"]:
+            status = "Option.None" if row["status"] is None else f"Option.Some({row['status']})"
+            lines.append(f"let pic = {P}.GroupProfilePicture {{ group_jid: pj({blood_str(GID)}), url: {opt_blood_str(row['url'])}, direct_path: Option.Some({blood_str('/p')}), photo_id: Option.Some({blood_str('ph')}), status: {status} }}")
+            lines.append(f"assert {P}.group_profile_picture_is_unchanged(pic.clone()) == {bstr(row['unchanged'])}")
+            lines.append(f"assert {P}.group_profile_picture_is_not_found(pic.clone()) == {bstr(row['not_found'])}")
+            lines.append(f"assert {P}.group_profile_picture_is_found(pic.clone()) == {bstr(row['found'])}")
+            lines.append(f"assert outcome_key({P}.group_profile_picture_outcome(pic.clone())) == {blood_str(outcome_key_of(row['outcome']))}")
+        return lines
+
+    if kind == "groups.reports":
+        if op == "reports_get_build":
+            return [
+                f"let got = {P}.get_reported_group_messages_build({P}.get_reported_group_messages_new(pj({blood_str(case['input']['group_jid'])})))",
+                f"assert query_key(got) == {blood_str(query_key_of(case['expect']))}",
+            ]
+        lines = [f"let spec = {P}.get_reported_group_messages_new(pj({blood_str(GID)}))",
+                 f"let nde = {blood_node(case['node'])}"]
+        if expect["ok"]:
+            reps = []
+            for rep in expect["reports"]:
+                rs = ",".join("|".join([r["jid"], str(r["timestamp"]), opt_str(r["phone_number"]), opt_str(r["username"])]) for r in rep["reporters"])
+                reps.append(f"{rep['message_id']}[{rs}]")
+            want = f"{opt_str(expect['addressing_mode'])}|" + ";".join(reps)
+            lines.append(f"let got = {P}.get_reported_group_messages_parse(spec, nde)?")
+            lines.append('let addr = match got.addressing_mode.clone() { Option.Some(m) => m.wire(), Option.None => "null" }')
+            lines.append('let reps = ""')
+            lines.append("for rep in got.reports.clone() {")
+            lines.append('    if reps.len() > 0 { reps.push(";") }')
+            lines.append('    let rs = ""')
+            lines.append("    for r in rep.reporters.clone() {")
+            lines.append('        if rs.len() > 0 { rs.push(",") }')
+            lines.append('        rs.push("${r.jid.render()}|${r.timestamp}|${ojstr(r.phone_number)}|${ostr(r.username)}")')
+            lines.append("    }")
+            lines.append('    reps.push("${rep.message_id}[${rs}]")')
+            lines.append("}")
+            lines.append(f'assert "${{addr}}|${{reps}}" == {blood_str(want)}')
+        else:
+            lines += gerr_lines(f"{P}.get_reported_group_messages_parse(spec, nde)", expect["error"])
+        return lines
+
+    raise ValueError(kind)
+
+
 def gen_receipt(fx: Fixtures, check: dict) -> list[str]:
     _, case = fx.case(check)
     kind = check["kind"]
@@ -1345,6 +2321,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_tc_token(fx, check)
     elif kind.startswith("receipt."):
         body = gen_receipt(fx, check)
+    elif kind.startswith("groups."):
+        body = gen_groups(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -1382,7 +2360,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

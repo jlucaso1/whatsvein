@@ -1,6 +1,9 @@
+#![recursion_limit = "256"]
+
 mod chatstate;
 mod common;
 mod errors;
+mod groups;
 mod infoquery;
 mod jids;
 mod mediaconn;
@@ -44,6 +47,7 @@ fn main() {
     errors::gen(&out, &mut checks);
     tctoken::gen(&out, &mut checks);
     receipt::gen(&out, &mut checks);
+    groups::gen(&out, &mut checks);
 
     checks.reg("invariant.parse_never_traps", "chatstate.json", None, "seeded random nodes fed to chatstate, message stanza and connect failure parses produce a value or a typed error, never a trap");
     checks.reg("invariant.mediaconn_sort_stable", "mediaconn.json", None, "primary hosts keep wire order and sort before fallback and other hosts");
