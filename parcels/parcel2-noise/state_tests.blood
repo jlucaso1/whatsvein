@@ -1,0 +1,221 @@
+namespace parcel2_noise
+
+test "pattern at most 32 bytes is zero padded, longer is hashed" {
+    let short = NoiseState.new(b"abc", b"")
+    let padded_bytes = std.bytes.Bytes.new()
+    padded_bytes.push_bytes(b"abc")
+    let zeros = std.bytes.Bytes.zeroed(29)
+    padded_bytes.push_bytes(zeros.view_of())
+    let padded = NoiseState.new(padded_bytes.view_of(), b"")
+    assert short.hash() == padded.hash()
+    assert short.salt() == padded.salt()
+    let name33 = b"012345678901234567890123456789012"
+    let long = NoiseState.new(name33, b"")
+    assert long.hash() == std.crypto.sha256(std.crypto.sha256(name33))
+    let zero32 = std.bytes.Bytes.zeroed(32)
+    assert NoiseState.new(b"", b"").hash() == std.crypto.sha256(zero32.view_of())
+}
+
+test "split is mirrored between two states with the same prologue" {
+    let sa = NoiseState.new_xx(b"prologue")
+    let (wa, _ra) = sa.split()?
+    let sb = NoiseState.new_xx(b"prologue")
+    let (rb, _wb) = sb.split()?
+    let sealed = wa.seal(b"hello")?
+    let opened = rb.open(sealed)?
+    assert opened == b"hello"
+    assert wa.counter() == 1
+    assert rb.counter() == 1
+}
+
+test "state encrypt and decrypt round trip and stay in sync" {
+    let client = NoiseState.new_xx(b"WA\x06\x03")
+    let server = NoiseState.new_xx(b"WA\x06\x03")
+    client.mix_key(b"shared secret material")?
+    server.mix_key(b"shared secret material")?
+    let ct = client.encrypt(b"ping")?
+    assert ct.len() == 20
+    assert server.decrypt(ct)? == b"ping"
+    let ct2 = server.encrypt(b"pong")?
+    assert client.decrypt(ct2)? == b"pong"
+}
+
+test "mix_key resets the counter" {
+    let s = NoiseState.new_xx(b"")
+    s.mix_key(b"k")?
+    s.encrypt(b"a")?
+    s.encrypt(b"b")?
+    assert s.counter() == 2
+    s.mix_key(b"k2")?
+    assert s.counter() == 0
+    s.encrypt(b"c")?
+    assert s.counter() == 1
+}
+
+test "failed decrypt consumes the counter but keeps the hash" {
+    let s = NoiseState.new_xx(b"")
+    s.mix_key(b"k")?
+    let good = s.encrypt(b"data")?
+    let hash_before = s.hash()
+    let salt_before = s.salt()
+    let bad = good.clone()
+    bad[0] = bad[0] ^ 255
+    let failed = try {
+        let _plain = s.decrypt(bad)?
+        false
+    } catch {
+        err => err is .Decrypt(_)
+    }
+    assert failed
+    assert s.counter() == 2
+    assert s.hash() == hash_before
+    assert s.salt() == salt_before
+}
+
+test "short decrypt consumes the counter, short decrypt_into does not" {
+    let s = NoiseState.new_xx(b"")
+    s.mix_key(b"k")?
+    let r1 = try {
+        let _plain = s.decrypt(b"short")?
+        false
+    } catch {
+        err => err is .Decrypt(_)
+    }
+    assert r1
+    assert s.counter() == 1
+    let out = std.bytes.Bytes.new()
+    out.push_str("keep")
+    let r2 = try {
+        s.decrypt_into(b"short", mut out)?
+        false
+    } catch {
+        err => err is .CiphertextTooShort
+    }
+    assert r2
+    assert s.counter() == 1
+    assert out.view_of().len() == 4
+}
+
+test "counter max is never used as a nonce" {
+    let s = NoiseState.new_xx(b"")
+    s.mix_key(b"k")?
+    s.set_counter(4294967294)
+    s.encrypt(b"a")?
+    assert s.counter() == 4294967295
+    let blocked = try {
+        let _ct = s.encrypt(b"b")?
+        false
+    } catch {
+        err => err is .CounterExhausted
+    }
+    assert blocked
+    assert s.counter() == 4294967295
+    let blocked_dec = try {
+        let _plain = s.decrypt(b"0123456789abcdef")?
+        false
+    } catch {
+        err => err is .CounterExhausted
+    }
+    assert blocked_dec
+}
+
+test "encrypt_into appends and authenticates only the new bytes" {
+    let a = NoiseState.new_xx(b"")
+    a.mix_key(b"k")?
+    let b = NoiseState.new_xx(b"")
+    b.mix_key(b"k")?
+    let out = std.bytes.Bytes.new()
+    out.push_str("prefix")
+    a.encrypt_into(b"msg", mut out)?
+    assert out.view_of().len() == 25
+    let sealed = out.view_of()[6..25].clone()
+    assert b.decrypt(sealed)? == b"msg"
+    let plain_out = std.bytes.Bytes.new()
+    let b2 = NoiseState.new_xx(b"")
+    b2.mix_key(b"k")?
+    let tmp = NoiseState.new_xx(b"")
+    assert tmp.counter() == 0
+    b2.decrypt_into(sealed, mut plain_out)?
+    assert plain_out.view_of() == b"msg"
+}
+
+test "keys clamp, agree and reject low order peers" {
+    let raw: [u8; 32] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+    let kp = KeyPair.from_random_bytes(raw)
+    assert kp.secret[0] == 248
+    assert kp.secret[31] == 127
+    let alice = KeyPair.from_secret([0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45, 0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a])
+    assert alice.public == [0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a, 0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a]
+    let bob = KeyPair.from_secret([0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b, 0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80, 0x0e, 0xe6, 0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd, 0x1c, 0x2f, 0x8b, 0x27, 0xff, 0x88, 0xe0, 0xeb])
+    assert alice.shared(bob.public)? == bob.shared(alice.public)?
+    let zero_pub: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let low = try {
+        let _s = alice.shared(zero_pub)?
+        false
+    } catch {
+        err => err is .OperationFailed
+    }
+    assert low
+    assert parse_serialized_public(alice.serialized_public())? == alice.public
+    let empty_case = try {
+        let _k = parse_serialized_public(b"")?
+        false
+    } catch {
+        err => err is .MissingTypeId
+    }
+    assert empty_case
+    let bad_case = try {
+        let _k = parse_serialized_public([4, 1, 2])?
+        false
+    } catch {
+        err => err is .InvalidEncoding
+    }
+    assert bad_case
+    let short_private = try {
+        let _k = parse_private_key(b"short")?
+        false
+    } catch {
+        err => err is .InvalidEncoding
+    }
+    assert short_private
+}
+
+test "transport counter increments only after success" {
+    let key: [u8; 32] = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+    let w = Transport.new(key)
+    let r = Transport.new(key)
+    let sealed = w.seal(b"x")?
+    let tampered = sealed.clone()
+    tampered[0] = tampered[0] ^ 1
+    let failed = try {
+        let _plain = r.open(tampered)?
+        false
+    } catch {
+        err => err is .Decrypt(_)
+    }
+    assert failed
+    assert r.counter() == 0
+    assert r.open(sealed)? == b"x"
+    assert r.counter() == 1
+    let at_max = Transport.with_counter64(key, 4294967295)
+    let blocked = try {
+        let _ct = at_max.seal(b"y")?
+        false
+    } catch {
+        err => err is .CounterExhausted
+    }
+    assert blocked
+    assert at_max.counter() == 4294967295
+}
+
+test "noise cipher uses the explicit counter including max" {
+    let key: [u8; 32] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+    let cipher = NoiseCipher.new(key)
+    let sealed = cipher.encrypt_with_counter(4294967295, b"at max")?
+    assert cipher.decrypt_with_counter(4294967295, sealed)? == b"at max"
+    let buf: Vec<u8> = std.bytes.of_str("in place")
+    cipher.encrypt_in_place_with_counter(7, mut buf)?
+    assert buf.len() == 24
+    cipher.decrypt_in_place_with_counter(7, mut buf)?
+    assert buf == std.bytes.of_str("in place")
+}

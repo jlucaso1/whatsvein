@@ -1,0 +1,103 @@
+namespace parcel2_noise
+
+@derive(Copy, Eq)
+pub enum KeyError {
+    InvalidEncoding
+    MissingTypeId
+    OperationFailed
+}
+
+pub fn KeyError.message(e: KeyError) -> str {
+    match e {
+        .InvalidEncoding => "invalid Curve25519 key encoding"
+        .MissingTypeId => "missing public key type identifier"
+        .OperationFailed => "Curve25519 cryptographic operation failed"
+    }
+}
+
+pub fn clamp_key(secret: [u8; 32]) -> [u8; 32] {
+    let out = secret
+    out[0] = out[0] & 248
+    out[31] = (out[31] & 127) | 64
+    out
+}
+
+pub fn to_key32(data: [u8]) -> [u8; 32] fails { KeyError } {
+    if data.len() != 32 {
+        fail .InvalidEncoding
+    }
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = data[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn parse_private_key(data: [u8]) -> [u8; 32] fails { KeyError } {
+    to_key32(data)?
+}
+
+pub fn parse_public_key(data: [u8]) -> [u8; 32] fails { KeyError } {
+    to_key32(data)?
+}
+
+pub fn serialize_public(public: [u8; 32]) -> [u8; 33] {
+    let out: [u8; 33] = [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i + 1] = public[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn parse_serialized_public(data: [u8]) -> [u8; 32] fails { KeyError } {
+    if data.is_empty() {
+        fail .MissingTypeId
+    }
+    if data.len() != 33 || data[0] != 5 {
+        fail .InvalidEncoding
+    }
+    to_key32(data[1..33])?
+}
+
+pub fn public_key(secret: [u8; 32]) -> [u8; 32] {
+    std.crypto.x25519_public(clamp_key(secret))
+}
+
+pub fn agreement(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { KeyError } {
+    try { std.crypto.x25519_shared(clamp_key(secret), peer)? } catch {
+        _ => fail .OperationFailed
+    }
+}
+
+@derive(Copy, Eq)
+pub struct KeyPair {
+    pub secret: [u8; 32]
+    pub public: [u8; 32]
+}
+
+pub fn KeyPair.from_secret(secret: [u8; 32]) -> KeyPair {
+    KeyPair { secret, public: public_key(secret) }
+}
+
+pub fn KeyPair.from_random_bytes(random: [u8; 32]) -> KeyPair {
+    let secret = clamp_key(random)
+    KeyPair { secret, public: public_key(secret) }
+}
+
+pub fn KeyPair.shared(kp: KeyPair, peer: [u8; 32]) -> [u8; 32] fails { KeyError } {
+    agreement(kp.secret, peer)?
+}
+
+pub fn KeyPair.serialized_public(kp: KeyPair) -> [u8; 33] {
+    serialize_public(kp.public)
+}

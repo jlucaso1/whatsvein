@@ -1,0 +1,200 @@
+namespace parcel2_noise
+
+pub struct NoiseState {
+    priv hash: [u8; 32]
+    priv salt: [u8; 32]
+    priv key: [u8; 32]
+    priv counter: u64
+}
+
+pub fn padded_pattern(pattern: [u8]) -> [u8; 32] {
+    if pattern.len() > 32 {
+        std.crypto.sha256(pattern)
+    } else {
+        let h: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        loop (i: u64 = 0) {
+            if i < pattern.len() {
+                h[i] = pattern[i]
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        h
+    }
+}
+
+pub fn NoiseState.new(pattern: [u8], prologue: [u8]) -> NoiseState {
+    NoiseState.new_with_counter(pattern, prologue, 0)
+}
+
+pub fn NoiseState.new_with_counter(pattern: [u8], prologue: [u8], counter: u64) -> NoiseState {
+    let h = padded_pattern(pattern)
+    let state = NoiseState { hash: h, salt: h, key: h, counter }
+    state.authenticate(prologue)
+    state
+}
+
+pub fn NoiseState.new_xx(prologue: [u8]) -> NoiseState {
+    NoiseState.new(PATTERN_XX, prologue)
+}
+
+pub fn NoiseState.new_ik(prologue: [u8]) -> NoiseState {
+    NoiseState.new(PATTERN_IK, prologue)
+}
+
+pub fn NoiseState.new_xxfallback(prologue: [u8]) -> NoiseState {
+    NoiseState.new(PATTERN_XXFALLBACK, prologue)
+}
+
+pub fn NoiseState.hash(s: NoiseState) -> [u8; 32] {
+    s.hash
+}
+
+pub fn NoiseState.salt(s: NoiseState) -> [u8; 32] {
+    s.salt
+}
+
+pub fn NoiseState.counter(s: NoiseState) -> u64 {
+    s.counter
+}
+
+pub fn NoiseState.set_counter(mut s: NoiseState, counter: u64) {
+    s.counter = counter
+}
+
+pub fn NoiseState.authenticate(mut s: NoiseState, data: [u8]) {
+    let hasher = std.crypto.Sha256.new()
+    hasher.update(s.hash)
+    hasher.update(data)
+    s.hash = hasher.finish()
+}
+
+priv fn hkdf64(salt: [u8; 32], ikm: [u8]) -> [u8; 64] fails { NoiseError } {
+    let prk = std.crypto.hkdf_sha256_extract(salt, ikm)
+    let okm = std.bytes.Bytes.zeroed(64)
+    let view = okm.slice_mut(0, 64)
+    try { std.crypto.hkdf_sha256_expand_into(prk, b"", mut view)? } catch {
+        _ => fail .HkdfExpandFailed
+    }
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 64 {
+            out[i] = okm.view_of()[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn first32(data: [u8; 64]) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = data[i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn last32(data: [u8; 64]) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out[i] = data[i + 32]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+pub fn NoiseState.mix_key(mut s: NoiseState, ikm: [u8]) fails { NoiseError } {
+    s.counter = 0
+    let okm = hkdf64(s.salt, ikm)?
+    s.salt = first32(okm)
+    s.key = last32(okm)
+}
+
+pub fn NoiseState.mix_dh(mut s: NoiseState, secret: [u8; 32], peer: [u8; 32]) fails { KeyError, NoiseError } {
+    let shared = agreement(secret, peer)?
+    s.mix_key(shared)?
+}
+
+priv fn NoiseState.peek(s: NoiseState) -> u32 fails { NoiseError } {
+    if s.counter >= COUNTER_MAX {
+        fail .CounterExhausted
+    }
+    s.counter.to_u32()
+}
+
+pub fn NoiseState.encrypt(mut s: NoiseState, plain: [u8]) -> Vec<u8> fails { NoiseError } {
+    let counter = s.peek()?
+    let out = std.bytes.Bytes.with_capacity(plain.len() + 16)
+    try { std.crypto.aes_gcm_seal(s.key, generate_iv(counter), s.hash, plain, mut out)? } catch {
+        _ => fail .Encrypt("AES-GCM encryption failed".clone())
+    }
+    s.counter += 1
+    s.authenticate(out.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn NoiseState.encrypt_into(mut s: NoiseState, plain: [u8], mut out: std.bytes.Bytes) fails { NoiseError } {
+    let counter = s.peek()?
+    let sealed = std.bytes.Bytes.with_capacity(plain.len() + 16)
+    try { std.crypto.aes_gcm_seal(s.key, generate_iv(counter), s.hash, plain, mut sealed)? } catch {
+        _ => fail .Encrypt("AES-GCM encryption failed".clone())
+    }
+    s.counter += 1
+    s.authenticate(sealed.view_of())
+    out.push_bytes(sealed.view_of())
+}
+
+pub fn NoiseState.decrypt(mut s: NoiseState, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    let counter = s.peek()?
+    if sealed.len() < 16 {
+        s.counter += 1
+        fail .Decrypt(AUTH_FAILED.clone())
+    }
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try { std.crypto.aes_gcm_open(s.key, generate_iv(counter), s.hash, sealed, mut out)? } catch {
+        _ => {
+            s.counter += 1
+            fail .Decrypt(AUTH_FAILED.clone())
+        }
+    }
+    s.counter += 1
+    s.authenticate(sealed)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn NoiseState.decrypt_into(mut s: NoiseState, sealed: [u8], mut out: std.bytes.Bytes) fails { NoiseError } {
+    if sealed.len() < 16 {
+        fail .CiphertextTooShort
+    }
+    let counter = s.peek()?
+    let plain = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try { std.crypto.aes_gcm_open(s.key, generate_iv(counter), s.hash, sealed, mut plain)? } catch {
+        _ => {
+            s.counter += 1
+            fail .Decrypt(AUTH_FAILED.clone())
+        }
+    }
+    s.counter += 1
+    s.authenticate(sealed)
+    out.push_bytes(plain.view_of())
+}
+
+pub fn NoiseState.split(mut s: NoiseState) -> (Transport, Transport) fails { NoiseError } {
+    let okm = hkdf64(s.salt, b"")?
+    (
+        Transport.with_counter64(first32(okm), 0),
+        Transport.with_counter64(last32(okm), 0),
+    )
+}

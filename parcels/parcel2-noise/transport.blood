@@ -1,0 +1,122 @@
+namespace parcel2_noise
+
+pub const COUNTER_MAX: u64 = 4294967295
+pub const AUTH_FAILED: str = "AES-GCM authentication failed"
+
+pub fn generate_iv(counter: u32) -> [u8; 12] {
+    let out: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    out[8] = ((counter >> 24) & 255).to_u8()
+    out[9] = ((counter >> 16) & 255).to_u8()
+    out[10] = ((counter >> 8) & 255).to_u8()
+    out[11] = (counter & 255).to_u8()
+    out
+}
+
+pub fn iv(counter: u32) -> [u8; 12] {
+    generate_iv(counter)
+}
+
+pub struct NoiseCipher {
+    priv key: [u8; 32]
+}
+
+pub fn NoiseCipher.new(key: [u8; 32]) -> NoiseCipher {
+    NoiseCipher { key }
+}
+
+pub fn NoiseCipher.encrypt_with_counter(cipher: NoiseCipher, counter: u32, plain: [u8]) -> Vec<u8> fails { NoiseError } {
+    let out = std.bytes.Bytes.with_capacity(plain.len() + 16)
+    try { std.crypto.aes_gcm_seal(cipher.key, generate_iv(counter), b"", plain, mut out)? } catch {
+        _ => fail .Encrypt("AES-GCM encryption failed".clone())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn NoiseCipher.decrypt_with_counter(cipher: NoiseCipher, counter: u32, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    if sealed.len() < 16 {
+        fail .Decrypt(AUTH_FAILED.clone())
+    }
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try { std.crypto.aes_gcm_open(cipher.key, generate_iv(counter), b"", sealed, mut out)? } catch {
+        _ => fail .Decrypt(AUTH_FAILED.clone())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn NoiseCipher.encrypt_in_place_with_counter(cipher: NoiseCipher, counter: u32, mut buf: Vec<u8>) fails { NoiseError } {
+    let sealed = cipher.encrypt_with_counter(counter, buf.view_of())?
+    buf.clear()
+    for b in sealed {
+        buf.push(b)
+    }
+}
+
+pub fn NoiseCipher.decrypt_in_place_with_counter(cipher: NoiseCipher, counter: u32, mut buf: Vec<u8>) fails { NoiseError } {
+    let plain = cipher.decrypt_with_counter(counter, buf.view_of())?
+    buf.clear()
+    for b in plain {
+        buf.push(b)
+    }
+}
+
+pub struct Transport {
+    priv key: [u8; 32]
+    priv counter: u64
+}
+
+pub fn Transport.new(key: [u8; 32]) -> Transport {
+    Transport { key, counter: 0 }
+}
+
+pub fn Transport.with_counter(key: [u8; 32], counter: u32) -> Transport {
+    Transport { key, counter: counter.to_u64() }
+}
+
+pub fn Transport.with_counter64(key: [u8; 32], counter: u64) -> Transport {
+    Transport { key, counter }
+}
+
+pub fn Transport.counter(t: Transport) -> u64 {
+    t.counter
+}
+
+pub fn Transport.set_counter(mut t: Transport, counter: u64) {
+    t.counter = counter
+}
+
+priv fn Transport.peek(t: Transport) -> u32 fails { NoiseError } {
+    if t.counter >= COUNTER_MAX {
+        fail .CounterExhausted
+    }
+    t.counter.to_u32()
+}
+
+pub fn Transport.seal(mut t: Transport, plain: [u8]) -> Vec<u8> fails { NoiseError } {
+    let counter = t.peek()?
+    let out = NoiseCipher { key: t.key }.encrypt_with_counter(counter, plain)?
+    t.counter += 1
+    out
+}
+
+pub fn Transport.open(mut t: Transport, sealed: [u8]) -> Vec<u8> fails { NoiseError } {
+    let counter = t.peek()?
+    let out = NoiseCipher { key: t.key }.decrypt_with_counter(counter, sealed)?
+    t.counter += 1
+    out
+}
+
+pub fn Transport.seal_in_place(mut t: Transport, mut buf: Vec<u8>) fails { NoiseError } {
+    let sealed = t.seal(buf.view_of())?
+    buf.clear()
+    for b in sealed {
+        buf.push(b)
+    }
+}
+
+pub fn Transport.open_in_place(mut t: Transport, mut buf: Vec<u8>) fails { NoiseError } {
+    let plain = t.open(buf.view_of())?
+    buf.clear()
+    for b in plain {
+        buf.push(b)
+    }
+}

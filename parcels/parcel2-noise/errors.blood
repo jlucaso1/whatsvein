@@ -1,0 +1,216 @@
+namespace parcel2_noise
+
+priv fn unexpected_length(expected: u64, got: u64, name: str) -> str {
+    let out = "Unexpected data length: expected "
+    std.text.push_u64(mut out, expected)
+    out.push(", got ")
+    std.text.push_u64(mut out, got)
+    out.push(" for ")
+    out.push(name)
+    out
+}
+
+@derive(Eq)
+pub enum ProtoError {
+    Decode(str)
+}
+
+pub fn ProtoError.message(e: ProtoError) -> str {
+    match e {
+        .Decode(m) => m.clone()
+    }
+}
+
+@derive(Eq)
+pub enum NoiseError {
+    InvalidPatternLength { expected: u64, got: u64 }
+    Encrypt(str)
+    Decrypt(str)
+    CiphertextTooShort
+    HkdfExpandFailed
+    InvalidKeyLength { name: str, expected: u64, got: u64 }
+    CounterExhausted
+    FrameTooLarge { max: u64, got: u64 }
+}
+
+pub fn NoiseError.code(e: NoiseError) -> str {
+    match e {
+        .InvalidPatternLength { .. } => "InvalidPatternLength"
+        .Encrypt(_) => "Encrypt"
+        .Decrypt(_) => "Decrypt"
+        .CiphertextTooShort => "CiphertextTooShort"
+        .HkdfExpandFailed => "HkdfExpandFailed"
+        .InvalidKeyLength { .. } => "InvalidKeyLength"
+        .CounterExhausted => "CounterExhausted"
+        .FrameTooLarge { .. } => "FrameTooLarge"
+    }
+}
+
+pub fn NoiseError.message(e: NoiseError) -> str {
+    match e {
+        .InvalidPatternLength { expected, got } => unexpected_length(expected, got, "pattern")
+        .Encrypt(m) => {
+            let out = "encryption failed: "
+            out.push(m)
+            out
+        }
+        .Decrypt(m) => {
+            let out = "decryption failed: "
+            out.push(m)
+            out
+        }
+        .CiphertextTooShort => "ciphertext too short to contain authentication tag".clone()
+        .HkdfExpandFailed => "HKDF expand failed".clone()
+        .InvalidKeyLength { name, expected, got } => unexpected_length(expected, got, name.clone())
+        .CounterExhausted => "noise counter exhausted".clone()
+        .FrameTooLarge { max, got } => {
+            let out = "frame is too large (max: "
+            std.text.push_u64(mut out, max)
+            out.push(", got: ")
+            std.text.push_u64(mut out, got)
+            out.push(")")
+            out
+        }
+    }
+}
+
+@derive(Eq)
+pub enum HandshakeError {
+    ProtoDecode(ProtoError)
+    IncompleteResponse
+    Crypto(str)
+    CertVerification(str)
+    InvalidLength { name: str, expected: u64, got: u64 }
+    InvalidKeyLength { name: str, expected: u64, got: u64 }
+    Noise(NoiseError)
+}
+
+pub fn HandshakeError.code(e: HandshakeError) -> str {
+    match e {
+        .ProtoDecode(_) => "ProtoDecode"
+        .IncompleteResponse => "IncompleteResponse"
+        .Crypto(_) => "Crypto"
+        .CertVerification(_) => "CertVerification"
+        .InvalidLength { .. } => "InvalidLength"
+        .InvalidKeyLength { .. } => "InvalidKeyLength"
+        .Noise(inner) => inner.code()
+    }
+}
+
+pub fn HandshakeError.message(e: HandshakeError) -> str {
+    match e {
+        .ProtoDecode(inner) => {
+            let out = "Protobuf decoding error: "
+            out.push(inner.message())
+            out
+        }
+        .IncompleteResponse => "Handshake response is missing required parts".clone()
+        .Crypto(m) => {
+            let out = "Crypto operation failed: "
+            out.push(m)
+            out
+        }
+        .CertVerification(m) => {
+            let out = "Server certificate verification failed: "
+            out.push(m)
+            out
+        }
+        .InvalidLength { name, expected, got } => unexpected_length(expected, got, name.clone())
+        .InvalidKeyLength { name, expected, got } => unexpected_length(expected, got, name.clone())
+        .Noise(inner) => {
+            let out = "Noise protocol error: "
+            out.push(inner.message())
+            out
+        }
+    }
+}
+
+pub fn HandshakeError.as_noise(e: HandshakeError) -> Option<NoiseError> {
+    match e {
+        .Noise(inner) => .Some(inner.clone())
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum EdgeRoutingError {
+    RoutingInfoTooLarge
+}
+
+pub fn EdgeRoutingError.message(e: EdgeRoutingError) -> str {
+    match e {
+        .RoutingInfoTooLarge => "edge routing info too large (max 16777215 bytes)"
+    }
+}
+
+@derive(Eq)
+pub enum SendError {
+    Crypto(str)
+    Framing(str)
+    Transport(str)
+    Join(str)
+    ChannelClosed
+    Cancelled
+    Poisoned(str)
+}
+
+pub fn SendError.kind(e: SendError) -> str {
+    match e {
+        .Crypto(_) => "Crypto"
+        .Framing(_) => "Framing"
+        .Transport(_) => "Transport"
+        .Join(_) => "Join"
+        .ChannelClosed => "ChannelClosed"
+        .Cancelled => "Cancelled"
+        .Poisoned(_) => "Poisoned"
+    }
+}
+
+pub fn SendError.message(e: SendError) -> str {
+    match e {
+        .Crypto(m) => {
+            let out = "Crypto: "
+            out.push(m)
+            out
+        }
+        .Framing(m) => {
+            let out = "Framing: "
+            out.push(m)
+            out
+        }
+        .Transport(m) => {
+            let out = "Transport: "
+            out.push(m)
+            out
+        }
+        .Join(m) => {
+            let out = "Join: "
+            out.push(m)
+            out
+        }
+        .ChannelClosed => "ChannelClosed: channel closed".clone()
+        .Cancelled => "Cancelled: cancelled".clone()
+        .Poisoned(_) => "Poisoned: external error".clone()
+    }
+}
+
+pub fn SendError.source(e: SendError) -> str {
+    match e {
+        .Poisoned(m) => m.clone()
+        .Crypto(m) => m.clone()
+        .Framing(m) => m.clone()
+        .Transport(m) => m.clone()
+        .Join(m) => m.clone()
+        .ChannelClosed => "channel closed".clone()
+        .Cancelled => "cancelled".clone()
+    }
+}
+
+pub fn SendError.is_transport_unavailable(e: SendError) -> bool {
+    match e {
+        .Transport(_) => true
+        .ChannelClosed => true
+        .Poisoned(_) => true
+        _ => false
+    }
+}
