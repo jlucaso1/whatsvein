@@ -202,6 +202,64 @@ test "device notification errors" {
     assert got2 == "missing required attribute hash"
 }
 
+test "business notification parse" {
+    let node = Node {
+        tag: "notification",
+        attrs: [
+            Attr { key: "type", value: "business" },
+            Attr { key: "from", value: "15551234567@s.whatsapp.net" },
+            Attr { key: "id", value: "123456" },
+            Attr { key: "t", value: "1700000000" },
+        ],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "remove",
+                attrs: [Attr { key: "jid", value: "15551234567@s.whatsapp.net" }],
+                content: NodeContent.Empty,
+            },
+        ]),
+    }
+    let parsed = parse_business_notification(node)?
+    assert parsed.notification_type == BusinessNotificationType.RemoveJid
+    assert business_notification_is_removed(parsed.clone())
+    assert parsed.timestamp == 1700000000
+    let vn_node = Node {
+        tag: "verified_name",
+        attrs: [],
+        content: NodeContent.Bytes([10, 13, 8, 42, 18, 3, 73, 115, 115, 34, 4, 65, 99, 109, 101]),
+    }
+    let vn = parse_verified_name(vn_node)
+    assert vn.name == Option.Some("Acme")
+    assert vn.serial == Option.Some("42")
+    assert vn.issuer == Option.Some("Iss")
+    assert verified_level_from_wire("premium").wire() == "premium"
+}
+
+test "business notification fallthrough and errors" {
+    let node = Node {
+        tag: "notification",
+        attrs: [
+            Attr { key: "type", value: "business" },
+            Attr { key: "from", value: "15551234567@s.whatsapp.net" },
+        ],
+        content: NodeContent.Nodes([
+            Node { tag: "remove", attrs: [], content: NodeContent.Empty },
+            Node { tag: "profile", attrs: [], content: NodeContent.Empty },
+        ]),
+    }
+    let parsed = parse_business_notification(node)?
+    assert parsed.notification_type == BusinessNotificationType.Profile
+    assert business_notification_is_profile_update(parsed.clone())
+    assert parsed.stanza_id == ""
+    let wrong = Node {
+        tag: "notification",
+        attrs: [Attr { key: "type", value: "devices" }, Attr { key: "from", value: "15551234567@s.whatsapp.net" }],
+        content: NodeContent.Empty,
+    }
+    let got = try { parse_business_notification(wrong)?; "ok" } catch { e => e.code() }
+    assert got == "UnexpectedType"
+}
+
 test "receipt helpers" {
     let node = Node {
         tag: "receipt",

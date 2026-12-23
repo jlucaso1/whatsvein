@@ -1,0 +1,749 @@
+namespace parcel8_iq_stanza
+
+pub enum BusinessNotificationError {
+    UnexpectedTag(str)
+    UnexpectedType
+    MissingFrom
+    TimestampOutOfRange(u64)
+}
+
+pub fn BusinessNotificationError.code(e: BusinessNotificationError) -> str {
+    match e {
+        BusinessNotificationError.UnexpectedTag(_) => "UnexpectedTag",
+        BusinessNotificationError.UnexpectedType => "UnexpectedType",
+        BusinessNotificationError.MissingFrom => "MissingFrom",
+        BusinessNotificationError.TimestampOutOfRange(_) => "TimestampOutOfRange",
+    }
+}
+
+pub fn BusinessNotificationError.message(e: BusinessNotificationError) -> str {
+    match e {
+        BusinessNotificationError.UnexpectedTag(tag) => "expected <notification>, got <${tag}>",
+        BusinessNotificationError.UnexpectedType => "expected type='business'",
+        BusinessNotificationError.MissingFrom => "notification missing required 'from' attribute",
+        BusinessNotificationError.TimestampOutOfRange(v) => "notification timestamp ${v} exceeds i64::MAX",
+    }
+}
+
+pub fn BusinessNotificationError.debug(e: BusinessNotificationError) -> str {
+    match e {
+        BusinessNotificationError.UnexpectedTag(tag) => "UnexpectedTag(${quote_debug_str(tag)})",
+        BusinessNotificationError.UnexpectedType => "UnexpectedType",
+        BusinessNotificationError.MissingFrom => "MissingFrom",
+        BusinessNotificationError.TimestampOutOfRange(v) => "TimestampOutOfRange(${v})",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BusinessNotificationType {
+    RemoveJid,
+    RemoveHash,
+    VerifiedNameJid,
+    VerifiedNameHash,
+    Profile,
+    ProfileHash,
+    Product,
+    Collection,
+    Subscriptions,
+    Unknown,
+}
+
+pub fn BusinessNotificationType.wire(t: BusinessNotificationType) -> str {
+    match t {
+        BusinessNotificationType.RemoveJid => "remove_jid",
+        BusinessNotificationType.RemoveHash => "remove_hash",
+        BusinessNotificationType.VerifiedNameJid => "verified_name_jid",
+        BusinessNotificationType.VerifiedNameHash => "verified_name_hash",
+        BusinessNotificationType.Profile => "profile",
+        BusinessNotificationType.ProfileHash => "profile_hash",
+        BusinessNotificationType.Product => "product",
+        BusinessNotificationType.Collection => "collection",
+        BusinessNotificationType.Subscriptions => "subscriptions",
+        BusinessNotificationType.Unknown => "unknown",
+    }
+}
+
+pub fn BusinessNotificationType.debug(t: BusinessNotificationType) -> str {
+    match t {
+        BusinessNotificationType.RemoveJid => "RemoveJid",
+        BusinessNotificationType.RemoveHash => "RemoveHash",
+        BusinessNotificationType.VerifiedNameJid => "VerifiedNameJid",
+        BusinessNotificationType.VerifiedNameHash => "VerifiedNameHash",
+        BusinessNotificationType.Profile => "Profile",
+        BusinessNotificationType.ProfileHash => "ProfileHash",
+        BusinessNotificationType.Product => "Product",
+        BusinessNotificationType.Collection => "Collection",
+        BusinessNotificationType.Subscriptions => "Subscriptions",
+        BusinessNotificationType.Unknown => "Unknown",
+    }
+}
+
+pub fn business_notification_type_from_wire(s: str) -> Option<BusinessNotificationType> {
+    match s {
+        "remove_jid" => Option.Some(BusinessNotificationType.RemoveJid),
+        "remove_hash" => Option.Some(BusinessNotificationType.RemoveHash),
+        "verified_name_jid" => Option.Some(BusinessNotificationType.VerifiedNameJid),
+        "verified_name_hash" => Option.Some(BusinessNotificationType.VerifiedNameHash),
+        "profile" => Option.Some(BusinessNotificationType.Profile),
+        "profile_hash" => Option.Some(BusinessNotificationType.ProfileHash),
+        "product" => Option.Some(BusinessNotificationType.Product),
+        "collection" => Option.Some(BusinessNotificationType.Collection),
+        "subscriptions" => Option.Some(BusinessNotificationType.Subscriptions),
+        "unknown" => Option.Some(BusinessNotificationType.Unknown),
+        _ => Option.None,
+    }
+}
+
+pub fn business_notification_type_default() -> BusinessNotificationType {
+    BusinessNotificationType.Unknown
+}
+
+pub enum VerifiedLevel {
+    Unknown,
+    Low,
+    High,
+    Other(str),
+}
+
+pub fn VerifiedLevel.wire(l: VerifiedLevel) -> str {
+    match l {
+        VerifiedLevel.Unknown => "unknown",
+        VerifiedLevel.Low => "low",
+        VerifiedLevel.High => "high",
+        VerifiedLevel.Other(s) => s.clone(),
+    }
+}
+
+pub fn VerifiedLevel.debug(l: VerifiedLevel) -> str {
+    match l {
+        VerifiedLevel.Unknown => "Unknown",
+        VerifiedLevel.Low => "Low",
+        VerifiedLevel.High => "High",
+        VerifiedLevel.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn verified_level_from_wire(s: str) -> VerifiedLevel {
+    match s {
+        "unknown" => VerifiedLevel.Unknown,
+        "low" => VerifiedLevel.Low,
+        "high" => VerifiedLevel.High,
+        _ => VerifiedLevel.Other(s.clone()),
+    }
+}
+
+pub struct VerifiedName {
+    pub name: Option<str>,
+    pub serial: Option<str>,
+    pub issuer: Option<str>,
+    pub verified_level: Option<VerifiedLevel>,
+    pub certificate: Option<Vec<u8>>,
+}
+
+pub struct CertDetails {
+    pub serial: Option<u64>,
+    pub issuer: Option<str>,
+    pub verified_name: Option<str>,
+}
+
+priv fn bn_varint(data: Vec<u8>, pos_in: u64) -> Option<(u64, u64)> {
+    let acc: u64 = 0
+    let pos = pos_in
+    let i: u64 = 0
+    while true {
+        if pos >= data.len() {
+            return Option.None
+        }
+        let byte = data[pos]
+        pos += 1
+        let low = byte & 127
+        if i == 9 {
+            if byte > 1 {
+                return Option.None
+            }
+            acc |= low.to_u64() << 63
+        } else {
+            acc |= low.to_u64() << (i * 7)
+        }
+        if byte < 128 {
+            return Option.Some((acc, pos))
+        }
+        if i == 9 {
+            return Option.None
+        }
+        i += 1
+    }
+    Option.None
+}
+
+priv fn bn_skip(data: Vec<u8>, pos: u64, wire: u64) -> Option<u64> {
+    match wire {
+        0 => {
+            match bn_varint(data.clone(), pos) {
+                Option.Some(pair) => {
+                    let (value, next) = pair
+                    Option.Some(next)
+                },
+                Option.None => Option.None,
+            }
+        },
+        1 => {
+            if 8 > data.len() - pos {
+                Option.None
+            } else {
+                Option.Some(pos + 8)
+            }
+        },
+        5 => {
+            if 4 > data.len() - pos {
+                Option.None
+            } else {
+                Option.Some(pos + 4)
+            }
+        },
+        2 => {
+            match bn_varint(data.clone(), pos) {
+                Option.Some(pair) => {
+                    let (len, start) = pair
+                    if len > data.len() - start {
+                        Option.None
+                    } else {
+                        Option.Some(start + len)
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+        3 => bn_skip_group(data.clone(), pos),
+        _ => Option.None,
+    }
+}
+
+priv fn bn_skip_group(data: Vec<u8>, pos_in: u64) -> Option<u64> {
+    let pos = pos_in
+    while true {
+        match bn_varint(data.clone(), pos) {
+            Option.Some(pair) => {
+                let (tag, after) = pair
+                pos = after
+                let field = tag >> 3
+                let wire = tag & 7
+                if field == 0 {
+                    return Option.None
+                }
+                if wire == 4 {
+                    return Option.Some(pos)
+                }
+                match bn_skip(data.clone(), pos, wire) {
+                    Option.Some(next) => pos = next,
+                    Option.None => return Option.None,
+                }
+            },
+            Option.None => return Option.None,
+        }
+    }
+    Option.None
+}
+
+priv fn bn_len_bytes(data: Vec<u8>, pos: u64) -> Option<(Vec<u8>, u64)> {
+    match bn_varint(data.clone(), pos) {
+        Option.Some(pair) => {
+            let (len, start) = pair
+            if len > data.len() - start {
+                Option.None
+            } else {
+                Option.Some((data[start..start + len].to_vec(), start + len))
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn bn_utf8(bytes: Vec<u8>) -> Option<str> {
+    try { Option.Some(std.text.from_utf8(bytes.clone())?) } catch { _ => Option.None }
+}
+
+priv fn bn_string(data: Vec<u8>, pos: u64) -> Option<(str, u64)> {
+    match bn_len_bytes(data.clone(), pos) {
+        Option.Some(pair) => {
+            let (bytes, next) = pair
+            match bn_utf8(bytes.clone()) {
+                Option.Some(s) => Option.Some((s, next)),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn bn_validate_localized(data: Vec<u8>) -> bool {
+    let pos: u64 = 0
+    while pos < data.len() {
+        match bn_varint(data.clone(), pos) {
+            Option.Some(pair) => {
+                let (tag, after) = pair
+                pos = after
+                let field = tag >> 3
+                let wire = tag & 7
+                if field == 0 {
+                    return false
+                }
+                if field == 1 || field == 2 || field == 3 {
+                    if wire != 2 {
+                        return false
+                    }
+                    match bn_string(data.clone(), pos) {
+                        Option.Some(spair) => {
+                            let (text, next) = spair
+                            pos = next
+                        },
+                        Option.None => return false,
+                    }
+                } else {
+                    match bn_skip(data.clone(), pos, wire) {
+                        Option.Some(next) => pos = next,
+                        Option.None => return false,
+                    }
+                }
+            },
+            Option.None => return false,
+        }
+    }
+    true
+}
+
+priv fn bn_decode_details(data: Vec<u8>) -> Option<CertDetails> {
+    let serial: Option<u64> = Option.None
+    let issuer: Option<str> = Option.None
+    let verified_name: Option<str> = Option.None
+    let pos: u64 = 0
+    while pos < data.len() {
+        match bn_varint(data.clone(), pos) {
+            Option.Some(pair) => {
+                let (tag, after) = pair
+                pos = after
+                let field = tag >> 3
+                let wire = tag & 7
+                if field == 0 {
+                    return Option.None
+                }
+                if field == 1 {
+                    if wire != 0 {
+                        return Option.None
+                    }
+                    match bn_varint(data.clone(), pos) {
+                        Option.Some(vpair) => {
+                            let (value, next) = vpair
+                            serial = Option.Some(value)
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else if field == 2 {
+                    if wire != 2 {
+                        return Option.None
+                    }
+                    match bn_string(data.clone(), pos) {
+                        Option.Some(spair) => {
+                            let (text, next) = spair
+                            issuer = Option.Some(text.clone())
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else if field == 4 {
+                    if wire != 2 {
+                        return Option.None
+                    }
+                    match bn_string(data.clone(), pos) {
+                        Option.Some(spair) => {
+                            let (text, next) = spair
+                            verified_name = Option.Some(text.clone())
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else if field == 8 {
+                    if wire != 2 {
+                        return Option.None
+                    }
+                    match bn_len_bytes(data.clone(), pos) {
+                        Option.Some(bpair) => {
+                            let (inner, next) = bpair
+                            if !bn_validate_localized(inner.clone()) {
+                                return Option.None
+                            }
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else if field == 10 {
+                    if wire != 0 {
+                        return Option.None
+                    }
+                    match bn_varint(data.clone(), pos) {
+                        Option.Some(vpair) => {
+                            let (value, next) = vpair
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else {
+                    match bn_skip(data.clone(), pos, wire) {
+                        Option.Some(next) => pos = next,
+                        Option.None => return Option.None,
+                    }
+                }
+            },
+            Option.None => return Option.None,
+        }
+    }
+    Option.Some(CertDetails { serial, issuer, verified_name })
+}
+
+pub fn decode_verified_name_certificate(bytes: Vec<u8>) -> Option<CertDetails> {
+    let details: Option<Vec<u8>> = Option.None
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        match bn_varint(bytes.clone(), pos) {
+            Option.Some(pair) => {
+                let (tag, after) = pair
+                pos = after
+                let field = tag >> 3
+                let wire = tag & 7
+                if field == 0 {
+                    return Option.None
+                }
+                if field == 1 || field == 2 || field == 3 {
+                    if wire != 2 {
+                        return Option.None
+                    }
+                    match bn_len_bytes(bytes.clone(), pos) {
+                        Option.Some(bpair) => {
+                            let (payload, next) = bpair
+                            if field == 1 {
+                                details = Option.Some(payload.clone())
+                            }
+                            pos = next
+                        },
+                        Option.None => return Option.None,
+                    }
+                } else {
+                    match bn_skip(bytes.clone(), pos, wire) {
+                        Option.Some(next) => pos = next,
+                        Option.None => return Option.None,
+                    }
+                }
+            },
+            Option.None => return Option.None,
+        }
+    }
+    match details {
+        Option.Some(d) => bn_decode_details(d.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_verified_name(node: Node) -> VerifiedName {
+    let name: Option<str> = optional_attr(node.clone(), "name")
+    match name.clone() {
+        Option.Some(_) => {},
+        Option.None => {
+            match node_first_child(node.clone(), "name") {
+                Option.Some(child) => {
+                    match node_string_content(child.clone()) {
+                        Option.Some(s) => name = Option.Some(s),
+                        Option.None => {},
+                    }
+                },
+                Option.None => {},
+            }
+        },
+    }
+    let serial: Option<str> = optional_attr(node.clone(), "serial")
+    let issuer: Option<str> = optional_attr(node.clone(), "issuer")
+    let verified_level: Option<VerifiedLevel> = match optional_attr(node.clone(), "verified_level") {
+        Option.Some(v) => Option.Some(verified_level_from_wire(v.clone())),
+        Option.None => Option.None,
+    }
+    let certificate: Option<Vec<u8>> = node_bytes_content(node.clone())
+    match certificate.clone() {
+        Option.Some(cert) => {
+            match decode_verified_name_certificate(cert.clone()) {
+                Option.Some(details) => {
+                    match name.clone() {
+                        Option.Some(_) => {},
+                        Option.None => name = details.verified_name.clone(),
+                    }
+                    match serial.clone() {
+                        Option.Some(_) => {},
+                        Option.None => {
+                            match details.serial.clone() {
+                                Option.Some(n) => serial = Option.Some("${n}"),
+                                Option.None => {},
+                            }
+                        },
+                    }
+                    match issuer.clone() {
+                        Option.Some(_) => {},
+                        Option.None => issuer = details.issuer.clone(),
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    VerifiedName { name, serial, issuer, verified_level, certificate }
+}
+
+pub struct BusinessSubscription {
+    pub id: str,
+    pub status: str,
+    pub expiration_date: Option<i64>,
+    pub creation_time: Option<i64>,
+}
+
+pub struct BusinessNotification {
+    pub from: Jid,
+    pub stanza_id: str,
+    pub timestamp: i64,
+    pub notification_type: BusinessNotificationType,
+    pub jid: Option<Jid>,
+    pub hash: Option<str>,
+    pub verified_name: Option<VerifiedName>,
+    pub product_ids: Vec<str>,
+    pub collection_ids: Vec<str>,
+    pub subscriptions: Vec<BusinessSubscription>,
+}
+
+pub fn business_notification_is_removed(n: BusinessNotification) -> bool {
+    match n.notification_type {
+        BusinessNotificationType.RemoveJid => true,
+        BusinessNotificationType.RemoveHash => true,
+        _ => false,
+    }
+}
+
+pub fn business_notification_is_verified_name_update(n: BusinessNotification) -> bool {
+    match n.notification_type {
+        BusinessNotificationType.VerifiedNameJid => true,
+        BusinessNotificationType.VerifiedNameHash => true,
+        _ => false,
+    }
+}
+
+pub fn business_notification_is_profile_update(n: BusinessNotification) -> bool {
+    match n.notification_type {
+        BusinessNotificationType.Profile => true,
+        BusinessNotificationType.ProfileHash => true,
+        _ => false,
+    }
+}
+
+priv fn bn_i64_opt(node: Node, key: str) -> Option<i64> {
+    match optional_attr_u64(node.clone(), key.clone()) {
+        Option.Some(v) => {
+            if v > 9223372036854775807 {
+                Option.None
+            } else {
+                Option.Some(v.to_i64())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_business_notification(node: Node) -> BusinessNotification fails { BusinessNotificationError } {
+    if node.tag != "notification" {
+        fail BusinessNotificationError.UnexpectedTag(node.tag.clone())
+    }
+    let type_ok = match optional_attr(node.clone(), "type") {
+        Option.Some(v) => v == "business",
+        Option.None => false,
+    }
+    if !type_ok {
+        fail BusinessNotificationError.UnexpectedType
+    }
+    let from = match optional_attr_jid(node.clone(), "from") {
+        Option.Some(j) => j,
+        Option.None => fail BusinessNotificationError.MissingFrom,
+    }
+    let stanza_id = match optional_attr(node.clone(), "id") {
+        Option.Some(v) => v,
+        Option.None => "",
+    }
+    let timestamp: i64 = match optional_attr_u64(node.clone(), "t") {
+        Option.Some(v) => {
+            if v > 9223372036854775807 {
+                fail BusinessNotificationError.TimestampOutOfRange(v)
+            } else {
+                v.to_i64()
+            }
+        },
+        Option.None => 0,
+    }
+    let notification_type = BusinessNotificationType.Unknown
+    let jid: Option<Jid> = Option.None
+    let hash: Option<str> = Option.None
+    let verified_name: Option<VerifiedName> = Option.None
+    let product_ids: Vec<str> = []
+    let collection_ids: Vec<str> = []
+    let subscriptions: Vec<BusinessSubscription> = []
+    let done = false
+    match node_first_child(node.clone(), "remove") {
+        Option.Some(rm) => {
+            match optional_attr_jid(rm.clone(), "jid") {
+                Option.Some(j) => {
+                    notification_type = BusinessNotificationType.RemoveJid
+                    jid = Option.Some(j)
+                    done = true
+                },
+                Option.None => {
+                    match optional_attr(rm.clone(), "hash") {
+                        Option.Some(h) => {
+                            notification_type = BusinessNotificationType.RemoveHash
+                            hash = Option.Some(h)
+                            done = true
+                        },
+                        Option.None => {},
+                    }
+                },
+            }
+        },
+        Option.None => {},
+    }
+    if !done {
+        match node_first_child(node.clone(), "verified_name") {
+            Option.Some(vn) => {
+                let parsed = parse_verified_name(vn.clone())
+                match optional_attr_jid(vn.clone(), "jid") {
+                    Option.Some(j) => {
+                        notification_type = BusinessNotificationType.VerifiedNameJid
+                        jid = Option.Some(j)
+                        verified_name = Option.Some(parsed)
+                        done = true
+                    },
+                    Option.None => {
+                        match optional_attr(vn.clone(), "hash") {
+                            Option.Some(h) => {
+                                notification_type = BusinessNotificationType.VerifiedNameHash
+                                hash = Option.Some(h)
+                                verified_name = Option.Some(parsed)
+                                done = true
+                            },
+                            Option.None => {},
+                        }
+                    },
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if !done {
+        match node_first_child(node.clone(), "profile") {
+            Option.Some(pr) => {
+                match optional_attr(pr.clone(), "hash") {
+                    Option.Some(h) => {
+                        notification_type = BusinessNotificationType.ProfileHash
+                        hash = Option.Some(h)
+                    },
+                    Option.None => {
+                        notification_type = BusinessNotificationType.Profile
+                    },
+                }
+                done = true
+            },
+            Option.None => {},
+        }
+    }
+    if !done {
+        match node_first_child(node.clone(), "product_catalog") {
+            Option.Some(cat) => {
+                match cat.content.clone() {
+                    NodeContent.Nodes(children) => {
+                        let found_products: Vec<str> = []
+                        let found_collections: Vec<str> = []
+                        for child in children.clone() {
+                            if child.tag == "product" {
+                                match node_first_child(child.clone(), "id") {
+                                    Option.Some(idn) => {
+                                        match node_string_content(idn.clone()) {
+                                            Option.Some(s) => found_products.push(s),
+                                            Option.None => {},
+                                        }
+                                    },
+                                    Option.None => {},
+                                }
+                            } else if child.tag == "collection" {
+                                match optional_attr(child.clone(), "id") {
+                                    Option.Some(v) => found_collections.push(v),
+                                    Option.None => {},
+                                }
+                            }
+                        }
+                        if !found_products.is_empty() {
+                            notification_type = BusinessNotificationType.Product
+                            product_ids = found_products.clone()
+                            done = true
+                        } else if !found_collections.is_empty() {
+                            notification_type = BusinessNotificationType.Collection
+                            collection_ids = found_collections.clone()
+                            done = true
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if !done {
+        match node_first_child(node.clone(), "subscriptions") {
+            Option.Some(subs_node) => {
+                match subs_node.content.clone() {
+                    NodeContent.Nodes(children) => {
+                        for child in children.clone() {
+                            if child.tag == "subscription" {
+                                match optional_attr(child.clone(), "id") {
+                                    Option.Some(idv) => {
+                                        match optional_attr(child.clone(), "status") {
+                                            Option.Some(statusv) => {
+                                                subscriptions.push(BusinessSubscription {
+                                                    id: idv.clone(),
+                                                    status: statusv.clone(),
+                                                    expiration_date: bn_i64_opt(child.clone(), "subscription_end_time"),
+                                                    creation_time: bn_i64_opt(child.clone(), "subscription_creation_time"),
+                                                })
+                                            },
+                                            Option.None => {},
+                                        }
+                                    },
+                                    Option.None => {},
+                                }
+                            }
+                        }
+                        if !subscriptions.is_empty() {
+                            notification_type = BusinessNotificationType.Subscriptions
+                            done = true
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+    BusinessNotification {
+        from,
+        stanza_id,
+        timestamp,
+        notification_type,
+        jid,
+        hash,
+        verified_name,
+        product_ids,
+        collection_ids,
+        subscriptions,
+    }
+}

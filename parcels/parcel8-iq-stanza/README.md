@@ -6,7 +6,8 @@ spam report, newsletter my add-ons, remove companion device, set status
 text), the group IQ specs (create, query, participating, batch,
 participant actions, toggles, link and join flows, pictures, reports,
 group notifications in legacy and normalized forms with create, link,
-unlink and suggestion projections, device notifications),
+unlink and suggestion projections, device notifications, business
+notifications),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -49,6 +50,7 @@ Std and official Blood packages only. No third-party dependencies.
 - `group_notif_envelope.blood` - normalized envelope parse.
 - `group_notif_adapter.blood` - legacy projection with context.
 - `device_notif.blood` - device notification types, key index and device element build and parse, operation and notification parse, lid pn mapping.
+- `business_notif.blood` - business notification types, verified name parse with certificate protobuf fill, notification parse with the remove, verified name, profile, product catalog and subscriptions branches.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash
