@@ -96,3 +96,22 @@ No parcel source changed: no parcel uses `Mutex.with_try`, `derive_dispatch`,
 field read or stricter ownership error appeared.
 Local `tools/ci_parcels.py` passes check, test, and verifier for parcels 0
 to 8, and `verifier/selftest.py` passes 7 of 7 cases.
+
+## 2026-12-24 Parcel 8 closed, parcel 9 opened
+
+Parcel 8 slices 10b, 10c and 10d seal the 1:1 call parse, the group call
+builders and the group call parses with their `parse_call_stanza`
+integration. Parcel 8 closes at 2785 sealed checks. Declared gaps stay:
+the feature gated `voip-control` media offer capture, client dispatch,
+call state machines, media, and the waiting room retained byte exact
+accounting boundary.
+
+Parcel 9 is appstate complete over the parcel 4 pure core, in slices:
+9a patch list node parsing (`patch_decode.rs`), 9b processor snapshot
+and patch dispatch with mutation application, sorting and duplicate
+detection (`processor.rs`), 9c collection schema registry and mutation
+validation (`schemas.rs`, `schemas_unlisted.rs`, `validation*.rs`).
+Async sync, key lookup callbacks and persistence stay out until the
+core parcel names their effects. Parcel 10 is the core parcel: types,
+send path and store pure cores, then mobile, history sync and media,
+and the session and sync engines.
