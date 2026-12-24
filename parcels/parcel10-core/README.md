@@ -2,7 +2,9 @@
 
 Core types, store pure models, store effects, device, commands,
 persistence, pure backends, the send path pure core, and mobile,
-history-sync and media pure models, slices 10a, 10b, 10c and 10d
+history-sync and media pure models, and encryption and stanza
+preparation, AB props and client-payload assembly, slices 10a
+through 10e
 of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
@@ -64,3 +66,20 @@ and activity), and `media_models.blood` (media type table, error
 taxonomies, route, encrypted length, media retry mapping). HTTP,
 inflate, protobuf walks, cipher streams, token derivation and
 handshakes stay out.
+
+Slice 10e adds encryption and stanza preparation over proto
+messages, AB props, and client-payload assembly:
+`stanza_node.blood` (explicit stanza node model and canonical
+render), `proto_message.blood` (field-presence proto model,
+classification, meta, hide rule, edit inference, envelope
+coherence), `encrypt_prepare.blood` (sender identity, recorded
+errors, fan-out fold, session planning, prekey fetch decision,
+chunk bounds), `stanza_prepare.blood` (resolved device sets,
+DM/group/peer stanza assembly and policy decisions, status
+participants), `ab_props.blood` (watched table, cache and
+snapshot state, service effect with memory layer), and
+`client_payload.blood` (profiles, base/login/registration
+payloads, MD5 build hash, protobuf encoding). Cipher
+operations, prekey bundle processing, reporting tokens,
+plaintext padding, device resolution, transport and handshake
+stay out.

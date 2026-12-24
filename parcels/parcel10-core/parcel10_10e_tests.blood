@@ -1,0 +1,73 @@
+namespace parcel10_core
+
+test "proto classification unwraps and hides" {
+    let msg = proto_wrap("ephemeral_message", proto_with_fields(["reaction_message"]))
+    assert stanza_type_from_message(msg.clone()) == "reaction"
+    assert should_hide_decrypt_fail(msg.clone())
+    assert edit_attribute_infer(proto_with_fields(["conversation"])).is_none()
+    let meta = message_meta_from_message(proto_with_fields(["poll_creation_message"]))
+    assert meta.is_some()
+}
+
+test "session plan upgrades cold PN device to LID" {
+    let device = parse_jid("15550000001@s.whatsapp.net")?
+    let planning = plan_sessions(
+        [device],
+        SessionSignalAddressing.Lookup,
+        [("15550000001", "100000000000001")],
+        [],
+        false,
+    )
+    assert planning.plan.effective_addresses[0] == "100000000000001@lid.0"
+    assert planning.indices_needing_prekeys.len() == 1
+    assert planning.fetch_jids[0].render() == "15550000001@s.whatsapp.net"
+}
+
+test "frozen device never falls back to wire session" {
+    let wire = parse_jid("15550000001@s.whatsapp.net")?
+    let frozen = parse_jid("100000000000001@lid")?
+    let planning = plan_sessions(
+        [wire.clone()],
+        SessionSignalAddressing.Frozen([(wire, frozen)]),
+        [],
+        ["15550000001@c.us.0"],
+        false,
+    )
+    assert planning.indices_needing_prekeys.len() == 1
+    assert planning.fetch_jids[0].render() == "100000000000001@lid"
+}
+
+test "ab props delta keeps seeded values" {
+    let prop = AbProp {
+        name: "custom",
+        code: 100,
+        value_type: AbPropType.Bool,
+        default: AbDefault.Bool(false),
+    }
+    let state = ab_watch(ab_props_new(), prop.clone())
+    let state = ab_apply_props(state, false, [(100, "1")])
+    assert ab_is_seeded(state.clone())
+    let state = ab_apply_props(state, true, [])
+    assert ab_is_enabled(state.clone(), prop.clone())
+    let state = ab_invalidate_seed(state)
+    assert ab_is_seeded(state.clone()) == false
+    assert ab_snapshot(state).seeded
+}
+
+test "client payload login and registration shapes" {
+    let profile = client_profile_web()
+    let base = build_base_client_payload(wa_web_version(), profile.clone())
+    assert base.username.is_none()
+    assert base.web_info.is_some()
+    assert login_username_parse("+15550000001") == Option.Some(15550000001)
+    assert login_username_parse("12a").is_none()
+    let digest = md5_digest(std.bytes.of_str("abc"))
+    assert digest[0] == 0x90
+    assert client_payload_encode(base).len() > 0
+}
+
+test "stanza assembly renders canonical nodes" {
+    let to = parse_jid("100000000000001@lid")?
+    let node = dm_stanza_node(to, "MSG1", "text", Option.None, Option.None, [], Option.None, Option.None, [])
+    assert stanza_render(node) == "<message to=\"100000000000001@lid\" id=\"MSG1\" type=\"text\"><participants></participants></message>"
+}

@@ -479,3 +479,33 @@ In scope, from the oracle pin, as pure models and Blood effects:
 Declared out: mobile, history sync, media, the session and sync
 engines, libsignal cipher operations, prekey bundle processing,
 reporting tokens, and node transport.
+
+## 2026-12-24 Parcel 10 slice 10e closed: 319 new checks, 1219 total
+
+Slice 10e sealed append-only after the 900 checks of slices
+10a-10d, which stayed byte-identical through every reseal
+(`oracle/seal.py`, then `oracle/seal10b.py`, then
+`oracle/seal_10e.py`). The candidate adds seven files, each
+under 800 lines: `stanza_node.blood`, `proto_message.blood`,
+`encrypt_prepare.blood`, `stanza_prepare.blood`,
+`ab_props.blood`, `client_payload.blood`, and
+`parcel10_10e_tests.blood`. Sealed checks pass 1219 of 1219;
+candidate `blood check` and `blood test` pass; the size guard
+passes. Four harness expectations were corrected against the
+oracle before closing (classic cold-device LID upgrade, DM
+partition order, AB snapshot enabled on invalid values, meta
+view-once inline precedence), each resealed with the first 900
+checks unchanged.
+
+Declared gaps and divergences: proto messages are
+field-presence models, not decoded protobuf; session existence
+is an explicit address set; interest and stale-user sets return
+sorted where the oracle collects hash sets; an address lookup
+past the device list is absent where the oracle indexes; the
+client profile is an explicit input while the device model
+keeps its opaque profile name; the stanza node render is
+canonical for checks, not wire bytes. Mobile, history, media,
+the session and sync engines, libsignal cipher operations,
+prekey bundle processing, reporting tokens, plaintext padding
+and encoding, device resolution, transport and handshake stay
+out, as declared.
