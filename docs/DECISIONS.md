@@ -243,3 +243,16 @@ Later parcel 10 slices own encryption and stanza preparation over
 proto messages, resolved-device memos, the async store traits,
 device, commands, persistence, backends, mobile, history sync,
 media, and the session and sync engines.
+
+Slice 10c is sealed at 537 checks for slices 10a and 10c together
+(190 new) and the verifier passes: candidate `blood check` and
+`blood test` (14 tests) plus 537 of 537 sealed checks, 13 Blood
+files, 3909 lines, every file under 800 lines. Fixtures were
+transcribed from the oracle pin and computed in
+`oracle/send_fixture.py`; the Rust oracle was read, not executed,
+for this slice. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`. Parcel 10 stays open:
+encryption and stanza preparation over proto messages, resolved
+device memos, the async store traits, device, commands,
+persistence, backends, mobile, history sync, media, and the
+session and sync engines are later slices.
