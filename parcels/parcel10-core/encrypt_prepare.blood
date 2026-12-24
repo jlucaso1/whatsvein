@@ -1,0 +1,744 @@
+namespace parcel10_core
+
+pub const UNREGISTERED_DEVICE_CODE: u64 = 406
+pub const ENCRYPT_FANOUT_CONCURRENCY: u64 = 16
+pub const INLINE_ENCRYPT_DEVICES: u64 = 5
+
+pub struct ServerErrorInfo {
+    pub code: u64,
+    pub text: str,
+    pub error_type: Option<str>,
+    pub backoff: Option<u64>,
+}
+
+pub enum SessionSetupError {
+    Signal(str),
+    Resolver(str, Option<ServerErrorInfo>),
+}
+
+pub fn SessionSetupError.code(e: SessionSetupError) -> str {
+    match e {
+        SessionSetupError.Signal(_) => "Signal",
+        SessionSetupError.Resolver(_, _) => "Resolver",
+    }
+}
+
+pub fn SessionSetupError.message(e: SessionSetupError) -> str {
+    match e {
+        SessionSetupError.Signal(message) => message.clone(),
+        SessionSetupError.Resolver(message, _) => message.clone(),
+    }
+}
+
+pub fn session_setup_server_error(e: SessionSetupError) -> Option<ServerErrorInfo> {
+    match e {
+        SessionSetupError.Signal(_) => Option.None,
+        SessionSetupError.Resolver(_, server) => server.clone(),
+    }
+}
+
+pub enum DeviceEncryptionError {
+    Encrypt(str, str),
+    SessionSetup(str, str),
+    Resolver(str, Option<ServerErrorInfo>),
+    TaskCanceled,
+    NoCiphertext,
+}
+
+pub fn DeviceEncryptionError.code(e: DeviceEncryptionError) -> str {
+    match e {
+        DeviceEncryptionError.Encrypt(_, _) => "Encrypt",
+        DeviceEncryptionError.SessionSetup(_, _) => "SessionSetup",
+        DeviceEncryptionError.Resolver(_, _) => "Resolver",
+        DeviceEncryptionError.TaskCanceled => "TaskCanceled",
+        DeviceEncryptionError.NoCiphertext => "NoCiphertext",
+    }
+}
+
+pub fn DeviceEncryptionError.message(e: DeviceEncryptionError) -> str {
+    match e {
+        DeviceEncryptionError.Encrypt(address, source) => "failed to encrypt for ${address}: ${source}",
+        DeviceEncryptionError.SessionSetup(address, source) => "failed to process pre-key bundle for ${address}: ${source}",
+        DeviceEncryptionError.Resolver(message, _) => message.clone(),
+        DeviceEncryptionError.TaskCanceled => "spawned task did not produce a result (panic or runtime shutdown)",
+        DeviceEncryptionError.NoCiphertext => "no recipient device produced a ciphertext",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PrimaryDeviceIdentityPolicy {
+    Omit,
+    AttachWhenAvailable,
+}
+
+pub fn primary_device_identity_policy_default() -> PrimaryDeviceIdentityPolicy {
+    PrimaryDeviceIdentityPolicy.Omit
+}
+
+@derive(Eq)
+pub enum SenderIdentityRole {
+    Companion,
+    MobilePrimary(PrimaryDeviceIdentityPolicy),
+    Unknown,
+}
+
+pub fn sender_identity_role_default() -> SenderIdentityRole {
+    SenderIdentityRole.Companion
+}
+
+@derive(Eq)
+pub enum DeviceIdentityError {
+    UnknownRole,
+    MissingAccount,
+}
+
+pub fn DeviceIdentityError.code(e: DeviceIdentityError) -> str {
+    match e {
+        DeviceIdentityError.UnknownRole => "UnknownRole",
+        DeviceIdentityError.MissingAccount => "MissingAccount",
+    }
+}
+
+pub fn DeviceIdentityError.message(e: DeviceIdentityError) -> str {
+    match e {
+        DeviceIdentityError.UnknownRole => "unknown sending identity role",
+        DeviceIdentityError.MissingAccount => "pkmsg requires <device-identity> but no ADV account is present",
+    }
+}
+
+pub fn sender_identity_role_validate(role: SenderIdentityRole) -> bool fails { DeviceIdentityError } {
+    if role == SenderIdentityRole.Unknown {
+        fail DeviceIdentityError.UnknownRole
+    }
+    true
+}
+
+pub fn sender_identity_role_requires_account(role: SenderIdentityRole) -> bool {
+    role == SenderIdentityRole.Companion
+}
+
+pub fn needs_device_identity_for_role(includes_prekey: bool, account: Option<Vec<u8>>, role: SenderIdentityRole) -> Option<Vec<u8>> fails { DeviceIdentityError } {
+    let _valid = sender_identity_role_validate(role.clone())?
+    if !includes_prekey {
+        return Option.None
+    }
+    match role {
+        SenderIdentityRole.MobilePrimary(PrimaryDeviceIdentityPolicy.Omit) => Option.None,
+        SenderIdentityRole.MobilePrimary(PrimaryDeviceIdentityPolicy.AttachWhenAvailable) => account.clone(),
+        SenderIdentityRole.Companion => match account {
+            Option.Some(bytes) => Option.Some(bytes.clone()),
+            Option.None => { fail DeviceIdentityError.MissingAccount },
+        },
+        SenderIdentityRole.Unknown => { fail DeviceIdentityError.UnknownRole },
+    }
+}
+
+pub fn needs_device_identity(includes_prekey: bool, account: Option<Vec<u8>>) -> Option<Vec<u8>> fails { DeviceIdentityError } {
+    needs_device_identity_for_role(includes_prekey, account.clone(), SenderIdentityRole.Companion)?
+}
+
+pub struct RecordedErrors {
+    pub first: Option<DeviceEncryptionError>,
+    pub first_is_primary: bool,
+    pub primary: Option<DeviceEncryptionError>,
+}
+
+pub fn recorded_errors_new() -> RecordedErrors {
+    RecordedErrors { first: Option.None, first_is_primary: false, primary: Option.None }
+}
+
+pub fn recorded_errors_record(recorded: RecordedErrors, error: DeviceEncryptionError, is_primary: bool) -> RecordedErrors {
+    let out = recorded.clone()
+    if out.first.is_none() {
+        out.first_is_primary = is_primary
+        out.first = Option.Some(error.clone())
+    } else if is_primary && !out.first_is_primary && out.primary.is_none() {
+        out.primary = Option.Some(error.clone())
+    }
+    out
+}
+
+pub fn recorded_errors_record_primary(recorded: RecordedErrors, error: DeviceEncryptionError) -> RecordedErrors {
+    let out = recorded.clone()
+    if out.primary.is_none() {
+        out.primary = Option.Some(error.clone())
+    }
+    out
+}
+
+pub fn recorded_errors_primary_source(recorded: RecordedErrors) -> Option<DeviceEncryptionError> {
+    match recorded.primary {
+        Option.Some(error) => Option.Some(error.clone()),
+        Option.None => {
+            if recorded.first_is_primary {
+                recorded.first.clone()
+            } else {
+                Option.None
+            }
+        },
+    }
+}
+
+pub struct EncryptOneResult {
+    pub enc_type: str,
+    pub is_prekey: bool,
+    pub pq_session: bool,
+    pub ciphertext: Vec<u8>,
+}
+
+pub struct EncryptedDevice {
+    pub device_jid: Jid,
+    pub enc_type: str,
+    pub is_prekey: bool,
+    pub pq_session: bool,
+    pub ciphertext: Vec<u8>,
+}
+
+pub struct EncryptForDevicesRaw {
+    pub devices: Vec<EncryptedDevice>,
+    pub includes_prekey_message: bool,
+    pub had_unregistered_device: bool,
+    pub rejected_devices: Vec<Jid>,
+    pub unkeyed_at_encrypt: u64,
+}
+
+pub enum EncryptOutcome {
+    Encrypted(EncryptOneResult),
+    Skipped,
+    Failed(DeviceEncryptionError),
+}
+
+pub fn encrypt_fold(devices: Vec<Jid>, outcomes: Vec<EncryptOutcome>, already_counted: Vec<Jid>, had_unregistered: bool, rejected: Vec<Jid>) -> (EncryptForDevicesRaw, RecordedErrors) {
+    let encrypted: Vec<EncryptedDevice> = []
+    let includes_prekey = false
+    let unkeyed: u64 = 0
+    let recorded = recorded_errors_new()
+    for i in 0..devices.len() {
+        if i >= outcomes.len() {
+            break
+        }
+        match outcomes[i] {
+            EncryptOutcome.Encrypted(one) => {
+                if one.is_prekey {
+                    includes_prekey = true
+                }
+                encrypted.push(EncryptedDevice {
+                    device_jid: devices[i].clone(),
+                    enc_type: one.enc_type.clone(),
+                    is_prekey: one.is_prekey,
+                    pq_session: one.pq_session,
+                    ciphertext: one.ciphertext.clone(),
+                })
+            },
+            EncryptOutcome.Skipped => {},
+            EncryptOutcome.Failed(error) => {
+                let counted = false
+                for prior in already_counted {
+                    if jid_eq(prior.clone(), devices[i].clone()) {
+                        counted = true
+                    }
+                }
+                if !counted {
+                    unkeyed += 1
+                }
+                recorded = recorded_errors_record(recorded.clone(), error.clone(), devices[i].device == 0)
+            },
+        }
+    }
+    let raw = EncryptForDevicesRaw {
+        devices: encrypted,
+        includes_prekey_message: includes_prekey,
+        had_unregistered_device: had_unregistered,
+        rejected_devices: rejected.clone(),
+        unkeyed_at_encrypt: unkeyed,
+    }
+    (raw, recorded)
+}
+
+pub fn encrypted_device_to_participant_node(one: EncryptedDevice, mediatype: Option<str>, hide: bool) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "v", value: "2" },
+        StanzaAttr { key: "type", value: one.enc_type.clone() },
+    ]
+    match mediatype {
+        Option.Some(value) => attrs.push(StanzaAttr { key: "mediatype", value: value.clone() }),
+        Option.None => {},
+    }
+    if hide {
+        attrs.push(StanzaAttr { key: "decrypt-fail", value: "hide" })
+    }
+    if one.pq_session {
+        attrs.push(StanzaAttr { key: "session_type", value: "pq" })
+    }
+    stanza_node(
+        "to",
+        [StanzaAttr { key: "jid", value: one.device_jid.render() }],
+        [stanza_bytes_node("enc", attrs, one.ciphertext.clone())],
+    )
+}
+
+pub struct EncryptFanoutSummary {
+    pub includes_prekey_message: bool,
+    pub had_unregistered_device: bool,
+    pub encrypted_devices: u64,
+    pub skipped_primary: bool,
+    pub dropped_devices: Vec<Jid>,
+    pub first_error: Option<DeviceEncryptionError>,
+}
+
+pub fn encrypt_fanout_summary(devices: Vec<Jid>, raw: EncryptForDevicesRaw, first_error: Option<DeviceEncryptionError>) -> EncryptFanoutSummary {
+    let dropped: Vec<Jid> = []
+    if raw.devices.len() < devices.len() {
+        for device in devices {
+            let present = false
+            for one in raw.devices {
+                if jid_eq(one.device_jid.clone(), device.clone()) {
+                    present = true
+                }
+            }
+            if !present {
+                dropped.push(device.clone())
+            }
+        }
+    }
+    let skipped_primary = false
+    for device in dropped {
+        if device.device == 0 {
+            skipped_primary = true
+        }
+    }
+    EncryptFanoutSummary {
+        includes_prekey_message: raw.includes_prekey_message,
+        had_unregistered_device: raw.had_unregistered_device,
+        encrypted_devices: raw.devices.len(),
+        skipped_primary: skipped_primary,
+        dropped_devices: dropped,
+        first_error: first_error.clone(),
+    }
+}
+
+pub fn encrypt_drops_to_report(unkeyed: u64) -> u64 {
+    unkeyed
+}
+
+pub struct SessionPlan {
+    pub device_count: u64,
+    pub encryption_overrides: Vec<Option<Jid>>,
+    pub effective_addresses: Vec<str>,
+    pub device_fingerprint: u64,
+    pub had_unregistered_device: bool,
+    pub rejected_devices: Vec<Jid>,
+    pub recorded: RecordedErrors,
+    pub unkeyed_devices: Vec<Jid>,
+}
+
+pub fn session_plan_assume_ready(device_count: u64) -> SessionPlan {
+    SessionPlan {
+        device_count: device_count,
+        encryption_overrides: [],
+        effective_addresses: [],
+        device_fingerprint: 0,
+        had_unregistered_device: false,
+        rejected_devices: [],
+        recorded: recorded_errors_new(),
+        unkeyed_devices: [],
+    }
+}
+
+pub fn encryption_override_at(overrides: Vec<Option<Jid>>, index: u64) -> Option<Jid> {
+    if index >= overrides.len() {
+        return Option.None
+    }
+    overrides[index].clone()
+}
+
+pub fn record_encryption_override(overrides: Vec<Option<Jid>>, device_count: u64, index: u64, jid: Jid) -> Vec<Option<Jid>> {
+    let out = overrides.clone()
+    if out.is_empty() {
+        for _i in 0..device_count {
+            out.push(Option.None)
+        }
+    }
+    if index < out.len() {
+        out[index] = Option.Some(jid.clone())
+    }
+    out
+}
+
+pub fn server_discriminant(server: Server) -> u64 {
+    match server {
+        Server.Pn => 0,
+        Server.Lid => 1,
+        Server.Group => 2,
+        Server.Broadcast => 3,
+        Server.Newsletter => 4,
+        Server.Hosted => 5,
+        Server.HostedLid => 6,
+        Server.Messenger => 7,
+        Server.Interop => 8,
+        Server.Bot => 9,
+        Server.Call => 11,
+    }
+}
+
+pub fn device_list_fingerprint(devices: Vec<Jid>) -> u64 {
+    let hash: u64 = 14695981039346656037
+    for device in devices {
+        for i in 0..device.user.len() {
+            hash = (hash ^ device.user.byte(i).to_u64()).wrapping_mul(1099511628211)
+        }
+        hash = (hash ^ server_discriminant(device.server)).wrapping_mul(1099511628211)
+        hash = (hash ^ device.device.to_u64()).wrapping_mul(1099511628211)
+    }
+    hash
+}
+
+pub fn encrypt_address_at(effective: Vec<str>, overrides: Vec<Option<Jid>>, devices: Vec<Jid>, index: u64) -> Option<str> {
+    if index < effective.len() {
+        return Option.Some(effective[index].clone())
+    }
+    if index >= devices.len() {
+        return Option.None
+    }
+    match encryption_override_at(overrides.clone(), index) {
+        Option.Some(jid) => Option.Some(jid.protocol_address()),
+        Option.None => Option.Some(devices[index].protocol_address()),
+    }
+}
+
+pub enum SessionSignalAddressing {
+    Lookup,
+    Parallel(Vec<Jid>),
+    Frozen(Vec<(Jid, Jid)>),
+}
+
+pub fn session_addressing_code(addressing: SessionSignalAddressing) -> str {
+    match addressing {
+        SessionSignalAddressing.Lookup => "Lookup",
+        SessionSignalAddressing.Parallel(_) => "Parallel",
+        SessionSignalAddressing.Frozen(_) => "Frozen",
+    }
+}
+
+pub fn session_addressing_normalize(addressing: SessionSignalAddressing, device_count: u64) -> SessionSignalAddressing {
+    match addressing {
+        SessionSignalAddressing.Parallel(addresses) => {
+            if addresses.len() == device_count {
+                SessionSignalAddressing.Parallel(addresses.clone())
+            } else {
+                SessionSignalAddressing.Lookup
+            }
+        },
+        SessionSignalAddressing.Frozen(pairs) => SessionSignalAddressing.Frozen(pairs.clone()),
+        SessionSignalAddressing.Lookup => SessionSignalAddressing.Lookup,
+    }
+}
+
+pub fn frozen_signal_for_pairs(pairs: Vec<(Jid, Jid)>, device: Jid) -> Option<Jid> {
+    for pair in pairs {
+        if jid_eq(pair.0.clone(), device.clone()) {
+            return Option.Some(pair.1.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct SessionPlanning {
+    pub plan: SessionPlan,
+    pub indices_needing_prekeys: Vec<u64>,
+    pub fetch_jids: Vec<Jid>,
+}
+
+priv fn lid_upgrade_for(device: Jid, addressing: SessionSignalAddressing, lid_map: Vec<(str, str)>) -> Option<Jid> {
+    match addressing {
+        SessionSignalAddressing.Frozen(pairs) => {
+            match frozen_signal_for_pairs(pairs.clone(), device.clone()) {
+                Option.Some(frozen) => return Option.Some(frozen.clone()),
+                Option.None => {},
+            }
+        },
+        _ => {},
+    }
+    match addressing {
+        SessionSignalAddressing.Parallel(addresses) => {
+            // Caller indexes the parallel list; see plan_sessions.
+            Option.None
+        },
+        _ => {
+            if device.server != Server.Pn {
+                return Option.None
+            }
+            for pair in lid_map {
+                if pair.0 == device.user {
+                    return Option.Some(Jid {
+                        user: pair.1.clone(),
+                        server: Server.Lid,
+                        agent: 0,
+                        device: device.device,
+                        integrator: 0,
+                    })
+                }
+            }
+            Option.None
+        },
+    }
+}
+
+pub fn plan_sessions(devices: Vec<Jid>, addressing: SessionSignalAddressing, lid_map: Vec<(str, str)>, has_session: Vec<str>, pq_fanout: bool) -> SessionPlanning {
+    let addressing = session_addressing_normalize(addressing.clone(), devices.len())
+    let overrides: Vec<Option<Jid>> = []
+    let effective: Vec<str> = []
+    let indices: Vec<u64> = []
+    let fetch_jids: Vec<Jid> = []
+    for i in 0..devices.len() {
+        let device = devices[i].clone()
+        let frozen: Option<Jid> = match addressing {
+            SessionSignalAddressing.Frozen(pairs) => frozen_signal_for_pairs(pairs.clone(), device.clone()),
+            _ => Option.None,
+        }
+        let upgrade: Option<Jid> = match frozen {
+            Option.Some(value) => Option.Some(value.clone()),
+            Option.None => match addressing {
+                SessionSignalAddressing.Parallel(addresses) => {
+                    let addr = addresses[i].clone()
+                    if jid_eq(addr.clone(), device.clone()) {
+                        Option.None
+                    } else {
+                        Option.Some(addr)
+                    }
+                },
+                _ => lid_upgrade_for(device.clone(), addressing.clone(), lid_map.clone()),
+            },
+        }
+        let encryption_jid = match upgrade {
+            Option.Some(value) => value.clone(),
+            Option.None => device.clone(),
+        }
+        let done = false
+        if pq_fanout {
+            match pq_send_name(encryption_jid.clone()) {
+                Option.Some(name) => {
+                    let pq_address = "${name}.0"
+                    if has_session.contains(pq_address.clone()) {
+                        match upgrade {
+                            Option.Some(value) => {
+                                overrides = record_encryption_override(overrides.clone(), devices.len(), i, value.clone())
+                            },
+                            Option.None => {},
+                        }
+                        effective.push(pq_address)
+                        done = true
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        if !done {
+            match upgrade {
+                Option.Some(value) => {
+                    if has_session.contains(value.protocol_address()) {
+                        overrides = record_encryption_override(overrides.clone(), devices.len(), i, value.clone())
+                        effective.push(value.protocol_address())
+                        done = true
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        if !done && frozen.is_none() && has_session.contains(device.protocol_address()) {
+            effective.push(device.protocol_address())
+            done = true
+        }
+        if !done {
+            match upgrade {
+                Option.Some(value) => {
+                    overrides = record_encryption_override(overrides.clone(), devices.len(), i, value.clone())
+                    effective.push(value.protocol_address())
+                },
+                Option.None => effective.push(device.protocol_address()),
+            }
+            indices.push(i)
+            match frozen {
+                Option.Some(value) => fetch_jids.push(value.clone()),
+                Option.None => fetch_jids.push(device.clone()),
+            }
+        }
+    }
+    let plan = SessionPlan {
+        device_count: devices.len(),
+        encryption_overrides: overrides,
+        effective_addresses: effective,
+        device_fingerprint: device_list_fingerprint(devices.clone()),
+        had_unregistered_device: false,
+        rejected_devices: [],
+        recorded: recorded_errors_new(),
+        unkeyed_devices: [],
+    }
+    SessionPlanning { plan: plan, indices_needing_prekeys: indices, fetch_jids: fetch_jids }
+}
+
+pub struct RejectedDevice {
+    pub jid: Jid,
+    pub code: u64,
+}
+
+pub enum PrekeyFetchOutcome {
+    Fetched(Vec<RejectedDevice>, Vec<Jid>),
+    BatchRefused(str, Option<ServerErrorInfo>),
+    Failed(str, Option<ServerErrorInfo>),
+}
+
+pub struct PrekeyFetchDecision {
+    pub proceed: bool,
+    pub had_unregistered: bool,
+    pub batch_refused: bool,
+    pub rejected_devices: Vec<Jid>,
+    pub server_named: Vec<RejectedDevice>,
+    pub counted: u64,
+    pub recorded: RecordedErrors,
+    pub failure: Option<SessionSetupError>,
+}
+
+pub fn prekey_fetch_decision_code(decision: PrekeyFetchDecision) -> str {
+    if decision.proceed {
+        "Proceed"
+    } else {
+        "Fail"
+    }
+}
+
+pub fn prekey_fetch_decision(devices: Vec<Jid>, indices: Vec<u64>, fetch_jids: Vec<Jid>, outcome: PrekeyFetchOutcome) -> PrekeyFetchDecision {
+    match outcome {
+        PrekeyFetchOutcome.Fetched(rejected, bundle_jids) => {
+            let rejected_devices: Vec<Jid> = []
+            for entry in rejected {
+                if entry.code == UNREGISTERED_DEVICE_CODE {
+                    let wire = entry.jid.clone()
+                    for pos in 0..fetch_jids.len() {
+                        if jid_eq(fetch_jids[pos].clone(), entry.jid.clone())
+                            && pos < indices.len() && indices[pos] < devices.len() {
+                            wire = devices[indices[pos]].clone()
+                        }
+                    }
+                    rejected_devices.push(wire)
+                }
+            }
+            let recorded = recorded_errors_new()
+            let primary_named = false
+            for entry in rejected {
+                if entry.code == UNREGISTERED_DEVICE_CODE && entry.jid.device == 0 {
+                    primary_named = true
+                }
+            }
+            if primary_named {
+                for fetch in fetch_jids {
+                    if fetch.device == 0 {
+                        let named = false
+                        for entry in rejected {
+                            if entry.code == UNREGISTERED_DEVICE_CODE
+                                && jid_eq(entry.jid.clone(), fetch.clone()) {
+                                named = true
+                            }
+                        }
+                        let has_bundle = false
+                        for bundle in bundle_jids {
+                            if jid_eq(bundle.clone(), fetch.clone()) {
+                                has_bundle = true
+                            }
+                        }
+                        if named && !has_bundle {
+                            recorded = recorded_errors_record_primary(
+                                recorded.clone(),
+                                DeviceEncryptionError.Resolver(
+                                    "",
+                                    Option.Some(ServerErrorInfo {
+                                        code: UNREGISTERED_DEVICE_CODE,
+                                        text: "",
+                                        error_type: Option.None,
+                                        backoff: Option.None,
+                                    }),
+                                ),
+                            )
+                            break
+                        }
+                    }
+                }
+            }
+            PrekeyFetchDecision {
+                proceed: true,
+                had_unregistered: !rejected_devices.is_empty(),
+                batch_refused: false,
+                rejected_devices: rejected_devices,
+                server_named: rejected.clone(),
+                counted: 0,
+                recorded: recorded,
+                failure: Option.None,
+            }
+        },
+        PrekeyFetchOutcome.BatchRefused(message, server) => {
+            let is_406 = match server {
+                Option.Some(info) => info.code == UNREGISTERED_DEVICE_CODE,
+                Option.None => false,
+            }
+            if !is_406 {
+                return PrekeyFetchDecision {
+                    proceed: false,
+                    had_unregistered: false,
+                    batch_refused: false,
+                    rejected_devices: [],
+                    server_named: [],
+                    counted: fetch_jids.len(),
+                    recorded: recorded_errors_new(),
+                    failure: Option.Some(SessionSetupError.Resolver(message.clone(), server.clone())),
+                }
+            }
+            let has_primary = false
+            for fetch in fetch_jids {
+                if fetch.device == 0 {
+                    has_primary = true
+                }
+            }
+            let recorded = recorded_errors_record(
+                recorded_errors_new(),
+                DeviceEncryptionError.Resolver(message.clone(), server.clone()),
+                has_primary,
+            )
+            PrekeyFetchDecision {
+                proceed: true,
+                had_unregistered: true,
+                batch_refused: true,
+                rejected_devices: [],
+                server_named: [],
+                counted: fetch_jids.len(),
+                recorded: recorded,
+                failure: Option.None,
+            }
+        },
+        PrekeyFetchOutcome.Failed(message, server) => PrekeyFetchDecision {
+            proceed: false,
+            had_unregistered: false,
+            batch_refused: false,
+            rejected_devices: [],
+            server_named: [],
+            counted: fetch_jids.len(),
+            recorded: recorded_errors_new(),
+            failure: Option.Some(SessionSetupError.Resolver(message.clone(), server.clone())),
+        },
+    }
+}
+
+pub fn encrypt_chunk_bounds(total: u64, concurrency: u64) -> Vec<(u64, u64)> {
+    let bounds: Vec<(u64, u64)> = []
+    if total == 0 || concurrency == 0 {
+        return bounds
+    }
+    let chunks = if concurrency < total { concurrency } else { total }
+    for i in 0..chunks {
+        bounds.push((i * total / chunks, (i + 1) * total / chunks))
+    }
+    bounds
+}
+
+pub fn encrypt_inline(count: u64) -> bool {
+    count <= INLINE_ENCRYPT_DEVICES
+}
