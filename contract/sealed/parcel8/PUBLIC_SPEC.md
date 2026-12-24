@@ -26,7 +26,7 @@ In scope, all pure functions below.
 Out of scope for this parcel. Each item is a named remaining slice in `coverage.md`.
 
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
-- Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`).
+- Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`) are slice 10, split as 10a to 10d in section 29. Slice 10a covers the 1:1 builders and helpers.
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX response parse (`iq/mex.rs`) is slice 8b (section 26). Generated MEX operations, unlisted operations and debug shapes (`iq/mex_operations.rs`, `iq/mex_operations_unlisted.rs`, `iq/mex_debug_shapes.rs`) stay out.
 - Bot list IQ (`iq/bot.rs`) and business profile IQ (`iq/business.rs`) are slice 9a (section 27).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
@@ -1986,3 +1986,121 @@ All in namespace `parcel8_iq_stanza`.
 - `set_group_subject_parse_with_context`, `set_group_subject_uses_contextual_response` and `set_group_subject_handles_iq_errors`.
 - `accept_group_invite_v4_parse_with_context`, `accept_group_invite_v4_uses_contextual_response` and `accept_group_invite_v4_handles_iq_errors`.
 - `join_linked_group_parse_with_context`, `join_linked_group_uses_contextual_response` and `join_linked_group_handles_iq_errors`.
+
+## 29. Call stanza builders slice 10a
+
+This section is slice 10a. Item 9 in coverage.md is call and group call stanzas (`stanza/call.rs`, 3778 lines, 70 tests, and `stanza/group_call.rs`, 3089 lines, 38 tests, at the pin). That surface splits in four. Slice 10a covers the 1:1 outbound builders and the pure helpers beside them in `stanza/call.rs`, plus the `VideoState` and `ElsewhereOutcome` records from `types/call.rs` those builders name. Slice 10b covers the 1:1 parse (`parse_call_stanza` for the non-group actions, `CallParseError`, the offer ack receipt and the typed call ack). Slice 10c covers the group call builders in `stanza/group_call.rs`. Slice 10d covers the group call parses and their integration into `parse_call_stanza` (group update, enc rekey, waiting room, raise hand, screen share and the group invite snapshot on an offer). The `voip-control` media offer capture (`MediaOffer`, `find_relay`, relay parsing) stays out of every slice: it is feature gated in the oracle and the extractor builds without that feature. Client dispatch, call state machines and media stay out. Nothing in this section needs a clock, randomness or a network call. Wrapper ids and stanza ids are arguments, as in the oracle.
+
+### 29.1 Capability blobs and bits
+
+Constants, each a 7 byte array.
+
+- `CAPABILITY_OFFER` is `01 05 f7 09 e0 bb 13`.
+- `CAPABILITY_PREACCEPT` is `01 05 f7 09 e0 bb 07`.
+- `CAPABILITY_VIDEO_OFFER` is `01 05 f7 09 e0 bb 53`.
+- `CAPABILITY_STANDARD_OPUS_OFFER`, `CAPABILITY_STANDARD_OPUS_PREACCEPT` and `CAPABILITY_STANDARD_OPUS_VIDEO_OFFER` are the three blobs above with byte 5 ANDed with `0x7f`, so `bb` becomes `3b` and every other byte is unchanged.
+- `CAPABILITY_INDEX_MLOW_V1` is 31.
+- `DEFAULT_AUDIO_RATES` is the two strings `8000` and `16000`, in that order.
+
+`CapabilityBit` is `Set`, `Clear` or `Unknown`, with `debug()` giving the variant name.
+
+`capability_bit(version, bytes, index)` reads one index out of a peer capability blob. `version` is an option of u32, `bytes` is the blob content and `index` is a u32. The result is never `Unknown`: absence of the node is the caller case, and a present but unreadable blob reads `Clear`.
+
+1. An absent `version`, or a version below 1, gives `Clear`.
+2. An empty `bytes`, or a first byte other than 1, gives `Clear`. The first byte is the blob version and must equal 1 exactly, so 0 and 2 both give `Clear`.
+3. A blob of length 1 gives `Clear`. The second byte is the declared mask length. A declared length greater than the number of bytes after the two header bytes gives `Clear`. A declared length below that count truncates the mask to the declared length; bytes past it are ignored.
+4. The mask byte for the index is `(index / 8) & 31`. An index past 255 aliases onto a low byte. When that byte position is at or past the declared mask length, the result is `Clear`.
+5. Otherwise the bit is `1 << (index % 8)` in that mask byte, least significant bit first. A set bit gives `Set`, a clear bit gives `Clear`.
+
+`mlow_after_peer_capability(local, peer)` is `local` AND `peer` is not `Clear`. `Unknown` does not reset, `Set` does not reset, `Clear` resets, and a false `local` stays false for every peer value.
+
+### 29.2 Terminate and reject reasons, latency encoding, opus settings
+
+String constants: `TERMINATE_REASON_ACCEPTED_ELSEWHERE` is `accepted_elsewhere`, `TERMINATE_REASON_REJECTED_ELSEWHERE` is `rejected_elsewhere`, `TERMINATE_REASON_TIMEOUT` is `timeout`, `TERMINATE_REASON_GROUP_CALL_ENDED` is `group_call_ended`, `REJECT_REASON_BUSY` is `busy` and `REJECT_REASON_ENC` is `enc`.
+
+`ElsewhereOutcome` is `Accepted` or `Rejected`, with `debug()` giving the variant name. `elsewhere_outcome(reason)` takes an option of string. `accepted_elsewhere` gives `Accepted`, `rejected_elsewhere` gives `Rejected`, and every other value, absent included, gives absent. The match is exact: case and surrounding space matter.
+
+`encode_latency(rtt_ms)` is the decimal string of `0x02000000 + rtt_ms` computed with u32 wrapping addition. A value that wraps past the u32 maximum renders as the wrapped small number.
+
+`standard_opus_voip_settings(enable_48khz_rtp_clock)` gives bytes. False gives the ASCII text `{"encode":{"use_mlow_codec_v1":"false"},"options":{"enable_48khz_rtp_clock":"false"}}` and true gives the same text with the second `false` replaced by `true`. No trailing newline.
+
+### 29.3 Video state
+
+`VideoState` variants and codes: `Disabled` 0, `Enabled` 1, `Paused` 2, `UpgradeRequest` 3, `UpgradeAccept` 4, `UpgradeReject` 5, `Stopped` 6, `UpgradeRejectByTimeout` 7, `UpgradeCancel` 8, `UpgradeCancelByTimeout` 9, `UnknownPeer` 10, `UpgradeRequestV2` 11, `Error` 20, and `Unknown(code)` carrying any other i32 code. `code()` gives the code, and for `Unknown` it gives the carried value unchanged. `video_state_from_code(n)` is the inverse: a listed code gives its variant and any other i32, negative included, gives `Unknown(n)`. `debug()` gives the variant name, and for `Unknown` it gives `Unknown(n)` with the carried value in decimal.
+
+`is_inactive_for_call_mode()` is true for `Disabled`, `UpgradeReject`, `Stopped`, `UpgradeRejectByTimeout`, `UpgradeCancel`, `UpgradeCancelByTimeout` and `Error`, and false for every other variant, `Unknown` included. `is_upgrade_request()` is true only for `UpgradeRequest` and `UpgradeRequestV2`.
+
+### 29.4 Shared node shapes
+
+Every builder in this section returns a `call` wrapper node unless the subsection says otherwise. The wrapper carries attributes `to` (the rendered JID) and then `id` when the builder takes a present wrapper id, in that order, and exactly one action child. An action node carries `call-id` then `call-creator` (rendered) as its first two attributes, then any action attributes the subsection names, in the named order.
+
+- An audio child is tag `audio` with attributes `enc=opus` then `rate` set to the rate string verbatim, and empty content. Rates are not validated.
+- An encopt child is tag `encopt` with attribute `keygen=2` and empty content.
+- A capability child is tag `capability` with attribute `ver=1` and the blob as bytes content, verbatim at any length, empty included.
+- A destination child is tag `destination` holding one `to` child per device JID in argument order, each `to` carrying only attribute `jid` rendered and empty content. An empty device list still builds an empty destination where the subsection builds one unconditionally.
+
+### 29.5 Offer
+
+`OfferDeviceKey` has `device_jid`, `ciphertext` bytes and `enc_type` string. `OfferParams` has `call_id`, `to_jid`, `call_creator`, `device_keys`, `privacy_token` option of bytes, `capability` option of bytes, `device_identity` option of bytes, `id` option of string, `multi_device` bool, `video` bool and `audio_rates` list of strings.
+
+`build_offer(params)` builds the wrapper to `to_jid` with wrapper id `id` when present. The action tag is `offer`. Children in exact order:
+
+1. When `privacy_token` is present, a `privacy` child with the token as bytes content and no attributes.
+2. One audio child per entry of `audio_rates`, in order. An empty list gives no audio child.
+3. When `video` is true, a `video` child with attributes `enc=h.264`, `dec=H264`, `screen_width=0`, `screen_height=0`, `device_orientation=0` in that order and empty content.
+4. A `net` child with attribute `medium=3` and empty content.
+5. When `capability` is present, a capability child with that blob.
+6. The device key block. When `device_keys` has more than one entry, or `multi_device` is true, a `destination` child holding one `to` per device key in order, each `to` carrying attribute `jid` rendered and one enc child. When `multi_device` is true and `device_keys` is empty, the destination is present and empty. When there is exactly one device key and `multi_device` is false, that key enc child sits directly under the offer. When there are no device keys and `multi_device` is false, there is no enc and no destination. An enc child is tag `enc` with attributes `v=2`, `type` set to `enc_type` verbatim and `count=0` in that order, and the ciphertext as bytes content.
+7. An encopt child.
+8. When `device_identity` is present, a `device-identity` child with those bytes as content and no attributes.
+
+### 29.6 Accept and preaccept
+
+`AcceptParams` has `call_id`, `to_jid`, `id` string, `call_creator`, `audio_rates`, `relay_te` option of bytes, `rte` option of bytes, `voip_settings` option of bytes, `capability` option of bytes, `video` bool, `peer_abtest_bucket` option of string and `peer_abtest_bucket_id_list` option of string. `build_accept(params)` builds the wrapper to `to_jid` with wrapper id `id`, always present. The action tag is `accept`. Children in exact order:
+
+1. One audio child per rate, in order.
+2. When `video` is true, a `video` child with attributes `dec=H264` then `device_orientation=0` and empty content. No geometry attributes.
+3. When `relay_te` is present, a `te` child with attribute `priority=2` and those bytes as content.
+4. A `net` child with attribute `medium=2`.
+5. An encopt child.
+6. When at least one of `peer_abtest_bucket` and `peer_abtest_bucket_id_list` is present, a `metadata` child with attribute `peer_abtest_bucket` when present and then `peer_abtest_bucket_id_list` when present, values verbatim, and empty content. When both are absent there is no metadata child.
+7. When `capability` is present, a capability child with that blob.
+8. When `rte` is present, an `rte` child with those bytes as content and no attributes.
+9. When `voip_settings` is present, a `voip_settings` child with attribute `uncompressed=1` and those bytes as content.
+
+`build_preaccept(call_id, to_jid, call_creator, wrapper_id, audio_rates, video)` and `build_preaccept_with_capability(call_id, to_jid, call_creator, wrapper_id, audio_rates, capability, video)` build the wrapper to `to_jid` with wrapper id `wrapper_id`. The action tag is `preaccept`. Children in exact order: one audio child per rate, then when `video` is true a `video` child with attributes `dec=H264`, `device_orientation=0`, `screen_width=0`, `screen_height=0` in that order, then an encopt child, then a capability child. The capability child is always present. In `build_preaccept` its blob is `CAPABILITY_OFFER` when `video` is true and `CAPABILITY_PREACCEPT` when false. In `build_preaccept_with_capability` its blob is the `capability` argument verbatim.
+
+### 29.7 Transport, relay latency, heartbeat
+
+`TransportParams` has `call_id`, `to_jid`, `call_creator`, `p2p_cand_round` option of string, `transport_message_type` option of string and `relay_te` option of bytes. `build_transport(params)` builds the wrapper to `to_jid` with no wrapper id. The action tag is `transport` with attributes `call-id`, `call-creator`, then `p2p-cand-round` when present, then `transport-message-type` when present. Children: when `relay_te` is present, a `te` child with attribute `priority=1` and those bytes; then a `net` child with attribute `medium=2` and, unless `transport_message_type` is exactly the string `9`, a second attribute `protocol=0`. The `9` comparison is on the verbatim string, so `09` and `9 ` keep the protocol attribute.
+
+`RelayLatencyParams` has `call_id`, `to_jid`, `call_creator`, `latency_ms` u32, `relay_name` string, `address_bytes` bytes and `devices` list of JIDs. `build_relay_latency(params)` builds the wrapper to `to_jid` with no wrapper id. The action tag is `relaylatency`. Children: a `te` child with attributes `latency` set to `encode_latency(latency_ms)` and then `relay_name` verbatim, and `address_bytes` as bytes content at any length; then, when `devices` is non-empty, a destination child as in section 29.4. An empty device list gives no destination.
+
+`RelayLatencyReportParams` has `call_id`, `to_jid`, `call_creator`, `entries` list of `RelayLatencyEntry` from section 11 and `devices` list of JIDs. `build_relay_latency_report(params)` fails with `RelayLatencyReportError`. More than `MAX_RELAY_LATENCY_ENTRIES` entries fails with `TooManyEntries` before any entry is read, so an over-long list with a bad first entry still gives `TooManyEntries`. Exactly the maximum is accepted. Each entry address must be 6 or 18 bytes; the first entry with any other length fails with `InvalidAddressLength`. On success the wrapper goes to `to_jid` with no wrapper id and the action tag is `relaylatency`. One `te` child per entry in order: attributes are the entry kind wire string (`latency` or `xlatency`) set to the decimal string of the packed raw value read as a signed i32, then `relay_name` when the entry carries one, and the address as bytes content. A packed raw value with the top bit set therefore renders negative. After the entries, a destination child when `devices` is non-empty. An empty entry list builds an action with no `te` children. `RelayLatencyReportError` has `code()` giving the variant name, `message()` giving `too many relay latency entries` or `invalid relay latency address length`, and `debug()` giving the variant name.
+
+`build_heartbeat(call_id, call_creator, wrapper_id)` returns a `call` node with attributes `to` set to the string formed by `call_id`, then `@call`, verbatim, and `id` set to `wrapper_id`, holding one `heartbeat` action child with `call-id` and `call-creator` and empty content. The `to` value is not a rendered JID and is not validated.
+
+### 29.8 Terminate, video state, mute, reject
+
+`TerminateParams` has `call_id`, `to_jid`, `id` option of string, `call_creator` and `reason` option of string. `build_terminate(params)` builds the wrapper to `to_jid` with wrapper id `id` when present. The action tag is `terminate` with attributes `call-id`, `call-creator`, then `reason` verbatim when present, and empty content.
+
+`VideoStateParams` has `call_id`, `to_jid`, `id` string, `call_creator`, `state` a `VideoState`, `dec` option of string and `device_orientation` option of u8. `build_video_state(params)` builds the wrapper to `to_jid` with wrapper id `id`. The action tag is `video` with attributes `call-id`, `call-creator`, `state` set to the decimal string of `state.code()`, then `dec` verbatim when present, then `voip_settings=video` only when `state` is `UpgradeRequestV2`, then `device_orientation` as a decimal string when present. The orientation value is not range checked: 255 renders as `255`. Content is empty.
+
+`build_mute_v2(call_id, to_jid, call_creator, wrapper_id, muted)` builds the wrapper with wrapper id `wrapper_id`. The action tag is `mute_v2` with attributes `call-id`, `call-creator`, `mute-state=1` when `muted` is true and `mute-state=0` when false, and empty content.
+
+`build_reject(call_id, to_jid, call_creator, wrapper_id)` builds the wrapper with wrapper id `wrapper_id`. The action tag is `reject` with attributes `call-id`, `call-creator`, `count=0`, and empty content. There is no reason attribute in this builder.
+
+### 29.9 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- Constants `CAPABILITY_OFFER`, `CAPABILITY_PREACCEPT`, `CAPABILITY_VIDEO_OFFER`, `CAPABILITY_STANDARD_OPUS_OFFER`, `CAPABILITY_STANDARD_OPUS_PREACCEPT`, `CAPABILITY_STANDARD_OPUS_VIDEO_OFFER` as 7 byte arrays, `CAPABILITY_INDEX_MLOW_V1`, `DEFAULT_AUDIO_RATES`, and the six reason string constants of section 29.2.
+- `CapabilityBit` with `debug()`, `capability_bit(version, bytes, index)`, `mlow_after_peer_capability(local, peer)`.
+- `ElsewhereOutcome` with `debug()`, `elsewhere_outcome(reason)`, `encode_latency(rtt_ms)`, `standard_opus_voip_settings(enable_48khz_rtp_clock)`.
+- `VideoState` with `code()`, `debug()`, `is_inactive_for_call_mode()`, `is_upgrade_request()`, and `video_state_from_code(n)`.
+- `OfferDeviceKey`, `OfferParams`, `build_offer(params)`.
+- `AcceptParams`, `build_accept(params)`, `build_preaccept(call_id, to_jid, call_creator, wrapper_id, audio_rates, video)`, `build_preaccept_with_capability(call_id, to_jid, call_creator, wrapper_id, audio_rates, capability, video)`.
+- `TransportParams`, `build_transport(params)`.
+- `RelayLatencyParams`, `build_relay_latency(params)`, `RelayLatencyReportParams`, `RelayLatencyReportError` with `code()`, `message()` and `debug()`, `build_relay_latency_report(params)`.
+- `build_heartbeat(call_id, call_creator, wrapper_id)`.
+- `TerminateParams`, `build_terminate(params)`, `VideoStateParams`, `build_video_state(params)`, `build_mute_v2(call_id, to_jid, call_creator, wrapper_id, muted)`, `build_reject(call_id, to_jid, call_creator, wrapper_id)`.

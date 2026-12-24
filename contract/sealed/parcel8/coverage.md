@@ -346,10 +346,10 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | File | Lines | Tests | Status |
 |---|---:|---:|---|
 | `stanza/business.rs` | 707 | 12 | C in slice 5b. PUBLIC_SPEC section 21 pins the notification envelope and branch chain, the verified name parse, and the certificate protobuf fill. |
-| `stanza/call.rs` | 3778 | 70 | F. Call stanza parse and offer ack build. Out of scope for this parcel. |
+| `stanza/call.rs` | 3778 | 70 | P in slice 10a. PUBLIC_SPEC section 29 pins the capability blobs and bit read, the elsewhere outcome, latency encoding, opus settings, the video state codes, and the offer, accept, preaccept, transport, relay latency, relay latency report, heartbeat, terminate, video state, mute and reject builders. Out parts are the parse, the offer ack receipt and the typed call ack in slice 10b, and the feature gated media offer capture. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | C in slice 5a. PUBLIC_SPEC section 20 pins the type wire table, the key index list and device element parse and build, the operation parse with remove over add over update priority, the notification parse, the user read and the lid pn mapping. |
-| `stanza/group_call.rs` | 3089 | 38 | F. Group call build and parse. Out of scope. |
+| `stanza/group_call.rs` | 3089 | 38 | F in slice 10a. Group call builders are slice 10c and group call parses with their `parse_call_stanza` integration are slice 10d, as declared in PUBLIC_SPEC section 29. |
 | `stanza/groups.rs` | 2143 | 34 | C in slice 4b. PUBLIC_SPEC section 19.5 pins the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
 | `stanza/groups/actions_normalized.rs` | 1080 | 7 | C in slice 4b. PUBLIC_SPEC sections 19.7 and 19.8 pin the normalized action types and parse. |
@@ -519,7 +519,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 - Group notification conformance harnesses (`envelope_conformance.rs`, `actions_conformance.rs`, `create_conformance.rs`, `normalization_conformance.rs`) and the test only JSON projection in `actions_oracle_projection.rs`. Their behaviors run through the public parses in PUBLIC_SPEC section 19. The warning sink forms (`parse_*_with_warnings`) stay out. Null link, unlink and action results are pinned through the ignore warnings forms.
 - The generated envelope value program internals in `envelope_generated.rs` and `envelope_runtime.rs`. Locals, conversions and diagnostics beyond the participant_pn diagnostic are not observable in the public result and stay out.
-- Call and group call stanzas. VoIP surface.
+- Call parse and group call stanzas. Slice 10a in PUBLIC_SPEC section 29 pins the 1:1 builders and helpers. Slice 10b is the 1:1 parse with the offer ack and typed call ack, slice 10c is the group call builders and slice 10d is the group call parses with their integration into `parse_call_stanza`. The feature gated `voip-control` media offer capture stays out of every slice.
 - MEX operations, unlisted operations and debug shapes. Slice 8b covers the MEX response parse in `iq/mex.rs` in PUBLIC_SPEC section 26. AB props and the props stream reader are slice 8a in PUBLIC_SPEC section 25.
 - MEX Json diagnostic text, raw DEL bytes in JSON strings, and half-nanosecond backoff ties. Checks pin the Json code only. An escaped DEL parses in both. Detailed cases pin oracle backoff values away from ties. The stale persisted query warn log line is out. The predicate is pinned in section 26.8.
 - Props wire byte marshal and stream byte decoding. The stream consume behavior is pinned over sibling node lists in section 25.6. Byte decoding stays in parcel 1. The Binary error variant has no fixture case.
@@ -554,7 +554,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24.
 7. AB props and props stream reading, then MEX response parse. Slice 8a covers AB props and props stream reading in PUBLIC_SPEC section 25. Slice 8b covers MEX response parse in PUBLIC_SPEC section 26 with 122 new checks.
 8. Bot list, business profile, contextual contracts. Slice 9a covers bot list and business profile in PUBLIC_SPEC section 27 with 284 new checks. Slice 9b covers contextual contracts in PUBLIC_SPEC section 28 with 271 new checks.
-9. Call and group call stanzas.
+9. Call and group call stanzas. Slice 10a covers the 1:1 builders and helpers in PUBLIC_SPEC section 29, declared after slice 9. Slice 10b covers the 1:1 parse, slice 10c the group call builders and slice 10d the group call parses with their `parse_call_stanza` integration.
 
 ## Slice status
 
