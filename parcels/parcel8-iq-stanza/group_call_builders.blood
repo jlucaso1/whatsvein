@@ -1,0 +1,678 @@
+namespace parcel8_iq_stanza
+
+pub enum GroupCallBuildError {
+    MissingCallId
+    MissingStanzaId
+    MissingCreator
+    GroupOfferNeedsRemote
+    OfferNeedsTwoRemotes
+    TooManyParticipants { actual: u64 }
+    InvalidAudioRate
+    InvalidGroupJid
+    MissingInviteTarget
+    MissingInviteDevices
+    MissingInviteRoster
+    InvalidOrientation
+    MissingParticipantJid { participant: u64 }
+    MissingParticipantDevices { participant: u64 }
+    MissingParticipantDeviceJid { participant: u64, device: u64 }
+    DeviceIdentity { source: DeviceIdentityError }
+    MissingTransactionId
+    EpochTargetMismatch
+    EmptyEpochCiphertext
+    UnsupportedEpochEncryption
+    MissingDeviceIdentity
+    MissingLinkToken
+    MissingLinkCapability
+    MissingRequestId
+    MissingWaitingRoomUser
+    MissingRaiseHandTarget
+    MissingScreenShareTarget
+}
+
+pub fn GroupCallBuildError.code(e: GroupCallBuildError) -> str {
+    match e {
+        GroupCallBuildError.MissingCallId => "MissingCallId",
+        GroupCallBuildError.MissingStanzaId => "MissingStanzaId",
+        GroupCallBuildError.MissingCreator => "MissingCreator",
+        GroupCallBuildError.GroupOfferNeedsRemote => "GroupOfferNeedsRemote",
+        GroupCallBuildError.OfferNeedsTwoRemotes => "OfferNeedsTwoRemotes",
+        GroupCallBuildError.TooManyParticipants { .. } => "TooManyParticipants",
+        GroupCallBuildError.InvalidAudioRate => "InvalidAudioRate",
+        GroupCallBuildError.InvalidGroupJid => "InvalidGroupJid",
+        GroupCallBuildError.MissingInviteTarget => "MissingInviteTarget",
+        GroupCallBuildError.MissingInviteDevices => "MissingInviteDevices",
+        GroupCallBuildError.MissingInviteRoster => "MissingInviteRoster",
+        GroupCallBuildError.InvalidOrientation => "InvalidOrientation",
+        GroupCallBuildError.MissingParticipantJid { .. } => "MissingParticipantJid",
+        GroupCallBuildError.MissingParticipantDevices { .. } => "MissingParticipantDevices",
+        GroupCallBuildError.MissingParticipantDeviceJid { .. } => "MissingParticipantDeviceJid",
+        GroupCallBuildError.DeviceIdentity { .. } => "DeviceIdentity",
+        GroupCallBuildError.MissingTransactionId => "MissingTransactionId",
+        GroupCallBuildError.EpochTargetMismatch => "EpochTargetMismatch",
+        GroupCallBuildError.EmptyEpochCiphertext => "EmptyEpochCiphertext",
+        GroupCallBuildError.UnsupportedEpochEncryption => "UnsupportedEpochEncryption",
+        GroupCallBuildError.MissingDeviceIdentity => "MissingDeviceIdentity",
+        GroupCallBuildError.MissingLinkToken => "MissingLinkToken",
+        GroupCallBuildError.MissingLinkCapability => "MissingLinkCapability",
+        GroupCallBuildError.MissingRequestId => "MissingRequestId",
+        GroupCallBuildError.MissingWaitingRoomUser => "MissingWaitingRoomUser",
+        GroupCallBuildError.MissingRaiseHandTarget => "MissingRaiseHandTarget",
+        GroupCallBuildError.MissingScreenShareTarget => "MissingScreenShareTarget",
+    }
+}
+
+pub fn GroupCallBuildError.message(e: GroupCallBuildError) -> str {
+    match e {
+        GroupCallBuildError.MissingCallId => "call id is required",
+        GroupCallBuildError.MissingStanzaId => "call stanza id is required",
+        GroupCallBuildError.MissingCreator => "call creator is required",
+        GroupCallBuildError.GroupOfferNeedsRemote => "group-bound offer requires self and at least one remote participant",
+        GroupCallBuildError.OfferNeedsTwoRemotes => "group offer requires self and at least two remote participants",
+        GroupCallBuildError.TooManyParticipants { actual } => "group offer has ${actual} participants, maximum is 32",
+        GroupCallBuildError.InvalidAudioRate => "group offer audio rate must be non-zero",
+        GroupCallBuildError.InvalidGroupJid => "group offer group_jid must use @g.us",
+        GroupCallBuildError.MissingInviteTarget => "group invite target is required",
+        GroupCallBuildError.MissingInviteDevices => "group invite requires at least one target device",
+        GroupCallBuildError.MissingInviteRoster => "group invite requires an active roster",
+        GroupCallBuildError.InvalidOrientation => "group invite device orientation must be quarter turns in 0..=3",
+        GroupCallBuildError.MissingParticipantJid { participant } => "participant ${participant} has no jid",
+        GroupCallBuildError.MissingParticipantDevices { participant } => "participant ${participant} has no devices",
+        GroupCallBuildError.MissingParticipantDeviceJid { participant, device } => "participant ${participant} device ${device} has no jid",
+        GroupCallBuildError.DeviceIdentity { source } => source.message(),
+        GroupCallBuildError.MissingTransactionId => "group epoch transaction id must be non-zero",
+        GroupCallBuildError.EpochTargetMismatch => "group epoch ciphertext target does not match stanza target",
+        GroupCallBuildError.EmptyEpochCiphertext => "group epoch ciphertext is empty",
+        GroupCallBuildError.UnsupportedEpochEncryption => "unsupported group epoch encryption type",
+        GroupCallBuildError.MissingDeviceIdentity => "pre-key group epoch requires device identity",
+        GroupCallBuildError.MissingLinkToken => "call-link token is required",
+        GroupCallBuildError.MissingLinkCapability => "call-link capability is required",
+        GroupCallBuildError.MissingRequestId => "call request id is required",
+        GroupCallBuildError.MissingWaitingRoomUser => "waiting-room user is required",
+        GroupCallBuildError.MissingRaiseHandTarget => "raise-hand target is required",
+        GroupCallBuildError.MissingScreenShareTarget => "screen-share target is required",
+    }
+}
+
+pub fn GroupCallBuildError.debug(e: GroupCallBuildError) -> str {
+    e.message()
+}
+
+priv fn gc_attr(key: str, value: str) -> Attr {
+    Attr { key: key.clone(), value: value.clone() }
+}
+
+priv fn gc_call_jid(call_id: str) -> Jid {
+    Jid { user: call_id.clone(), server: Server.Call, agent: 0, device: 0, integrator: 0 }
+}
+
+priv fn gc_wrap(to_jid: Jid, id: str, action: Node) -> Node {
+    Node {
+        tag: "call",
+        attrs: [gc_attr("to", to_jid.render()), gc_attr("id", id)],
+        content: NodeContent.Nodes([action.clone()]),
+    }
+}
+
+priv fn gc_action(tag: str, call_id: str, creator: Jid, extra: Vec<Attr>, children: Vec<Node>) -> Node {
+    let attrs: Vec<Attr> = [gc_attr("call-id", call_id), gc_attr("call-creator", creator.render())]
+    for a in extra {
+        attrs.push(a.clone())
+    }
+    Node { tag: tag.clone(), attrs, content: NodeContent.Nodes(children.clone()) }
+}
+
+priv fn gc_action_empty(tag: str, call_id: str, creator: Jid, extra: Vec<Attr>) -> Node {
+    let node = gc_action(tag, call_id, creator, extra, [])
+    Node { tag: node.tag.clone(), attrs: node.attrs.clone(), content: NodeContent.Empty }
+}
+
+priv fn gc_audio(rate: str) -> Node {
+    Node {
+        tag: "audio",
+        attrs: [gc_attr("enc", "opus"), gc_attr("rate", rate)],
+        content: NodeContent.Empty,
+    }
+}
+
+priv fn gc_video_offer(orientation: u8) -> Node {
+    Node {
+        tag: "video",
+        attrs: [
+            gc_attr("enc", "h.264"),
+            gc_attr("dec", "H264"),
+            gc_attr("screen_width", "1920"),
+            gc_attr("screen_height", "1080"),
+            gc_attr("device_orientation", "${orientation}"),
+        ],
+        content: NodeContent.Empty,
+    }
+}
+
+priv fn gc_net(medium: str) -> Node {
+    Node { tag: "net", attrs: [gc_attr("medium", medium)], content: NodeContent.Empty }
+}
+
+priv fn gc_validate_identity(call_id: str, id: str, creator: Jid) -> bool fails { GroupCallBuildError } {
+    if call_id.is_empty() {
+        fail GroupCallBuildError.MissingCallId
+    }
+    if id.is_empty() {
+        fail GroupCallBuildError.MissingStanzaId
+    }
+    if creator.user.is_empty() {
+        fail GroupCallBuildError.MissingCreator
+    }
+    true
+}
+
+priv fn gc_blob_equal(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn gc_build_users(participants: Vec<GroupCallParticipant>, video_creator: Option<Jid>, video: bool) -> Vec<Node> fails { GroupCallBuildError } {
+    let users: Vec<Node> = []
+    let participant_index: u64 = 0
+    for participant in participants {
+        if participant.jid.user.is_empty() {
+            fail GroupCallBuildError.MissingParticipantJid { participant: participant_index }
+        }
+        if participant.devices.is_empty() {
+            fail GroupCallBuildError.MissingParticipantDevices { participant: participant_index }
+        }
+        let devices: Vec<Node> = []
+        let device_index: u64 = 0
+        for device in participant.devices {
+            if device.jid.user.is_empty() {
+                fail GroupCallBuildError.MissingParticipantDeviceJid {
+                    participant: participant_index, device: device_index,
+                }
+            }
+            let content = NodeContent.Empty
+            if !device.capability.is_empty() {
+                let blob = device.capability.clone()
+                let upgrade = false
+                if video {
+                    match video_creator {
+                        Option.Some(creator) => {
+                            let device_base = jid_to_non_ad(device.jid)
+                            let creator_base = jid_to_non_ad(creator)
+                            if device_base.user == creator_base.user
+                                && device_base.server == creator_base.server
+                                && device_base.integrator == creator_base.integrator {
+                                upgrade = true
+                            }
+                        },
+                        Option.None => {},
+                    }
+                }
+                if upgrade {
+                    let offer_blob: Vec<u8> = [
+                        CAPABILITY_OFFER[0], CAPABILITY_OFFER[1], CAPABILITY_OFFER[2],
+                        CAPABILITY_OFFER[3], CAPABILITY_OFFER[4], CAPABILITY_OFFER[5],
+                        CAPABILITY_OFFER[6],
+                    ]
+                    let std_blob: Vec<u8> = [
+                        CAPABILITY_STANDARD_OPUS_OFFER[0], CAPABILITY_STANDARD_OPUS_OFFER[1],
+                        CAPABILITY_STANDARD_OPUS_OFFER[2], CAPABILITY_STANDARD_OPUS_OFFER[3],
+                        CAPABILITY_STANDARD_OPUS_OFFER[4], CAPABILITY_STANDARD_OPUS_OFFER[5],
+                        CAPABILITY_STANDARD_OPUS_OFFER[6],
+                    ]
+                    if gc_blob_equal(blob.clone(), offer_blob) {
+                        blob = [
+                            CAPABILITY_VIDEO_OFFER[0], CAPABILITY_VIDEO_OFFER[1],
+                            CAPABILITY_VIDEO_OFFER[2], CAPABILITY_VIDEO_OFFER[3],
+                            CAPABILITY_VIDEO_OFFER[4], CAPABILITY_VIDEO_OFFER[5],
+                            CAPABILITY_VIDEO_OFFER[6],
+                        ]
+                    } else if gc_blob_equal(blob.clone(), std_blob) {
+                        blob = [
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[0],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[1],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[2],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[3],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[4],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[5],
+                            CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[6],
+                        ]
+                    }
+                }
+                let cap_attrs: Vec<Attr> = []
+                match device.capability_version {
+                    Option.Some(version) => cap_attrs.push(gc_attr("ver", "${version}")),
+                    Option.None => {},
+                }
+                content = NodeContent.Nodes([
+                    Node { tag: "capability", attrs: cap_attrs, content: NodeContent.Bytes(blob) },
+                ])
+            }
+            devices.push(Node {
+                tag: "device",
+                attrs: [gc_attr("jid", device.jid.render())],
+                content,
+            })
+            device_index = device_index + 1
+        }
+        let user_attrs: Vec<Attr> = [gc_attr("jid", participant.jid.render())]
+        match participant.state {
+            Option.Some(state) => user_attrs.push(gc_attr("state", state)),
+            Option.None => {},
+        }
+        users.push(Node {
+            tag: "user",
+            attrs: user_attrs,
+            content: NodeContent.Nodes(devices),
+        })
+        participant_index = participant_index + 1
+    }
+    users
+}
+
+pub fn build_active_group_preaccept(call_id: str, call_creator: Jid, request_id: str, video: bool) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), call_creator)?
+    build_preaccept(call_id, gc_call_jid(call_id), call_creator, request_id, ["16000"], video)
+}
+
+pub fn build_active_group_accept(call_id: str, call_creator: Jid, request_id: str, video: bool) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), call_creator)?
+    build_accept(AcceptParams {
+        call_id: call_id.clone(),
+        to_jid: gc_call_jid(call_id),
+        id: request_id.clone(),
+        call_creator: call_creator.clone(),
+        audio_rates: ["16000"],
+        relay_te: Option.None,
+        rte: Option.None,
+        voip_settings: Option.None,
+        capability: Option.None,
+        video,
+        peer_abtest_bucket: Option.None,
+        peer_abtest_bucket_id_list: Option.None,
+    })
+}
+
+pub struct InitialGroupOfferParams {
+    pub call_id: str,
+    pub id: str,
+    pub call_creator: Jid,
+    pub group_jid: Option<Jid>,
+    pub participants: Vec<GroupCallParticipant>,
+    pub audio_rate: u32,
+    pub video: bool,
+}
+
+pub fn build_initial_group_offer(p: InitialGroupOfferParams) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(p.call_id.clone(), p.id.clone(), p.call_creator)?
+    let group_bound = match p.group_jid {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if p.participants.len() < 1 + group_call_min_remote_participants(group_bound) {
+        if group_bound {
+            fail GroupCallBuildError.GroupOfferNeedsRemote
+        }
+        fail GroupCallBuildError.OfferNeedsTwoRemotes
+    }
+    if p.participants.len() > GROUP_CALL_MAX_PARTICIPANTS {
+        fail GroupCallBuildError.TooManyParticipants { actual: p.participants.len() }
+    }
+    if p.audio_rate == 0 {
+        fail GroupCallBuildError.InvalidAudioRate
+    }
+    let users = gc_build_users(p.participants.clone(), Option.Some(p.call_creator.clone()), p.video)?
+    let children: Vec<Node> = [gc_audio("${p.audio_rate}")]
+    if p.video {
+        children.push(gc_video_offer(0))
+    }
+    children.push(gc_net("3"))
+    children.push(Node {
+        tag: "group_info", attrs: [], content: NodeContent.Nodes(users),
+    })
+    let extra: Vec<Attr> = []
+    match p.group_jid {
+        Option.Some(group_jid) => {
+            if group_jid.server != Server.Group {
+                fail GroupCallBuildError.InvalidGroupJid
+            }
+            extra.push(gc_attr("group-jid", group_jid.render()))
+        },
+        Option.None => {},
+    }
+    gc_wrap(gc_call_jid(p.call_id.clone()), p.id.clone(),
+        gc_action("offer", p.call_id.clone(), p.call_creator.clone(), extra, children))
+}
+
+pub struct GroupInviteOfferParams {
+    pub call_id: str,
+    pub id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub target_devices: Vec<Jid>,
+    pub participants: Vec<GroupCallParticipant>,
+    pub video: bool,
+    pub device_orientation: u8,
+}
+
+pub fn build_group_invite_offer(p: GroupInviteOfferParams) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(p.call_id.clone(), p.id.clone(), p.call_creator)?
+    if p.to_jid.user.is_empty() {
+        fail GroupCallBuildError.MissingInviteTarget
+    }
+    if p.target_devices.is_empty() {
+        fail GroupCallBuildError.MissingInviteDevices
+    }
+    if p.participants.is_empty() {
+        fail GroupCallBuildError.MissingInviteRoster
+    }
+    if p.device_orientation > 3 {
+        fail GroupCallBuildError.InvalidOrientation
+    }
+    let users = gc_build_users(p.participants.clone(), Option.None, false)?
+    let children: Vec<Node> = [gc_audio("16000")]
+    if p.video {
+        children.push(gc_video_offer(p.device_orientation))
+    }
+    children.push(gc_net("2"))
+    let tos: Vec<Node> = []
+    for device in p.target_devices {
+        tos.push(Node {
+            tag: "to",
+            attrs: [gc_attr("jid", device.render())],
+            content: NodeContent.Empty,
+        })
+    }
+    children.push(Node {
+        tag: "destination", attrs: [], content: NodeContent.Nodes(tos),
+    })
+    children.push(Node {
+        tag: "group_info", attrs: [], content: NodeContent.Nodes(users),
+    })
+    gc_wrap(p.to_jid, p.id.clone(),
+        gc_action("offer", p.call_id, p.call_creator, [], children))
+}
+
+pub struct GroupEncRekeyParams {
+    pub call_id: str,
+    pub id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub transaction_id: u32,
+    pub device_key: OfferDeviceKey,
+    pub device_identity: Option<Vec<u8>>,
+}
+
+pub fn build_group_enc_rekey(p: GroupEncRekeyParams) -> Node fails { GroupCallBuildError } {
+    build_group_enc_rekey_for_role(p, SenderIdentityRole.Companion)?
+}
+
+pub fn build_group_enc_rekey_for_role(p: GroupEncRekeyParams, role: SenderIdentityRole) -> Node fails { GroupCallBuildError } {
+    let companion = false
+    let identity = p.device_identity.clone()
+    match role {
+        SenderIdentityRole.Unknown => {
+            fail GroupCallBuildError.DeviceIdentity { source: DeviceIdentityError.UnknownRole }
+        },
+        SenderIdentityRole.Companion => companion = true,
+        SenderIdentityRole.MobilePrimary(policy) => {
+            match policy {
+                PrimaryDeviceIdentityPolicy.Omit => identity = Option.None,
+                PrimaryDeviceIdentityPolicy.AttachWhenAvailable => {},
+            }
+        },
+    }
+    let _ = gc_validate_identity(p.call_id.clone(), p.id.clone(), p.call_creator)?
+    if p.transaction_id == 0 {
+        fail GroupCallBuildError.MissingTransactionId
+    }
+    if !gc_jid_equal(p.device_key.device_jid, p.to_jid) {
+        fail GroupCallBuildError.EpochTargetMismatch
+    }
+    if p.device_key.ciphertext.is_empty() {
+        fail GroupCallBuildError.EmptyEpochCiphertext
+    }
+    if p.device_key.enc_type != "msg" && p.device_key.enc_type != "pkmsg" {
+        fail GroupCallBuildError.UnsupportedEpochEncryption
+    }
+    if p.device_key.enc_type == "pkmsg" && companion {
+        match identity {
+            Option.Some(_) => {},
+            Option.None => fail GroupCallBuildError.MissingDeviceIdentity,
+        }
+    }
+    let children: Vec<Node> = [
+        Node {
+            tag: "encopt",
+            attrs: [gc_attr("keygen", "2")],
+            content: NodeContent.Empty,
+        },
+        Node {
+            tag: "enc",
+            attrs: [
+                gc_attr("v", "2"),
+                gc_attr("type", p.device_key.enc_type.clone()),
+                gc_attr("count", "0"),
+            ],
+            content: NodeContent.Bytes(p.device_key.ciphertext.clone()),
+        },
+    ]
+    match identity {
+        Option.Some(bytes) => children.push(Node {
+            tag: "device-identity", attrs: [], content: NodeContent.Bytes(bytes.clone()),
+        }),
+        Option.None => {},
+    }
+    gc_wrap(p.to_jid, p.id.clone(), gc_action(
+        "enc_rekey", p.call_id, p.call_creator,
+        [gc_attr("transaction-id", "${p.transaction_id}")], children))
+}
+
+pub fn build_enc_rekey_receipt(to_jid: Jid, stanza_id: str, rekey: GroupCallEncRekey) -> Node {
+    Node {
+        tag: "receipt",
+        attrs: [gc_attr("to", to_jid.render()), gc_attr("id", stanza_id)],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "enc_rekey",
+                attrs: [
+                    gc_attr("call-id", rekey.call_id.clone()),
+                    gc_attr("call-creator", rekey.call_creator.render()),
+                ],
+                content: NodeContent.Empty,
+            },
+        ]),
+    }
+}
+
+pub fn build_enc_rekey_retry_receipt(to_jid: Jid, stanza_id: str, rekey: GroupCallEncRekey, registration_id: u32) -> Node {
+    let count = rekey.retry_count.to_u64() + 1
+    let reg = registration_id.to_u64()
+    let bytes: Vec<u8> = [
+        (reg / 16777216 % 256).to_u8(),
+        (reg / 65536 % 256).to_u8(),
+        (reg / 256 % 256).to_u8(),
+        (reg % 256).to_u8(),
+    ]
+    Node {
+        tag: "receipt",
+        attrs: [
+            gc_attr("to", to_jid.render()),
+            gc_attr("id", stanza_id),
+            gc_attr("type", "enc_rekey_retry"),
+        ],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "enc_rekey",
+                attrs: [
+                    gc_attr("call-creator", rekey.call_creator.render()),
+                    gc_attr("call-id", rekey.call_id.clone()),
+                    gc_attr("count", "${count}"),
+                ],
+                content: NodeContent.Empty,
+            },
+            Node {
+                tag: "registration", attrs: [], content: NodeContent.Bytes(bytes.clone()),
+            },
+        ]),
+    }
+}
+
+priv fn gc_service_request(request_id: str, action: Node) -> Node fails { GroupCallBuildError } {
+    if request_id.is_empty() {
+        fail GroupCallBuildError.MissingRequestId
+    }
+    gc_wrap(gc_call_jid(""), request_id, action)
+}
+
+priv fn gc_token_missing(token: str) -> bool {
+    token.trim().is_empty()
+}
+
+pub fn build_call_link_create(media: CallLinkMedia, request_id: str) -> Node fails { GroupCallBuildError } {
+    gc_service_request(request_id, Node {
+        tag: "link_create",
+        attrs: [gc_attr("media", media.wire())],
+        content: NodeContent.Empty,
+    })?
+}
+
+pub fn build_call_link_query(token: str, media: CallLinkMedia, request_id: str) -> Node fails { GroupCallBuildError } {
+    if gc_token_missing(token.clone()) {
+        fail GroupCallBuildError.MissingLinkToken
+    }
+    gc_service_request(request_id, Node {
+        tag: "link_query",
+        attrs: [gc_attr("token", token), gc_attr("media", media.wire())],
+        content: NodeContent.Empty,
+    })?
+}
+
+pub fn build_call_link_join(token: str, media: CallLinkMedia, request_id: str) -> Node fails { GroupCallBuildError } {
+    let capability: Vec<u8> = match media {
+        CallLinkMedia.Video => [
+            CAPABILITY_VIDEO_OFFER[0], CAPABILITY_VIDEO_OFFER[1], CAPABILITY_VIDEO_OFFER[2],
+            CAPABILITY_VIDEO_OFFER[3], CAPABILITY_VIDEO_OFFER[4], CAPABILITY_VIDEO_OFFER[5],
+            CAPABILITY_VIDEO_OFFER[6],
+        ],
+        CallLinkMedia.Audio => [
+            CAPABILITY_OFFER[0], CAPABILITY_OFFER[1], CAPABILITY_OFFER[2],
+            CAPABILITY_OFFER[3], CAPABILITY_OFFER[4], CAPABILITY_OFFER[5],
+            CAPABILITY_OFFER[6],
+        ],
+    }
+    build_call_link_join_with_capability(token, media, request_id, capability)?
+}
+
+pub fn build_call_link_join_with_capability(token: str, media: CallLinkMedia, request_id: str, capability: Vec<u8>) -> Node fails { GroupCallBuildError } {
+    if gc_token_missing(token.clone()) {
+        fail GroupCallBuildError.MissingLinkToken
+    }
+    if capability.is_empty() {
+        fail GroupCallBuildError.MissingLinkCapability
+    }
+    let children: Vec<Node> = [gc_audio("16000")]
+    match media {
+        CallLinkMedia.Video => children.push(Node {
+            tag: "video",
+            attrs: [gc_attr("dec", "H264"), gc_attr("device_orientation", "0")],
+            content: NodeContent.Empty,
+        }),
+        CallLinkMedia.Audio => {},
+    }
+    children.push(gc_net("2"))
+    children.push(Node {
+        tag: "capability",
+        attrs: [gc_attr("ver", "1")],
+        content: NodeContent.Bytes(capability.clone()),
+    })
+    gc_service_request(request_id, Node {
+        tag: "link_join",
+        attrs: [gc_attr("token", token), gc_attr("media", media.wire())],
+        content: NodeContent.Nodes(children),
+    })?
+}
+
+priv fn gc_waiting_request(tag: str, call_id: str, creator: Jid, request_id: str, extra: Vec<Attr>, children: Vec<Node>) -> Node {
+    let action = if children.is_empty() {
+        gc_action_empty(tag, call_id.clone(), creator, extra)
+    } else {
+        gc_action(tag, call_id.clone(), creator, extra, children)
+    }
+    gc_wrap(gc_call_jid(call_id), request_id, action)
+}
+
+pub fn build_waiting_room_toggle(call_id: str, creator: Jid, enabled: bool, request_id: str) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    let value = if enabled { "1" } else { "0" }
+    gc_waiting_request("waiting_room_toggle", call_id, creator, request_id,
+        [gc_attr("enabled", value)], [])
+}
+
+pub fn build_waiting_room_heartbeat(call_id: str, creator: Jid, request_id: str) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    gc_waiting_request("heartbeat", call_id, creator, request_id,
+        [gc_attr("type", "waiting_room")], [])
+}
+
+priv fn gc_waiting_user_action(tag: str, call_id: str, creator: Jid, user: Jid, request_id: str) -> Node fails { GroupCallBuildError } {
+    if user.user.is_empty() {
+        fail GroupCallBuildError.MissingWaitingRoomUser
+    }
+    gc_waiting_request(tag, call_id, creator, request_id, [], [
+        Node {
+            tag: "user",
+            attrs: [gc_attr("jid", user.render())],
+            content: NodeContent.Empty,
+        },
+    ])
+}
+
+pub fn build_waiting_room_admit(call_id: str, creator: Jid, user: Jid, request_id: str) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    gc_waiting_user_action("waiting_room_admit", call_id, creator, user, request_id)?
+}
+
+pub fn build_waiting_room_deny(call_id: str, creator: Jid, user: Jid, request_id: str) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    gc_waiting_user_action("waiting_room_deny", call_id, creator, user, request_id)?
+}
+
+pub fn build_raise_hand(call_id: str, to_jid: Jid, creator: Jid, request_id: str, raised: bool) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    if to_jid.user.is_empty() {
+        fail GroupCallBuildError.MissingRaiseHandTarget
+    }
+    let value = if raised { "1" } else { "0" }
+    gc_wrap(to_jid, request_id.clone(), gc_action(
+        "user_action", call_id, creator, [gc_attr("action", "raise_hand")], [
+            Node {
+                tag: "raise_hand",
+                attrs: [gc_attr("raise-hand-state", value)],
+                content: NodeContent.Empty,
+            },
+        ]))
+}
+
+pub fn build_screen_share(call_id: str, to_jid: Jid, creator: Jid, request_id: str, state: ScreenShareState, screen_share_id: Option<u32>) -> Node fails { GroupCallBuildError } {
+    let _ = gc_validate_identity(call_id.clone(), request_id.clone(), creator)?
+    if to_jid.user.is_empty() {
+        fail GroupCallBuildError.MissingScreenShareTarget
+    }
+    let extra: Vec<Attr> = [
+        gc_attr("screenshare_state", "${state.code()}"),
+        gc_attr("version", "2"),
+    ]
+    match screen_share_id {
+        Option.Some(id) => extra.push(gc_attr("screen_share_id", "${id}")),
+        Option.None => {},
+    }
+    gc_wrap(to_jid, request_id.clone(),
+        gc_action_empty("screen_share", call_id, creator, extra))
+}

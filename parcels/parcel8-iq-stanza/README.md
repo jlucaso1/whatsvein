@@ -11,7 +11,7 @@ notifications, privacy settings, blocklist, contacts profile picture,
 prekeys, usync, AB props with the catalog and stream consume,
 MEX response parse with detailed retry hints and query build, bot list and business profile, contextual
 response contracts with correlated parses and rejection forms, call stanza
-builders and helpers),
+builders, 1:1 parse, group call builders and parses),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -90,6 +90,13 @@ Std and official Blood packages only. No third-party dependencies.
 - `contextual_tests.blood` - contextual correlation, fallback and rejection tests.
 - `call_builders.blood` - call capability blobs and bits, elsewhere outcome, latency encoding, opus settings, video state, and offer, accept, preaccept, transport, relay latency, heartbeat, terminate, mute and reject builders.
 - `call_tests.blood` - call builder and helper tests.
+- `call_types.blood` - incoming call records, call actions, call parse errors.
+- `call_parse.blood` - 1:1 call stanza parse with group integration, offer ack receipt, typed and video call acks.
+- `group_call_types.blood` - group call records, call link media, sender identity roles.
+- `group_parse_error.blood` - group call parse error taxonomy.
+- `group_call_builders.blood` - group offer, enc rekey, call link, waiting room, raise hand and screen share builders.
+- `group_call_parse.blood` - group snapshot, relay, enc rekey, call link and waiting room, raise hand and screen share parses.
+- `call_parse_tests.blood` - call parse and group builder tests.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

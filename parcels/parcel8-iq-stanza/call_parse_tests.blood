@@ -1,0 +1,54 @@
+namespace parcel8_iq_stanza
+
+test "call parse offer and group update" {
+    let offer = Node {
+        tag: "call",
+        attrs: [
+            Attr { key: "from", value: "15551234567@s.whatsapp.net" },
+            Attr { key: "id", value: "S1" },
+            Attr { key: "t", value: "1700000000" },
+        ],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "offer",
+                attrs: [
+                    Attr { key: "call-id", value: "C1" },
+                    Attr { key: "call-creator", value: "15557654321@s.whatsapp.net" },
+                ],
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "audio",
+                        attrs: [Attr { key: "enc", value: "opus" }, Attr { key: "rate", value: "16000" }],
+                        content: NodeContent.Empty,
+                    },
+                ]),
+            },
+        ]),
+    }
+    let call = parse_call_stanza(offer)? ?? IncomingCall {
+        from: empty_jid(Server.Pn), stanza_id: "", notify: Option.None,
+        platform: Option.None, version: Option.None, participant: Option.None,
+        recipient: Option.None, timestamp: Option.None, offline: false,
+        call_ended: false, terminate_reason: Option.None, queued_secs: Option.None,
+        action: CallAction.Reject {
+            call_id: "x", call_creator: empty_jid(Server.Pn), reason: Option.None,
+        },
+        relay_latency: Option.None, caller_username: Option.None,
+        video_orientation: Option.None, group: Option.None,
+    }
+    assert call.action.wire_tag() == "offer"
+    assert call.action.call_id() == "C1"
+    assert call.stanza_id == "S1"
+}
+
+test "group builders reject empty identity" {
+    let creator = try { parse_jid("15557654321@s.whatsapp.net")? }
+        catch { _ => empty_jid(Server.Pn) }
+    let key = try {
+        build_active_group_preaccept("", creator, "R1", false)?
+        "ok"
+    } catch { e => e.code() }
+    assert key == "MissingCallId"
+    let media = call_link_media_from_url_segment("VOICE") ?? CallLinkMedia.Video
+    assert media == CallLinkMedia.Audio
+}

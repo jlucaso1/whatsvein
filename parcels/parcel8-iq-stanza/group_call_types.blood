@@ -1,0 +1,317 @@
+namespace parcel8_iq_stanza
+
+pub const GROUP_CALL_MAX_PARTICIPANTS: u64 = 32
+pub const GROUP_CALL_MAX_REMOTE_PARTICIPANTS: u64 = 31
+
+pub fn group_call_min_remote_participants(group_bound: bool) -> u64 {
+    if group_bound { 1 } else { 2 }
+}
+
+@derive(Copy, Eq)
+pub enum CallLinkMedia {
+    Audio,
+    Video,
+}
+
+pub fn CallLinkMedia.wire(m: CallLinkMedia) -> str {
+    match m {
+        CallLinkMedia.Audio => "audio",
+        CallLinkMedia.Video => "video",
+    }
+}
+
+pub fn CallLinkMedia.debug(m: CallLinkMedia) -> str {
+    match m {
+        CallLinkMedia.Audio => "Audio",
+        CallLinkMedia.Video => "Video",
+    }
+}
+
+pub fn CallLinkMedia.url_segment(m: CallLinkMedia) -> str {
+    match m {
+        CallLinkMedia.Audio => "voice",
+        CallLinkMedia.Video => "video",
+    }
+}
+
+priv fn gc_ascii_lower(s: str) -> str {
+    let lower = "abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 {
+            let at = (c - 65).to_u64()
+            out.push(lower[at..at + 1])
+        } else {
+            out.push(s[i..i + 1])
+        }
+    }
+    out
+}
+
+pub fn call_link_media_from_url_segment(segment: str) -> Option<CallLinkMedia> {
+    let lower = gc_ascii_lower(segment)
+    if lower == "video" {
+        Option.Some(CallLinkMedia.Video)
+    } else if lower == "voice" || lower == "audio" {
+        Option.Some(CallLinkMedia.Audio)
+    } else {
+        Option.None
+    }
+}
+
+pub struct GroupCallDevice {
+    pub jid: Jid,
+    pub platform: Option<str>,
+    pub pid: Option<u32>,
+    pub capability_version: Option<u32>,
+    pub capability: Vec<u8>,
+}
+
+pub fn GroupCallDevice.new(jid: Jid) -> GroupCallDevice {
+    GroupCallDevice {
+        jid: jid.clone(),
+        platform: Option.None,
+        pid: Option.None,
+        capability_version: Option.None,
+        capability: [],
+    }
+}
+
+pub fn GroupCallDevice.with_capability(d: GroupCallDevice, version: u32, capability: Vec<u8>) -> GroupCallDevice {
+    GroupCallDevice {
+        jid: d.jid.clone(),
+        platform: d.platform.clone(),
+        pid: d.pid.clone(),
+        capability_version: Option.Some(version),
+        capability: capability.clone(),
+    }
+}
+
+pub struct GroupCallParticipant {
+    pub jid: Jid,
+    pub pn: Option<Jid>,
+    pub state: Option<str>,
+    pub participant_type: Option<str>,
+    pub error: Option<u32>,
+    pub devices: Vec<GroupCallDevice>,
+}
+
+pub fn GroupCallParticipant.new(jid: Jid, devices: Vec<GroupCallDevice>) -> GroupCallParticipant {
+    GroupCallParticipant {
+        jid: jid.clone(),
+        pn: Option.None,
+        state: Option.None,
+        participant_type: Option.None,
+        error: Option.None,
+        devices: devices.clone(),
+    }
+}
+
+pub fn GroupCallParticipant.is_connected(p: GroupCallParticipant) -> bool {
+    match p.state {
+        Option.Some(s) => s == "connected",
+        Option.None => false,
+    }
+}
+
+pub struct GroupCallRelayEndpoint {
+    pub relay_id: u32,
+    pub token_id: u32,
+    pub auth_token_id: u32,
+    pub relay_name: str,
+    pub domain_name: Option<str>,
+    pub rtt_ms: Option<u32>,
+    pub is_fna: bool,
+    pub address: Vec<u8>,
+    pub ipv4: Option<str>,
+    pub port: Option<u16>,
+}
+
+pub struct GroupCallRelay {
+    pub transaction_id: Option<u32>,
+    pub self_pid: Option<u32>,
+    pub uuid: str,
+    pub participant_uuid: str,
+    pub attribute_padding: bool,
+    pub warp_mi_tag_len: Option<u32>,
+    pub key: Vec<u8>,
+    pub hbh_key: Vec<u8>,
+    pub tokens: Vec<Vec<u8>>,
+    pub auth_tokens: Vec<Vec<u8>>,
+    pub endpoints: Vec<GroupCallRelayEndpoint>,
+}
+
+pub struct GroupCallUpdate {
+    pub call_id: str,
+    pub call_creator: Jid,
+    pub group_jid: Option<Jid>,
+    pub transaction_id: u32,
+    pub media: str,
+    pub connected_limit: u32,
+    pub joinable: bool,
+    pub av_upgradable: bool,
+    pub rekey_requested: bool,
+    pub participants: Vec<GroupCallParticipant>,
+    pub relay: Option<GroupCallRelay>,
+}
+
+pub fn GroupCallUpdate.connected_pids_complete(u: GroupCallUpdate) -> bool {
+    for p in u.participants {
+        if p.is_connected() {
+            for d in p.devices {
+                match d.pid {
+                    Option.Some(_) => {},
+                    Option.None => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+pub struct GroupCallEncRekey {
+    pub call_id: str,
+    pub call_creator: Jid,
+    pub transaction_id: u32,
+    pub key_generation: u32,
+    pub encryption_type: str,
+    pub encryption_version: u32,
+    pub ciphertext: Vec<u8>,
+    pub retry_count: u32,
+}
+
+pub struct CallLink {
+    pub token: str,
+    pub media: CallLinkMedia,
+}
+
+pub fn CallLink.url(l: CallLink) -> str {
+    "https://call.whatsapp.com/${l.media.url_segment()}/${l.token}"
+}
+
+pub struct CallLinkPreview {
+    pub token: str,
+    pub media: CallLinkMedia,
+    pub creator: Jid,
+    pub creator_pn: Option<Jid>,
+    pub waiting_room_enabled: bool,
+    pub is_admin: bool,
+}
+
+pub struct WaitingRoomUser {
+    pub jid: Jid,
+    pub pn: Option<Jid>,
+    pub state: str,
+}
+
+pub struct WaitingRoom {
+    pub call_id: str,
+    pub call_creator: Jid,
+    pub link_token: str,
+    pub media: CallLinkMedia,
+    pub enabled: bool,
+    pub is_admin: bool,
+    pub transaction_id: Option<u32>,
+    pub users: Vec<WaitingRoomUser>,
+}
+
+pub struct CallLinkJoin {
+    pub token: str,
+    pub media: CallLinkMedia,
+    pub call_id: str,
+    pub call_creator: Jid,
+    pub waiting_room_enabled: bool,
+    pub in_waiting_room: bool,
+    pub is_admin: bool,
+    pub waiting_room: Option<WaitingRoom>,
+    pub group: Option<GroupCallUpdate>,
+}
+
+pub fn CallLinkJoin.pending_waiting_room(j: CallLinkJoin) -> Option<WaitingRoom> {
+    if j.in_waiting_room {
+        j.waiting_room
+    } else {
+        Option.None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ScreenShareState {
+    Started,
+    Stopped,
+}
+
+pub fn ScreenShareState.code(s: ScreenShareState) -> u32 {
+    match s {
+        ScreenShareState.Started => 1,
+        ScreenShareState.Stopped => 2,
+    }
+}
+
+pub fn ScreenShareState.debug(s: ScreenShareState) -> str {
+    match s {
+        ScreenShareState.Started => "Started",
+        ScreenShareState.Stopped => "Stopped",
+    }
+}
+
+pub struct ScreenShare {
+    pub state: ScreenShareState,
+    pub version: u32,
+    pub screen_share_id: Option<u32>,
+}
+
+pub fn ScreenShare.new(state: ScreenShareState, screen_share_id: Option<u32>) -> ScreenShare {
+    ScreenShare { state, version: 2, screen_share_id }
+}
+
+@derive(Copy, Eq)
+pub enum PrimaryDeviceIdentityPolicy {
+    Omit,
+    AttachWhenAvailable,
+}
+
+pub fn PrimaryDeviceIdentityPolicy.debug(p: PrimaryDeviceIdentityPolicy) -> str {
+    match p {
+        PrimaryDeviceIdentityPolicy.Omit => "Omit",
+        PrimaryDeviceIdentityPolicy.AttachWhenAvailable => "AttachWhenAvailable",
+    }
+}
+
+pub enum SenderIdentityRole {
+    Companion,
+    MobilePrimary(PrimaryDeviceIdentityPolicy),
+    Unknown,
+}
+
+pub fn SenderIdentityRole.debug(r: SenderIdentityRole) -> str {
+    match r {
+        SenderIdentityRole.Companion => "Companion",
+        SenderIdentityRole.MobilePrimary(p) => "MobilePrimary(${p.debug()})",
+        SenderIdentityRole.Unknown => "Unknown",
+    }
+}
+
+pub enum DeviceIdentityError {
+    UnknownRole,
+    MissingAccount,
+}
+
+pub fn DeviceIdentityError.code(e: DeviceIdentityError) -> str {
+    match e {
+        DeviceIdentityError.UnknownRole => "UnknownRole",
+        DeviceIdentityError.MissingAccount => "MissingAccount",
+    }
+}
+
+pub fn DeviceIdentityError.message(e: DeviceIdentityError) -> str {
+    match e {
+        DeviceIdentityError.UnknownRole => "unknown sending identity role",
+        DeviceIdentityError.MissingAccount => "pkmsg requires <device-identity> but no ADV account is present",
+    }
+}
+
+pub fn DeviceIdentityError.debug(e: DeviceIdentityError) -> str {
+    e.message()
+}

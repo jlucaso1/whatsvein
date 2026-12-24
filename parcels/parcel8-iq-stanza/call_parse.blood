@@ -1,0 +1,486 @@
+namespace parcel8_iq_stanza
+
+priv fn cp_protocol_key(key: str) -> str {
+    match key {
+        "from" => "from",
+        "participant" => "participant",
+        "recipient" => "recipient",
+        "duration" => "duration",
+        "audio_duration" => "audio_duration",
+        "t" => "t",
+        _ => "other(len=${key.len()})",
+    }
+}
+
+priv fn cp_jid_record(node: Node, key: str) -> Option<str> {
+    match node_attr(node.clone(), key) {
+        Option.None => Option.None,
+        Option.Some(value) => match optional_attr_jid(node, key) {
+            Option.Some(_) => Option.None,
+            Option.None => Option.Some(
+                "Invalid JID for key ${cp_protocol_key(key)} (${value.len()} bytes)"),
+        },
+    }
+}
+
+priv fn cp_u64_record(node: Node, key: str) -> Option<str> {
+    match node_attr(node, key) {
+        Option.None => Option.None,
+        Option.Some(value) => {
+            let kind = u64_parse_kind(value.clone())
+            if kind.is_empty() {
+                Option.None
+            } else {
+                Option.Some("Failed to parse u64 for key ${cp_protocol_key(key)} (${value.len()} bytes): ${parse_int_kind_message(kind)}")
+            }
+        },
+    }
+}
+
+priv fn cp_finish(node_name: str, records: Vec<str>) -> bool fails { CallParseError } {
+    if records.is_empty() {
+        return true
+    }
+    let listed = ""
+    for record in records {
+        if listed.len() > 0 {
+            listed.push(", ")
+        }
+        listed.push("AttrParse(${quote_debug_str(record)})")
+    }
+    fail CallParseError.Attributes {
+        node: node_name.clone(),
+        source: "Multiple attribute parsing errors: [${listed}]",
+    }
+}
+
+priv fn cp_push_record(records: Vec<str>, record: Option<str>) -> Vec<str> {
+    let out = records.clone()
+    match record {
+        Option.Some(value) => out.push(value.clone()),
+        Option.None => {},
+    }
+    out
+}
+
+priv fn cp_is_action_tag(tag: str) -> bool {
+    match tag {
+        "offer" => true,
+        "offer_notice" => true,
+        "preaccept" => true,
+        "accept" => true,
+        "reject" => true,
+        "terminate" => true,
+        "transport" => true,
+        "relaylatency" => true,
+        "video" => true,
+        "group_update" => true,
+        "enc_rekey" => true,
+        "waiting_room_update" => true,
+        "user_action" => true,
+        "screen_share" => true,
+        "mute_v2" => true,
+        _ => false,
+    }
+}
+
+priv fn cp_orientation(node: Node) -> Option<u8> {
+    match node_attr(node, "device_orientation") {
+        Option.None => Option.None,
+        Option.Some(value) => match rust_parse_u64_opt(value) {
+            Option.Some(n) => {
+                if n <= 3 {
+                    Option.Some(n.to_u8())
+                } else {
+                    Option.None
+                }
+            },
+            Option.None => Option.None,
+        },
+    }
+}
+
+priv fn cp_parse_audio(node: Node) -> CallAudioCodec fails { CallParseError } {
+    let enc = match node_attr(node.clone(), "enc") {
+        Option.Some(value) => value,
+        Option.None => fail CallParseError.MissingAudioEncoding {
+            source: "Missing required attribute: enc",
+        },
+    }
+    let rate_raw = match node_attr(node.clone(), "rate") {
+        Option.Some(value) => match rust_parse_u64_opt(value) {
+            Option.Some(n) => n,
+            Option.None => fail CallParseError.InvalidAudioRate { encoding: enc.clone() },
+        },
+        Option.None => fail CallParseError.InvalidAudioRate { encoding: enc.clone() },
+    }
+    if rate_raw > 4294967295 {
+        fail CallParseError.AudioRateOverflow { encoding: enc.clone(), rate: rate_raw }
+    }
+    CallAudioCodec { enc, rate: rate_raw.to_u32() }
+}
+
+priv fn cp_audio_list(node: Node) -> Vec<CallAudioCodec> fails { CallParseError } {
+    let audio: Vec<CallAudioCodec> = []
+    for child in node_children(node) {
+        if child.tag == "audio" {
+            audio.push(cp_parse_audio(child)?)
+        }
+    }
+    audio
+}
+
+priv fn cp_group_error(e: GroupCallParseError) -> CallParseError {
+    CallParseError.Group { source: e.message() }
+}
+
+priv fn cp_parse_action(node: Node) -> CallAction fails { CallParseError } {
+    let call_id = match node_attr(node.clone(), "call-id") {
+        Option.Some(value) => value,
+        Option.None => fail CallParseError.MissingCallId {
+            node: node.tag.clone(),
+            source: "Missing required attribute: call-id",
+        },
+    }
+    let call_creator = match optional_attr_jid(node.clone(), "call-creator") {
+        Option.Some(jid) => jid,
+        Option.None => fail CallParseError.MissingCallCreator { node: node.tag.clone() },
+    }
+    let tag = node.tag.clone()
+    if tag == "group_update" {
+        let update = try { parse_group_update(node.clone())? }
+            catch { e => fail cp_group_error(e) }
+        return CallAction.GroupUpdate { update }
+    }
+    if tag == "enc_rekey" {
+        let rekey = try { parse_group_enc_rekey(node.clone())? }
+            catch { e => fail cp_group_error(e) }
+        return CallAction.EncRekey { rekey }
+    }
+    if tag == "waiting_room_update" {
+        let room = try { parse_waiting_room_update(node.clone())? }
+            catch { e => fail cp_group_error(e) }
+        return CallAction.WaitingRoomUpdate { room }
+    }
+    if tag == "user_action" {
+        let raised = try { parse_raise_hand(node.clone())? }
+            catch { e => fail cp_group_error(e) }
+        return CallAction.RaiseHand { call_id, call_creator, raised }
+    }
+    if tag == "screen_share" {
+        let screen_share = try { parse_screen_share(node.clone())? }
+            catch { e => fail cp_group_error(e) }
+        return CallAction.ScreenShare { call_id, call_creator, screen_share }
+    }
+    if tag == "offer" {
+        let caller_pn = optional_attr_jid(node.clone(), "caller_pn")
+        let caller_country_code = node_attr(node.clone(), "caller_country_code")
+        let device_class = node_attr(node.clone(), "device_class")
+        let joinable = match node_attr(node.clone(), "joinable") {
+            Option.Some(value) => value == "1",
+            Option.None => false,
+        }
+        let group_jid = optional_attr_jid(node.clone(), "group-jid")
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node.clone(), "call-creator"))
+        records = cp_push_record(records, cp_jid_record(node.clone(), "caller_pn"))
+        records = cp_push_record(records, cp_jid_record(node.clone(), "group-jid"))
+        let _ = cp_finish("offer", records)?
+        let is_video = false
+        for child in node_children(node.clone()) {
+            if child.tag == "video" {
+                is_video = true
+            }
+        }
+        let audio = cp_audio_list(node)?
+        return CallAction.Offer {
+            call_id, call_creator, caller_pn, caller_country_code, device_class,
+            joinable, is_video, audio, group_jid,
+        }
+    }
+    if tag == "offer_notice" {
+        let is_video = match node_attr(node.clone(), "media") {
+            Option.Some(value) => value == "video",
+            Option.None => false,
+        }
+        let is_group = match node_attr(node.clone(), "type") {
+            Option.Some(value) => value == "group",
+            Option.None => false,
+        }
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+        let _ = cp_finish("offer_notice", records)?
+        return CallAction.OfferNotice { call_id, call_creator, is_video, is_group }
+    }
+    if tag == "preaccept" || tag == "accept" {
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node.clone(), "call-creator"))
+        let _ = cp_finish(tag.clone(), records)?
+        let audio = cp_audio_list(node)?
+        if tag == "preaccept" {
+            return CallAction.PreAccept { call_id, call_creator, audio }
+        }
+        return CallAction.Accept { call_id, call_creator, audio }
+    }
+    if tag == "reject" {
+        let reason = node_attr(node.clone(), "reason")
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+        let _ = cp_finish("reject", records)?
+        return CallAction.Reject { call_id, call_creator, reason }
+    }
+    if tag == "terminate" {
+        let reason = node_attr(node.clone(), "reason")
+        let duration = cp_duration(node.clone(), "duration")
+        let audio_duration = cp_duration(node.clone(), "audio_duration")
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node.clone(), "call-creator"))
+        records = cp_push_record(records, cp_u64_record(node.clone(), "duration"))
+        records = cp_push_record(records, cp_u64_record(node, "audio_duration"))
+        let _ = cp_finish("terminate", records)?
+        return CallAction.Terminate { call_id, call_creator, reason, duration, audio_duration }
+    }
+    if tag == "transport" {
+        let p2p_cand_round = node_attr(node.clone(), "p2p-cand-round")
+        let transport_message_type = node_attr(node.clone(), "transport-message-type")
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+        let _ = cp_finish("transport", records)?
+        return CallAction.Transport {
+            call_id, call_creator, p2p_cand_round, transport_message_type,
+        }
+    }
+    if tag == "mute_v2" {
+        let muted = match node_attr(node.clone(), "mute-state") {
+            Option.Some(value) => {
+                if value == "1" {
+                    true
+                } else if value == "0" {
+                    false
+                } else {
+                    fail CallParseError.InvalidMuteState
+                }
+            },
+            Option.None => fail CallParseError.InvalidMuteState,
+        }
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+        let _ = cp_finish("mute_v2", records)?
+        return CallAction.MuteV2 { call_id, call_creator, muted }
+    }
+    if tag == "video" {
+        let state = match node_attr(node.clone(), "state") {
+            Option.Some(value) => match rust_parse_i32_opt(value) {
+                Option.Some(code) => video_state_from_code(code),
+                Option.None => fail CallParseError.InvalidVideoState,
+            },
+            Option.None => fail CallParseError.InvalidVideoState,
+        }
+        let orientation = cp_orientation(node.clone())
+        let dec = node_attr(node.clone(), "dec")
+        let records: Vec<str> = []
+        records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+        let _ = cp_finish("video", records)?
+        return CallAction.VideoState { call_id, call_creator, state, orientation, dec }
+    }
+    let records: Vec<str> = []
+    records = cp_push_record(records, cp_jid_record(node, "call-creator"))
+    let _ = cp_finish("relaylatency", records)?
+    CallAction.RelayLatency { call_id, call_creator }
+}
+
+priv fn cp_duration(node: Node, key: str) -> Option<u32> {
+    match optional_attr_u64(node, key) {
+        Option.Some(n) => {
+            if n > 4294967295 {
+                Option.None
+            } else {
+                Option.Some(n.to_u32())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn parse_call_stanza(node: Node) -> Option<IncomingCall> fails { CallParseError } {
+    if node.tag != "call" {
+        fail CallParseError.UnexpectedTag { actual: node.tag.clone() }
+    }
+    let child: Option<Node> = Option.None
+    for candidate in node_children(node.clone()) {
+        match child {
+            Option.Some(_) => {},
+            Option.None => {
+                if cp_is_action_tag(candidate.tag.clone()) {
+                    child = Option.Some(candidate.clone())
+                }
+            },
+        }
+    }
+    let action_node = match child {
+        Option.Some(found) => found,
+        Option.None => return Option.None,
+    }
+    let from = match optional_attr_jid(node.clone(), "from") {
+        Option.Some(jid) => jid,
+        Option.None => fail CallParseError.MissingFrom,
+    }
+    let stanza_id = match node_attr(node.clone(), "id") {
+        Option.Some(value) => value,
+        Option.None => "",
+    }
+    let notify: Option<str> = match node_attr(node.clone(), "notify") {
+        Option.Some(value) => {
+            if value.is_empty() { Option.None } else { Option.Some(value) }
+        },
+        Option.None => Option.None,
+    }
+    let platform = node_attr(node.clone(), "platform")
+    let version = node_attr(node.clone(), "version")
+    let participant = optional_attr_jid(node.clone(), "participant")
+    let recipient = optional_attr_jid(node.clone(), "recipient")
+    let timestamp: Option<i64> = Option.None
+    match node_attr(node.clone(), "t") {
+        Option.Some(raw) => {
+            let seconds = match rust_parse_i64_opt(raw) {
+                Option.Some(value) => value,
+                Option.None => fail CallParseError.InvalidTimestamp,
+            }
+            if seconds < -8334601228800 || seconds > 8210266876799 {
+                fail CallParseError.TimestampOutOfRange { value: seconds }
+            }
+            timestamp = Option.Some(seconds)
+        },
+        Option.None => {
+            if action_node.tag != "enc_rekey" {
+                fail CallParseError.MissingTimestamp
+            }
+        },
+    }
+    let offline = match node_attr(node.clone(), "offline") {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let queued_secs = optional_attr_u64(node.clone(), "e")
+    let records: Vec<str> = []
+    records = cp_push_record(records, cp_jid_record(node.clone(), "from"))
+    records = cp_push_record(records, cp_jid_record(node.clone(), "participant"))
+    records = cp_push_record(records, cp_jid_record(node.clone(), "recipient"))
+    let _ = cp_finish("call", records)?
+    let is_offer = action_node.tag == "offer"
+    let call_ended = false
+    let terminate_reason: Option<str> = Option.None
+    let caller_username: Option<str> = Option.None
+    if is_offer {
+        call_ended = match node_attr(action_node.clone(), "is_call_ended") {
+            Option.Some(value) => value == "1",
+            Option.None => false,
+        }
+        if call_ended {
+            terminate_reason = match node_first_child(action_node.clone(), "terminate_hint") {
+                Option.Some(hint) => node_attr(hint, "terminate_reason"),
+                Option.None => node_attr(action_node.clone(), "terminate_reason"),
+            }
+        }
+        caller_username = node_attr(action_node.clone(), "username")
+    }
+    let video_orientation: Option<u8> = Option.None
+    if action_node.tag == "offer" || action_node.tag == "accept" {
+        video_orientation = match node_first_child(action_node.clone(), "video") {
+            Option.Some(video) => cp_orientation(video),
+            Option.None => Option.None,
+        }
+    }
+    let relay_latency: Option<RelayLatencyReport> = Option.None
+    if action_node.tag == "relaylatency" {
+        let entries = parse_relay_latency_entries(action_node.clone())
+        if !entries.is_empty() {
+            relay_latency = Option.Some(RelayLatencyReport { entries })
+        }
+    }
+    let action = cp_parse_action(action_node.clone())?
+    let group: Option<GroupCallUpdate> = Option.None
+    if is_offer {
+        group = try { parse_group_invite_snapshot(action_node.clone())? }
+            catch { e => fail cp_group_error(e) }
+    }
+    Option.Some(IncomingCall {
+        from, stanza_id, notify, platform, version, participant, recipient,
+        timestamp, offline, call_ended, terminate_reason, queued_secs, action,
+        relay_latency, caller_username, video_orientation, group,
+    })
+}
+
+pub fn build_offer_ack_receipt(call: IncomingCall, own_ad: Option<Jid>) -> Option<Node> {
+    match call.action {
+        CallAction.Offer { call_id, call_creator, .. } => {
+            let attrs: Vec<Attr> = [
+                Attr { key: "to", value: call.from.render() },
+                Attr { key: "id", value: call.stanza_id.clone() },
+            ]
+            match own_ad {
+                Option.Some(jid) => attrs.push(Attr { key: "from", value: jid.render() }),
+                Option.None => {},
+            }
+            Option.Some(Node {
+                tag: "receipt",
+                attrs,
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "offer",
+                        attrs: [
+                            Attr { key: "call-id", value: call_id.clone() },
+                            Attr { key: "call-creator", value: call_creator.render() },
+                        ],
+                        content: NodeContent.Empty,
+                    },
+                ]),
+            })
+        },
+        _ => Option.None,
+    }
+}
+
+pub fn build_typed_call_ack(original: Node, action_type: str) -> Option<Node> {
+    if original.tag != "call" || action_type.is_empty() {
+        return Option.None
+    }
+    let id = match node_attr(original.clone(), "id") {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let from = match node_attr(original.clone(), "from") {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let attrs: Vec<Attr> = [
+        Attr { key: "class", value: "call" },
+        Attr { key: "id", value: id },
+        Attr { key: "to", value: from.clone() },
+        Attr { key: "type", value: action_type.clone() },
+    ]
+    match node_attr(original.clone(), "participant") {
+        Option.Some(participant) => {
+            if participant != from {
+                attrs.push(Attr { key: "participant", value: participant })
+            }
+        },
+        Option.None => {},
+    }
+    match node_attr(original, "recipient") {
+        Option.Some(recipient) => attrs.push(Attr { key: "recipient", value: recipient }),
+        Option.None => {},
+    }
+    Option.Some(Node { tag: "ack", attrs, content: NodeContent.Empty })
+}
+
+pub fn build_call_video_ack(call: IncomingCall, original: Node) -> Option<Node> {
+    if call.stanza_id.is_empty() {
+        return Option.None
+    }
+    build_typed_call_ack(original, "video")
+}
+
+pub fn build_call_control_ack(original: Node, action_type: str) -> Option<Node> {
+    build_typed_call_ack(original, action_type)
+}

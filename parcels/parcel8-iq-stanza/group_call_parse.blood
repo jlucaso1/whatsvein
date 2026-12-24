@@ -1,0 +1,696 @@
+namespace parcel8_iq_stanza
+
+priv fn gc_req_str(node: Node, key: str) -> str fails { GroupCallParseError } {
+    match node_attr(node, key) {
+        Option.Some(v) => {
+            if v.is_empty() {
+                fail GroupCallParseError.MissingStringAttribute
+            }
+            v
+        },
+        Option.None => fail GroupCallParseError.MissingStringAttribute,
+    }
+}
+
+priv fn gc_req_jid(node: Node, key: str) -> Jid fails { GroupCallParseError } {
+    match optional_attr_jid(node, key) {
+        Option.Some(j) => j,
+        Option.None => fail GroupCallParseError.MissingJidAttribute,
+    }
+}
+
+priv fn gc_opt_u32(node: Node, key: str) -> Option<u32> fails { GroupCallParseError } {
+    match node_attr(node, key) {
+        Option.None => Option.None,
+        Option.Some(v) => match rust_parse_u64_opt(v) {
+            Option.Some(n) => {
+                if n > 4294967295 {
+                    fail GroupCallParseError.InvalidIntegerAttribute
+                }
+                Option.Some(n.to_u32())
+            },
+            Option.None => fail GroupCallParseError.InvalidIntegerAttribute,
+        },
+    }
+}
+
+priv fn gc_req_u32(node: Node, key: str) -> u32 fails { GroupCallParseError } {
+    match gc_opt_u32(node, key)? {
+        Option.Some(n) => n,
+        Option.None => fail GroupCallParseError.MissingIntegerAttribute,
+    }
+}
+
+priv fn gc_bool_attr(node: Node, key: str) -> bool {
+    match node_attr(node, key) {
+        Option.Some(v) => v == "1",
+        Option.None => false,
+    }
+}
+
+priv fn gc_jid_attr_bad(node: Node, key: str) -> bool {
+    match node_attr(node, key) {
+        Option.None => false,
+        Option.Some(v) => match optional_attr_jid(node, key) {
+            Option.Some(_) => false,
+            Option.None => true,
+        },
+    }
+}
+
+priv fn gc_finish_jids(node: Node, keys: Vec<str>) -> bool fails { GroupCallParseError } {
+    for key in keys {
+        if gc_jid_attr_bad(node, key) {
+            fail GroupCallParseError.UnexpectedAttributes
+        }
+    }
+    true
+}
+
+priv fn gc_parse_link_media(value: str) -> CallLinkMedia fails { GroupCallParseError } {
+    if value == "audio" {
+        CallLinkMedia.Audio
+    } else if value == "video" {
+        CallLinkMedia.Video
+    } else {
+        fail GroupCallParseError.UnsupportedLinkMedia
+    }
+}
+
+priv fn gc_parse_device(node: Node) -> GroupCallDevice fails { GroupCallParseError } {
+    let jid = gc_req_jid(node.clone(), "jid")?
+    let platform = node_attr(node.clone(), "platform")
+    let pid = gc_opt_u32(node.clone(), "pid")?
+    let capability_version: Option<u32> = Option.None
+    let capability: Vec<u8> = []
+    match node_first_child(node, "capability") {
+        Option.Some(cap) => {
+            capability_version = gc_opt_u32(cap.clone(), "ver")?
+            capability = match node_bytes_content(cap) {
+                Option.Some(b) => b,
+                Option.None => [],
+            }
+        },
+        Option.None => {},
+    }
+    GroupCallDevice { jid, platform, pid, capability_version, capability }
+}
+
+priv fn gc_parse_participant(node: Node) -> GroupCallParticipant fails { GroupCallParseError } {
+    let jid = gc_req_jid(node.clone(), "jid")?
+    let pn = optional_attr_jid(node.clone(), "user_pn")
+    let state: Option<str> = match node_attr(node.clone(), "state") {
+        Option.Some(v) => {
+            if v.is_empty() { Option.None } else { Option.Some(v) }
+        },
+        Option.None => Option.None,
+    }
+    let participant_type = node_attr(node.clone(), "type")
+    let error = gc_opt_u32(node.clone(), "error")?
+    let devices: Vec<GroupCallDevice> = []
+    for child in node_children(node) {
+        if child.tag == "device" {
+            devices.push(gc_parse_device(child)?)
+        }
+    }
+    GroupCallParticipant { jid, pn, state, participant_type, error, devices }
+}
+
+priv fn gc_indexed_tokens(children: Vec<Node>, tag: str) -> Vec<Vec<u8>> {
+    let values: Vec<Vec<u8>> = []
+    for child in children {
+        if child.tag == tag {
+            match node_bytes_content(child.clone()) {
+                Option.Some(bytes) => {
+                    let index = match node_attr(child, "id") {
+                        Option.Some(raw) => match rust_parse_u64_opt(raw) {
+                            Option.Some(n) => n,
+                            Option.None => values.len(),
+                        },
+                        Option.None => values.len(),
+                    }
+                    if index < 64 {
+                        while values.len() <= index {
+                            values.push([])
+                        }
+                        values[index] = bytes
+                    }
+                },
+                Option.None => {},
+            }
+        }
+    }
+    values
+}
+
+priv fn gc_parse_relay_endpoint(node: Node) -> GroupCallRelayEndpoint fails { GroupCallParseError } {
+    let relay_id = gc_req_u32(node.clone(), "relay_id")?
+    let token_id = match gc_opt_u32(node.clone(), "token_id")? {
+        Option.Some(n) => n,
+        Option.None => gc_req_u32(node.clone(), "xtoken_id")?,
+    }
+    let auth_token_id = match gc_opt_u32(node.clone(), "auth_token_id")? {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+    let relay_name = gc_req_str(node.clone(), "relay_name")?
+    let domain_name = node_attr(node.clone(), "domain_name")
+    let rtt_ms = gc_opt_u32(node.clone(), "c2r_rtt")?
+    let is_fna = gc_bool_attr(node.clone(), "is_fna")
+    let address = match node_bytes_content(node) {
+        Option.Some(b) => b,
+        Option.None => [],
+    }
+    let ipv4: Option<str> = Option.None
+    let port: Option<u16> = Option.None
+    if address.len() == 6 {
+        ipv4 = Option.Some("${address[0]}.${address[1]}.${address[2]}.${address[3]}")
+        port = Option.Some((address[4].to_u64() * 256 + address[5].to_u64()).to_u16())
+    }
+    GroupCallRelayEndpoint {
+        relay_id, token_id, auth_token_id, relay_name, domain_name, rtt_ms,
+        is_fna, address, ipv4, port,
+    }
+}
+
+priv fn gc_child_bytes(children: Vec<Node>, tag: str) -> Vec<u8> {
+    for child in children {
+        if child.tag == tag {
+            return match node_bytes_content(child) {
+                Option.Some(b) => b,
+                Option.None => [],
+            }
+        }
+    }
+    []
+}
+
+priv fn gc_parse_relay(node: Node) -> GroupCallRelay fails { GroupCallParseError } {
+    let transaction_id = gc_opt_u32(node.clone(), "transaction-id")?
+    let self_pid = gc_opt_u32(node.clone(), "self_pid")?
+    let uuid = gc_req_str(node.clone(), "uuid")?
+    let participant_uuid = gc_req_str(node.clone(), "participant_uuid")?
+    let attribute_padding = gc_bool_attr(node.clone(), "attribute_padding")
+    let warp_mi_tag_len = gc_opt_u32(node.clone(), "warp_mi_tag_len")?
+    let children = node_children(node)
+    let endpoints: Vec<GroupCallRelayEndpoint> = []
+    for child in children {
+        if child.tag == "te2" {
+            endpoints.push(gc_parse_relay_endpoint(child)?)
+        }
+    }
+    GroupCallRelay {
+        transaction_id, self_pid, uuid, participant_uuid, attribute_padding,
+        warp_mi_tag_len,
+        key: gc_child_bytes(children, "key"),
+        hbh_key: gc_child_bytes(children, "hbh_key"),
+        tokens: gc_indexed_tokens(children, "token"),
+        auth_tokens: gc_indexed_tokens(children, "auth_token"),
+        endpoints,
+    }
+}
+
+priv enum GcEnvelope {
+    Offer,
+    Update,
+    Ack,
+}
+
+priv fn gc_parse_group_info(info: Node, envelope: GcEnvelope, call_id: str, call_creator: Jid) -> GroupCallUpdate fails { GroupCallParseError } {
+    let group_jid = optional_attr_jid(info.clone(), "group-jid")
+    let media = gc_req_str(info.clone(), "media")?
+    let transaction_id: u32 = 0
+    let connected_limit: u32 = 0
+    match envelope {
+        GcEnvelope.Ack => {
+            transaction_id = match gc_opt_u32(info.clone(), "transaction-id")? {
+                Option.Some(n) => n,
+                Option.None => 0,
+            }
+            connected_limit = match gc_opt_u32(info.clone(), "connected-limit")? {
+                Option.Some(n) => n,
+                Option.None => 0,
+            }
+        },
+        _ => {
+            transaction_id = gc_req_u32(info.clone(), "transaction-id")?
+            connected_limit = gc_req_u32(info.clone(), "connected-limit")?
+        },
+    }
+    let joinable = gc_bool_attr(info.clone(), "joinable")
+    let rekey_requested = gc_bool_attr(info.clone(), "rekey")
+    let participants: Vec<GroupCallParticipant> = []
+    for child in node_children(info) {
+        if child.tag == "user" {
+            participants.push(gc_parse_participant(child)?)
+        }
+    }
+    GroupCallUpdate {
+        call_id: call_id.clone(), call_creator: call_creator.clone(), group_jid, transaction_id, media,
+        connected_limit, joinable, av_upgradable: false, rekey_requested,
+        participants, relay: Option.None,
+    }
+}
+
+priv fn gc_jid_equal(a: Jid, b: Jid) -> bool {
+    a.user == b.user && a.server == b.server && a.agent == b.agent
+        && a.device == b.device && a.integrator == b.integrator
+}
+
+priv fn gc_parse_snapshot(node: Node, envelope: GcEnvelope) -> Option<GroupCallUpdate> fails { GroupCallParseError } {
+    let expected = match envelope {
+        GcEnvelope.Offer => "offer",
+        GcEnvelope.Update => "group_update",
+        GcEnvelope.Ack => "ack",
+    }
+    if node.tag != expected {
+        fail GroupCallParseError.InvalidSnapshotEnvelope
+    }
+    match envelope {
+        GcEnvelope.Ack => {
+            match node_attr(node.clone(), "error") {
+                Option.Some(status) => {
+                    if !status.is_empty() && status != "0" && status != "207" {
+                        fail GroupCallParseError.OfferRejected { error: status }
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        _ => {},
+    }
+    let info = match node_first_child(node.clone(), "group_info") {
+        Option.Some(info) => info,
+        Option.None => {
+            return match envelope {
+                GcEnvelope.Update => fail GroupCallParseError.MissingGroupInfo,
+                _ => Option.None,
+            }
+        },
+    }
+    let identity = match envelope {
+        GcEnvelope.Ack => info.clone(),
+        _ => node.clone(),
+    }
+    let call_id = gc_req_str(identity.clone(), "call-id")?
+    let call_creator = gc_req_jid(identity.clone(), "call-creator")?
+    match envelope {
+        GcEnvelope.Update => {
+            let _ = gc_finish_jids(node.clone(), ["call-creator"])?
+        },
+        _ => {},
+    }
+    let update = gc_parse_group_info(info.clone(), envelope, call_id, call_creator)?
+    match envelope {
+        GcEnvelope.Offer => {
+            match optional_attr_jid(node.clone(), "group-jid") {
+                Option.Some(group_jid) => {
+                    match update.group_jid {
+                        Option.Some(nested) => {
+                            if !gc_jid_equal(nested, group_jid) {
+                                fail GroupCallParseError.GroupJidMismatch
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    update.group_jid = Option.Some(group_jid)
+                },
+                Option.None => {},
+            }
+            match node_attr(info.clone(), "call-id") {
+                Option.Some(group_call_id) => {
+                    if group_call_id != update.call_id {
+                        fail GroupCallParseError.CallIdMismatch
+                    }
+                },
+                Option.None => {},
+            }
+            match optional_attr_jid(info.clone(), "call-creator") {
+                Option.Some(group_creator) => {
+                    if !gc_jid_equal(group_creator, update.call_creator) {
+                        fail GroupCallParseError.CreatorMismatch
+                    }
+                },
+                Option.None => {},
+            }
+            match node_attr(node.clone(), "joinable") {
+                Option.Some(joinable) => {
+                    update.joinable = joinable == "1"
+                },
+                Option.None => {},
+            }
+        },
+        GcEnvelope.Update => {
+            update.av_upgradable = match node_first_child(node.clone(), "av_upgrade") {
+                Option.Some(child) => gc_bool_attr(child, "av-upgradable"),
+                Option.None => false,
+            }
+            update.relay = match node_first_child(node.clone(), "relay") {
+                Option.Some(relay) => Option.Some(gc_parse_relay(relay)?),
+                Option.None => Option.None,
+            }
+        },
+        GcEnvelope.Ack => {
+            update.relay = match node_first_child(node.clone(), "relay") {
+                Option.Some(relay) => Option.Some(gc_parse_relay(relay)?),
+                Option.None => Option.None,
+            }
+        },
+    }
+    Option.Some(update)
+}
+
+pub fn parse_group_invite_snapshot(node: Node) -> Option<GroupCallUpdate> fails { GroupCallParseError } {
+    gc_parse_snapshot(node, GcEnvelope.Offer)?
+}
+
+pub fn parse_group_update(node: Node) -> GroupCallUpdate fails { GroupCallParseError } {
+    match gc_parse_snapshot(node, GcEnvelope.Update)? {
+        Option.Some(update) => update,
+        Option.None => fail GroupCallParseError.MissingGroupInfo,
+    }
+}
+
+pub fn parse_initial_group_call_ack(node: Node) -> Option<GroupCallUpdate> fails { GroupCallParseError } {
+    gc_parse_snapshot(node, GcEnvelope.Ack)?
+}
+
+pub fn parse_group_enc_rekey(node: Node) -> GroupCallEncRekey fails { GroupCallParseError } {
+    if node.tag != "enc_rekey" {
+        fail GroupCallParseError.ExpectedEncRekey
+    }
+    let call_id = gc_req_str(node.clone(), "call-id")?
+    let call_creator = gc_req_jid(node.clone(), "call-creator")?
+    let transaction_id = gc_req_u32(node.clone(), "transaction-id")?
+    let _ = gc_finish_jids(node.clone(), ["call-creator"])?
+    let encopt = match node_first_child(node.clone(), "encopt") {
+        Option.Some(child) => child,
+        Option.None => fail GroupCallParseError.MissingEncopt,
+    }
+    let enc = match node_first_child(node.clone(), "enc") {
+        Option.Some(child) => child,
+        Option.None => fail GroupCallParseError.MissingEnc,
+    }
+    let key_generation = gc_req_u32(encopt, "keygen")?
+    let encryption_type = gc_req_str(enc.clone(), "type")?
+    let encryption_version = gc_req_u32(enc.clone(), "v")?
+    let retry_count = match node_attr(enc.clone(), "count") {
+        Option.Some(raw) => match rust_parse_u64_opt(raw) {
+            Option.Some(n) => {
+                if n > 4294967295 { 0 } else { n.to_u32() }
+            },
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+    if key_generation != 2 || encryption_version != 2
+        || (encryption_type != "msg" && encryption_type != "pkmsg") {
+        fail GroupCallParseError.UnsupportedEpochEncryption
+    }
+    let ciphertext = match node_bytes_content(enc) {
+        Option.Some(bytes) => {
+            if bytes.is_empty() {
+                fail GroupCallParseError.MissingCiphertext
+            }
+            bytes
+        },
+        Option.None => fail GroupCallParseError.MissingCiphertext,
+    }
+    GroupCallEncRekey {
+        call_id, call_creator, transaction_id, key_generation, encryption_type,
+        encryption_version, ciphertext, retry_count,
+    }
+}
+
+priv fn gc_validate_ack(node: Node, expected: str) -> bool fails { GroupCallParseError } {
+    let class_ok = match node_attr(node.clone(), "class") {
+        Option.Some(v) => v == "call",
+        Option.None => false,
+    }
+    let type_ok = match node_attr(node.clone(), "type") {
+        Option.Some(v) => v == expected,
+        Option.None => false,
+    }
+    if node.tag != "ack" || !class_ok || !type_ok {
+        fail GroupCallParseError.InvalidAckEnvelope { expected: expected.clone() }
+    }
+    match node_attr(node, "error") {
+        Option.Some(error) => {
+            if !error.is_empty() {
+                fail GroupCallParseError.AckRejected { expected: expected.clone(), error }
+            }
+        },
+        Option.None => {},
+    }
+    true
+}
+
+priv fn gc_ack_child(node: Node, expected: str) -> Node fails { GroupCallParseError } {
+    let _ = gc_validate_ack(node.clone(), expected.clone())?
+    match node_first_child(node, expected) {
+        Option.Some(child) => child,
+        Option.None => fail GroupCallParseError.MissingAckPayload { expected: expected.clone() },
+    }
+}
+
+pub fn parse_call_link_create_ack(node: Node) -> CallLink fails { GroupCallParseError } {
+    let child = gc_ack_child(node, "link_create")?
+    let token = gc_req_str(child.clone(), "token")?
+    let media = gc_parse_link_media(gc_req_str(child, "media")?)?
+    CallLink { token, media }
+}
+
+pub fn parse_call_link_query_ack(node: Node) -> CallLinkPreview fails { GroupCallParseError } {
+    let child = gc_ack_child(node, "link_query")?
+    let token = gc_req_str(child.clone(), "token")?
+    let media = gc_parse_link_media(gc_req_str(child.clone(), "media")?)?
+    let creator = gc_req_jid(child.clone(), "link_creator")?
+    let creator_pn = optional_attr_jid(child.clone(), "link_creator_pn")
+    let waiting_room_enabled = false
+    let is_admin = false
+    match node_first_child(child, "waiting_room") {
+        Option.Some(waiting) => {
+            waiting_room_enabled = gc_bool_attr(waiting.clone(), "enabled")
+            is_admin = gc_bool_attr(waiting, "is_admin")
+        },
+        Option.None => {},
+    }
+    CallLinkPreview { token, media, creator, creator_pn, waiting_room_enabled, is_admin }
+}
+
+priv fn gc_parse_waiting_room(node: Node) -> WaitingRoom fails { GroupCallParseError } {
+    if node.tag != "waiting_room" {
+        fail GroupCallParseError.ExpectedWaitingRoom
+    }
+    let call_id = gc_req_str(node.clone(), "call-id")?
+    let call_creator = gc_req_jid(node.clone(), "call-creator")?
+    let link_token = gc_req_str(node.clone(), "link-token")?
+    let media = gc_parse_link_media(gc_req_str(node.clone(), "media")?)?
+    let enabled = gc_bool_attr(node.clone(), "enabled")
+    let is_admin = gc_bool_attr(node.clone(), "is_admin")
+    let transaction_id = gc_opt_u32(node.clone(), "transaction-id")?
+    let users: Vec<WaitingRoomUser> = []
+    let retained: u64 = 0
+    for child in node_children(node) {
+        if child.tag == "user" {
+            if users.len() >= 128 {
+                fail GroupCallParseError.WaitingRoomUserLimit
+            }
+            let jid = gc_req_jid(child.clone(), "jid")?
+            let pn = optional_attr_jid(child.clone(), "user_pn")
+            let state = gc_req_str(child, "state")?
+            retained = retained + 256 + jid.user.len() + state.len()
+            match pn {
+                Option.Some(p) => retained = retained + p.user.len(),
+                Option.None => {},
+            }
+            if retained > 1048576 {
+                fail GroupCallParseError.WaitingRoomByteLimit
+            }
+            users.push(WaitingRoomUser { jid, pn, state })
+        }
+    }
+    WaitingRoom {
+        call_id, call_creator, link_token, media, enabled, is_admin,
+        transaction_id, users,
+    }
+}
+
+pub fn parse_call_link_join_ack(node: Node, requested_token: str) -> CallLinkJoin fails { GroupCallParseError } {
+    if requested_token.is_empty() {
+        fail GroupCallParseError.EmptyRequestedToken
+    }
+    let _ = gc_validate_ack(node.clone(), "link_join")?
+    let waiting: Option<WaitingRoom> = match node_first_child(node.clone(), "waiting_room") {
+        Option.Some(child) => Option.Some(gc_parse_waiting_room(child)?),
+        Option.None => Option.None,
+    }
+    let group = parse_initial_group_call_ack(node)?
+    let media: CallLinkMedia = CallLinkMedia.Audio
+    let call_id = ""
+    let call_creator = empty_jid(Server.Pn)
+    let waiting_room_enabled = false
+    let is_admin = false
+    match waiting {
+        Option.Some(room) => {
+            media = room.media
+            call_id = room.call_id.clone()
+            call_creator = room.call_creator.clone()
+            waiting_room_enabled = room.enabled
+            is_admin = room.is_admin
+        },
+        Option.None => match group {
+            Option.Some(update) => {
+                media = gc_parse_link_media(update.media.clone())?
+                call_id = update.call_id.clone()
+                call_creator = update.call_creator.clone()
+            },
+            Option.None => fail GroupCallParseError.MissingJoinResult,
+        },
+    }
+    match waiting {
+        Option.Some(room) => {
+            if room.link_token != requested_token {
+                fail GroupCallParseError.WaitingRoomTokenMismatch
+            }
+        },
+        Option.None => {},
+    }
+    let has_group = match group {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    if !has_group && !waiting_room_enabled {
+        fail GroupCallParseError.WaitingRoomNotEnabled
+    }
+    match group {
+        Option.Some(update) => {
+            if update.call_id != call_id || !gc_jid_equal(update.call_creator, call_creator) {
+                fail GroupCallParseError.WaitingRoomIdentityMismatch
+            }
+            if update.media != media.wire() {
+                fail GroupCallParseError.WaitingRoomMediaMismatch
+            }
+        },
+        Option.None => {},
+    }
+    let has_waiting = match waiting {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    CallLinkJoin {
+        token: requested_token.clone(), media, call_id: call_id.clone(), call_creator: call_creator.clone(),
+        waiting_room_enabled,
+        in_waiting_room: has_waiting && waiting_room_enabled && !has_group,
+        is_admin, waiting_room: waiting, group,
+    }
+}
+
+pub fn parse_call_link_join_call_id(node: Node) -> str fails { GroupCallParseError } {
+    let _ = gc_validate_ack(node.clone(), "link_join")?
+    let waiting_id: Option<str> = Option.None
+    match node_first_child(node.clone(), "waiting_room") {
+        Option.Some(child) => waiting_id = Option.Some(gc_req_str(child, "call-id")?),
+        Option.None => {},
+    }
+    let group_id: Option<str> = Option.None
+    match node_first_child(node, "group_info") {
+        Option.Some(child) => group_id = Option.Some(gc_req_str(child, "call-id")?),
+        Option.None => {},
+    }
+    match waiting_id {
+        Option.Some(waiting) => match group_id {
+            Option.Some(group) => {
+                if waiting == group {
+                    waiting
+                } else {
+                    fail GroupCallParseError.WaitingRoomIdentityMismatch
+                }
+            },
+            Option.None => waiting,
+        },
+        Option.None => match group_id {
+            Option.Some(group) => group,
+            Option.None => fail GroupCallParseError.MissingJoinResult,
+        },
+    }
+}
+
+pub fn parse_waiting_room_update(node: Node) -> WaitingRoom fails { GroupCallParseError } {
+    if node.tag != "waiting_room_update" {
+        fail GroupCallParseError.ExpectedWaitingRoomUpdate
+    }
+    let call_id = gc_req_str(node.clone(), "call-id")?
+    let creator = gc_req_jid(node.clone(), "call-creator")?
+    let _ = gc_finish_jids(node.clone(), ["call-creator"])?
+    let child = match node_first_child(node, "waiting_room") {
+        Option.Some(child) => child,
+        Option.None => fail GroupCallParseError.MissingWaitingRoom,
+    }
+    let room = gc_parse_waiting_room(child)?
+    if room.call_id != call_id || !gc_jid_equal(room.call_creator, creator) {
+        fail GroupCallParseError.WaitingRoomUpdateMismatch
+    }
+    room
+}
+
+pub fn parse_waiting_room_toggle_ack(node: Node) -> bool fails { GroupCallParseError } {
+    gc_validate_ack(node, "waiting_room_toggle")?
+}
+
+pub fn parse_waiting_room_admit_ack(node: Node) -> bool fails { GroupCallParseError } {
+    gc_validate_ack(node, "waiting_room_admit")?
+}
+
+pub fn parse_waiting_room_deny_ack(node: Node) -> bool fails { GroupCallParseError } {
+    gc_validate_ack(node, "waiting_room_deny")?
+}
+
+pub fn parse_raise_hand(node: Node) -> bool fails { GroupCallParseError } {
+    if node.tag != "user_action" {
+        fail GroupCallParseError.ExpectedUserAction
+    }
+    let action = gc_req_str(node.clone(), "action")?
+    let _ = gc_req_str(node.clone(), "call-id")?
+    let _ = gc_req_jid(node.clone(), "call-creator")?
+    let _ = gc_finish_jids(node.clone(), ["call-creator"])?
+    if action != "raise_hand" {
+        fail GroupCallParseError.UnsupportedUserAction
+    }
+    let child = match node_first_child(node, "raise_hand") {
+        Option.Some(child) => child,
+        Option.None => fail GroupCallParseError.MissingRaiseHand,
+    }
+    match node_attr(child, "raise-hand-state") {
+        Option.Some(state) => {
+            if state == "1" {
+                true
+            } else if state == "0" {
+                false
+            } else {
+                fail GroupCallParseError.InvalidRaiseHandState
+            }
+        },
+        Option.None => fail GroupCallParseError.InvalidRaiseHandState,
+    }
+}
+
+pub fn parse_screen_share(node: Node) -> ScreenShare fails { GroupCallParseError } {
+    if node.tag != "screen_share" {
+        fail GroupCallParseError.ExpectedScreenShare
+    }
+    let _ = gc_req_str(node.clone(), "call-id")?
+    let _ = gc_req_jid(node.clone(), "call-creator")?
+    let state_value = gc_req_u32(node.clone(), "screenshare_state")?
+    let state = if state_value == 1 {
+        ScreenShareState.Started
+    } else if state_value == 2 {
+        ScreenShareState.Stopped
+    } else {
+        fail GroupCallParseError.UnsupportedScreenShareState
+    }
+    let version = gc_req_u32(node.clone(), "version")?
+    let screen_share_id = gc_opt_u32(node.clone(), "screen_share_id")?
+    let _ = gc_finish_jids(node, ["call-creator"])?
+    ScreenShare { state, version, screen_share_id }
+}
