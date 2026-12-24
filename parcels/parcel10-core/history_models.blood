@@ -1,0 +1,473 @@
+namespace parcel10_core
+
+pub enum HistorySyncError {
+    DecompressionError(str),
+    ProtobufDecodeError(str),
+    MalformedProtobuf(str),
+    UnreadConversations,
+}
+
+pub fn HistorySyncError.code(e: HistorySyncError) -> str {
+    match e {
+        HistorySyncError.DecompressionError(_) => "DecompressionError",
+        HistorySyncError.ProtobufDecodeError(_) => "ProtobufDecodeError",
+        HistorySyncError.MalformedProtobuf(_) => "MalformedProtobuf",
+        HistorySyncError.UnreadConversations => "UnreadConversations",
+    }
+}
+
+pub fn HistorySyncError.message(e: HistorySyncError) -> str {
+    match e {
+        HistorySyncError.DecompressionError(detail) => "Failed to decompress history sync data: ${detail}",
+        HistorySyncError.ProtobufDecodeError(detail) => "Failed to decode HistorySync protobuf: ${detail}",
+        HistorySyncError.MalformedProtobuf(detail) => "Malformed protobuf: ${detail}",
+        HistorySyncError.UnreadConversations => "remainder() called with unread conversations still in the stream",
+    }
+}
+
+pub const HISTORY_SYNC_MAX_DECOMPRESSED: u64 = 67108864
+pub const SECRET_INLINE_CAP: u64 = 32
+pub const TC_TOKEN_INLINE: u64 = 32
+pub const HISTORY_PUSHNAME_ABSENT_SENTINEL: str = "-"
+
+@derive(Copy, Eq)
+pub enum HistoryLidMappingSource {
+    Bulk,
+    Conversation,
+}
+
+pub fn HistoryLidMappingSource.code(source: HistoryLidMappingSource) -> str {
+    match source {
+        HistoryLidMappingSource.Bulk => "Bulk",
+        HistoryLidMappingSource.Conversation => "Conversation",
+    }
+}
+
+pub struct HistoryLidMapping {
+    pub phone_number: str,
+    pub lid: str,
+    pub source: HistoryLidMappingSource,
+}
+
+pub fn history_lid_mapping_eq(a: HistoryLidMapping, b: HistoryLidMapping) -> bool {
+    a.phone_number == b.phone_number && a.lid == b.lid && a.source == b.source
+}
+
+// Bulk outranks conversation; within one source the first occurrence
+// wins. Conflicts on either key collapse so the outcome does not
+// depend on wire order.
+pub fn dedupe_lid_mappings(mappings: Vec<HistoryLidMapping>) -> Vec<HistoryLidMapping> {
+    let by_lid: std.Map<str, u64> = std.Map.new()
+    let by_phone: std.Map<str, u64> = std.Map.new()
+    let drop: Vec<bool> = []
+    for i in 0..mappings.len() {
+        drop.push(false)
+    }
+    for i in 0..mappings.len() {
+        let lid_match = by_lid.lookup(mappings[i].lid.clone())
+        let phone_match: Option<u64> = match by_phone.lookup(mappings[i].phone_number.clone()) {
+            Option.Some(kept) => {
+                let same = match lid_match {
+                    Option.Some(other) => kept == other,
+                    Option.None => false,
+                }
+                if same {
+                    Option.None
+                } else {
+                    Option.Some(kept)
+                }
+            },
+            Option.None => Option.None,
+        }
+        let conflicts: Vec<u64> = []
+        match lid_match {
+            Option.Some(kept) => conflicts.push(kept),
+            Option.None => {},
+        }
+        match phone_match {
+            Option.Some(kept) => conflicts.push(kept),
+            Option.None => {},
+        }
+        let blocked = false
+        for kept in conflicts.clone() {
+            if mappings[i].source != HistoryLidMappingSource.Bulk
+                || mappings[kept].source != HistoryLidMappingSource.Conversation
+            {
+                blocked = true
+            }
+        }
+        if blocked {
+            drop[i] = true
+            continue
+        }
+        for kept in conflicts {
+            drop[kept] = true
+            let _a = by_lid.remove(mappings[kept].lid.clone())
+            let _b = by_phone.remove(mappings[kept].phone_number.clone())
+        }
+        by_lid.insert(mappings[i].lid.clone(), i)
+        by_phone.insert(mappings[i].phone_number.clone(), i)
+    }
+    let out: Vec<HistoryLidMapping> = []
+    for i in 0..mappings.len() {
+        if !drop[i] {
+            out.push(mappings[i].clone())
+        }
+    }
+    out
+}
+
+pub enum SecretBytes {
+    Inline(u64, [u8; 32]),
+    Heap(Vec<u8>),
+}
+
+pub fn secret_bytes_from(bytes: Vec<u8>) -> SecretBytes {
+    if bytes.len() <= SECRET_INLINE_CAP {
+        let buf: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for i in 0..bytes.len() {
+            buf[i] = bytes[i]
+        }
+        SecretBytes.Inline(bytes.len(), buf)
+    } else {
+        SecretBytes.Heap(bytes.clone())
+    }
+}
+
+pub fn secret_bytes_as_slice(secret: SecretBytes) -> Vec<u8> {
+    match secret {
+        SecretBytes.Inline(len, buf) => {
+            let out: Vec<u8> = []
+            for i in 0..len {
+                out.push(buf[i])
+            }
+            out
+        },
+        SecretBytes.Heap(bytes) => bytes.clone(),
+    }
+}
+
+pub fn secret_bytes_len(secret: SecretBytes) -> u64 {
+    match secret {
+        SecretBytes.Inline(len, _) => len,
+        SecretBytes.Heap(bytes) => bytes.len(),
+    }
+}
+
+pub fn secret_bytes_is_inline(secret: SecretBytes) -> bool {
+    match secret {
+        SecretBytes.Inline(_, _) => true,
+        SecretBytes.Heap(_) => false,
+    }
+}
+
+pub fn secret_bytes_eq(a: SecretBytes, b: SecretBytes) -> bool {
+    secret_bytes_as_slice(a) == secret_bytes_as_slice(b)
+}
+
+pub fn secret_bytes_debug(secret: SecretBytes) -> str {
+    let bytes = secret_bytes_as_slice(secret)
+    let out = "SecretBytes(["
+    for i in 0..bytes.len() {
+        if i != 0 {
+            out.push(", ")
+        }
+        out.push("${bytes[i]}")
+    }
+    out.push("])")
+    out
+}
+
+pub struct HistoryMsgSecretRecord {
+    pub chat_id: str,
+    pub from_me: bool,
+    pub key_participant: Option<str>,
+    pub web_msg_participant: Option<str>,
+    pub msg_id: str,
+    pub secret: SecretBytes,
+    pub timestamp: Option<u64>,
+    pub is_poll_or_event: bool,
+    pub is_bot_invocation: bool,
+}
+
+pub struct HistoryMsgSecretRecordRef {
+    pub conversation_index: u64,
+    pub chat_id: str,
+    pub from_me: bool,
+    pub key_participant: Option<str>,
+    pub web_msg_participant: Option<str>,
+    pub msg_id: str,
+    pub secret: Vec<u8>,
+    pub timestamp: Option<u64>,
+    pub is_poll_or_event: bool,
+    pub is_bot_invocation: bool,
+}
+
+pub fn history_msg_secret_record_ref_to_owned(record: HistoryMsgSecretRecordRef) -> HistoryMsgSecretRecord {
+    HistoryMsgSecretRecord {
+        chat_id: record.chat_id.clone(),
+        from_me: record.from_me,
+        key_participant: record.key_participant.clone(),
+        web_msg_participant: record.web_msg_participant.clone(),
+        msg_id: record.msg_id.clone(),
+        secret: secret_bytes_from(record.secret.clone()),
+        timestamp: record.timestamp,
+        is_poll_or_event: record.is_poll_or_event,
+        is_bot_invocation: record.is_bot_invocation,
+    }
+}
+
+pub struct TcTokenCandidate {
+    pub id: str,
+    pub tc_token: Vec<u8>,
+    pub tc_token_timestamp: u64,
+    pub tc_token_sender_timestamp: Option<u64>,
+}
+
+pub struct HistorySyncResult {
+    pub own_pushname: Option<str>,
+    pub nct_salt: Option<Vec<u8>>,
+    pub conversations_processed: u64,
+    pub call_log_records: u64,
+    pub tc_token_candidates: Vec<TcTokenCandidate>,
+    pub msg_secret_records: Vec<HistoryMsgSecretRecord>,
+    pub lid_mappings: Vec<HistoryLidMapping>,
+    pub compressed_bytes: Option<Vec<u8>>,
+    pub decompressed_size: u64,
+}
+
+pub fn history_sync_result_empty() -> HistorySyncResult {
+    HistorySyncResult {
+        own_pushname: Option.None,
+        nct_salt: Option.None,
+        conversations_processed: 0,
+        call_log_records: 0,
+        tc_token_candidates: [],
+        msg_secret_records: [],
+        lid_mappings: [],
+        compressed_bytes: Option.None,
+        decompressed_size: 0,
+    }
+}
+
+pub fn history_pushname_id_is(id: str, own_user: str) -> bool {
+    if !id.contains("@") {
+        return id == own_user
+    }
+    let parsed: Option<Jid> = try { Option.Some(parse_jid(id.clone())?) } catch { _ => Option.None }
+    match parsed {
+        Option.Some(jid) => jid.server.is_pn_family() && jid.user == own_user,
+        Option.None => false,
+    }
+}
+
+pub fn history_own_pushname(name: Option<str>) -> Option<str> {
+    match name {
+        Option.Some(value) => {
+            if value == HISTORY_PUSHNAME_ABSENT_SENTINEL {
+                Option.None
+            } else {
+                Option.Some(value.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub service HistoryMsgSecretVisitor {
+    fn visit(record: HistoryMsgSecretRecordRef) -> u64;
+    fn reserve(additional: u64);
+    fn retained_item_size() -> Option<u64>;
+    fn count() -> u64;
+}
+
+pub fn history_visitor_counter() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new(std.sync.Mutex.new(0))
+}
+
+pub fn history_visitor_counter_value(cell: std.sync.Shared<std.sync.Mutex<u64>>) -> u64 {
+    cell.with_mutex { mut count => count }
+}
+
+pub layer HistoryMsgSecretVisitor.Counting(
+    move cell: std.sync.Shared<std.sync.Mutex<u64>>,
+): HistoryMsgSecretVisitor {
+    fn visit(record: HistoryMsgSecretRecordRef) -> u64 {
+        let _id = record.msg_id.clone()
+        cell.with_mutex { mut count => count += 1 }
+        1
+    }
+    fn reserve(additional: u64) {
+        let _hint = additional
+    }
+    fn retained_item_size() -> Option<u64> {
+        Option.None
+    }
+    fn count() -> u64 {
+        cell.with_mutex { mut total => total }
+    }
+}
+
+pub fn history_visit_record(record: HistoryMsgSecretRecordRef) -> u64 needs { HistoryMsgSecretVisitor } {
+    HistoryMsgSecretVisitor.visit(record)
+}
+
+pub fn history_visitor_retained_item_size() -> Option<u64> needs { HistoryMsgSecretVisitor } {
+    HistoryMsgSecretVisitor.retained_item_size()
+}
+
+@derive(Copy, Eq)
+pub enum HistoryRecovery {
+    Session,
+    Durable,
+}
+
+pub fn history_recovery_stopped(recovery: HistoryRecovery, shutting_down: bool, permanently_stopped: bool) -> bool {
+    match recovery {
+        HistoryRecovery.Session => shutting_down,
+        HistoryRecovery.Durable => permanently_stopped,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum HistoryAdmission {
+    Process,
+    RejectAndAcknowledge,
+}
+
+pub fn history_admission_decide(skip: bool, rejects: bool) -> HistoryAdmission {
+    if skip || rejects {
+        HistoryAdmission.RejectAndAcknowledge
+    } else {
+        HistoryAdmission.Process
+    }
+}
+
+@derive(Copy, Eq)
+pub enum HistoryReceiptPoint {
+    BeforePayload,
+    Captured,
+    Parsed,
+}
+
+pub struct HistoryPublication {
+    pub recovery: HistoryRecovery,
+    pub receipt: HistoryReceiptPoint,
+}
+
+pub fn history_publication_new(recovery: HistoryRecovery, captures_chunk: bool) -> HistoryPublication {
+    let receipt = match recovery {
+        HistoryRecovery.Durable => HistoryReceiptPoint.Parsed,
+        HistoryRecovery.Session => {
+            if captures_chunk {
+                HistoryReceiptPoint.Captured
+            } else {
+                HistoryReceiptPoint.BeforePayload
+            }
+        },
+    }
+    HistoryPublication { recovery, receipt }
+}
+
+pub fn history_publication_receipt_at(publication: HistoryPublication, point: HistoryReceiptPoint) -> bool {
+    publication.receipt == point
+}
+
+pub fn history_publication_stopped(publication: HistoryPublication, shutting_down: bool, permanently_stopped: bool) -> bool {
+    history_recovery_stopped(publication.recovery, shutting_down, permanently_stopped)
+}
+
+pub struct HistoryGeneration {
+    pub value: u64,
+}
+
+pub struct HistoryActivitySnapshot {
+    pub tasks: u64,
+    pub tasks_peak: u64,
+    pub payload_bytes: u64,
+    pub payload_bytes_peak: u64,
+}
+
+pub struct HistoryActivity {
+    pub generation: u64,
+    pub snapshot: HistoryActivitySnapshot,
+}
+
+pub fn history_activity_default() -> HistoryActivity {
+    HistoryActivity {
+        generation: 0,
+        snapshot: HistoryActivitySnapshot {
+            tasks: 0,
+            tasks_peak: 0,
+            payload_bytes: 0,
+            payload_bytes_peak: 0,
+        },
+    }
+}
+
+priv fn saturating_add(a: u64, b: u64) -> u64 {
+    if b > 18446744073709551615 - a {
+        18446744073709551615
+    } else {
+        a + b
+    }
+}
+
+priv fn saturating_sub(a: u64, b: u64) -> u64 {
+    if b > a {
+        0
+    } else {
+        a - b
+    }
+}
+
+pub fn history_activity_begin(activity: HistoryActivity, payload_bytes: u64) -> (HistoryActivity, HistoryGeneration) {
+    let out = activity.clone()
+    out.snapshot.tasks = saturating_add(out.snapshot.tasks, 1)
+    if out.snapshot.tasks > out.snapshot.tasks_peak {
+        out.snapshot.tasks_peak = out.snapshot.tasks
+    }
+    out.snapshot.payload_bytes = saturating_add(out.snapshot.payload_bytes, payload_bytes)
+    if out.snapshot.payload_bytes > out.snapshot.payload_bytes_peak {
+        out.snapshot.payload_bytes_peak = out.snapshot.payload_bytes
+    }
+    let generation = HistoryGeneration { value: out.generation }
+    (out, generation)
+}
+
+pub fn history_activity_reset(activity: HistoryActivity) -> HistoryActivity {
+    let out = activity.clone()
+    out.generation = out.generation.wrapping_add(1)
+    out.snapshot.tasks = 0
+    out.snapshot.payload_bytes = 0
+    out
+}
+
+pub fn history_activity_resize(activity: HistoryActivity, generation: HistoryGeneration, previous: u64, current: u64) -> HistoryActivity {
+    let out = activity.clone()
+    if generation.value == out.generation {
+        out.snapshot.payload_bytes = saturating_add(
+            saturating_sub(out.snapshot.payload_bytes, previous),
+            current,
+        )
+        if out.snapshot.payload_bytes > out.snapshot.payload_bytes_peak {
+            out.snapshot.payload_bytes_peak = out.snapshot.payload_bytes
+        }
+    }
+    out
+}
+
+pub fn history_activity_release(activity: HistoryActivity, generation: HistoryGeneration, payload_bytes: u64) -> (HistoryActivity, bool) {
+    let out = activity.clone()
+    if generation.value != out.generation {
+        return (out, false)
+    }
+    out.snapshot.payload_bytes = saturating_sub(out.snapshot.payload_bytes, payload_bytes)
+    out.snapshot.tasks = saturating_sub(out.snapshot.tasks, 1)
+    let drained = out.snapshot.tasks == 0
+    (out, drained)
+}
+
+pub fn history_visitor_count() -> u64 needs { HistoryMsgSecretVisitor } {
+    HistoryMsgSecretVisitor.count()
+}

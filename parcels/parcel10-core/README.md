@@ -30,3 +30,15 @@ Std and official Blood packages only. No third-party dependencies.
 blood check
 blood test
 ```
+
+Slice 10d adds mobile, history-sync and media pure models:
+`mobile_environment.blood` (endpoints, trust, binding digest),
+`mobile_registration.blood` (pure registration workflow),
+`mobile_session.blood` (platform, version, device profile, login
+options, prologue, expiry policy), `mobile_binding.blood` (stored
+session binding and PN validation), `history_models.blood` (lid
+dedupe, secret bytes, records, visitor service effect, admission
+and activity), and `media_models.blood` (media type table, error
+taxonomies, route, encrypted length, media retry mapping). HTTP,
+inflate, protobuf walks, cipher streams, token derivation and
+handshakes stay out.

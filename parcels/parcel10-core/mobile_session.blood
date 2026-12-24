@@ -1,0 +1,394 @@
+namespace parcel10_core
+
+pub const MOBILE_MAX_TEXT: u64 = 256
+pub const MOBILE_MAX_PAYLOAD: u64 = 65536
+pub const MOBILE_MAX_CERTIFICATE: u64 = 16384
+
+pub enum MobileSessionError {
+    MissingClock,
+    MalformedClock,
+    InvalidProfile(str),
+    InvalidVersion,
+    InvalidUsername,
+    InvalidDevice,
+    InvalidKeyMaterial,
+    InvalidTrust,
+    SizeLimit,
+    InvalidCertificate(str),
+    ExpiredCertificate,
+    Protobuf(str),
+    Noise(str),
+}
+
+pub fn MobileSessionError.code(e: MobileSessionError) -> str {
+    match e {
+        MobileSessionError.MissingClock => "MissingClock",
+        MobileSessionError.MalformedClock => "MalformedClock",
+        MobileSessionError.InvalidProfile(_) => "InvalidProfile",
+        MobileSessionError.InvalidVersion => "InvalidVersion",
+        MobileSessionError.InvalidUsername => "InvalidUsername",
+        MobileSessionError.InvalidDevice => "InvalidDevice",
+        MobileSessionError.InvalidKeyMaterial => "InvalidKeyMaterial",
+        MobileSessionError.InvalidTrust => "InvalidTrust",
+        MobileSessionError.SizeLimit => "SizeLimit",
+        MobileSessionError.InvalidCertificate(_) => "InvalidCertificate",
+        MobileSessionError.ExpiredCertificate => "ExpiredCertificate",
+        MobileSessionError.Protobuf(_) => "Protobuf",
+        MobileSessionError.Noise(_) => "Noise",
+    }
+}
+
+pub fn MobileSessionError.message(e: MobileSessionError) -> str {
+    match e {
+        MobileSessionError.MissingClock => "mobile sessions require a host-supplied clock",
+        MobileSessionError.MalformedClock => "mobile session clock returned an invalid calendar reading",
+        MobileSessionError.InvalidProfile(field) => "invalid mobile profile field: ${field}",
+        MobileSessionError.InvalidVersion => "invalid mobile application version",
+        MobileSessionError.InvalidUsername => "invalid mobile primary account identifier",
+        MobileSessionError.InvalidDevice => "mobile device number does not match the selected session",
+        MobileSessionError.InvalidKeyMaterial => "invalid or reused Noise key material",
+        MobileSessionError.InvalidTrust => "invalid mobile Noise trust root",
+        MobileSessionError.SizeLimit => "mobile handshake input exceeds its size budget",
+        MobileSessionError.InvalidCertificate(field) => "invalid mobile certificate: ${field}",
+        MobileSessionError.ExpiredCertificate => "mobile server certificate has expired",
+        MobileSessionError.Protobuf(detail) => detail.clone(),
+        MobileSessionError.Noise(detail) => detail.clone(),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MobilePlatform {
+    Android,
+    AndroidBusiness,
+    Ios,
+    IosBusiness,
+}
+
+pub fn MobilePlatform.protobuf_name(platform: MobilePlatform) -> str {
+    match platform {
+        MobilePlatform.Android => "ANDROID",
+        MobilePlatform.AndroidBusiness => "SMB_ANDROID",
+        MobilePlatform.Ios => "IOS",
+        MobilePlatform.IosBusiness => "SMB_IOS",
+    }
+}
+
+pub fn MobilePlatform.companion_platform_name(platform: MobilePlatform) -> str {
+    match platform {
+        MobilePlatform.Android => "ANDROID_PHONE",
+        MobilePlatform.AndroidBusiness => "ANDROID_PHONE",
+        MobilePlatform.Ios => "IOS_PHONE",
+        MobilePlatform.IosBusiness => "IOS_PHONE",
+    }
+}
+
+pub fn MobilePlatform.is_android(platform: MobilePlatform) -> bool {
+    platform == MobilePlatform.Android || platform == MobilePlatform.AndroidBusiness
+}
+
+pub struct MobileAppVersion {
+    pub components: Vec<u32>,
+}
+
+pub fn mobile_app_version_parse(value: str) -> MobileAppVersion fails { MobileSessionError } {
+    if value.len() > 64 {
+        fail MobileSessionError.InvalidVersion
+    }
+    let components: Vec<u32> = []
+    for part in value.split(".") {
+        if part.is_empty() {
+            fail MobileSessionError.InvalidVersion
+        }
+        let component: u64 = 0
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if c < 48 || c > 57 {
+                fail MobileSessionError.InvalidVersion
+            }
+            component = component * 10 + (c - 48).to_u64()
+            if component > 4294967295 {
+                fail MobileSessionError.InvalidVersion
+            }
+        }
+        components.push(component.to_u32())
+        if components.len() > 5 {
+            fail MobileSessionError.InvalidVersion
+        }
+    }
+    if components.len() < 3 || components[0] == 0 {
+        fail MobileSessionError.InvalidVersion
+    }
+    MobileAppVersion { components }
+}
+
+pub fn MobileAppVersion.display(version: MobileAppVersion) -> str {
+    let out = ""
+    for i in 0..version.components.len() {
+        if i != 0 {
+            out.push(".")
+        }
+        out.push("${version.components[i]}")
+    }
+    out
+}
+
+pub fn MobileAppVersion.heap_bytes(version: MobileAppVersion) -> u64 {
+    version.components.len() * 4
+}
+
+pub struct MobileDevice {
+    pub manufacturer: str,
+    pub device: str,
+    pub os_version: str,
+    pub os_build_number: str,
+    pub phone_id: str,
+    pub locale_language: str,
+    pub locale_country: str,
+    pub mcc: Option<str>,
+    pub mnc: Option<str>,
+    pub device_board: Option<str>,
+    pub device_exp_id: Option<str>,
+    pub device_model_type: Option<str>,
+    pub release_channel: Option<str>,
+    pub device_type: Option<str>,
+    pub distribution_channel: Option<str>,
+}
+
+pub struct MobileLoginProfile {
+    pub platform: MobilePlatform,
+    pub version: MobileAppVersion,
+    pub device: MobileDevice,
+}
+
+priv fn mobile_text(value: str, field: str) -> bool fails { MobileSessionError } {
+    if value.trim().is_empty() || value.len() > MOBILE_MAX_TEXT {
+        fail MobileSessionError.InvalidProfile(field.clone())
+    }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) {
+            fail MobileSessionError.InvalidProfile(field.clone())
+        }
+    }
+    true
+}
+
+priv fn mobile_optional_text(value: Option<str>, field: str) -> bool fails { MobileSessionError } {
+    match value {
+        Option.Some(text) => mobile_text(text, field)?,
+        Option.None => true,
+    }
+}
+
+pub fn mobile_login_profile_new(platform: MobilePlatform, version: MobileAppVersion, device: MobileDevice) -> MobileLoginProfile fails { MobileSessionError } {
+    let _a = mobile_text(device.manufacturer.clone(), "manufacturer")?
+    let _b = mobile_text(device.device.clone(), "device")?
+    let _c = mobile_text(device.os_version.clone(), "os_version")?
+    let _d = mobile_text(device.os_build_number.clone(), "os_build_number")?
+    let _e = mobile_text(device.phone_id.clone(), "phone_id")?
+    let _f = mobile_text(device.locale_language.clone(), "locale_language")?
+    let _g = mobile_text(device.locale_country.clone(), "locale_country")?
+    let _h = mobile_optional_text(device.mcc.clone(), "mcc")?
+    let _i = mobile_optional_text(device.mnc.clone(), "mnc")?
+    let _j = mobile_optional_text(device.device_board.clone(), "device_board")?
+    let _k = mobile_optional_text(device.device_exp_id.clone(), "device_exp_id")?
+    let _l = mobile_optional_text(device.device_model_type.clone(), "device_model_type")?
+    match device.device_type.clone() {
+        Option.Some(kind) => {
+            if kind != "PHONE" {
+                fail MobileSessionError.InvalidProfile("device_type")
+            }
+        },
+        Option.None => {},
+    }
+    MobileLoginProfile {
+        platform,
+        version: version.clone(),
+        device: device.clone(),
+    }
+}
+
+priv fn push_binding_field(mut data: Vec<u8>, value: Option<str>) {
+    match value {
+        Option.Some(text) => {
+            data.push(1)
+            let len = text.len()
+            let shift: u64 = 56
+            while true {
+                data.push(((len >> shift) & 255).to_u8())
+                if shift == 0 {
+                    break
+                }
+                shift -= 8
+            }
+            for i in 0..text.len() {
+                data.push(text.byte(i))
+            }
+        },
+        Option.None => data.push(0),
+    }
+}
+
+pub fn companion_installation_binding(profile: MobileLoginProfile) -> [u8; 32] {
+    let data: Vec<u8> = []
+    let domain = "whatsapp-rust/mobile-companion-installation/v1"
+    for i in 0..domain.len() {
+        data.push(domain.byte(i))
+    }
+    push_binding_field(mut data, Option.Some(profile.device.phone_id.clone()))
+    push_binding_field(mut data, profile.device.device_exp_id.clone())
+    std.crypto.sha256(data)
+}
+
+pub struct MobileLoginOptions {
+    pub passive: Option<bool>,
+    pub pull: Option<bool>,
+    pub device: Option<u32>,
+    pub push_name: Option<str>,
+    pub session_id: Option<i32>,
+    pub short_connect: Option<bool>,
+    pub connect_type: Option<str>,
+    pub connect_reason: Option<str>,
+    pub connect_attempt_count: Option<u32>,
+    pub login_counter: Option<i32>,
+    pub oc: Option<bool>,
+    pub product: Option<str>,
+    pub year_class: Option<i32>,
+    pub mem_class: Option<i32>,
+    pub dns_source: Option<str>,
+    pub traffic_anonymization: Option<str>,
+    pub connection_sequence_info: Option<i32>,
+    pub lid_db_migrated: Option<bool>,
+    pub paa_link: Option<bool>,
+}
+
+pub fn mobile_login_options_default() -> MobileLoginOptions {
+    MobileLoginOptions {
+        passive: Option.None,
+        pull: Option.None,
+        device: Option.None,
+        push_name: Option.None,
+        session_id: Option.None,
+        short_connect: Option.None,
+        connect_type: Option.None,
+        connect_reason: Option.None,
+        connect_attempt_count: Option.None,
+        login_counter: Option.None,
+        oc: Option.None,
+        product: Option.None,
+        year_class: Option.None,
+        mem_class: Option.None,
+        dns_source: Option.None,
+        traffic_anonymization: Option.None,
+        connection_sequence_info: Option.None,
+        lid_db_migrated: Option.None,
+        paa_link: Option.None,
+    }
+}
+
+pub fn mobile_login_options_validate(options: MobileLoginOptions) -> bool fails { MobileSessionError } {
+    mobile_optional_text(options.push_name.clone(), "push_name")?
+}
+
+pub fn mobile_login_options_heap_bytes(options: MobileLoginOptions) -> u64 {
+    match options.push_name {
+        Option.Some(name) => name.len(),
+        Option.None => 0,
+    }
+}
+
+pub fn mobile_login_options_with_session_id(options: MobileLoginOptions, value: Option<i32>) -> MobileLoginOptions {
+    let out = options.clone()
+    out.session_id = value
+    out
+}
+
+pub fn mobile_login_options_with_connect_attempt_count(options: MobileLoginOptions, value: Option<u32>) -> MobileLoginOptions {
+    let out = options.clone()
+    out.connect_attempt_count = value
+    out
+}
+
+pub fn mobile_login_options_with_login_counter(options: MobileLoginOptions, value: Option<i32>) -> MobileLoginOptions {
+    let out = options.clone()
+    out.login_counter = value
+    out
+}
+
+pub fn mobile_login_username_device_check(username: u64, options: MobileLoginOptions) -> bool fails { MobileSessionError } {
+    if username == 0 {
+        fail MobileSessionError.InvalidUsername
+    }
+    match options.device {
+        Option.Some(device) => {
+            if device != 0 {
+                fail MobileSessionError.InvalidDevice
+            }
+        },
+        Option.None => {},
+    }
+    true
+}
+
+pub struct MobileNoisePrologue {
+    pub bytes: [u8; 4],
+}
+
+pub fn mobile_noise_prologue_new(dictionary_version: u8) -> MobileNoisePrologue {
+    MobileNoisePrologue { bytes: [87, 65, 5, dictionary_version] }
+}
+
+@derive(Copy, Eq)
+pub enum MobileCertificateExpiryPolicy {
+    Required,
+    IfPresent,
+}
+
+pub struct MobileNoiseTrust {
+    pub root: [u8; 32],
+    pub expiry_policy: MobileCertificateExpiryPolicy,
+}
+
+pub fn mobile_noise_trust_new(root: [u8; 32]) -> MobileNoiseTrust fails { MobileSessionError } {
+    for i in 0..32 {
+        if root[i] != 0 {
+            return MobileNoiseTrust {
+                root,
+                expiry_policy: MobileCertificateExpiryPolicy.Required,
+            }
+        }
+    }
+    fail MobileSessionError.InvalidTrust
+}
+
+pub fn mobile_noise_trust_with_policy(trust: MobileNoiseTrust, policy: MobileCertificateExpiryPolicy) -> MobileNoiseTrust {
+    MobileNoiseTrust { root: trust.root, expiry_policy: policy }
+}
+
+pub fn mobile_certificate_expiry_check(trust: MobileNoiseTrust, expires: Option<u64>, now_secs: u64) -> bool fails { MobileSessionError } {
+    match expires {
+        Option.None => {
+            if trust.expiry_policy == MobileCertificateExpiryPolicy.Required {
+                fail MobileSessionError.InvalidCertificate("missing expiration")
+            }
+        },
+        Option.Some(at) => {
+            if at <= now_secs {
+                fail MobileSessionError.ExpiredCertificate
+            }
+        },
+    }
+    true
+}
+
+pub fn mobile_certificate_expiry_check_now(trust: MobileNoiseTrust, expires: Option<u64>) -> bool needs { std.sys.Clock } fails { MobileSessionError } {
+    let now_secs = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    mobile_certificate_expiry_check(trust, expires, now_secs)?
+}
+
+pub struct VerifiedMobileCertificate {
+    pub static_key: [u8; 32],
+    pub serial: Option<u32>,
+    pub issuer: Option<str>,
+    pub subject: Option<str>,
+    pub expires: Option<u64>,
+}

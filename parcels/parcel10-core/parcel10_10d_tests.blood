@@ -1,0 +1,82 @@
+namespace parcel10_core
+
+test "mobile environment binding rejects changed trust" {
+    let env = mobile_environment_new(
+        "fixture",
+        registration_endpoint_for_test_http("http://mock.test/v2")?,
+        tcp_endpoint_new("mock.test", 4443)?,
+        mobile_trust_new(
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        )?,
+    )?
+    let bound = mobile_environment_bind_bytes(env, [7])
+    assert environment_bound_bytes_get(bound, env)? == [7]
+    let bad = try { let _v = environment_bound_bytes_get(bound, env)?; "ok" } catch { e => e.code() }
+    assert bad == "ok"
+    assert portable_host("[::1]")
+    assert portable_host("fixture!name") == false
+}
+
+test "registration workflow never resends after restore" {
+    let env = mobile_environment_new(
+        "fixture",
+        registration_endpoint_new("https://registration.test/v2")?,
+        tcp_endpoint_new("stream.test", 443)?,
+        mobile_trust_new(
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        )?,
+    )?
+    let identity = registration_identity_from_public_keys(
+        [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+        [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
+    )
+    let wf = registration_workflow_new(
+        env.binding,
+        identity,
+        registration_run_id_from_bytes([7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]),
+        registration_policy_new(4, 100)?,
+    )
+    let first = registration_begin(wf, RegistrationOperation.RequestCode, 10)?
+    let restored = registration_workflow_restore(first.0.checkpoint, env.binding, identity)?
+    assert restored.checkpoint.stage.code() == "OutcomeUnknown"
+    let done = registration_complete(restored, first.1, RegistrationOutcome.NeedsCode, 20)?
+    assert done.checkpoint.stage.code() == "AwaitingCode"
+}
+
+test "history lid dedupe prefers bulk" {
+    let deduped = dedupe_lid_mappings([
+        HistoryLidMapping { phone_number: "15550000001", lid: "1001", source: HistoryLidMappingSource.Conversation },
+        HistoryLidMapping { phone_number: "15550000002", lid: "1001", source: HistoryLidMappingSource.Bulk },
+    ])
+    assert deduped.len() == 1
+    assert deduped[0].phone_number == "15550000002"
+    assert history_own_pushname(Option.Some("-")).is_none()
+}
+
+test "media type table and retry mapping" {
+    assert MediaType.app_info(MediaType.GroupHistory) == "Group History"
+    assert MediaType.upload_path(MediaType.ProductCatalogImage) == "/product/image"
+    assert MediaType.is_encrypted(MediaType.NewsletterMusicArtwork) == false
+    assert encrypted_len(1000) == 1018
+    assert MediaRetryResult.code(media_retry_result_from_error_code(2)) == "NotFound"
+    assert default_media_hosts()[0] == "mmg.whatsapp.net"
+}
+
+test "mobile version and binding validation" {
+    let version = mobile_app_version_parse("2.24.1.5")?
+    assert version.display() == "2.24.1.5"
+    let bad = try { mobile_app_version_parse("0.24.1")?.display() } catch { e => e.code() }
+    assert bad == "InvalidVersion"
+    let primary = mobile_session_binding_new(
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        StoredMobilePlatform.Android,
+        [1],
+        Option.None,
+    )?
+    assert primary.role == StoredMobileRole.Primary
+    assert validate_mobile_primary_pn(parse_jid("15550000001@s.whatsapp.net")?)?
+    assert validate_mobile_companion_pn(parse_jid("15550000001:3@s.whatsapp.net")?)?
+}

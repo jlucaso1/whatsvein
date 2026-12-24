@@ -1,0 +1,536 @@
+namespace parcel10_core
+
+pub struct RegistrationIdentity {
+    pub bytes: [u8; 32],
+}
+
+priv fn sha256_domain(domain: str, parts: Vec<Vec<u8>>) -> [u8; 32] {
+    let data: Vec<u8> = []
+    for i in 0..domain.len() {
+        data.push(domain.byte(i))
+    }
+    for part in parts {
+        for i in 0..part.len() {
+            data.push(part[i])
+        }
+    }
+    std.crypto.sha256(data)
+}
+
+priv fn bytes32_vec(bytes: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..32 {
+        out.push(bytes[i])
+    }
+    out
+}
+
+pub fn registration_identity_from_public_keys(identity_key: [u8; 32], noise_key: [u8; 32]) -> RegistrationIdentity {
+    RegistrationIdentity {
+        bytes: sha256_domain(
+            "whatsapp-rust/mobile-registration-identity/v1",
+            [bytes32_vec(identity_key), bytes32_vec(noise_key)],
+        ),
+    }
+}
+
+pub fn registration_identity_eq(a: RegistrationIdentity, b: RegistrationIdentity) -> bool {
+    for i in 0..32 {
+        if a.bytes[i] != b.bytes[i] {
+            return false
+        }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationOperation {
+    CheckAccount,
+    RequestCode,
+    SubmitCode,
+    SubmitChallenge,
+    SubmitPin,
+    SubmitConsent,
+}
+
+pub fn RegistrationOperation.code(op: RegistrationOperation) -> str {
+    match op {
+        RegistrationOperation.CheckAccount => "CheckAccount",
+        RegistrationOperation.RequestCode => "RequestCode",
+        RegistrationOperation.SubmitCode => "SubmitCode",
+        RegistrationOperation.SubmitChallenge => "SubmitChallenge",
+        RegistrationOperation.SubmitPin => "SubmitPin",
+        RegistrationOperation.SubmitConsent => "SubmitConsent",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationConsentRequirement {
+    DateOfBirth,
+    AppStoreAge,
+    ParentOrGuardian,
+    Unspecified,
+    Unrecognized,
+}
+
+pub fn RegistrationConsentRequirement.serde_name(req: RegistrationConsentRequirement) -> str {
+    match req {
+        RegistrationConsentRequirement.DateOfBirth => "date_of_birth",
+        RegistrationConsentRequirement.AppStoreAge => "app_store_age",
+        RegistrationConsentRequirement.ParentOrGuardian => "parent_or_guardian",
+        RegistrationConsentRequirement.Unspecified => "unspecified",
+        RegistrationConsentRequirement.Unrecognized => "unrecognized",
+    }
+}
+
+pub fn registration_consent_parse_serde(name: str) -> Option<RegistrationConsentRequirement> {
+    match name {
+        "date_of_birth" => Option.Some(RegistrationConsentRequirement.DateOfBirth),
+        "app_store_age" => Option.Some(RegistrationConsentRequirement.AppStoreAge),
+        "parent_or_guardian" => Option.Some(RegistrationConsentRequirement.ParentOrGuardian),
+        "unspecified" => Option.Some(RegistrationConsentRequirement.Unspecified),
+        "unrecognized" => Option.Some(RegistrationConsentRequirement.Unrecognized),
+        _ => Option.None,
+    }
+}
+
+pub struct RegistrationRunId {
+    pub bytes: [u8; 32],
+}
+
+pub fn registration_run_id_from_bytes(bytes: [u8; 32]) -> RegistrationRunId {
+    RegistrationRunId { bytes }
+}
+
+pub struct AttemptToken {
+    pub sequence: u32,
+    pub context: [u8; 32],
+}
+
+pub fn attempt_token_eq(a: AttemptToken, b: AttemptToken) -> bool {
+    if a.sequence != b.sequence {
+        return false
+    }
+    for i in 0..32 {
+        if a.context[i] != b.context[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub struct RegistrationCommitToken {
+    pub attempt: AttemptToken,
+    pub checkpoint_time_ms: u64,
+}
+
+pub enum RegistrationStage {
+    Ready,
+    InFlight(AttemptToken, RegistrationOperation, u64),
+    AwaitingCode,
+    AwaitingChallenge,
+    AwaitingPin,
+    OutcomeUnknown(AttemptToken, RegistrationOperation),
+    Verified,
+    Registered,
+    Rejected,
+    AwaitingConsent(RegistrationConsentRequirement),
+}
+
+pub fn RegistrationStage.code(stage: RegistrationStage) -> str {
+    match stage {
+        RegistrationStage.Ready => "Ready",
+        RegistrationStage.InFlight(_, _, _) => "InFlight",
+        RegistrationStage.AwaitingCode => "AwaitingCode",
+        RegistrationStage.AwaitingChallenge => "AwaitingChallenge",
+        RegistrationStage.AwaitingPin => "AwaitingPin",
+        RegistrationStage.OutcomeUnknown(_, _) => "OutcomeUnknown",
+        RegistrationStage.Verified => "Verified",
+        RegistrationStage.Registered => "Registered",
+        RegistrationStage.Rejected => "Rejected",
+        RegistrationStage.AwaitingConsent(_) => "AwaitingConsent",
+    }
+}
+
+pub fn registration_stage_eq(a: RegistrationStage, b: RegistrationStage) -> bool {
+    match (a, b) {
+        (RegistrationStage.InFlight(t1, o1, d1), RegistrationStage.InFlight(t2, o2, d2)) => attempt_token_eq(t1, t2) && o1 == o2 && d1 == d2,
+        (RegistrationStage.OutcomeUnknown(t1, o1), RegistrationStage.OutcomeUnknown(t2, o2)) => attempt_token_eq(t1, t2) && o1 == o2,
+        (RegistrationStage.AwaitingConsent(r1), RegistrationStage.AwaitingConsent(r2)) => r1 == r2,
+        _ => RegistrationStage.code(a) == RegistrationStage.code(b)
+            && !matches_stage_payload(a),
+    }
+}
+
+priv fn matches_stage_payload(stage: RegistrationStage) -> bool {
+    match stage {
+        RegistrationStage.InFlight(_, _, _) => true,
+        RegistrationStage.OutcomeUnknown(_, _) => true,
+        RegistrationStage.AwaitingConsent(_) => true,
+        _ => false,
+    }
+}
+
+pub enum RegistrationOutcome {
+    Ready,
+    NeedsCode,
+    NeedsChallenge,
+    NeedsPin,
+    RetryAfter(u64),
+    Verified,
+    Rejected,
+    NeedsConsent(RegistrationConsentRequirement, u64),
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationError {
+    InvalidPolicy,
+    InvalidCheckpoint,
+    EnvironmentMismatch,
+    IdentityMismatch,
+    InvalidTransition,
+    AttemptLimit,
+    Cooldown,
+    StaleCompletion,
+    TimestampOverflow,
+    ClockMovedBackwards,
+}
+
+pub fn RegistrationError.code(e: RegistrationError) -> str {
+    match e {
+        RegistrationError.InvalidPolicy => "InvalidPolicy",
+        RegistrationError.InvalidCheckpoint => "InvalidCheckpoint",
+        RegistrationError.EnvironmentMismatch => "EnvironmentMismatch",
+        RegistrationError.IdentityMismatch => "IdentityMismatch",
+        RegistrationError.InvalidTransition => "InvalidTransition",
+        RegistrationError.AttemptLimit => "AttemptLimit",
+        RegistrationError.Cooldown => "Cooldown",
+        RegistrationError.StaleCompletion => "StaleCompletion",
+        RegistrationError.TimestampOverflow => "TimestampOverflow",
+        RegistrationError.ClockMovedBackwards => "ClockMovedBackwards",
+    }
+}
+
+pub fn RegistrationError.message(e: RegistrationError) -> str {
+    match e {
+        RegistrationError.InvalidPolicy => "invalid mobile registration policy",
+        RegistrationError.InvalidCheckpoint => "invalid registration checkpoint",
+        RegistrationError.EnvironmentMismatch => "registration checkpoint belongs to another environment",
+        RegistrationError.IdentityMismatch => "registration checkpoint belongs to different identity keys",
+        RegistrationError.InvalidTransition => "registration operation is not allowed in the current stage",
+        RegistrationError.AttemptLimit => "registration attempt budget exhausted",
+        RegistrationError.Cooldown => "registration cooldown has not elapsed",
+        RegistrationError.StaleCompletion => "registration completion is stale",
+        RegistrationError.TimestampOverflow => "registration timestamp overflow",
+        RegistrationError.ClockMovedBackwards => "registration clock moved backwards",
+    }
+}
+
+pub struct RegistrationPolicy {
+    pub max_attempts: u32,
+    pub request_timeout_ms: u64,
+}
+
+pub fn registration_policy_new(max_attempts: u32, request_timeout_ms: u64) -> RegistrationPolicy fails { RegistrationError } {
+    if max_attempts == 0 || request_timeout_ms == 0 {
+        fail RegistrationError.InvalidPolicy
+    }
+    RegistrationPolicy { max_attempts, request_timeout_ms }
+}
+
+pub struct RegistrationCheckpoint {
+    pub schema_version: u32,
+    pub environment: EnvironmentBinding,
+    pub identity: RegistrationIdentity,
+    pub run_id: RegistrationRunId,
+    pub policy: RegistrationPolicy,
+    pub stage: RegistrationStage,
+    pub attempts: u32,
+    pub retry_stage: RegistrationStage,
+    pub retry_not_before_ms: u64,
+    pub last_time_ms: u64,
+}
+
+pub struct RegistrationWorkflow {
+    pub checkpoint: RegistrationCheckpoint,
+    pub context: [u8; 32],
+}
+
+priv fn attempt_context(environment: EnvironmentBinding, identity: RegistrationIdentity, run_id: RegistrationRunId) -> [u8; 32] {
+    sha256_domain(
+        "whatsapp-rust/mobile-registration-attempt/v2",
+        [bytes32_vec(environment.bytes), bytes32_vec(identity.bytes), bytes32_vec(run_id.bytes)],
+    )
+}
+
+pub fn registration_workflow_new(environment: EnvironmentBinding, identity: RegistrationIdentity, run_id: RegistrationRunId, policy: RegistrationPolicy) -> RegistrationWorkflow {
+    RegistrationWorkflow {
+        checkpoint: RegistrationCheckpoint {
+            schema_version: 2,
+            environment: environment.clone(),
+            identity: identity.clone(),
+            run_id: run_id.clone(),
+            policy: policy.clone(),
+            stage: RegistrationStage.Ready,
+            attempts: 0,
+            retry_stage: RegistrationStage.Ready,
+            retry_not_before_ms: 0,
+            last_time_ms: 0,
+        },
+        context: attempt_context(environment, identity, run_id),
+    }
+}
+
+pub fn registration_allows(stage: RegistrationStage, operation: RegistrationOperation) -> bool {
+    match (stage, operation) {
+        (RegistrationStage.Ready, RegistrationOperation.CheckAccount) => true,
+        (RegistrationStage.Ready, RegistrationOperation.RequestCode) => true,
+        (RegistrationStage.AwaitingCode, RegistrationOperation.SubmitCode) => true,
+        (RegistrationStage.AwaitingCode, RegistrationOperation.RequestCode) => true,
+        (RegistrationStage.AwaitingChallenge, RegistrationOperation.SubmitChallenge) => true,
+        (RegistrationStage.AwaitingPin, RegistrationOperation.SubmitPin) => true,
+        (RegistrationStage.AwaitingConsent(req), RegistrationOperation.SubmitConsent) => req == RegistrationConsentRequirement.DateOfBirth || req == RegistrationConsentRequirement.AppStoreAge,
+        _ => false,
+    }
+}
+
+priv fn is_retry_stage(stage: RegistrationStage) -> bool {
+    match stage {
+        RegistrationStage.Ready => true,
+        RegistrationStage.AwaitingCode => true,
+        RegistrationStage.AwaitingChallenge => true,
+        RegistrationStage.AwaitingPin => true,
+        RegistrationStage.AwaitingConsent(_) => true,
+        _ => false,
+    }
+}
+
+pub fn registration_workflow_restore(checkpoint: RegistrationCheckpoint, environment: EnvironmentBinding, identity: RegistrationIdentity) -> RegistrationWorkflow fails { RegistrationError } {
+    if !environment_binding_eq(checkpoint.environment, environment) {
+        fail RegistrationError.EnvironmentMismatch
+    }
+    if !registration_identity_eq(checkpoint.identity, identity) {
+        fail RegistrationError.IdentityMismatch
+    }
+    let cp = checkpoint
+    let bad_deadline = match cp.stage {
+        RegistrationStage.InFlight(_, _, deadline) => deadline <= cp.last_time_ms,
+        _ => false,
+    }
+    let zero_attempts_bad = cp.attempts == 0
+        && (!(cp.stage.code() == "Ready" || cp.stage.code() == "AwaitingCode")
+            || cp.retry_not_before_ms != 0)
+    if cp.schema_version != 2
+        || cp.policy.max_attempts == 0
+        || cp.policy.request_timeout_ms == 0
+        || cp.attempts > cp.policy.max_attempts
+        || zero_attempts_bad
+        || (cp.attempts == 0 && !registration_stage_eq(cp.retry_stage, cp.stage))
+        || bad_deadline
+        || !is_retry_stage(cp.retry_stage)
+    {
+        fail RegistrationError.InvalidCheckpoint
+    }
+    let context = attempt_context(environment, identity, cp.run_id)
+    let pending: Option<(AttemptToken, RegistrationOperation)> = match cp.stage {
+        RegistrationStage.InFlight(token, operation, _) => Option.Some((token, operation)),
+        RegistrationStage.OutcomeUnknown(token, operation) => Option.Some((token, operation)),
+        _ => Option.None,
+    }
+    match pending {
+        Option.Some(pair) => {
+            let token = pair.0
+            let context_ok = attempt_token_eq(
+                token,
+                AttemptToken { sequence: token.sequence, context },
+            )
+            if token.sequence == 0
+                || token.sequence != cp.attempts
+                || !context_ok
+                || !registration_allows(cp.retry_stage, pair.1)
+            {
+                fail RegistrationError.InvalidCheckpoint
+            }
+            cp.stage = RegistrationStage.OutcomeUnknown(token, pair.1)
+        },
+        Option.None => {},
+    }
+    RegistrationWorkflow { checkpoint: cp, context }
+}
+
+priv fn check_time(wf: RegistrationWorkflow, now_ms: u64) -> bool fails { RegistrationError } {
+    if now_ms < wf.checkpoint.last_time_ms {
+        fail RegistrationError.ClockMovedBackwards
+    }
+    true
+}
+
+priv fn checked_add_ms(now_ms: u64, delay_ms: u64) -> u64 fails { RegistrationError } {
+    if delay_ms > 18446744073709551615 - now_ms {
+        fail RegistrationError.TimestampOverflow
+    }
+    now_ms + delay_ms
+}
+
+pub fn registration_pending_consent_token(wf: RegistrationWorkflow) -> Option<AttemptToken> {
+    match wf.checkpoint.stage {
+        RegistrationStage.AwaitingConsent(_) => Option.Some(AttemptToken {
+            sequence: wf.checkpoint.attempts,
+            context: wf.context,
+        }),
+        _ => Option.None,
+    }
+}
+
+pub fn registration_await_external_code(wf: RegistrationWorkflow, now_ms: u64) -> RegistrationWorkflow fails { RegistrationError } {
+    let _t = check_time(wf, now_ms)?
+    if wf.checkpoint.stage.code() != "Ready" {
+        fail RegistrationError.InvalidTransition
+    }
+    if now_ms < wf.checkpoint.retry_not_before_ms {
+        fail RegistrationError.Cooldown
+    }
+    let out = wf
+    out.checkpoint.stage = RegistrationStage.AwaitingCode
+    out.checkpoint.retry_stage = RegistrationStage.AwaitingCode
+    out.checkpoint.retry_not_before_ms = 0
+    out.checkpoint.last_time_ms = now_ms
+    out
+}
+
+pub fn registration_abandon_unsent(wf: RegistrationWorkflow, expected: AttemptToken, now_ms: u64) -> RegistrationWorkflow fails { RegistrationError } {
+    let _t = check_time(wf, now_ms)?
+    let token = match wf.checkpoint.stage {
+        RegistrationStage.InFlight(token, _, _) => token,
+        _ => fail RegistrationError.InvalidTransition,
+    }
+    if !attempt_token_eq(token, expected) {
+        fail RegistrationError.StaleCompletion
+    }
+    let out = wf
+    out.checkpoint.stage = out.checkpoint.retry_stage.clone()
+    out.checkpoint.retry_not_before_ms = 0
+    out.checkpoint.last_time_ms = now_ms
+    out
+}
+
+pub fn registration_begin(wf: RegistrationWorkflow, operation: RegistrationOperation, now_ms: u64) -> (RegistrationWorkflow, AttemptToken) fails { RegistrationError } {
+    let _t = check_time(wf, now_ms)?
+    if now_ms < wf.checkpoint.retry_not_before_ms {
+        fail RegistrationError.Cooldown
+    }
+    if !registration_allows(wf.checkpoint.stage, operation) {
+        fail RegistrationError.InvalidTransition
+    }
+    if wf.checkpoint.attempts >= wf.checkpoint.policy.max_attempts {
+        fail RegistrationError.AttemptLimit
+    }
+    let deadline_ms = checked_add_ms(now_ms, wf.checkpoint.policy.request_timeout_ms)?
+    let token = AttemptToken {
+        sequence: wf.checkpoint.attempts + 1,
+        context: wf.context,
+    }
+    let out = wf
+    out.checkpoint.retry_stage = out.checkpoint.stage.clone()
+    out.checkpoint.attempts = token.sequence
+    out.checkpoint.last_time_ms = now_ms
+    out.checkpoint.stage = RegistrationStage.InFlight(token.clone(), operation, deadline_ms)
+    (out, token)
+}
+
+priv fn pending_operation(wf: RegistrationWorkflow, expected: AttemptToken) -> RegistrationOperation fails { RegistrationError } {
+    match wf.checkpoint.stage {
+        RegistrationStage.InFlight(token, operation, _) => {
+            if attempt_token_eq(token, expected) {
+                operation
+            } else {
+                fail RegistrationError.StaleCompletion
+            }
+        },
+        RegistrationStage.OutcomeUnknown(token, operation) => {
+            if attempt_token_eq(token, expected) {
+                operation
+            } else {
+                fail RegistrationError.StaleCompletion
+            }
+        },
+        _ => fail RegistrationError.StaleCompletion,
+    }
+}
+
+pub fn registration_complete(wf: RegistrationWorkflow, token: AttemptToken, outcome: RegistrationOutcome, now_ms: u64) -> RegistrationWorkflow fails { RegistrationError } {
+    let _t = check_time(wf, now_ms)?
+    let _op = pending_operation(wf, token)?
+    let retry_not_before_ms = match outcome {
+        RegistrationOutcome.RetryAfter(delay) => checked_add_ms(now_ms, delay)?,
+        RegistrationOutcome.NeedsConsent(_, delay) => checked_add_ms(now_ms, delay)?,
+        _ => 0,
+    }
+    let out = wf
+    out.checkpoint.stage = match outcome {
+        RegistrationOutcome.Ready => RegistrationStage.Ready,
+        RegistrationOutcome.NeedsCode => RegistrationStage.AwaitingCode,
+        RegistrationOutcome.NeedsChallenge => RegistrationStage.AwaitingChallenge,
+        RegistrationOutcome.NeedsPin => RegistrationStage.AwaitingPin,
+        RegistrationOutcome.NeedsConsent(req, _) => RegistrationStage.AwaitingConsent(req),
+        RegistrationOutcome.RetryAfter(_) => out.checkpoint.retry_stage.clone(),
+        RegistrationOutcome.Verified => RegistrationStage.Verified,
+        RegistrationOutcome.Rejected => RegistrationStage.Rejected,
+    }
+    out.checkpoint.retry_not_before_ms = retry_not_before_ms
+    out.checkpoint.last_time_ms = now_ms
+    out
+}
+
+pub fn registration_delivery_uncertain(wf: RegistrationWorkflow, token: AttemptToken) -> RegistrationWorkflow fails { RegistrationError } {
+    let operation = pending_operation(wf, token)?
+    let out = wf
+    out.checkpoint.stage = RegistrationStage.OutcomeUnknown(token.clone(), operation)
+    out
+}
+
+pub fn registration_expire(wf: RegistrationWorkflow, now_ms: u64) -> (RegistrationWorkflow, bool) fails { RegistrationError } {
+    let _t = check_time(wf, now_ms)?
+    let out = wf
+    let expired = match out.checkpoint.stage {
+        RegistrationStage.InFlight(token, operation, deadline) => {
+            if now_ms >= deadline {
+                out.checkpoint.stage = RegistrationStage.OutcomeUnknown(token, operation)
+                true
+            } else {
+                false
+            }
+        },
+        _ => false,
+    }
+    out.checkpoint.last_time_ms = now_ms
+    (out, expired)
+}
+
+pub fn registration_pending_persistence(wf: RegistrationWorkflow) -> Option<RegistrationCommitToken> {
+    if wf.checkpoint.stage.code() != "Verified" {
+        return Option.None
+    }
+    Option.Some(RegistrationCommitToken {
+        attempt: AttemptToken {
+            sequence: wf.checkpoint.attempts,
+            context: wf.context,
+        },
+        checkpoint_time_ms: wf.checkpoint.last_time_ms,
+    })
+}
+
+pub fn registration_confirm_persisted(wf: RegistrationWorkflow, token: RegistrationCommitToken) -> RegistrationWorkflow fails { RegistrationError } {
+    let pending = match registration_pending_persistence(wf) {
+        Option.Some(pending) => pending,
+        Option.None => fail RegistrationError.InvalidTransition,
+    }
+    if token.checkpoint_time_ms != pending.checkpoint_time_ms
+        || !attempt_token_eq(token.attempt, pending.attempt)
+    {
+        fail RegistrationError.StaleCompletion
+    }
+    let out = wf
+    out.checkpoint.stage = RegistrationStage.Registered
+    out
+}
