@@ -25,3 +25,55 @@ test "known commands and sanitize" {
     assert parcel9_appstate.sanitize_command("a\u{202e}b") == "a\u{fffd}b"
 }
 
+priv fn valid_record() -> SyncdRecord {
+    SyncdRecord {
+        index_present: true,
+        index_blob: Option.Some([]),
+        value_present: true,
+        value_blob: Option.Some([]),
+        key_id_present: true,
+        key_id: Option.Some([]),
+    }
+}
+
+test "validation presence and order" {
+    let p = parcel9_appstate.empty_patch()
+    p.version_present = true
+    p.version = Option.Some(0)
+    p.snapshot_mac = Option.Some([])
+    p.patch_mac = Option.Some([])
+    p.key_id_present = true
+    p.key_id = Option.Some([])
+    let v = parcel9_appstate.validate_patch("regular", p.clone())?
+    assert !v.external
+    let m = parcel9_appstate.empty_mutation()
+    let metric = try {
+        parcel9_appstate.validate_mutation("regular", m)?
+        "ok"
+    } catch {
+        e => e.metric.clone() ?? "none"
+    }
+    assert metric == "MISSING_MUTATION_OPERATION"
+}
+
+test "batch same index diagnostics" {
+    let cell = parcel9_appstate.batch_diagnostics_cell()
+    let muts: Vec<parcel9_appstate.BatchMutation> = [
+        parcel9_appstate.BatchMutation { index: "a", operation: 0, binary_sync_data: [], key_id: [] },
+        parcel9_appstate.BatchMutation { index: "a", operation: 1, binary_sync_data: [], key_id: [] },
+        parcel9_appstate.BatchMutation { index: "a", operation: 0, binary_sync_data: [], key_id: [] },
+    ]
+    provide { parcel9_appstate.BatchDiagnostics.Recording(cell.share()) } {
+        let metric = try {
+            parcel9_appstate.validate_no_same_index(muts, parcel9_appstate.SyncDataType.Patch)?
+            "ok"
+        } catch {
+            e => e.metric.clone() ?? "none"
+        }
+        assert metric == "SAME_INDEX_FOR_MULTIPLE_MUTATIONS_IN_PATCH"
+        let events = cell.with_mutex { mut e => e.clone() }
+        assert events.len() == 2
+        std.sync.Shared.release_mutex(move cell)
+    }
+}
+

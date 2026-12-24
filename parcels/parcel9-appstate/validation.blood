@@ -1,0 +1,354 @@
+namespace parcel9_appstate
+
+pub struct ValidationError {
+    pub class: str,
+    pub metric: Option<str>,
+    pub message: str,
+}
+
+pub fn ValidationError.display(e: ValidationError) -> str {
+    "${e.class}: ${e.message}"
+}
+
+priv fn fatal(metric: str, message: str) -> ValidationError {
+    ValidationError {
+        class: "SyncdFatalError",
+        metric: Option.Some(metric.clone()),
+        message: message.clone(),
+    }
+}
+
+priv fn dependency(class: str, message: str) -> ValidationError {
+    ValidationError { class: class.clone(), metric: Option.None, message: message.clone() }
+}
+
+priv fn safe_version(v: u64) -> () fails { ValidationError } {
+    if v > 9007199254740991 {
+        fail dependency("Error", "numberOrThrowIfTooLarge is given a non-safe integer")
+    }
+    ()
+}
+
+pub fn validate_external_reference(
+    collection: str,
+    r: ExternalBlobReference,
+) -> () fails { ValidationError } {
+    let _collection = collection.clone()
+    if r.media_key.is_none() {
+        fail fatal(
+            "MISSING_EXTERNAL_BLOB_REFERENCE_MEDIA_KEY",
+            "missing external blob reference media key",
+        )
+    }
+    if r.direct_path.is_none() {
+        fail fatal(
+            "MISSING_EXTERNAL_BLOB_REFERENCE_DIRECT_PATH",
+            "missing external blob reference direct path",
+        )
+    }
+    if r.file_sha256.is_none() {
+        fail fatal(
+            "MISSING_EXTERNAL_BLOB_REFERENCE_FILE_SHA256",
+            "missing external blob reference file SHA256",
+        )
+    }
+    if r.file_enc_sha256.is_none() {
+        fail fatal(
+            "MISSING_EXTERNAL_BLOB_REFERENCE_FILE_ENC_SHA256",
+            "missing external blob reference file enc SHA256",
+        )
+    }
+    ()
+}
+
+priv fn validate_key_id(
+    present: bool,
+    id: Option<Vec<u8>>,
+    metric: str,
+) -> () fails { ValidationError } {
+    if !present || id.is_none() {
+        fail fatal(metric.clone(), "missing mutation key id")
+    }
+    ()
+}
+
+priv fn validate_record(r: SyncdRecord) -> () fails { ValidationError } {
+    if !r.index_present || r.index_blob.is_none() {
+        fail fatal("MISSING_MUTATION_INDEX", "missing mutation index")
+    }
+    if !r.value_present || r.value_blob.is_none() {
+        fail fatal("MISSING_MUTATION_VALUE", "missing mutation value")
+    }
+    validate_key_id(r.key_id_present, r.key_id.clone(), "MISSING_MUTATION_KEY_ID")?
+    ()
+}
+
+pub fn validate_mutation(collection: str, m: SyncdMutation) -> () fails { ValidationError } {
+    let _collection = collection.clone()
+    if m.operation.is_none() {
+        fail fatal("MISSING_MUTATION_OPERATION", "missing mutation operation")
+    }
+    if !m.record_present {
+        fail fatal("MISSING_MUTATION_RECORD", "missing mutation record")
+    }
+    validate_record(m.record.clone())?
+    ()
+}
+
+pub struct ValidatedPatch {
+    pub patch: SyncdPatch,
+    pub debug_data: Option<PatchDebugData>,
+    pub external: bool,
+    pub exit_code_present: bool,
+}
+
+pub fn validate_patch(collection: str, p: SyncdPatch) -> ValidatedPatch fails { ValidationError } {
+    if !p.version_present || p.version.is_none() {
+        fail fatal("MISSING_PATCH_VERSION", "missing patch version")
+    }
+    if p.mutations.len() > 0 && p.external_present {
+        fail fatal(
+            "PATCH_WITH_BOTH_INLINE_AND_EXTERNAL_MUTATIONS",
+            "patch with both inline and external mutations",
+        )
+    }
+    if p.snapshot_mac.is_none() {
+        fail fatal("MISSING_PATCH_SNAPSHOT_MAC", "missing patch snapshot mac")
+    }
+    if p.patch_mac.is_none() {
+        fail fatal("MISSING_PATCH_MAC", "missing patch mac")
+    }
+    validate_key_id(p.key_id_present, p.key_id.clone(), "MISSING_PATCH_KEY_ID")?
+    let debug_data: Option<PatchDebugData> = Option.None
+    match p.client_debug_data.clone() {
+        Option.Some(bytes) => {
+            debug_data = Option.Some(try {
+                decode_patch_debug_data(bytes)?
+            } catch {
+                e => fail dependency("DecodeError", e.message())
+            })
+        },
+        Option.None => {},
+    }
+    if p.external_present {
+        validate_external_reference(collection.clone(), p.external.clone())?
+        safe_version(p.version.clone() ?? 0)?
+        return ValidatedPatch {
+            patch: p.clone(),
+            debug_data,
+            external: true,
+            exit_code_present: false,
+        }
+    }
+    for m in p.mutations.clone() {
+        validate_mutation(collection.clone(), m.clone())?
+    }
+    safe_version(p.version.clone() ?? 0)?
+    ValidatedPatch {
+        patch: p.clone(),
+        debug_data,
+        external: false,
+        exit_code_present: p.exit_code_present,
+    }
+}
+
+pub fn validate_snapshot(collection: str, s: SyncdSnapshot) -> () fails { ValidationError } {
+    let _collection = collection.clone()
+    if !s.version_present || s.version.is_none() {
+        fail fatal("MISSING_SNAPSHOT_VERSION", "missing snapshot version")
+    }
+    for r in s.records.clone() {
+        validate_record(r.clone())?
+    }
+    if s.mac.is_none() {
+        fail fatal("MISSING_SNAPSHOT_MAC", "missing snapshot mac")
+    }
+    validate_key_id(s.key_id_present, s.key_id.clone(), "MISSING_SNAPSHOT_KEY_ID")?
+    safe_version(s.version.clone() ?? 0)?
+    ()
+}
+
+pub struct SetMutationInput {
+    pub index: str,
+    pub version: u64,
+    pub key_id: Vec<u8>,
+    pub index_mac: Vec<u8>,
+    pub value_mac: Vec<u8>,
+    pub collection: str,
+    pub binary_sync_data: Vec<u8>,
+}
+
+pub fn validate_set_mutations(
+    collection: str,
+    inputs: Vec<SetMutationInput>,
+) -> Vec<i64> fails { ValidationError } {
+    let _collection = collection.clone()
+    let out: Vec<i64> = []
+    for input in inputs.clone() {
+        let action = try {
+            decode_sync_action_data(input.binary_sync_data.clone())?
+        } catch {
+            e => fail dependency("DecodeError", e.message())
+        }
+        if !action.value_present {
+            fail fatal("MISSING_ACTION_VALUE", "missing action value")
+        }
+        match action.timestamp {
+            Option.Some(ts) => {
+                if ts > 9007199254740991 || ts < -9007199254740991 {
+                    fail dependency(
+                        "Error",
+                        "numberOrThrowIfTooLarge is given a non-safe integer",
+                    )
+                }
+                out.push(ts)
+            },
+            Option.None => fail fatal("MISSING_ACTION_TIMESTAMP", "missing action timestamp"),
+        }
+    }
+    out
+}
+
+pub fn validate_no_duplicate_patch_version(versions: Vec<u64>) -> () fails { ValidationError } {
+    let seen: Vec<u64> = []
+    for v in versions.clone() {
+        if seen.contains(v) {
+            fail fatal(
+                "DUPLICATE_PATCH_VERSION_IN_COLLECTION",
+                "duplicate patch version in collection",
+            )
+        }
+        seen.push(v)
+    }
+    ()
+}
+
+pub enum SyncDataType {
+    Patch,
+    Snapshot,
+    Local,
+    Other(str),
+}
+
+pub struct BatchMutation {
+    pub index: str,
+    pub operation: i32,
+    pub binary_sync_data: Vec<u8>,
+    pub key_id: Vec<u8>,
+}
+
+pub service BatchDiagnostics {
+    fn duplicate(index: str, operation: i32);
+    fn report(metric: str, is_fatal: bool);
+    fn inspect_all(mutations: Vec<BatchMutation>) -> () fails { ValidationError };
+    fn local_warning();
+}
+
+pub layer BatchDiagnostics.Noop: BatchDiagnostics {
+    fn duplicate(index: str, operation: i32) {
+        let _x = index.clone()
+        let _y = operation
+    }
+    fn report(metric: str, is_fatal: bool) {
+        let _x = metric.clone()
+        let _y = is_fatal
+    }
+    fn inspect_all(mutations: Vec<BatchMutation>) -> () fails { ValidationError } {
+        let _x = mutations.clone()
+        ()
+    }
+    fn local_warning() {}
+}
+
+pub fn batch_diagnostics_cell() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    std.sync.Shared.new(std.sync.Mutex.new([]))
+}
+
+pub layer BatchDiagnostics.Recording(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): BatchDiagnostics {
+    fn duplicate(index: str, operation: i32) {
+        cell.with_mutex { mut events => events.push("duplicate:${index}:${operation}") }
+    }
+    fn report(metric: str, is_fatal: bool) {
+        cell.with_mutex { mut events =>
+            events.push("report:${metric}:${if is_fatal { "true" } else { "false" }}")
+        }
+    }
+    fn inspect_all(mutations: Vec<BatchMutation>) -> () fails { ValidationError } {
+        cell.with_mutex { mut events => events.push("inspect:${mutations.len()}") }
+        ()
+    }
+    fn local_warning() {
+        cell.with_mutex { mut events => events.push("local_warning") }
+    }
+}
+
+pub layer BatchDiagnostics.FailingInspect(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): BatchDiagnostics {
+    fn duplicate(index: str, operation: i32) {
+        cell.with_mutex { mut events => events.push("duplicate:${index}:${operation}") }
+    }
+    fn report(metric: str, is_fatal: bool) {
+        cell.with_mutex { mut events =>
+            events.push("report:${metric}:${if is_fatal { "true" } else { "false" }}")
+        }
+    }
+    fn inspect_all(mutations: Vec<BatchMutation>) -> () fails { ValidationError } {
+        cell.with_mutex { mut events => events.push("inspect:${mutations.len()}") }
+        fail dependency("Error", "inspect failed")
+    }
+    fn local_warning() {
+        cell.with_mutex { mut events => events.push("local_warning") }
+    }
+}
+
+pub fn validate_no_same_index(
+    mutations: Vec<BatchMutation>,
+    kind: SyncDataType,
+) -> () needs { BatchDiagnostics } fails { ValidationError } {
+    let sets: Vec<str> = []
+    let removes: Vec<str> = []
+    for m in mutations.clone() {
+        let duplicate = false
+        if m.operation == 0 {
+            if sets.contains(m.index.clone()) {
+                duplicate = true
+            } else {
+                sets.push(m.index.clone())
+            }
+        } else if m.operation == 1 {
+            if removes.contains(m.index.clone()) {
+                duplicate = true
+            } else {
+                removes.push(m.index.clone())
+            }
+        }
+        if !duplicate {
+            continue
+        }
+        BatchDiagnostics.duplicate(m.index.clone(), m.operation)
+        match kind.clone() {
+            SyncDataType.Patch => {
+                BatchDiagnostics.report("SAME_INDEX_FOR_MULTIPLE_MUTATIONS_IN_PATCH", true)
+                fail fatal(
+                    "SAME_INDEX_FOR_MULTIPLE_MUTATIONS_IN_PATCH",
+                    "same index for multiple mutations in patch",
+                )
+            },
+            SyncDataType.Snapshot => {
+                BatchDiagnostics.report("SAME_INDEX_FOR_MULTIPLE_MUTATIONS_IN_SNAPSHOT", false)
+                BatchDiagnostics.inspect_all(mutations.clone())?
+            },
+            SyncDataType.Local => BatchDiagnostics.local_warning(),
+            SyncDataType.Other(value) => {
+                fail dependency(
+                    "Error",
+                    "Match: No case succesfully matched. Make exhaustive or add a wildcard case using '_'. Argument: ${value}",
+                )
+            },
+        }
+    }
+    ()
+}

@@ -10,4 +10,7 @@ blood test
 
 Sources: `schemas` (collections, patch names, scopes, index parts,
 lookups, sanitize), `schemas_registry*` (generated registry, regenerate
-with `codegen_schemas.py`), `schemas_unlisted` (`label_message`).
+with `codegen_schemas.py`), `schemas_unlisted` (`label_message`),
+`model` and `proto` (Syncd shapes and wire codec), `wire` (protobuf
+framing), `validation` (presence and batch validation, diagnostic
+effects).

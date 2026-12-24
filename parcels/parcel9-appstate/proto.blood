@@ -1,0 +1,504 @@
+namespace parcel9_appstate
+
+priv fn wire_of(v: RawValue) -> u64 {
+    match v {
+        RawValue.Varint(_) => 0,
+        RawValue.Fixed64(_) => 1,
+        RawValue.Len(_) => 2,
+        RawValue.Group(_) => 3,
+        RawValue.Fixed32(_) => 5,
+    }
+}
+
+priv fn expect_len(f: RawField) -> Vec<u8> fails { DecodeError } {
+    match f.value.clone() {
+        RawValue.Len(b) => b.clone(),
+        _ => fail DecodeError.WireTypeMismatch {
+            field_number: f.num,
+            expected: 2,
+            actual: wire_of(f.value.clone()),
+        },
+    }
+}
+
+priv fn expect_varint(f: RawField) -> u64 fails { DecodeError } {
+    match f.value.clone() {
+        RawValue.Varint(v) => v,
+        _ => fail DecodeError.WireTypeMismatch {
+            field_number: f.num,
+            expected: 0,
+            actual: wire_of(f.value.clone()),
+        },
+    }
+}
+
+priv fn i32_of(v: u64) -> i32 {
+    let low = v & 4294967295
+    if low >= 2147483648 {
+        (low.to_i64() - 4294967296).to_i32()
+    } else {
+        low.to_i32()
+    }
+}
+
+priv fn i64_of(v: u64) -> i64 {
+    if v >= 9223372036854775808 {
+        (v - 9223372036854775808).to_i64() - 9223372036854775807 - 1
+    } else {
+        v.to_i64()
+    }
+}
+
+priv fn u64_bits(v: i64) -> u64 {
+    if v < 0 {
+        (v + 9223372036854775807 + 1).to_u64() + 9223372036854775808
+    } else {
+        v.to_u64()
+    }
+}
+
+priv fn merged(existing: Option<Vec<u8>>, next: Vec<u8>) -> Vec<u8> {
+    match existing {
+        Option.Some(prev) => {
+            let out = prev.clone()
+            for b in next.clone() {
+                out.push(b)
+            }
+            out
+        },
+        Option.None => next.clone(),
+    }
+}
+
+priv fn blob_field(bytes: Vec<u8>) -> Option<Vec<u8>> fails { DecodeError } {
+    let out: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            out = Option.Some(expect_len(f.clone())?)
+        }
+    }
+    out
+}
+
+priv fn key_id_field(bytes: Vec<u8>) -> Option<Vec<u8>> fails { DecodeError } {
+    blob_field(bytes)?
+}
+
+priv fn version_field(bytes: Vec<u8>) -> Option<u64> fails { DecodeError } {
+    let out: Option<u64> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            out = Option.Some(expect_varint(f.clone())?)
+        }
+    }
+    out
+}
+
+pub fn decode_syncd_record(bytes: Vec<u8>) -> SyncdRecord fails { DecodeError } {
+    let rec = empty_record()
+    let index_msg: Option<Vec<u8>> = Option.None
+    let value_msg: Option<Vec<u8>> = Option.None
+    let key_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            rec.index_present = true
+            index_msg = Option.Some(merged(index_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 2 {
+            rec.value_present = true
+            value_msg = Option.Some(merged(value_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 3 {
+            rec.key_id_present = true
+            key_msg = Option.Some(merged(key_msg.clone(), expect_len(f.clone())?))
+        }
+    }
+    match index_msg {
+        Option.Some(b) => rec.index_blob = blob_field(b)?,
+        Option.None => {},
+    }
+    match value_msg {
+        Option.Some(b) => rec.value_blob = blob_field(b)?,
+        Option.None => {},
+    }
+    match key_msg {
+        Option.Some(b) => rec.key_id = key_id_field(b)?,
+        Option.None => {},
+    }
+    rec
+}
+
+pub fn decode_syncd_mutation(bytes: Vec<u8>) -> SyncdMutation fails { DecodeError } {
+    let m = empty_mutation()
+    let record_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            m.operation = Option.Some(i32_of(expect_varint(f.clone())?))
+        } else if f.num == 2 {
+            m.record_present = true
+            record_msg = Option.Some(merged(record_msg.clone(), expect_len(f.clone())?))
+        }
+    }
+    match record_msg {
+        Option.Some(b) => m.record = decode_syncd_record(b)?,
+        Option.None => {},
+    }
+    m
+}
+
+pub fn decode_external_blob_reference(bytes: Vec<u8>) -> ExternalBlobReference fails { DecodeError } {
+    let r = empty_external()
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            r.media_key = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 2 {
+            r.direct_path = Option.Some(validate_utf8(expect_len(f.clone())?)?)
+        } else if f.num == 3 {
+            r.handle = Option.Some(validate_utf8(expect_len(f.clone())?)?)
+        } else if f.num == 4 {
+            r.file_size_bytes = Option.Some(expect_varint(f.clone())?)
+        } else if f.num == 5 {
+            r.file_sha256 = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 6 {
+            r.file_enc_sha256 = Option.Some(expect_len(f.clone())?)
+        }
+    }
+    r
+}
+
+pub fn decode_syncd_patch(bytes: Vec<u8>) -> SyncdPatch fails { DecodeError } {
+    let p = empty_patch()
+    let version_msg: Option<Vec<u8>> = Option.None
+    let external_msg: Option<Vec<u8>> = Option.None
+    let key_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            p.version_present = true
+            version_msg = Option.Some(merged(version_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 2 {
+            p.mutations.push(decode_syncd_mutation(expect_len(f.clone())?)?)
+        } else if f.num == 3 {
+            p.external_present = true
+            external_msg = Option.Some(merged(external_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 4 {
+            p.snapshot_mac = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 5 {
+            p.patch_mac = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 6 {
+            p.key_id_present = true
+            key_msg = Option.Some(merged(key_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 7 {
+            let _exit = expect_len(f.clone())?
+            p.exit_code_present = true
+        } else if f.num == 8 {
+            p.device_index = Option.Some((expect_varint(f.clone())? & 4294967295).to_u32())
+        } else if f.num == 9 {
+            p.client_debug_data = Option.Some(expect_len(f.clone())?)
+        }
+    }
+    match version_msg {
+        Option.Some(b) => p.version = version_field(b)?,
+        Option.None => {},
+    }
+    match external_msg {
+        Option.Some(b) => p.external = decode_external_blob_reference(b)?,
+        Option.None => {},
+    }
+    match key_msg {
+        Option.Some(b) => p.key_id = key_id_field(b)?,
+        Option.None => {},
+    }
+    p
+}
+
+pub fn decode_syncd_snapshot(bytes: Vec<u8>) -> SyncdSnapshot fails { DecodeError } {
+    let s = empty_snapshot()
+    let version_msg: Option<Vec<u8>> = Option.None
+    let key_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            s.version_present = true
+            version_msg = Option.Some(merged(version_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 2 {
+            s.records.push(decode_syncd_record(expect_len(f.clone())?)?)
+        } else if f.num == 3 {
+            s.mac = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 4 {
+            s.key_id_present = true
+            key_msg = Option.Some(merged(key_msg.clone(), expect_len(f.clone())?))
+        }
+    }
+    match version_msg {
+        Option.Some(b) => s.version = version_field(b)?,
+        Option.None => {},
+    }
+    match key_msg {
+        Option.Some(b) => s.key_id = key_id_field(b)?,
+        Option.None => {},
+    }
+    s
+}
+
+pub fn decode_patch_debug_data(bytes: Vec<u8>) -> PatchDebugData fails { DecodeError } {
+    let d = empty_debug_data()
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            d.current_lthash = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 2 {
+            d.new_lthash = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 3 {
+            d.patch_version = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 4 {
+            d.collection_name = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 5 {
+            d.first_four_bytes_from_a_hash_of_snapshot_mac_key = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 6 {
+            d.new_lthash_subtract = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 7 {
+            d.number_add = Option.Some(i32_of(expect_varint(f.clone())?))
+        } else if f.num == 8 {
+            d.number_remove = Option.Some(i32_of(expect_varint(f.clone())?))
+        } else if f.num == 9 {
+            d.number_override = Option.Some(i32_of(expect_varint(f.clone())?))
+        } else if f.num == 10 {
+            let v = i32_of(expect_varint(f.clone())?)
+            if v >= 0 && v <= 11 {
+                d.sender_platform = Option.Some(v)
+            }
+        } else if f.num == 11 {
+            d.is_sender_primary = Option.Some(expect_varint(f.clone())? != 0)
+        }
+    }
+    d
+}
+
+pub fn decode_sync_action_data(bytes: Vec<u8>) -> SyncActionData fails { DecodeError } {
+    let a = empty_action_data()
+    let value_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            a.index = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 2 {
+            a.value_present = true
+            value_msg = Option.Some(merged(value_msg.clone(), expect_len(f.clone())?))
+        } else if f.num == 3 {
+            a.padding = Option.Some(expect_len(f.clone())?)
+        } else if f.num == 4 {
+            a.version = Option.Some(i32_of(expect_varint(f.clone())?))
+        }
+    }
+    match value_msg {
+        Option.Some(b) => {
+            a.value_bytes = Option.Some(b.clone())
+            for f in decode_fields(b)? {
+                if f.num == 1 {
+                    a.timestamp = Option.Some(i64_of(expect_varint(f.clone())?))
+                }
+            }
+        },
+        Option.None => {},
+    }
+    a
+}
+
+priv fn len_field(num: u64, b: Vec<u8>) -> RawField {
+    RawField { num, value: RawValue.Len(b.clone()) }
+}
+
+priv fn var_field(num: u64, v: u64) -> RawField {
+    RawField { num, value: RawValue.Varint(v) }
+}
+
+priv fn blob_msg(blob: Option<Vec<u8>>) -> Vec<u8> fails { DecodeError } {
+    match blob {
+        Option.Some(b) => encode_fields([len_field(1, b)])?,
+        Option.None => [],
+    }
+}
+
+pub fn encode_syncd_record(r: SyncdRecord) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    if r.index_present {
+        fields.push(len_field(1, blob_msg(r.index_blob.clone())?))
+    }
+    if r.value_present {
+        fields.push(len_field(2, blob_msg(r.value_blob.clone())?))
+    }
+    if r.key_id_present {
+        fields.push(len_field(3, blob_msg(r.key_id.clone())?))
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_syncd_mutation(m: SyncdMutation) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    match m.operation {
+        Option.Some(op) => fields.push(var_field(1, u64_bits(op.to_i64()))),
+        Option.None => {},
+    }
+    if m.record_present {
+        fields.push(len_field(2, encode_syncd_record(m.record.clone())?))
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_external_blob_reference(r: ExternalBlobReference) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    match r.media_key.clone() {
+        Option.Some(b) => fields.push(len_field(1, b)),
+        Option.None => {},
+    }
+    match r.direct_path.clone() {
+        Option.Some(s) => fields.push(len_field(2, std.bytes.of_str(s))),
+        Option.None => {},
+    }
+    match r.handle.clone() {
+        Option.Some(s) => fields.push(len_field(3, std.bytes.of_str(s))),
+        Option.None => {},
+    }
+    match r.file_size_bytes {
+        Option.Some(v) => fields.push(var_field(4, v)),
+        Option.None => {},
+    }
+    match r.file_sha256.clone() {
+        Option.Some(b) => fields.push(len_field(5, b)),
+        Option.None => {},
+    }
+    match r.file_enc_sha256.clone() {
+        Option.Some(b) => fields.push(len_field(6, b)),
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
+
+priv fn version_msg(v: Option<u64>) -> Vec<u8> fails { DecodeError } {
+    match v {
+        Option.Some(n) => encode_fields([var_field(1, n)])?,
+        Option.None => [],
+    }
+}
+
+pub fn encode_syncd_patch(p: SyncdPatch) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    if p.version_present {
+        fields.push(len_field(1, version_msg(p.version)?))
+    }
+    for m in p.mutations.clone() {
+        fields.push(len_field(2, encode_syncd_mutation(m.clone())?))
+    }
+    if p.external_present {
+        fields.push(len_field(3, encode_external_blob_reference(p.external.clone())?))
+    }
+    match p.snapshot_mac.clone() {
+        Option.Some(b) => fields.push(len_field(4, b)),
+        Option.None => {},
+    }
+    match p.patch_mac.clone() {
+        Option.Some(b) => fields.push(len_field(5, b)),
+        Option.None => {},
+    }
+    if p.key_id_present {
+        fields.push(len_field(6, blob_msg(p.key_id.clone())?))
+    }
+    if p.exit_code_present {
+        fields.push(len_field(7, []))
+    }
+    match p.device_index {
+        Option.Some(v) => fields.push(var_field(8, v.to_u64())),
+        Option.None => {},
+    }
+    match p.client_debug_data.clone() {
+        Option.Some(b) => fields.push(len_field(9, b)),
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_syncd_snapshot(s: SyncdSnapshot) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    if s.version_present {
+        fields.push(len_field(1, version_msg(s.version)?))
+    }
+    for r in s.records.clone() {
+        fields.push(len_field(2, encode_syncd_record(r.clone())?))
+    }
+    match s.mac.clone() {
+        Option.Some(b) => fields.push(len_field(3, b)),
+        Option.None => {},
+    }
+    if s.key_id_present {
+        fields.push(len_field(4, blob_msg(s.key_id.clone())?))
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_patch_debug_data(d: PatchDebugData) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    match d.current_lthash.clone() {
+        Option.Some(b) => fields.push(len_field(1, b)),
+        Option.None => {},
+    }
+    match d.new_lthash.clone() {
+        Option.Some(b) => fields.push(len_field(2, b)),
+        Option.None => {},
+    }
+    match d.patch_version.clone() {
+        Option.Some(b) => fields.push(len_field(3, b)),
+        Option.None => {},
+    }
+    match d.collection_name.clone() {
+        Option.Some(b) => fields.push(len_field(4, b)),
+        Option.None => {},
+    }
+    match d.first_four_bytes_from_a_hash_of_snapshot_mac_key.clone() {
+        Option.Some(b) => fields.push(len_field(5, b)),
+        Option.None => {},
+    }
+    match d.new_lthash_subtract.clone() {
+        Option.Some(b) => fields.push(len_field(6, b)),
+        Option.None => {},
+    }
+    match d.number_add {
+        Option.Some(v) => fields.push(var_field(7, u64_bits(v.to_i64()))),
+        Option.None => {},
+    }
+    match d.number_remove {
+        Option.Some(v) => fields.push(var_field(8, u64_bits(v.to_i64()))),
+        Option.None => {},
+    }
+    match d.number_override {
+        Option.Some(v) => fields.push(var_field(9, u64_bits(v.to_i64()))),
+        Option.None => {},
+    }
+    match d.sender_platform {
+        Option.Some(v) => fields.push(var_field(10, u64_bits(v.to_i64()))),
+        Option.None => {},
+    }
+    match d.is_sender_primary {
+        Option.Some(v) => fields.push(var_field(11, if v { 1 } else { 0 })),
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_sync_action_data(a: SyncActionData) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    match a.index.clone() {
+        Option.Some(b) => fields.push(len_field(1, b)),
+        Option.None => {},
+    }
+    if a.value_present {
+        let vb = match a.value_bytes.clone() {
+            Option.Some(b) => b,
+            Option.None => [],
+        }
+        fields.push(len_field(2, vb))
+    }
+    match a.padding.clone() {
+        Option.Some(b) => fields.push(len_field(3, b)),
+        Option.None => {},
+    }
+    match a.version {
+        Option.Some(v) => fields.push(var_field(4, u64_bits(v.to_i64()))),
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
