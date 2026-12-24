@@ -422,3 +422,52 @@ preparation, AB props, client-payload assembly, mobile token,
 primary and registration-wire, history inflate and extraction,
 media HTTP and crypto, the async signal-cache flush engine, and
 the session and sync engines are later slices.
+
+## 2026-12-24 Parcel 10 slice 10f declared: mobile token, primary, registration wire, history inflate and extraction
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10d sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10f extends the parcel 10 sealed contract append-only
+(the 900 checks of slices 10a to 10d stay byte-identical, new checks
+append after them) and the `parcel10-core` package with pure models
+and effects only; it is disjoint from the encryption, stanza, AB
+props, client-payload, media and engine slices.
+
+In scope, from the oracle pin:
+
+- `mobile/token.rs`: Android token material validation, PBKDF2-HMAC-SHA1
+  secret derivation, HMAC-SHA1 token in base64 and form-encoded
+  forms, and the iOS MD5 registration token. SHA-1 and MD5 are pure
+  Blood; no production salt, package material or static token is
+  assumed.
+- `mobile/primary/*` pure models: link error taxonomy, pairing
+  method and challenge vocabularies, challenge support and response
+  validation, pairing location, continuation and timestamp
+  validation, companion QR parsing, pairing-code parsing, account
+  and companion JID validation, key-index allocation and identity
+  parameter validation, PEM profile validation and key derivation,
+  and the pending/acknowledged companion state models. ADV signing
+  and verification, DH/AEAD exchange, notification node parsing and
+  IQ stanza building stay out.
+- `mobile/registration_wire/*` pure models: endpoint paths, wire
+  error taxonomy, form encoding (wire, percent, RFC 3986, form text,
+  URL-safe base64 padding), consent birth date and app-store age
+  signal, verification method and platform vocabularies, app
+  version, header profile and request-token validation, common-field
+  and builder validation, common form assembly, token-use and
+  code-normalization rules, flash code, wait hints, delivery hints,
+  response status and the endpoint-scoped response decision.
+  Envelope encryption, material snapshot serde and HTTP transport
+  stay out.
+- `history_sync.rs` inflate and extraction: bounded zlib inflate,
+  protobuf varint/tag/field skipping, top-level field walk with
+  conversation counting, own-pushname, NCT salt, bulk LID mapping
+  and call-record budget extraction, plus conversation metadata
+  (id, PN/LID JIDs, TC token and timestamps) extraction. Streaming
+  windows, typed protobuf decode, message-secret fast extraction
+  and the visitor sink density reserve stay out.
+
+Declared out: encryption and stanza preparation, AB props,
+client-payload assembly, media HTTP and crypto, and the session and
+sync engines.
