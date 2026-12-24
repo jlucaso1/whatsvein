@@ -179,8 +179,9 @@ object), present empty string is falsy, numbers test nonzero.
   Local: local warning, continue; Other: dependency error class
   `Error` with the oracle match message naming the value (note the
   oracle spelling `succesfully`). Later duplicates repeat the
-  diagnostics. `BatchDiagnostics` has a recording layer for tests and
-  a no-op layer.
+  diagnostics. `BatchDiagnostics` has a recording layer for tests, a no-op layer,
+  and a recording layer whose inspect fails with dependency error
+  class `Error`, message `inspect failed`.
 
 ## 4. Slice 9c patches
 

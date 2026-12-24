@@ -25,4 +25,12 @@ event dispatch, zero-copy views (owned equivalents covered), log lines
 action dispatch is core), batch decoder caching (behavior identical),
 serde forms.
 
-Status per slice is recorded here as each slice seals and lands.
+Status: 9a sealed and landed, 254 checks. 9b sealed, 158 checks
+(102 validation, 56 proto); candidate lands with the slice commit.
+9c not yet sealed.
+
+Known approximations: `SyncActionValue` nested fields are not
+recursively schema-validated (raw bytes plus timestamp); record decode
+returns raw stored value bytes where the oracle canonical re-encodes
+the action value, so non-canonical inner bytes may differ; the shared
+unknown-field budget across a message tree is not fully modeled.

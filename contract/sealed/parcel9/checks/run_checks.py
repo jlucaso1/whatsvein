@@ -93,6 +93,314 @@ priv fn opt_schema_proj(s: Option<{P}.Schema>) -> str {{
 
 '''
 
+PRELUDE_9B = f'''
+priv fn obytes(v: Option<Vec<u8>>) -> str {{
+    match v {{
+        Option.Some(b) => hex_of(b.clone()),
+        Option.None => "null",
+    }}
+}}
+
+priv fn ou64(v: Option<u64>) -> str {{
+    match v {{
+        Option.Some(n) => "${{n}}",
+        Option.None => "null",
+    }}
+}}
+
+priv fn oi64(v: Option<i64>) -> str {{
+    match v {{
+        Option.Some(n) => "${{n}}",
+        Option.None => "null",
+    }}
+}}
+
+priv fn oi32(v: Option<i32>) -> str {{
+    match v {{
+        Option.Some(n) => "${{n}}",
+        Option.None => "null",
+    }}
+}}
+
+priv fn obool(v: Option<bool>) -> str {{
+    match v {{
+        Option.Some(b) => bstr(b),
+        Option.None => "null",
+    }}
+}}
+
+priv fn record_proj(r: {P}.SyncdRecord) -> str {{
+    "${{bstr(r.index_present)}}|${{obytes(r.index_blob.clone())}}|${{bstr(r.value_present)}}|${{obytes(r.value_blob.clone())}}|${{bstr(r.key_id_present)}}|${{obytes(r.key_id.clone())}}"
+}}
+
+priv fn mutation_proj(m: {P}.SyncdMutation) -> str {{
+    "${{oi32(m.operation)}}|${{bstr(m.record_present)}}|${{record_proj(m.record.clone())}}"
+}}
+
+priv fn external_proj(r: {P}.ExternalBlobReference) -> str {{
+    "${{obytes(r.media_key.clone())}}|${{ostr(r.direct_path.clone())}}|${{ostr(r.handle.clone())}}|${{ou64(r.file_size_bytes)}}|${{obytes(r.file_sha256.clone())}}|${{obytes(r.file_enc_sha256.clone())}}"
+}}
+
+priv fn patch_proj(p: {P}.SyncdPatch) -> str {{
+    let muts = ""
+    let first = true
+    for m in p.mutations.clone() {{
+        if !first {{ muts.push(";") }}
+        first = false
+        muts.push(mutation_proj(m.clone()))
+    }}
+    "${{bstr(p.version_present)}}|${{ou64(p.version)}}|[${{muts}}]|${{bstr(p.external_present)}}|${{external_proj(p.external.clone())}}|${{obytes(p.snapshot_mac.clone())}}|${{obytes(p.patch_mac.clone())}}|${{bstr(p.key_id_present)}}|${{obytes(p.key_id.clone())}}|${{bstr(p.exit_code_present)}}|${{ou64(p.device_index.map {{ move d => d.to_u64() }})}}|${{obytes(p.client_debug_data.clone())}}"
+}}
+
+priv fn snapshot_proj(s: {P}.SyncdSnapshot) -> str {{
+    let recs = ""
+    let first = true
+    for r in s.records.clone() {{
+        if !first {{ recs.push(";") }}
+        first = false
+        recs.push(record_proj(r.clone()))
+    }}
+    "${{bstr(s.version_present)}}|${{ou64(s.version)}}|[${{recs}}]|${{obytes(s.mac.clone())}}|${{bstr(s.key_id_present)}}|${{obytes(s.key_id.clone())}}"
+}}
+
+priv fn debug_proj(d: {P}.PatchDebugData) -> str {{
+    "${{obytes(d.current_lthash.clone())}}|${{obytes(d.new_lthash.clone())}}|${{obytes(d.patch_version.clone())}}|${{obytes(d.collection_name.clone())}}|${{obytes(d.first_four_bytes_from_a_hash_of_snapshot_mac_key.clone())}}|${{obytes(d.new_lthash_subtract.clone())}}|${{oi32(d.number_add)}}|${{oi32(d.number_remove)}}|${{oi32(d.number_override)}}|${{oi32(d.sender_platform)}}|${{obool(d.is_sender_primary)}}"
+}}
+
+priv fn verr_proj(e: {P}.ValidationError) -> str {{
+    "err|${{e.class}}|${{ostr(e.metric.clone())}}|${{e.message}}"
+}}
+
+'''
+
+
+def _bool(v) -> str:
+    return "true" if v else "false"
+
+
+def _obytes(v) -> str:
+    return "Option.None" if v is None else f'Option.Some(hexv("{v}"))'
+
+
+def _ostr(v) -> str:
+    return "Option.None" if v is None else f"Option.Some({blood_str(v)})"
+
+
+def _onum(v) -> str:
+    return "Option.None" if v is None else f"Option.Some({v})"
+
+
+def record_lit(j) -> str:
+    return (
+        f"{P}.SyncdRecord {{ index_present: {_bool(j['ip'])}, "
+        f"index_blob: {_obytes(j['ib'])}, value_present: {_bool(j['vp'])}, "
+        f"value_blob: {_obytes(j['vb'])}, key_id_present: {_bool(j['kp'])}, "
+        f"key_id: {_obytes(j['kid'])} }}"
+    )
+
+
+def mutation_lit(j) -> str:
+    return (
+        f"{P}.SyncdMutation {{ operation: {_onum(j['op'])}, "
+        f"record_present: {_bool(j['rp'])}, record: {record_lit(j['record'])} }}"
+    )
+
+
+def external_lit(j) -> str:
+    return (
+        f"{P}.ExternalBlobReference {{ media_key: {_obytes(j['mk'])}, "
+        f"direct_path: {_ostr(j['dp'])}, handle: {_ostr(j['handle'])}, "
+        f"file_size_bytes: {_onum(j['fsb'])}, file_sha256: {_obytes(j['sha'])}, "
+        f"file_enc_sha256: {_obytes(j['enc'])} }}"
+    )
+
+
+def patch_lit(j) -> str:
+    muts = ", ".join(mutation_lit(m) for m in j["muts"])
+    return (
+        f"{P}.SyncdPatch {{ version_present: {_bool(j['vp'])}, version: {_onum(j['v'])}, "
+        f"mutations: [{muts}], external_present: {_bool(j['ep'])}, "
+        f"external: {external_lit(j['ext'])}, snapshot_mac: {_obytes(j['smac'])}, "
+        f"patch_mac: {_obytes(j['pmac'])}, key_id_present: {_bool(j['kp'])}, "
+        f"key_id: {_obytes(j['kid'])}, exit_code_present: {_bool(j['exit'])}, "
+        f"device_index: {_onum(j['dev'])}, client_debug_data: {_obytes(j['debug'])} }}"
+    )
+
+
+def snapshot_lit(j) -> str:
+    recs = ", ".join(record_lit(r) for r in j["records"])
+    return (
+        f"{P}.SyncdSnapshot {{ version_present: {_bool(j['vp'])}, version: {_onum(j['v'])}, "
+        f"records: [{recs}], mac: {_obytes(j['mac'])}, "
+        f"key_id_present: {_bool(j['kp'])}, key_id: {_obytes(j['kid'])} }}"
+    )
+
+
+def debug_lit(j) -> str:
+    primary = "Option.None" if j["primary"] is None else f"Option.Some({_bool(j['primary'])})"
+    return (
+        f"{P}.PatchDebugData {{ current_lthash: {_obytes(j['cur'])}, "
+        f"new_lthash: {_obytes(j['new'])}, patch_version: {_obytes(j['pv'])}, "
+        f"collection_name: {_obytes(j['coll'])}, "
+        f"first_four_bytes_from_a_hash_of_snapshot_mac_key: {_obytes(j['first4'])}, "
+        f"new_lthash_subtract: {_obytes(j['sub'])}, number_add: {_onum(j['add'])}, "
+        f"number_remove: {_onum(j['remove'])}, number_override: {_onum(j['over'])}, "
+        f"sender_platform: {_onum(j['platform'])}, is_sender_primary: {primary} }}"
+    )
+
+
+def action_lit(j) -> str:
+    return (
+        f"{P}.SyncActionData {{ index: {_obytes(j['index'])}, "
+        f"value_present: {_bool(j['vp'])}, value_bytes: {_obytes(j['vb'])}, "
+        f"timestamp: {_onum(j['ts'])}, padding: {_obytes(j['pad'])}, "
+        f"version: {_onum(j['ver'])} }}"
+    )
+
+
+def _try_ok(expr: str, ok: str = '"ok"') -> str:
+    return (
+        f"let out = try {{\n        {expr}\n        {ok}\n    }} catch {{\n"
+        f"        e => verr_proj(e)\n    }}\n    assert out == EXPECT"
+    )
+
+
+def gen_check_9b(case: dict, expect: str) -> str | None:
+    kind = case["kind"]
+    inp = case["input"]
+    if kind == "validate.external":
+        body = _try_ok(f"{P}.validate_external_reference({blood_str(inp['coll'])}, {external_lit(inp['ext'])})?")
+    elif kind == "validate.mutation":
+        body = _try_ok(f"{P}.validate_mutation({blood_str(inp['coll'])}, {mutation_lit(inp['mut'])})?")
+    elif kind == "validate.patch":
+        body = (
+            f"let out = try {{\n"
+            f"        let v = {P}.validate_patch({blood_str(inp['coll'])}, {patch_lit(inp['patch'])})?\n"
+            f"        let dbg = match v.debug_data.clone() {{\n"
+            f"            Option.Some(d) => debug_proj(d),\n"
+            f"            Option.None => \"null\",\n"
+            f"        }}\n"
+            f"        \"ok|external=${{bstr(v.external)}}|exit=${{bstr(v.exit_code_present)}}|debug=${{dbg}}\"\n"
+            f"    }} catch {{\n        e => verr_proj(e)\n    }}\n"
+            f"    assert out == EXPECT"
+        )
+    elif kind == "validate.snapshot":
+        body = _try_ok(f"{P}.validate_snapshot({blood_str(inp['coll'])}, {snapshot_lit(inp['snap'])})?")
+    elif kind == "validate.set":
+        items = ", ".join(
+            f"{P}.SetMutationInput {{ index: {blood_str(i['index'])}, version: {i['version']}, "
+            f"key_id: hexv(\"{i['kid']}\"), index_mac: hexv(\"{i['imac']}\"), "
+            f"value_mac: hexv(\"{i['vmac']}\"), collection: {blood_str(i['coll'])}, "
+            f"binary_sync_data: hexv(\"{i['data']}\") }}"
+            for i in inp["inputs"]
+        )
+        body = (
+            f"let inputs: Vec<{P}.SetMutationInput> = [{items}]\n"
+            f"    let out = try {{\n"
+            f"        let ts = {P}.validate_set_mutations({blood_str(inp['coll'])}, inputs)?\n"
+            f"        let joined = \"\"\n"
+            f"        let first = true\n"
+            f"        for t in ts {{\n"
+            f"            if !first {{ joined.push(\",\") }}\n"
+            f"            first = false\n"
+            f"            joined.push(\"${{t}}\")\n"
+            f"        }}\n"
+            f"        \"ok|${{joined}}\"\n"
+            f"    }} catch {{\n        e => verr_proj(e)\n    }}\n"
+            f"    assert out == EXPECT"
+        )
+    elif kind == "validate.dup_version":
+        versions = ", ".join(str(v) for v in inp["versions"])
+        body = (
+            f"let versions: Vec<u64> = [{versions}]\n    "
+            + _try_ok(f"{P}.validate_no_duplicate_patch_version(versions)?")
+        )
+    elif kind == "validate.same_index":
+        muts = ", ".join(
+            f"{P}.BatchMutation {{ index: {blood_str(m['index'])}, operation: {m['op']}, "
+            f"binary_sync_data: [], key_id: [] }}"
+            for m in inp["muts"]
+        )
+        if inp["kind"].startswith("other:"):
+            kind_lit = f"{P}.SyncDataType.Other({blood_str(inp['kind'][6:])})"
+        else:
+            kind_lit = f"{P}.SyncDataType.{inp['kind'].capitalize()}"
+        layer = "FailingInspect" if inp["inspect_fail"] else "Recording"
+        body = (
+            f"let muts: Vec<{P}.BatchMutation> = [{muts}]\n"
+            f"    let cell = {P}.batch_diagnostics_cell()\n"
+            f"    let result = provide {{ {P}.BatchDiagnostics.{layer}(cell.share()) }} {{\n"
+            f"        try {{\n"
+            f"            {P}.validate_no_same_index(muts, {kind_lit})?\n"
+            f"            \"ok\"\n"
+            f"        }} catch {{\n            e => verr_proj(e)\n        }}\n"
+            f"    }}\n"
+            f"    let events = cell.with_mutex {{ mut e => e.clone() }}\n"
+            f"    std.sync.Shared.release_mutex(move cell)\n"
+            f"    let joined = \"\"\n"
+            f"    let first = true\n"
+            f"    for ev in events {{\n"
+            f"        if !first {{ joined.push(\";\") }}\n"
+            f"        first = false\n"
+            f"        joined.push(ev.clone())\n"
+            f"    }}\n"
+            f"    assert \"${{result}}|${{joined}}\" == EXPECT"
+        )
+    elif kind.startswith("proto.decode_"):
+        what = kind[len("proto.decode_"):]
+        proj = {
+            "patch": "patch_proj",
+            "snapshot": "snapshot_proj",
+            "external": "external_proj",
+            "debug": "debug_proj",
+            "record": "record_proj",
+            "mutation": "mutation_proj",
+        }.get(what)
+        if what == "action":
+            ok = (
+                '"ok|${obytes(a.index.clone())}|${bstr(a.value_present)}|'
+                '${obytes(a.value_bytes.clone())}|${oi64(a.timestamp)}|'
+                '${obytes(a.padding.clone())}|${oi32(a.version)}"'
+            )
+        else:
+            ok = f'"ok|${{{proj}(a)}}"'
+        body = (
+            f"let out = try {{\n"
+            f"        let a = {P}.decode_{ {'patch':'syncd_patch','snapshot':'syncd_snapshot','external':'external_blob_reference','debug':'patch_debug_data','action':'sync_action_data','record':'syncd_record','mutation':'syncd_mutation'}[what] }(hexv(\"{inp}\"))?\n"
+            f"        {ok}\n"
+            f"    }} catch {{\n        e => \"err|${{e.message()}}\"\n    }}\n"
+            f"    assert out == EXPECT"
+        )
+    elif kind.startswith("proto.encode_"):
+        what = kind[len("proto.encode_"):]
+        lit = {
+            "patch": patch_lit,
+            "snapshot": snapshot_lit,
+            "external": external_lit,
+            "debug": debug_lit,
+            "record": record_lit,
+            "mutation": mutation_lit,
+            "action": action_lit,
+        }[what](inp)
+        fn = {
+            "patch": "encode_syncd_patch",
+            "snapshot": "encode_syncd_snapshot",
+            "external": "encode_external_blob_reference",
+            "debug": "encode_patch_debug_data",
+            "record": "encode_syncd_record",
+            "mutation": "encode_syncd_mutation",
+            "action": "encode_sync_action_data",
+        }[what]
+        body = (
+            f"let out = try {{\n"
+            f"        hex_of({P}.{fn}({lit})?)\n"
+            f"    }} catch {{\n        e => \"err|${{e.message()}}\"\n    }}\n"
+            f"    assert out == EXPECT"
+        )
+    else:
+        return None
+    return body.replace("EXPECT", expect)
+
 
 def blood_str(s: str) -> str:
     return f'str_of_hex("{s.encode("utf-8").hex()}")'
@@ -144,7 +452,9 @@ def gen_check(case: dict) -> list[str]:
             f"    assert schema_proj(s) == {expect}"
         )
     else:
-        raise ValueError(f"unknown kind {kind}")
+        body = gen_check_9b(case, expect)
+        if body is None:
+            raise ValueError(f"unknown kind {kind}")
     return body.split("\n")
 
 
@@ -175,7 +485,7 @@ def main() -> int:
         if len(checks) != len(wanted):
             print(f"unknown check ids: {wanted - {c['id'] for c in checks}}", file=sys.stderr)
             return 2
-    lines = [PRELUDE]
+    lines = [PRELUDE + PRELUDE_9B]
     for check in checks:
         case = fixtures[check["fixture"]][check["index"]]
         assert case["kind"] == check["kind"]

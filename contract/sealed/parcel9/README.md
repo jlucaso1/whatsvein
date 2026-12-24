@@ -16,7 +16,10 @@ gaps are in `coverage.md`.
 
 - `PUBLIC_SPEC.md` - spec handed to the Author. No expected vectors.
 - `fixtures/schemas.json` - slice 9a registry, lookup, patch name,
-  known command and sanitize cases.
+  known command and sanitize cases (254 checks).
+- `fixtures/validation.json` - slice 9b presence, order, safe-integer,
+  decoded SET and batch diagnostic cases.
+- `fixtures/proto.json` - slice 9b Syncd wire decode/encode cases.
 - `checks.json` and `checks.md` - numbered checks from the extractor.
 - `checks/run_checks.py` - sealed runner.
 - `coverage.md` - inventory, mapping, declared gaps.
