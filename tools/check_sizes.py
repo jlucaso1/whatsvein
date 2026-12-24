@@ -16,7 +16,7 @@ SUFFIXES = (".blood", ".py", ".sh")
 ROOTS = ("parcels", "verifier", "tools", "bench")
 SKIP_DIRS = frozenset({".git", ".blood", "target", "__pycache__",
                        ".oracle-target", ".work", ".work-selftest"})
-SKIP_PATHS = (Path("tools") / "blood-0.0.19",)
+SKIP_PATHS = (Path("tools") / "blood-0.0.22",)
 
 
 def scan(root: Path) -> dict[str, int]:

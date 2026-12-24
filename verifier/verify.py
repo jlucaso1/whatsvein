@@ -144,7 +144,7 @@ def main() -> int:
     ap.add_argument("--candidate", type=Path, default=None,
                     help="candidate dir (default: <root>/parcels/parcel0-spike)")
     ap.add_argument("--blood", type=Path, default=None,
-                    help="blood binary (default: <root>/tools/blood-0.0.19/blood)")
+                    help="blood binary (default: <root>/tools/blood-0.0.22/blood)")
     ap.add_argument("--parcel", default="parcel0")
     ap.add_argument("--out", type=Path, default=None, help="verdict JSON path")
     ap.add_argument("--text-out", type=Path, default=None, help="verdict text path")
@@ -163,7 +163,7 @@ def main() -> int:
     root = args.root.resolve()
     contract = (args.contract or root / "contract" / "sealed" / "parcel0").resolve()
     candidate = (args.candidate or root / "parcels" / "parcel0-spike").resolve()
-    blood = (args.blood or root / "tools" / "blood-0.0.19" / "blood").resolve()
+    blood = (args.blood or root / "tools" / "blood-0.0.22" / "blood").resolve()
     out_json = (args.out or here / "verdict.json").resolve()
     out_text = (args.text_out or here / "verdict.txt").resolve()
 

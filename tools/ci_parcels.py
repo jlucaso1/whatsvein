@@ -3,7 +3,7 @@
 
 Exit 1 only for a failure that tools/known_failures.txt does not list. Test
 counts and verifier metrics go to stdout and to $GITHUB_STEP_SUMMARY when set.
-Blood 0.0.19 has no coverage report, so counts and metrics are the report.
+Blood 0.0.22 has no coverage report, so counts and metrics are the report.
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ def main() -> int:
     args = ap.parse_args()
 
     root = args.root.resolve()
-    blood = args.blood or root / "tools" / "blood-0.0.19" / "blood"
+    blood = args.blood or root / "tools" / "blood-0.0.22" / "blood"
     if not blood.is_file():
         found = shutil.which("blood")
         blood = Path(found) if found else blood
