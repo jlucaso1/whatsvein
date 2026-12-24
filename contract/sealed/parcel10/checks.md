@@ -1,6 +1,6 @@
-# Parcel 10 slice 10a sealed checks
+# Parcel 10 slices 10a and 10c sealed checks
 
-347 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+537 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -349,3 +349,193 @@
 - P10-345 invariant.wire_enum_roundtrip None: wire enum roundtrip
 - P10-346 invariant.dedup_idempotent None: dedup idempotent
 - P10-347 invariant.lock_order_total None: lock order antisymmetry
+- P10-348 send_constants None: send stanza and retry constants
+- P10-349 stanza_type 0: stanza type Text
+- P10-350 stanza_type 1: stanza type Media
+- P10-351 stanza_type 2: stanza type Reaction
+- P10-352 stanza_type 3: stanza type Poll
+- P10-353 stanza_type 4: stanza type Event
+- P10-354 stanza_type 5: stanza type Pay
+- P10-355 ciphertext_kind 0: ciphertext kind Whisper
+- P10-356 ciphertext_kind 1: ciphertext kind PreKey
+- P10-357 ciphertext_kind 2: ciphertext kind SenderKey
+- P10-358 ciphertext_kind 3: ciphertext kind Plaintext
+- P10-359 addressing_mode 0: addressing mode Pn
+- P10-360 addressing_mode 1: addressing mode Lid
+- P10-361 message_category 0: message category Empty
+- P10-362 message_category 1: message category Peer
+- P10-363 message_category_other None: message category fallback
+- P10-364 recipient_fanout 0: recipient fanout partial
+- P10-365 recipient_fanout 1: recipient fanout partial
+- P10-366 recipient_fanout 2: recipient fanout partial
+- P10-367 recipient_fanout 3: recipient fanout partial
+- P10-368 recipient_fanout 4: recipient fanout partial
+- P10-369 send_error 0: NoRecipientDeviceError EncryptionFailed
+- P10-370 send_error 1: NoRecipientDeviceError Unresolved
+- P10-371 send_error 2: DmStanzaError DeviceIdentity
+- P10-372 send_error 3: DmStanzaError SessionSetup
+- P10-373 send_error 4: DmStanzaError NoRecipientEncryptionFailed
+- P10-374 send_error 5: DmStanzaError NoRecipientUnresolved
+- P10-375 send_error 6: DmStanzaError NoOwnDevice
+- P10-376 send_error 7: SessionPreflightError Load
+- P10-377 send_error 8: SessionPreflightError Restore
+- P10-378 send_error 9: PeerStanzaError DeviceIdentity
+- P10-379 send_error 10: PeerStanzaError PreflightLoad
+- P10-380 send_error 11: PeerStanzaError PreflightRestore
+- P10-381 send_error 12: PeerStanzaError Signal
+- P10-382 send_error 13: PeerStanzaError MissingDeviceIdentity
+- P10-383 send_error 14: PeerStanzaError UnexpectedCiphertext
+- P10-384 send_error 15: GroupStanzaError DeviceIdentity
+- P10-385 send_error 16: GroupStanzaError Resolver
+- P10-386 send_error 17: GroupStanzaError MissingDistributionTargets
+- P10-387 send_error 18: GroupStanzaError MissingResolvedAddress
+- P10-388 send_error 19: GroupStanzaError SessionSetup
+- P10-389 send_error 20: GroupStanzaError RequiredDistribution
+- P10-390 send_error 21: GroupStanzaError SenderKeyCreation
+- P10-391 send_error 22: GroupStanzaError GroupEncrypt
+- P10-392 send_error 23: RequiredDistributionCause Device
+- P10-393 send_error 24: RequiredDistributionCause Incomplete
+- P10-394 send_error 25: RequiredDistributionCause PrimaryIncomplete
+- P10-395 send_error 26: RequiredDistributionCause SessionSetup
+- P10-396 send_error 27: PairwiseRetryError InvalidEncryptionTarget
+- P10-397 send_error 28: PairwiseRetryError InvalidDirectDestination
+- P10-398 send_error 29: PairwiseRetryError InvalidDirectRecipient
+- P10-399 send_error 30: PairwiseRetryError InvalidParticipant
+- P10-400 send_error 31: PairwiseRetryError MissingAddressingMode
+- P10-401 send_error 32: PairwiseRetryError UnexpectedAddressingMode
+- P10-402 send_error 33: PairwiseRetryError InvalidParticipantDestination
+- P10-403 send_error 34: PairwiseRetryError MissingMessageId
+- P10-404 send_error 35: PairwiseRetryError InvalidRetryCount
+- P10-405 send_error 36: PairwiseRetryError MissingDeviceIdentity
+- P10-406 send_error 37: PairwiseRetryError UnexpectedCiphertext
+- P10-407 send_error 38: PairwiseRetryError DeviceIdentity
+- P10-408 send_error 39: PairwiseRetryError PreflightLoad
+- P10-409 send_error 40: PairwiseRetryError PreflightRestore
+- P10-410 send_error 41: PairwiseRetryError Signal
+- P10-411 primary_rejected None: primary device rejected message
+- P10-412 distribution_policy None: sender key distribution policy
+- P10-413 dm_partition 0: dm device partition
+- P10-414 dm_partition 1: dm device partition
+- P10-415 dm_partition 2: dm device partition
+- P10-416 dm_partition 3: dm device partition
+- P10-417 dm_partition 4: dm device partition
+- P10-418 skdm_retain None: skdm distribution target retention
+- P10-419 reportable_retain None: reportable sender key retention
+- P10-420 group_phash_set 0: group phash set and hash
+- P10-421 group_phash_set 1: group phash set and hash
+- P10-422 group_phash_set 2: group phash set and hash
+- P10-423 group_phash_set 3: group phash set and hash
+- P10-424 group_phash_set 4: group phash set and hash
+- P10-425 participant_hash 0: participant list hash
+- P10-426 participant_hash 1: participant list hash
+- P10-427 participant_hash 2: participant list hash
+- P10-428 participant_hash 3: participant list hash
+- P10-429 participant_hash 4: participant list hash
+- P10-430 bcl_hash None: broadcast contact list hash validation
+- P10-431 group_delta None: group repair device delta
+- P10-432 stale_users None: stale device user selection
+- P10-433 status_participants None: status participant assembly
+- P10-434 pairwise_route None: pairwise retry route validation
+- P10-435 pairwise_request None: pairwise retry request validation
+- P10-436 retry_count 0: retry count None
+- P10-437 retry_count 1: retry count ''
+- P10-438 retry_count 2: retry count '0'
+- P10-439 retry_count 3: retry count '1'
+- P10-440 retry_count 4: retry count '4'
+- P10-441 retry_count 5: retry count '5'
+- P10-442 retry_count 6: retry count '256'
+- P10-443 retry_count 7: retry count '999999999999'
+- P10-444 retry_count 8: retry count '-1'
+- P10-445 retry_count 9: retry count '-99'
+- P10-446 retry_count 10: retry count '+3'
+- P10-447 retry_count 11: retry count ' 2'
+- P10-448 retry_count 12: retry count '\t\n3abc'
+- P10-449 retry_count 13: retry count '1.5'
+- P10-450 retry_count 14: retry count '5abc'
+- P10-451 retry_count 15: retry count 'abc'
+- P10-452 retry_count 16: retry count '+'
+- P10-453 retry_count 17: retry count '-'
+- P10-454 retry_count 18: retry count '  '
+- P10-455 retry_count 19: retry count '\xa02'
+- P10-456 retry_count 20: retry count '\x852'
+- P10-457 retry_count 21: retry count '\ufeff2'
+- P10-458 retry_count 22: retry count '04'
+- P10-459 retry_count 23: retry count '  +4x'
+- P10-460 retry_count 24: retry count '3 '
+- P10-461 retry_reason 0: retry reason UnknownError
+- P10-462 retry_reason 1: retry reason NoSession
+- P10-463 retry_reason 2: retry reason InvalidKey
+- P10-464 retry_reason 3: retry reason InvalidKeyId
+- P10-465 retry_reason 4: retry reason InvalidMessage
+- P10-466 retry_reason 5: retry reason InvalidSignature
+- P10-467 retry_reason 6: retry reason FutureMessage
+- P10-468 retry_reason 7: retry reason BadMac
+- P10-469 retry_reason 8: retry reason InvalidSession
+- P10-470 retry_reason 9: retry reason InvalidMsgKey
+- P10-471 retry_reason 10: retry reason BadBroadcastEphemeralSetting
+- P10-472 retry_reason 11: retry reason UnknownCompanionNoPrekey
+- P10-473 retry_reason 12: retry reason AdvFailure
+- P10-474 retry_reason 13: retry reason StatusRevokeDelay
+- P10-475 retry_reason_unknown None: retry reason unknown code
+- P10-476 session_recreation None: session recreation policy
+- P10-477 registration None: registration mismatch and id parse
+- P10-478 base_key_action None: base key action thresholds
+- P10-479 include_keys None: retry key inclusion policy
+- P10-480 receipt_meta_mode None: receipt meta mode gate
+- P10-481 audience_envelope None: group audience envelope roundtrip
+- P10-482 audience_envelope_bad None: group audience envelope rejects
+- P10-483 group_retry_authorized None: group retry authorization
+- P10-484 receipt_visibility None: receipt visibility self only
+- P10-485 receipt_chunks None: receipt aggregate chunk sizes
+- P10-486 receipt_addressing None: simple receipt addressing
+- P10-487 delivery_receipt None: delivery receipt model
+- P10-488 nack_reason 0: nack reason UnsupportedMessage
+- P10-489 nack_reason 1: nack reason StaleGroupAddressingMode
+- P10-490 nack_reason 2: nack reason NewChatMessagesCapped
+- P10-491 nack_reason 3: nack reason ParsingError
+- P10-492 nack_reason 4: nack reason UnrecognizedStanza
+- P10-493 nack_reason 5: nack reason UnrecognizedStanzaClass
+- P10-494 nack_reason 6: nack reason UnrecognizedStanzaType
+- P10-495 nack_reason 7: nack reason InvalidProtobuf
+- P10-496 nack_reason 8: nack reason InvalidHostedCompanionStanza
+- P10-497 nack_reason 9: nack reason MissingMessageSecret
+- P10-498 nack_reason 10: nack reason SignalErrorOldCounter
+- P10-499 nack_reason 11: nack reason MessageDeletedOnPeer
+- P10-500 nack_reason 12: nack reason UnhandledError
+- P10-501 nack_reason 13: nack reason UnsupportedAdminRevoke
+- P10-502 nack_reason 14: nack reason UnsupportedLIDGroup
+- P10-503 nack_reason 15: nack reason DBOperationFailed
+- P10-504 nack_unknown None: nack reason unknown code
+- P10-505 nack_gates None: nack class and failure reason gates
+- P10-506 ack_decision 0: ack phash bind and 421 decision
+- P10-507 ack_decision 1: ack phash bind and 421 decision
+- P10-508 ack_decision 2: ack phash bind and 421 decision
+- P10-509 ack_decision 3: ack phash bind and 421 decision
+- P10-510 ack_decision 4: ack phash bind and 421 decision
+- P10-511 ack_decision 5: ack phash bind and 421 decision
+- P10-512 ack_decision 6: ack phash bind and 421 decision
+- P10-513 ack_decision 7: ack phash bind and 421 decision
+- P10-514 ack_decision 8: ack phash bind and 421 decision
+- P10-515 ack_decision 9: ack phash bind and 421 decision
+- P10-516 ack_decision 10: ack phash bind and 421 decision
+- P10-517 ack_decision 11: ack phash bind and 421 decision
+- P10-518 ack_decision 12: ack phash bind and 421 decision
+- P10-519 ack_decision 13: ack phash bind and 421 decision
+- P10-520 ack_decision 14: ack phash bind and 421 decision
+- P10-521 ack_decision 15: ack phash bind and 421 decision
+- P10-522 ack_decision 16: ack phash bind and 421 decision
+- P10-523 ack_decision 17: ack phash bind and 421 decision
+- P10-524 ack_decision 18: ack phash bind and 421 decision
+- P10-525 ack_decision 19: ack phash bind and 421 decision
+- P10-526 ack_decision 20: ack phash bind and 421 decision
+- P10-527 ack_decision 21: ack phash bind and 421 decision
+- P10-528 ack_decision 22: ack phash bind and 421 decision
+- P10-529 ack_decision 23: ack phash bind and 421 decision
+- P10-530 ack_decision 24: ack phash bind and 421 decision
+- P10-531 ack_decision 25: ack phash bind and 421 decision
+- P10-532 ack_decision 26: ack phash bind and 421 decision
+- P10-533 ack_decision 27: ack phash bind and 421 decision
+- P10-534 ack_decision 28: ack phash bind and 421 decision
+- P10-535 settlement_effect None: ack settlement service effect
+- P10-536 invariant.phash_order None: participant hash order free
+- P10-537 invariant.retry_cap None: retry count cap never wraps

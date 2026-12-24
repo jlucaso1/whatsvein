@@ -14,3 +14,11 @@ candidate. The Rust oracle was read, not executed, for this slice.
 ```sh
 python3 contract/sealed/parcel10/oracle/seal.py
 ```
+
+Slice 10c adds `send_fixture.py`, transcribed from `wacore/src/send.rs`
+and `send/{classify,dm,group,peer,status}.rs`, `wacore/src/messages.rs`
+(participant hash), `wacore/src/protocol/{retry,nack}.rs`,
+`wacore/src/types/message.rs` (addressing mode, message category),
+`src/receipt.rs`, `src/retry.rs` (audience envelope, group retry
+authorization), and `src/client/node_io.rs` (ack settlement). Same
+pin, read not executed.

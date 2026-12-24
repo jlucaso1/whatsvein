@@ -42,3 +42,20 @@ and sync engines.
 - Fixtures are transcribed from the oracle pin by `oracle/seal.py`
   and computed independently of the candidate; the Rust oracle was
   not executed for this slice.
+
+## Slice 10c covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/send.rs`, `send/dm.rs`, `send/group.rs`, `send/peer.rs`, `send/status.rs` | P: constants, fanout, error taxonomies, partition, retention, phash set, stale users, status assembly, pairwise route/request validation. Stanza preparation and encryption stay out. |
+| `wacore/src/send/classify.rs` | P: ciphertext-kind extraction only. Proto classification stays with the message parcel. |
+| `wacore/src/messages.rs` | P: participant list hash, BCL validation. |
+| `wacore/src/protocol/retry.rs` | C for the pure core; key-bundle node building stays with stanza building. |
+| `wacore/src/protocol/nack.rs` | C. |
+| `src/receipt.rs` | P: visibility, chunking, addressing, delivery model, nack gates. Node building and transport stay out. |
+| `src/retry.rs` | P: audience envelope, group retry authorization. Orchestration stays out. |
+| `src/client/node_io.rs` ack settlement | P: decision model plus settlement effect. Cache invalidation, repair, and bind writes stay with the client slice. |
+
+Slice 10c divergences: stale users return sorted where the oracle
+collects a hash set; error sources are message strings; the
+settlement effect records actions instead of performing them.
