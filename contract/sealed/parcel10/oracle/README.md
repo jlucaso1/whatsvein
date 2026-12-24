@@ -33,3 +33,7 @@ Slice 10d tables live in `seal_10d.py` (mobile environment,
 registration, session and binding models, history-sync models,
 media models), transcribed from the same pin; `seal.py` imports it
 so one command regenerates every slice.
+Slice 10g tables live in `seal_10g.py` (media HTTP/crypto pure
+models, signal-cache flush engine, session and sync engine state
+models), transcribed from the same pin; run it after `seal.py` and
+`seal10b.py`. It appends the 10g checks and reseals the manifest.

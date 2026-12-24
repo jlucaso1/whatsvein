@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a, 10b, 10c and 10d sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10g sealed checks
 
-900 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+1313 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -902,3 +902,416 @@
 - P10-898 b_trim 3: sent message trim target
 - P10-899 invariant.b_expiration_forward_only None: expiration never extends
 - P10-900 invariant.b_command_idempotent_salt None: history salt does not resurrect
+- P10-901 10g.constants None: media flush session sync constants
+- P10-902 10g.media_keys 0: hkdf media key expansion
+- P10-903 10g.media_keys 1: hkdf media key expansion
+- P10-904 10g.media_keys 2: hkdf media key expansion
+- P10-905 10g.media_keys 3: hkdf media key expansion
+- P10-906 10g.media_keys 4: hkdf media key expansion
+- P10-907 10g.aes_block 0: aes256 block vector
+- P10-908 10g.aes_block 1: aes256 block vector
+- P10-909 10g.encrypt 0: buffered media encrypt
+- P10-910 10g.encrypt 1: buffered media encrypt
+- P10-911 10g.encrypt 2: buffered media encrypt
+- P10-912 10g.encrypt 3: buffered media encrypt
+- P10-913 10g.encrypt 4: buffered media encrypt
+- P10-914 10g.encrypt 5: buffered media encrypt
+- P10-915 10g.encrypt 6: buffered media encrypt
+- P10-916 10g.encrypt 7: buffered media encrypt
+- P10-917 10g.encrypt 8: buffered media encrypt
+- P10-918 10g.encrypt_stream None: incremental encryptor emission
+- P10-919 10g.encrypt_live None: live encryptor needs random
+- P10-920 10g.decrypt_ok 0: verify and decrypt
+- P10-921 10g.decrypt_ok 1: verify and decrypt
+- P10-922 10g.decrypt_ok 2: verify and decrypt
+- P10-923 10g.decrypt_err 0: decrypt error order
+- P10-924 10g.decrypt_err 1: decrypt error order
+- P10-925 10g.decrypt_err 2: decrypt error order
+- P10-926 10g.decrypt_err 3: decrypt error order
+- P10-927 10g.decrypt_err 4: decrypt error order
+- P10-928 10g.decrypt_err 5: decrypt error order
+- P10-929 10g.decrypt_err 6: decrypt error order
+- P10-930 10g.decrypt_err 7: decrypt error order
+- P10-931 10g.plaintext_hash 0: plaintext sha256 validation
+- P10-932 10g.plaintext_hash 1: plaintext sha256 validation
+- P10-933 10g.decrypt_stream None: incremental decryptor emission
+- P10-934 10g.decrypt_stream_err 0: stream decrypt finish errors
+- P10-935 10g.decrypt_stream_err 1: stream decrypt finish errors
+- P10-936 10g.decrypt_stream_err 2: stream decrypt finish errors
+- P10-937 10g.decrypt_stream_err 3: stream decrypt finish errors
+- P10-938 10g.decrypt_stream_err 4: stream decrypt finish errors
+- P10-939 10g.decrypt_stream_err 5: stream decrypt finish errors
+- P10-940 10g.sidecar 0: streaming sidecar windows
+- P10-941 10g.sidecar 1: streaming sidecar windows
+- P10-942 10g.sidecar 2: streaming sidecar windows
+- P10-943 10g.sidecar 3: streaming sidecar windows
+- P10-944 10g.sidecar 4: streaming sidecar windows
+- P10-945 invariant.10g.encrypt_decrypt_roundtrip None: encrypt decrypt roundtrip invariant
+- P10-946 10g.http_models None: http request response error models
+- P10-947 10g.http_client_effect None: http client memory layer
+- P10-948 10g.metadata 0: download metadata validation
+- P10-949 10g.metadata 1: download metadata validation
+- P10-950 10g.metadata 2: download metadata validation
+- P10-951 10g.metadata 3: download metadata validation
+- P10-952 10g.metadata 4: download metadata validation
+- P10-953 10g.metadata 5: download metadata validation
+- P10-954 10g.metadata 6: download metadata validation
+- P10-955 10g.metadata 7: download metadata validation
+- P10-956 10g.metadata 8: download metadata validation
+- P10-957 10g.metadata 9: download metadata validation
+- P10-958 10g.metadata 10: download metadata validation
+- P10-959 10g.metadata 11: download metadata validation
+- P10-960 10g.metadata 12: download metadata validation
+- P10-961 10g.metadata 13: download metadata validation
+- P10-962 10g.prepare 0: download request preparation
+- P10-963 10g.prepare 1: download request preparation
+- P10-964 10g.prepare 2: download request preparation
+- P10-965 10g.prepare 3: download request preparation
+- P10-966 10g.prepare 4: download request preparation
+- P10-967 10g.prepare 5: download request preparation
+- P10-968 10g.prepare 6: download request preparation
+- P10-969 10g.prepare 7: download request preparation
+- P10-970 10g.prepare 8: download request preparation
+- P10-971 10g.prepare 9: download request preparation
+- P10-972 10g.prepare 10: download request preparation
+- P10-973 10g.prepare 11: download request preparation
+- P10-974 10g.prepare 12: download request preparation
+- P10-975 10g.prepare 13: download request preparation
+- P10-976 10g.prepare 14: download request preparation
+- P10-977 10g.prepare 15: download request preparation
+- P10-978 10g.prepare 16: download request preparation
+- P10-979 10g.prepare 17: download request preparation
+- P10-980 10g.prepare 18: download request preparation
+- P10-981 10g.prepare 19: download request preparation
+- P10-982 10g.prepare 20: download request preparation
+- P10-983 10g.prepare 21: download request preparation
+- P10-984 10g.prepare 22: download request preparation
+- P10-985 10g.prepare 23: download request preparation
+- P10-986 10g.prepare 24: download request preparation
+- P10-987 10g.prepare 25: download request preparation
+- P10-988 10g.prepare 26: download request preparation
+- P10-989 10g.prepare 27: download request preparation
+- P10-990 10g.same_host 0: media host comparison
+- P10-991 10g.same_host 1: media host comparison
+- P10-992 10g.same_host 2: media host comparison
+- P10-993 10g.same_host 3: media host comparison
+- P10-994 10g.same_host 4: media host comparison
+- P10-995 10g.same_host 5: media host comparison
+- P10-996 10g.profile 0: mobile media http profile validation
+- P10-997 10g.profile 1: mobile media http profile validation
+- P10-998 10g.profile 2: mobile media http profile validation
+- P10-999 10g.profile 3: mobile media http profile validation
+- P10-1000 10g.profile 4: mobile media http profile validation
+- P10-1001 10g.profile 5: mobile media http profile validation
+- P10-1002 10g.profile 6: mobile media http profile validation
+- P10-1003 10g.profile 7: mobile media http profile validation
+- P10-1004 10g.profile 8: mobile media http profile validation
+- P10-1005 10g.profile 9: mobile media http profile validation
+- P10-1006 10g.profile 10: mobile media http profile validation
+- P10-1007 10g.profile 11: mobile media http profile validation
+- P10-1008 10g.profile 12: mobile media http profile validation
+- P10-1009 10g.profile 13: mobile media http profile validation
+- P10-1010 10g.profile 14: mobile media http profile validation
+- P10-1011 10g.profile 15: mobile media http profile validation
+- P10-1012 10g.profile 16: mobile media http profile validation
+- P10-1013 10g.profile 17: mobile media http profile validation
+- P10-1014 10g.profile 18: mobile media http profile validation
+- P10-1015 10g.profile 19: mobile media http profile validation
+- P10-1016 10g.profile 20: mobile media http profile validation
+- P10-1017 10g.profile 21: mobile media http profile validation
+- P10-1018 10g.profile_native_apply None: native profile routes and headers
+- P10-1019 10g.upload_requests None: upload and resume request building
+- P10-1020 10g.progress 0: upload progress parsing
+- P10-1021 10g.progress 1: upload progress parsing
+- P10-1022 10g.progress 2: upload progress parsing
+- P10-1023 10g.progress 3: upload progress parsing
+- P10-1024 10g.progress 4: upload progress parsing
+- P10-1025 10g.progress 5: upload progress parsing
+- P10-1026 10g.progress 6: upload progress parsing
+- P10-1027 10g.progress 7: upload progress parsing
+- P10-1028 10g.progress 8: upload progress parsing
+- P10-1029 10g.progress 9: upload progress parsing
+- P10-1030 10g.progress 10: upload progress parsing
+- P10-1031 10g.progress 11: upload progress parsing
+- P10-1032 10g.progress 12: upload progress parsing
+- P10-1033 10g.progress 13: upload progress parsing
+- P10-1034 10g.resume_plan 0: upload resume plan
+- P10-1035 10g.resume_plan 1: upload resume plan
+- P10-1036 10g.resume_plan 2: upload resume plan
+- P10-1037 10g.resume_plan 3: upload resume plan
+- P10-1038 10g.resume_plan 4: upload resume plan
+- P10-1039 10g.resume_plan 5: upload resume plan
+- P10-1040 10g.status 0: media status classification
+- P10-1041 10g.status 1: media status classification
+- P10-1042 10g.status 2: media status classification
+- P10-1043 10g.status 3: media status classification
+- P10-1044 10g.status 4: media status classification
+- P10-1045 10g.status 5: media status classification
+- P10-1046 10g.status 6: media status classification
+- P10-1047 10g.status 7: media status classification
+- P10-1048 10g.status 8: media status classification
+- P10-1049 10g.status 9: media status classification
+- P10-1050 10g.status 10: media status classification
+- P10-1051 10g.download_decision 0: download retry decision
+- P10-1052 10g.download_decision 1: download retry decision
+- P10-1053 10g.download_decision 2: download retry decision
+- P10-1054 10g.download_decision 3: download retry decision
+- P10-1055 10g.download_decision 4: download retry decision
+- P10-1056 10g.download_decision 5: download retry decision
+- P10-1057 10g.download_decision 6: download retry decision
+- P10-1058 10g.download_decision 7: download retry decision
+- P10-1059 10g.download_decision 8: download retry decision
+- P10-1060 10g.download_decision 9: download retry decision
+- P10-1061 10g.download_decision 10: download retry decision
+- P10-1062 10g.download_decision 11: download retry decision
+- P10-1063 10g.download_decision 12: download retry decision
+- P10-1064 10g.upload_decision 0: upload retry decision
+- P10-1065 10g.upload_decision 1: upload retry decision
+- P10-1066 10g.upload_decision 2: upload retry decision
+- P10-1067 10g.upload_decision 3: upload retry decision
+- P10-1068 10g.upload_decision 4: upload retry decision
+- P10-1069 10g.upload_decision 5: upload retry decision
+- P10-1070 10g.upload_decision 6: upload retry decision
+- P10-1071 10g.upload_decision 7: upload retry decision
+- P10-1072 10g.upload_decision 8: upload retry decision
+- P10-1073 10g.upload_decision 9: upload retry decision
+- P10-1074 10g.upload_source None: upload source offset model
+- P10-1075 10g.flush_order None: flush phase order
+- P10-1076 10g.flush_collect 0: flush collection per phase
+- P10-1077 10g.flush_collect 1: flush collection per phase
+- P10-1078 10g.flush_collect 2: flush collection per phase
+- P10-1079 10g.flush_apply 0: flush outcome application
+- P10-1080 10g.flush_apply 1: flush outcome application
+- P10-1081 10g.flush_apply 2: flush outcome application
+- P10-1082 10g.flush_apply 3: flush outcome application
+- P10-1083 10g.flush_apply 4: flush outcome application
+- P10-1084 10g.flush_apply 5: flush outcome application
+- P10-1085 10g.flush_apply 6: flush outcome application
+- P10-1086 10g.flush_apply 7: flush outcome application
+- P10-1087 10g.prekey_probe 0: consumed prekey probe
+- P10-1088 10g.prekey_probe 1: consumed prekey probe
+- P10-1089 10g.prekey_probe 2: consumed prekey probe
+- P10-1090 10g.prekey_probe 3: consumed prekey probe
+- P10-1091 10g.prekey_probe 4: consumed prekey probe
+- P10-1092 10g.prekey_probe 5: consumed prekey probe
+- P10-1093 10g.prekey_probe 6: consumed prekey probe
+- P10-1094 10g.prekey_probe_backend 0: prekey backend probe
+- P10-1095 10g.prekey_probe_backend 1: prekey backend probe
+- P10-1096 10g.prekey_probe_backend 2: prekey backend probe
+- P10-1097 10g.prekey_probe_backend 3: prekey backend probe
+- P10-1098 10g.prekey_probe_backend 4: prekey backend probe
+- P10-1099 10g.prekey_probe_backend 5: prekey backend probe
+- P10-1100 10g.prekey_retire 0: prekey retirement decision
+- P10-1101 10g.prekey_retire 1: prekey retirement decision
+- P10-1102 10g.prekey_retire 2: prekey retirement decision
+- P10-1103 10g.prekey_retire 3: prekey retirement decision
+- P10-1104 10g.prekey_retire 4: prekey retirement decision
+- P10-1105 10g.flush_engine 0: flush engine happy
+- P10-1106 10g.flush_engine 1: flush engine sessions_write_fails
+- P10-1107 10g.flush_engine 2: flush engine sender_write_fails_delete_runs
+- P10-1108 10g.flush_engine 3: flush engine sender_delete_fails_wrapped
+- P10-1109 10g.flush_engine 4: flush engine identities_delete_fails_stops_sender
+- P10-1110 10g.flush_engine 5: flush engine kyber_retires_with_batch
+- P10-1111 10g.flush_engine 6: flush engine probe_row_decodes
+- P10-1112 10g.flush_engine 7: flush engine probe_no_row_absent_acked
+- P10-1113 10g.flush_engine 8: flush engine deferred_restores_marker
+- P10-1114 10g.flush_engine 9: flush engine prekey_error_restores_marker
+- P10-1115 10g.flush_engine 10: flush engine empty_flush_no_calls
+- P10-1116 10g.flush_engine 11: flush engine stale_intent_defers
+- P10-1117 10g.flush_scheduler 0: coalesced flush schedule
+- P10-1118 10g.flush_scheduler 1: coalesced flush schedule
+- P10-1119 10g.flush_scheduler 2: coalesced flush schedule
+- P10-1120 10g.flush_scheduler 3: coalesced flush schedule
+- P10-1121 10g.flush_scheduler 4: coalesced flush schedule
+- P10-1122 10g.flush_scheduler 5: coalesced flush schedule
+- P10-1123 10g.flush_scheduler 6: coalesced flush schedule
+- P10-1124 10g.flush_scheduler 7: coalesced flush schedule
+- P10-1125 10g.flush_settle 0: coalesced flush settle
+- P10-1126 10g.flush_settle 1: coalesced flush settle
+- P10-1127 10g.flush_settle 2: coalesced flush settle
+- P10-1128 10g.flush_settle 3: coalesced flush settle
+- P10-1129 10g.flush_settle 4: coalesced flush settle
+- P10-1130 10g.flush_backoff 0: coalesced flush retry backoff
+- P10-1131 10g.flush_backoff 1: coalesced flush retry backoff
+- P10-1132 10g.flush_backoff 2: coalesced flush retry backoff
+- P10-1133 10g.flush_backoff 3: coalesced flush retry backoff
+- P10-1134 10g.flush_backoff 4: coalesced flush retry backoff
+- P10-1135 10g.flush_backoff 5: coalesced flush retry backoff
+- P10-1136 10g.flush_backoff 6: coalesced flush retry backoff
+- P10-1137 10g.flush_gate 0: pre-wire flush gate
+- P10-1138 10g.flush_gate 1: pre-wire flush gate
+- P10-1139 10g.flush_gate 2: pre-wire flush gate
+- P10-1140 10g.flush_gate 3: pre-wire flush gate
+- P10-1141 10g.fib 0: fibonacci backoff base
+- P10-1142 10g.fib 1: fibonacci backoff base
+- P10-1143 10g.fib 2: fibonacci backoff base
+- P10-1144 10g.fib 3: fibonacci backoff base
+- P10-1145 10g.fib 4: fibonacci backoff base
+- P10-1146 10g.fib 5: fibonacci backoff base
+- P10-1147 10g.fib 6: fibonacci backoff base
+- P10-1148 10g.fib 7: fibonacci backoff base
+- P10-1149 10g.fib 8: fibonacci backoff base
+- P10-1150 10g.fib 9: fibonacci backoff base
+- P10-1151 10g.fib 10: fibonacci backoff base
+- P10-1152 10g.fib 11: fibonacci backoff base
+- P10-1153 10g.backoff_delay 0: backoff delay sample
+- P10-1154 10g.backoff_delay 1: backoff delay sample
+- P10-1155 10g.backoff_delay 2: backoff delay sample
+- P10-1156 10g.backoff_delay 3: backoff delay sample
+- P10-1157 10g.backoff_delay 4: backoff delay sample
+- P10-1158 10g.backoff_delay 5: backoff delay sample
+- P10-1159 10g.backoff_delay 6: backoff delay sample
+- P10-1160 10g.backoff_delay 7: backoff delay sample
+- P10-1161 10g.backoff_reset 0: backoff stability reset
+- P10-1162 10g.backoff_reset 1: backoff stability reset
+- P10-1163 10g.backoff_reset 2: backoff stability reset
+- P10-1164 10g.backoff_reset 3: backoff stability reset
+- P10-1165 10g.backoff_reset 4: backoff stability reset
+- P10-1166 10g.next_attempt 0: backoff attempt saturation
+- P10-1167 10g.next_attempt 1: backoff attempt saturation
+- P10-1168 10g.next_attempt 2: backoff attempt saturation
+- P10-1169 10g.next_attempt 3: backoff attempt saturation
+- P10-1170 10g.next_attempt 4: backoff attempt saturation
+- P10-1171 10g.next_attempt 5: backoff attempt saturation
+- P10-1172 10g.reconnect_action 0: reconnect action
+- P10-1173 10g.reconnect_action 1: reconnect action
+- P10-1174 10g.reconnect_action 2: reconnect action
+- P10-1175 10g.reconnect_action 3: reconnect action
+- P10-1176 10g.generation 0: worker generation bound
+- P10-1177 10g.generation 1: worker generation bound
+- P10-1178 10g.generation 2: worker generation bound
+- P10-1179 10g.generation 3: worker generation bound
+- P10-1180 10g.lifecycle_error 0: lifecycle error message
+- P10-1181 10g.lifecycle_error 1: lifecycle error message
+- P10-1182 10g.lifecycle_error 2: lifecycle error message
+- P10-1183 10g.lifecycle_error 3: lifecycle error message
+- P10-1184 10g.lifecycle_error 4: lifecycle error message
+- P10-1185 10g.lifecycle_error 5: lifecycle error message
+- P10-1186 10g.lifecycle_error 6: lifecycle error message
+- P10-1187 10g.lifecycle_error 7: lifecycle error message
+- P10-1188 10g.lifecycle_error 8: lifecycle error message
+- P10-1189 10g.lifecycle_error 9: lifecycle error message
+- P10-1190 10g.lifecycle_error 10: lifecycle error message
+- P10-1191 10g.lifecycle 0: lifecycle default
+- P10-1192 10g.lifecycle 1: lifecycle connected_ready
+- P10-1193 10g.lifecycle 2: lifecycle second_driver_refused
+- P10-1194 10g.lifecycle 3: lifecycle attempt_twice_refused
+- P10-1195 10g.lifecycle 4: lifecycle pause_resume_stale_handshake
+- P10-1196 10g.lifecycle 5: lifecycle pause_connected_parks
+- P10-1197 10g.lifecycle 6: lifecycle pause_teardown_immediate_resume
+- P10-1198 10g.lifecycle 7: lifecycle shutdown_not_undone
+- P10-1199 10g.lifecycle 8: lifecycle forbidden_keeps_can_reach
+- P10-1200 10g.lifecycle 9: lifecycle released_lease_cannot_stop_new
+- P10-1201 10g.lifecycle 10: lifecycle cancelled_reader_cleanup
+- P10-1202 10g.lifecycle 11: lifecycle backoff_sample_bounded
+- P10-1203 10g.lifecycle 12: lifecycle backoff_grows_and_resets_after_stable
+- P10-1204 10g.lifecycle 13: lifecycle watchdog_forfeits_stability
+- P10-1205 10g.lifecycle 14: lifecycle rate_limit_pays_once_per_attempt
+- P10-1206 10g.lifecycle 15: lifecycle manual_reconnect_preserves_paid_penalty
+- P10-1207 10g.lifecycle 16: lifecycle manual_reconnect_attempt_four
+- P10-1208 10g.lifecycle 17: lifecycle expected_disconnect_connects
+- P10-1209 10g.lifecycle 18: lifecycle no_driver_stops_and_resets
+- P10-1210 10g.lifecycle 19: lifecycle disabled_policy_stops_without_reset
+- P10-1211 10g.lifecycle 20: lifecycle intent_composition
+- P10-1212 10g.lifecycle 21: lifecycle close_cause_consumed_once
+- P10-1213 10g.lifecycle 22: lifecycle stale_transport_ignored
+- P10-1214 10g.lifecycle 23: lifecycle cleanup_cancel_retry
+- P10-1215 10g.lifecycle 24: lifecycle claim_requires_established
+- P10-1216 10g.lifecycle 25: lifecycle abort_authentication
+- P10-1217 10g.lifecycle 26: lifecycle advance_generation
+- P10-1218 10g.lifecycle 27: lifecycle pause_refused_when_forbidden
+- P10-1219 10g.lifecycle 28: lifecycle direct_reader_cleanup_required
+- P10-1220 10g.exchange None: exchange typestate
+- P10-1221 10g.publication None: publication typestate
+- P10-1222 10g.retry_route 0: retry route stages
+- P10-1223 10g.retry_route 1: retry route stages
+- P10-1224 10g.retry_route 2: retry route stages
+- P10-1225 10g.retry_route 3: retry route stages
+- P10-1226 10g.retry_admission None: retry unknown device admission
+- P10-1227 10g.patch_name 0: sync collection name and rank
+- P10-1228 10g.patch_name 1: sync collection name and rank
+- P10-1229 10g.patch_name 2: sync collection name and rank
+- P10-1230 10g.patch_name 3: sync collection name and rank
+- P10-1231 10g.patch_name 4: sync collection name and rank
+- P10-1232 10g.patch_name 5: sync collection name and rank
+- P10-1233 10g.sync_scope 0: sync scope admission
+- P10-1234 10g.sync_scope 1: sync scope admission
+- P10-1235 10g.sync_scope 2: sync scope admission
+- P10-1236 10g.sync_scope 3: sync scope admission
+- P10-1237 10g.sync_scope 4: sync scope admission
+- P10-1238 10g.sync_scope_rebind None: sync scope rebind
+- P10-1239 10g.reservation 0: reservation wait
+- P10-1240 10g.reservation 1: reservation wait
+- P10-1241 10g.reservation 2: reservation wait
+- P10-1242 10g.reservation 3: reservation wait
+- P10-1243 10g.reservation 4: reservation wait
+- P10-1244 10g.reservation 5: reservation wait
+- P10-1245 10g.sync_outcome 0: batched sync outcome and plan
+- P10-1246 10g.sync_outcome 1: batched sync outcome and plan
+- P10-1247 10g.sync_outcome 2: batched sync outcome and plan
+- P10-1248 10g.sync_all_retryable None: all retryable outcome
+- P10-1249 10g.sync_backoff 0: sync retry backoff
+- P10-1250 10g.sync_backoff 1: sync retry backoff
+- P10-1251 10g.sync_backoff 2: sync retry backoff
+- P10-1252 10g.sync_backoff 3: sync retry backoff
+- P10-1253 10g.sync_backoff 4: sync retry backoff
+- P10-1254 10g.sync_backoff 5: sync retry backoff
+- P10-1255 10g.sync_backoff 6: sync retry backoff
+- P10-1256 10g.sync_budget 0: sync retry budget
+- P10-1257 10g.sync_budget 1: sync retry budget
+- P10-1258 10g.unaccounted 0: unaccounted collection
+- P10-1259 10g.unaccounted 1: unaccounted collection
+- P10-1260 10g.unaccounted 2: unaccounted collection
+- P10-1261 10g.unaccounted 3: unaccounted collection
+- P10-1262 10g.key_retry 0: initial key retry
+- P10-1263 10g.key_retry 1: initial key retry
+- P10-1264 10g.key_retry 2: initial key retry
+- P10-1265 10g.key_retry 3: initial key retry
+- P10-1266 10g.key_retry 4: initial key retry
+- P10-1267 10g.key_retry_next 0: next key retry
+- P10-1268 10g.key_retry_next 1: next key retry
+- P10-1269 10g.key_retry_next 2: next key retry
+- P10-1270 10g.key_retry_next 3: next key retry
+- P10-1271 10g.bootstrap 0: bootstrap state word
+- P10-1272 10g.bootstrap 1: bootstrap state word
+- P10-1273 10g.bootstrap 2: bootstrap state word
+- P10-1274 10g.bootstrap 3: bootstrap state word
+- P10-1275 10g.bootstrap_arm 0: bootstrap arm for pairing
+- P10-1276 10g.bootstrap_arm 1: bootstrap arm for pairing
+- P10-1277 10g.bootstrap_arm 2: bootstrap arm for pairing
+- P10-1278 10g.bootstrap_arm 3: bootstrap arm for pairing
+- P10-1279 10g.bootstrap_settle 0: bootstrap settle
+- P10-1280 10g.bootstrap_settle 1: bootstrap settle
+- P10-1281 10g.bootstrap_settle 2: bootstrap settle
+- P10-1282 10g.bootstrap_settle 3: bootstrap settle
+- P10-1283 10g.collection_retry None: collection retry state
+- P10-1284 10g.disposition 0: collection disposition
+- P10-1285 10g.disposition 1: collection disposition
+- P10-1286 10g.disposition 2: collection disposition
+- P10-1287 10g.disposition 3: collection disposition
+- P10-1288 10g.disposition 4: collection disposition
+- P10-1289 10g.disposition 5: collection disposition
+- P10-1290 10g.recovery_admit 0: snapshot recovery admission
+- P10-1291 10g.recovery_admit 1: snapshot recovery admission
+- P10-1292 10g.recovery_admit 2: snapshot recovery admission
+- P10-1293 10g.recovery_admit 3: snapshot recovery admission
+- P10-1294 10g.recovery_records 0: snapshot recovery record cap
+- P10-1295 10g.recovery_records 1: snapshot recovery record cap
+- P10-1296 10g.recovery_records 2: snapshot recovery record cap
+- P10-1297 10g.recovery_records 3: snapshot recovery record cap
+- P10-1298 10g.recovery_request 0: snapshot recovery request
+- P10-1299 10g.recovery_request 1: snapshot recovery request
+- P10-1300 10g.recovery_request 2: snapshot recovery request
+- P10-1301 10g.recovery_request 3: snapshot recovery request
+- P10-1302 10g.recovery_request 4: snapshot recovery request
+- P10-1303 10g.recovery_request 5: snapshot recovery request
+- P10-1304 10g.rollout 0: recovery rollout gate
+- P10-1305 10g.rollout 1: recovery rollout gate
+- P10-1306 10g.rollout 2: recovery rollout gate
+- P10-1307 10g.rollout 3: recovery rollout gate
+- P10-1308 10g.rollout 4: recovery rollout gate
+- P10-1309 10g.rollout 5: recovery rollout gate
+- P10-1310 10g.rollout 6: recovery rollout gate
+- P10-1311 10g.rollout 7: recovery rollout gate
+- P10-1312 10g.rollout 8: recovery rollout gate
+- P10-1313 10g.pagination None: sync pagination bound

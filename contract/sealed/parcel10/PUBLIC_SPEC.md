@@ -744,3 +744,221 @@ retry HKDF info is `WhatsApp Media Retry Notification`, IV size
 else `GeneralError`; result type `SUCCESS` requires a direct path,
 `NOT_FOUND` and `DECRYPTION_ERROR` map directly, anything else is
 `GeneralError`; the returned stanza id must be present and equal.
+
+## Slice 10g: media HTTP/crypto, signal-cache flush, session and sync engines
+
+Oracle pin and rules as slice 10a. Pure state models and service
+effects only; explicit time in monotonic milliseconds; live media
+key generation needs `std.sys.Random`. Batch order in flush models
+is input order where the oracle iterates a hash set.
+
+### Media crypto (`download.rs`, `upload.rs`)
+
+Constants: AES block 16, SHA-256 block 64, stream chunk 8192,
+withheld tail 26 (MAC 10 + block), expanded key material 112,
+sidecar chunk 65536, sidecar MAC 10, sidecar overlap 16, encrypt
+batch 128, write flush 8192. `media_expanded_keys` is HKDF-SHA256
+with zero salt and the media type app-info, 112 bytes;
+`media_keys` slices IV `[0..16]`, cipher key `[16..48]`, MAC key
+`[48..80]` and accepts any media-key length, as the oracle HKDF
+input contract does. AES-256 block and CBC encrypt (PKCS#7) are
+local; CBC decrypt of whole blocks does not unpad.
+`encrypt_media_with_key_and_sidecar` appends the 10-byte truncated
+HMAC-SHA256 over IV and ciphertext, hashes plaintext and the whole
+blob, and selects the sidecar by override or media type
+(audio/ptt/video/gif). A sidecar window is 64 KiB of blob prefixed
+by the preceding 16 bytes (the IV first), one truncated HMAC per
+window, no entry for an empty final window.
+`verify_and_decrypt` error order: payload at most 10 bytes is
+`PayloadTooShort`; MAC mismatch is `InvalidMac`; empty or
+non-block ciphertext after a valid MAC is
+`Decryption("invalid ciphertext length")`; bad padding is
+`Decryption("invalid PKCS#7 padding")`. The hashes form checks the
+encrypted digest after decryption, then the plaintext digest.
+`validate_plaintext_sha256` fails `PlaintextChecksumMismatch`
+with hex expected and got. The incremental encryptor emits whole
+blocks on update, buffers at most 15 remainder bytes, and
+finalizes with padding, MAC, hashes, and sidecar. The incremental
+decryptor emits `floor64(total - 26)` plaintext bytes in total
+after each push (never negative), and finish checks final size,
+MAC, encrypted hash, padding (`InvalidPkcs7Padding` for a length
+outside 1..16, `BadPkcs7PaddingBytes` for wrong bytes), then the
+plaintext hash, returning final plaintext and total written.
+
+### Media HTTP (`net.rs`, `download.rs`, `src/download.rs`, `src/upload.rs`, `src/mediaconn.rs`)
+
+`HttpRequest` is method, URL, ordered headers, optional body;
+header replacement is by exact name. `HttpError` is
+`StreamingUnsupported`, `UploadStreamingUnsupported`, `Timeout`,
+or `Adapter`, with oracle messages; a timed-out I/O kind maps to
+`Timeout`. `HttpClient` is a service effect (`execute`,
+`supports_streaming`, `supports_async_streaming`,
+`supports_upload_streaming`, `execute_upload`) with a memory
+layer answering queued responses in order, no streaming support,
+and upload streaming refused. Status constants 200, 300, 401,
+403, 404, 410, 429, 507; auth is 401/403, throttle is 429/507,
+auth refresh attempts 1, resumable threshold 5 MiB, web origin
+`https://web.whatsapp.com`.
+Download metadata validation order: encrypted media on a
+plaintext type `RequiresPlaintext`; unencrypted music artwork
+`RequiresEncryption`; encrypted without key `MissingMediaKey`;
+unencrypted without plaintext hash `MissingPlaintextHash`; hash
+lengths; then, without a static URL, `MissingDirectPath` and
+required `MissingEncryptedHash`. Request preparation builds the
+decryption mode, validates a static URL against the HTTPS
+`whatsapp.net` allowlist or an explicit route origin (port 443
+default, no userinfo, reg-name host charset), and otherwise pins
+each route host origin: invalid hosts are skipped while a usable
+fallback remains, the last preparation error surfaces when none
+is usable, and an empty route yields no requests. The token is
+base64url-no-pad of the encrypted hash (encrypted, when present
+or required) or the plaintext hash, appended to the preserved
+query. Direct paths that change scheme, host, or port, carry
+userinfo, or fail to parse are refused; bracketed IPv6 hosts
+compare by address. The download request debug form shows only
+the host and the redacted decryption mode.
+The mobile media HTTP profile rejects a blank, over-1024-byte, or
+non-printable-ASCII user agent and more than 64 routes
+(`InvalidProfile`); an origin must be bare HTTPS with a valid
+host and no path, query, fragment, or userinfo (`InvalidOrigin`);
+routes are unique per media type, at most 128 bytes, absolute,
+not slash-terminated, without `..`, `//`, or bytes outside
+alphanumeric and `/-_` (`InvalidUploadRoute`). Native MMS routes
+sticker, ptt, and gif to `/mms/sticker`, `/mms/ptt`, `/mms/gif`.
+Applying a profile drops existing Origin and User-Agent headers
+case-insensitively, then sets `User-Agent` and, when present,
+`Origin`.
+Upload requests are POSTs to
+`https://{host}{path}/{token}?auth={auth}&token={token}` with
+optional `&file_offset=`, content type octet-stream and web
+origin; the resume check appends `&resume=1` and carries only
+the origin. Upload progress parsing: status at least 400, bad
+JSON, `complete` without URL and direct path, and offsets outside
+`0 < offset < total` are all `NotFound`. Below the resumable
+threshold no check runs and the plan is from-start. Download
+status below 300 proceeds; 401 refreshes the route while
+attempts remain, other auth, 404/410, and throttle stop, and
+transport or other statuses move to the next host; writer and
+policy failures stop. Upload status below 400 succeeds, throttle
+stops, auth refreshes once then stops, anything else moves to
+the next host. An upload source reads from `min(offset, len)`.
+
+### Signal-cache flush engine (`store/signal_cache.rs`, `src/signal_flush.rs`)
+
+Flush order is sessions, identities, sender keys. Collection:
+sessions write dirty present records and checked-out records
+with a wire snapshot, and delete the deleted set; identities
+write dirty present records and delete the deleted set; sender
+keys write dirty present records and delete dirty absent
+records. A landed write clears dirty only when the current
+record version still matches the snapshot version; sessions also
+clear reservation pending and the wire snapshot, sender keys
+also clear the wire gate. A landed deletion clears its markers
+only while the entry is still absent (sessions: deleted and
+reservation, and the address is acknowledged; identities:
+deleted and dirty; sender keys: dirty and gate). Sender-key
+write and deletion phases are independent and the first error is
+retained, a deletion error wrapped as sender-key deletion.
+Sessions and identities stop at the first failed phase.
+Consumed Kyber prekeys whose session is dirty and flushable
+retire with the session batch; other consumed prekeys probe:
+deferred when the intent is stale or the session is dirty,
+deleted, or checked out; durable when present; needed when
+absent or missing, where a decoding backend row, or no row with
+an explicitly absent entry, is durable and anything else
+defers. The live probe decides, except a live `Needed` trusts
+the snapshot probe. A deferred retirement after a deletion
+acknowledgment, or a prekey-phase error with intent remaining,
+restores the absent tombstone and deleted marker. The engine is
+a pure model over a `SignalFlushBackend` service effect with a
+scripted memory layer recording calls; the result carries final
+record states, acknowledged deletions, retired prekeys,
+remaining intents, and the first error message if any.
+The pre-wire gate is raised by a session reservation or a
+sender-key gate; the try form is undecided while session
+restores are pending and no gate is raised. The coalesced
+scheduler word is `(generation << 2) | flags`, running 1, dirty
+2, window 25 ms, retry ceiling 5000 ms doubling per failure. A
+schedule request from a stale generation, or behind a newer
+generation, is a no-op; idle or older state arms; a running
+worker for the same generation only marks dirty. Settling exits
+to idle, runs again when dirty, and stands down on a foreign
+generation.
+
+### Session engine (`session_engine/`, `protocol/reconnect.rs`, `session.rs`)
+
+Session check batch is 50. Worker generations cap at
+`2^62 - 1`; creating or advancing past it fails
+`GenerationExhausted`. Reconnect: stable reset at 30 s without a
+pending penalty, attempt saturates at 64, Fibonacci base
+millis from 1000 capped at 900000, delay is base minus a tenth
+plus a sample in `0..=base/5`, action is stop, immediate, or
+backoff. The lifecycle model carries drive lease and phase,
+transport phase, authentication phase with its generation
+ticket, desired connection, reconnect policy, disconnect
+intent, generation, pause generation, attempt, pause-exit,
+backoff attempt and penalty, readiness, orphaned cleanup, and
+close cause, plus operation, attempt, transport, connected-at,
+pending backoff, and cleanup state. Transitions follow the
+oracle: drive start refuses shutdown, a second driver, and a
+direct reader needing cleanup, and a supervisor over a live
+transport orphans it; cancelling a connected or reading drive
+orphans it; cleanup tickets are owner-checked; attempts refuse
+shutdown, forbidden policy, pause, orphaned cleanup, a second
+attempt, and an established transport, re-arm a paid rate limit
+to preserved, and reset authentication, readiness, and intent;
+handshake requires opening or handshaking; authentication claim
+advances the generation and requires established transport with
+no expected disconnect; admit and ready are generation- and
+phase-checked and refuse pause, shutdown, and expected
+disconnect; pause bumps the pause generation, retires a live
+transport, and owes a pause exit; resume only unpauses;
+reconnect policy cannot leave forbidden; intent transitions
+compose expected and intentional; manual reconnect sets attempt
+4 and preserves the penalty unless already rate-limited; a
+backoff penalty pays once per attempt; shutdown parks intent
+expected and idles the drive; `next_connection` stops on
+shutdown or no driver (resetting backoff), stops on disabled
+policy, parks or connects after a pause exit, connects after an
+expected disconnect, and otherwise samples backoff with the
+stability reset; sampling validates serial, attempt, pause
+generation, and sample range. Lifecycle errors carry the oracle
+messages. Exchange, publication, and retry stages are distinct
+types in oracle order; retry admission drops unknown devices,
+operator policy applies to sender-key routes for non-own
+devices, missing-message key install skips direct, sender-key
+repair and refresh skip history bundles, and rotation is
+group-only for unknown non-LID requesters outside history
+bundles. Publication confirms prepared, committing, then
+durable payload access.
+
+### Sync engine (`sync_engine/app_state.rs`)
+
+Collections are the six patch names with wire names and
+reservation ranks 0 to 5. A sync scope admits only its
+generation before its deadline (`Retired` before `Expired`),
+reports remaining time saturating, is bootstrap with a
+deadline, and rebinds reporting movement. Reservation waits
+skip behind an equivalent sync, always wait, or try once.
+Batched outcomes partition synced, fatal, retryable, and
+skipped, track reaching the server, and derive unsynced and
+all-synced; the critical plan retries retryable plus skipped
+and is stranded by any fatal. Retry backoff doubles from 1 s to
+a 1 h cap; the budget allows 8 attempts and 32 rounds, a round
+consumed per delay. Unaccounted is omitted, not applied, or
+none. Key retry starts at half the timeout clamped to
+1 ms..10 s and doubles to 60 s. The bootstrap word packs
+generation above an outstanding bit; arming for pairing takes
+the max generation plus one, settling refuses a newer armed
+generation. Collection retry state absorbs initial-sync
+dominance and stranded stickiness, rebind revokes bootstrap
+settlement on a generation move, and observing completes only
+with no retryable collections, reporting bootstrap outstanding
+only for initial sync. Disposition: conflict with more pages
+refetches, conflict without pages syncs only with a baseline,
+other conflict and retry are retryable, fatal is fatal.
+Snapshot recovery refuses unknown and critical-block
+collections and record counts over a positive allowance.
+Pagination yields pages 1 to 500. Recovery is eligible only
+for snapshot MAC mismatch or missing outside critical block,
+and a rollout value of `0` or case-insensitive `false` refuses.

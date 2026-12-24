@@ -93,3 +93,27 @@ settlement effect records actions instead of performing them.
 Slice 10d out, declared: `mobile/token.rs`, `mobile/primary/*`,
 `mobile/registration_wire/*`, history inflate/extraction, media
 HTTP and crypto, session/sync engines beyond history admission.
+
+## Slice 10g covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/download.rs` | P: media key expansion, buffered and incremental decrypt with hash checks and oracle error order, metadata validation, request preparation with static-URL allowlist and origin pinning, mobile HTTP profile. Proto `Downloadable` impls stay with the message parcel; the metadata record is the model. |
+| `wacore/src/upload.rs` | P: buffered and incremental encrypt, sidecar windows, upload source offset. Writer destinations collapse to returned bytes. |
+| `wacore/src/net.rs` | P: HTTP request/response/error records, `HttpClient` service effect with memory layer. Transport, racing, and streaming bodies stay host-side. |
+| `src/download.rs`, `src/upload.rs`, `src/mediaconn.rs`, `src/http.rs` | P: status classification, retry/failover/refresh decisions, upload and resume request building, progress parsing, resume plan. Client orchestration and mediaconn refresh stay out. |
+| `wacore/src/store/signal_cache.rs` flush | P: ordered flush engine over explicit record states and a scripted backend effect, version-matched clearing, sender-key phase independence, consumed-prekey probe/retirement, deletion marker restore, pre-wire gate. Checkout, identity journal, eviction timing, and chaos stay out. |
+| `src/signal_flush.rs` | P: scheduler state word, arm/dirty/settle, retry backoff. Worker task and lifecycle gate stay out. |
+| `wacore/src/session_engine/` | P: lifecycle state machine over explicit milliseconds, exchange/publication/retry typestates with opaque payloads. Simulator stays out. |
+| `wacore/src/protocol/reconnect.rs`, `wacore/src/session.rs` | C. |
+| `wacore/src/sync_engine/app_state.rs` | C over restated collection names. History admission landed in slice 10d. |
+
+Slice 10g divergences: flush batch order is input order where the
+oracle iterates hash sets; incremental crypto models retain bytes
+instead of hash state, with identical emission and error order;
+the flush engine result carries the first error message with the
+final states where the oracle returns `Err` after mutating;
+typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
+are an ordered list where the oracle uses a map (replacement by
+exact name); upload progress JSON extraction reads the three
+string fields only.
