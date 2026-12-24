@@ -716,9 +716,9 @@ def gen_10e_plan(fx, check):
             f"\"100000000000009:99@lid.0\"], false)")
         lines += plan_asserts(
             "classic",
-            ["100000000000001@lid.0", "15550000001@c.us.0",
+            ["100000000000001@lid.0", "100000000000002@lid.0",
              "100000000000009:99@lid.0"],
-            [None, None, None], [1],
+            [None, "100000000000002@lid", None], [1],
             ["15550000001@s.whatsapp.net"])
         return lines
     if kind == "10e.plan_frozen":
