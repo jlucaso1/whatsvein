@@ -1275,7 +1275,7 @@ def gen_10e_ab_payload(fx, check):
             lines.append(
                 f"assert {P}.ab_snapshot_get_bool(snap, {prop}).is_none()")
             lines.append(
-                f"assert {P}.ab_snapshot_is_enabled(snap, {prop})")
+                f"assert {P}.ab_snapshot_is_enabled(snap, {prop}) == false")
             lines.append(
                 f"assert {P}.ab_get_bool(state, {prop}) == "
                 f"Option.Some(false)")

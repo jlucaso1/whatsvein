@@ -1076,8 +1076,9 @@ reads strictly: bool accepts `1`, `true`, `enabled` as true
 and `0`, `false`, `disabled` as false case-insensitively,
 anything else unknown, absent falls back to a bool default;
 int parses a Rust i64, invalid is unknown, absent falls back
-to an int default; `ab_snapshot_is_enabled` substitutes the
-bool default for unknown. Cache reads differ: `ab_get` is the
+to an int default; `ab_snapshot_is_enabled` reads truthiness
+of a present value and substitutes the bool default only when
+absent. Cache reads differ: `ab_get` is the
 raw value, `ab_get_bool` has no default and reads any
 non-truthy value as false, `ab_is_enabled` falls back to the
 bool default, and `ab_get_int` falls back to the int default
