@@ -127,3 +127,352 @@ transitions return the new state and whether the write applied.
 Later parcel 10 slices own the async store traits, `Device`,
 commands, persistence, backends, send, mobile, history sync, media,
 and the session and sync engines.
+
+## Slice 10b: store effects, device, commands, persistence, pure backends
+
+Oracle pin and rules as above. Appstate stays parcel 9: no
+`AppSyncStore`, `AppStateSyncKey`, WASA roots, labels, or business
+directory. Async traits become Blood service effects: operations
+`needs { SignalStore }` (etc.) and `fails { StoreError }`. Pure
+cores take explicit clock and key-material inputs; live forms need
+`std.sys.Clock`. Timestamps the oracle reads from a wall clock are
+explicit `*_at` inputs here.
+
+### Device (`store/device.rs`)
+
+`DeviceKeyPair { public_key, private_key }` (32 bytes each);
+`key_pair_serde_bytes` is private then public (64 bytes) and
+`key_pair_from_serde_bytes` rejects other lengths with
+`Validation`. `AppVersion { primary, secondary, tertiary }`,
+`app_version(p, s, t)`, `wa_web_version()` is 2.3000.1054751086,
+`default_os()` is `rust`, `default_device_props_version()` is
+0.1.0. `HistorySyncConfig` carries the twelve support booleans;
+`default_history_sync_config()` sets every one. `DeviceProps
+{ os, version, platform_type, require_full_sync,
+history_sync_config }` are all optional; `default_device_props()`
+is os `rust`, version 0.1.0, platform 0, full sync false, default
+history config. `DevicePropsOverride` has the same five optional
+fields; builders `with_os`, `with_version`, `with_platform_type`,
+`with_require_full_sync`, `with_history_sync_config` set one field
+and preserve the rest; `is_empty` when all are absent.
+`apply_device_props_override` replaces only present fields.
+
+`CachedNoiseCert { key, not_before, not_after }`;
+`CachedServerCertChain { intermediate, leaf, signature_verified }`;
+the from-verified constructor marks verified, the legacy
+constructor does not. `ServerClientExpiration { expires_at,
+version }`, minimum notice 259200 seconds.
+`client_expiration_decide(current, t, now_secs, version)`:
+no `t` clears; a held record for another version is absent; `t`
+at or after the held deadline is unchanged; otherwise set to
+`max(t, now + 259200)` scoped to `version`.
+`client_expiration_held_for` and `applies_to` scope by version.
+Update codes are `Set`, `Clear`, `Unchanged`.
+
+`Device` fields: `mobile_session` (opaque token string),
+`pn`, `lid`, `registration_id`, `noise_key`, `identity_key`,
+`signed_pre_key`, `signed_pre_key_id`, `signed_pre_key_signature`
+(64 bytes), `adv_secret_key` (32 bytes), `account` (opaque proto
+bytes), `push_name`, `app_version_primary/secondary/tertiary`,
+`app_version_last_fetched_ms`, `device_props`, `client_profile`
+(opaque name), `edge_routing_info`, `props_hash`,
+`next_pre_key_id`, `first_unupload_pre_key_id`,
+`server_has_prekeys`, `nct_salt`, `nct_salt_sync_seen`,
+`status_privacy` (opaque proto bytes), `server_cert_chain`,
+`login_counter`, `lid_migrated`,
+`last_signed_pre_key_rotation_ms`, `server_client_expiration`,
+`read_receipts_disabled`. `device_new_at(now_ms,
+registration_id, noise, identity, signed, signature, adv_secret)`
+defaults: no session, pn, lid, account, edge routing, props hash,
+salt, status privacy, cert chain, or expiration; signed prekey id
+1; push name empty; app version the WA Web version, fetched 0;
+default props; profile `web`; next prekey id 1, first unupload 0;
+no server prekeys; salt sync unseen; login counter 0; not
+LID-migrated; rotation stamp `now_ms`; read receipts enabled.
+`device_is_registered` is pn present. `device_set_props` applies
+an override; `device_set_client_profile` replaces the name.
+`mobile_identity_hash` is SHA-256 of
+`whatsapp-rust/mobile-registration-identity/v1` then identity
+public key then noise public key. `companion_registration_data`
+fields: `e_regid` registration id big-endian, `e_keytype` `[5]`,
+`e_ident` identity public key, `e_skey_id` low three bytes of the
+signed prekey id big-endian, `e_skey_val` signed public key,
+`e_skey_sig`, `build_hash`, `device_props` passthrough.
+`device_summary(device)` is a canonical one-line summary of the
+scalar fields for tests. Live key generation, client-payload
+protobuf assembly, and mobile-session validation stay out.
+
+### Commands (`store/commands.rs`)
+
+`DeviceCommand` variants: `SetId(Option<Jid>)`,
+`SetMobileSessionBinding(str)`,
+`CompleteMobileRegistration(str, Jid, Option<Jid>)`,
+`SetLid(Option<Jid>)`, `SetPushName(str)`,
+`SetAccount(Option<Vec<u8>>)`, `SetAppVersion(AppVersion)`,
+`SetDeviceProps(DevicePropsOverride)`, `SetClientProfile(str)`,
+`SetPropsHash(Option<str>)`, `SetPreKeyWatermarks(u32, u32)`,
+`SetAdvSecretKey([u8; 32])`, `SetNctSalt(Option<Vec<u8>>)`,
+`SetNctSaltFromHistorySync(Vec<u8>)`,
+`SetStatusPrivacy(Vec<u8>)`,
+`SetServerCertChain(CachedServerCertChain)`,
+`ClearServerCertChain`, `IncrementLoginCounter`,
+`SetLidMigrated(bool)`,
+`SetServerClientExpiration(Option<ServerClientExpiration>)`,
+`SetSignedPreKey(DeviceKeyPair, u32, [u8; 64], i64)`,
+`SetSignedPreKeyRotationBaseline(i64)`,
+`SetReadReceiptsDisabled(bool)`.
+`apply_command_to_device_at(device, command, now_ms)` is the pure
+transition: mobile registration sets binding, pn, and lid together;
+app version stamps `app_version_last_fetched_ms` with `now_ms`;
+`SetNctSalt` also marks sync seen; the history-sync salt applies
+only when non-empty, sync unseen, and no salt held; login counter
+saturates at the i32 maximum; signed prekey sets key, id,
+signature, and rotation stamp together; the baseline sets only
+the stamp. `apply_command_to_device` needs `std.sys.Clock`.
+`device_command_debug` redacts mobile binding, adv secret, status
+privacy, and signed-prekey key material; other variants render
+their payload, JIDs rendered, absence as `None`.
+
+### Store effects (`store/traits.rs`)
+
+Services `SignalStore`, `ProtocolStore`, `DeviceStore`,
+`MsgSecretStore`; every operation fails `StoreError` except the
+`supports_*` probes. `Backend` is their composition (no appstate
+member). Signal operations: identity put/load/batch-load/delete,
+session get/put, atomic Kyber retirement put, has-session,
+has-signal-state and address enumeration per user, prekey
+store/load/mark-uploaded/remove/max-id, signed prekey
+store/load/load-all/remove, sender key put/get/delete, and the
+Kyber family (store, load, mark uploaded, remove, latest
+last-resort, reserve ids, set plan load/store, pq migrated
+load/store). Protocol operations: sender-key device tracking
+(get/set/clear group/delete rows/clear all), LID-PN mappings
+(get by lid, get by phone, put, get all), base keys (save at,
+has-same, delete, delete expired), device registry (update,
+get, account-type probe/read/update, delete), group metadata
+and retirement intent (put/get/clear with token), TC tokens
+(get/put/delete/all jids/delete expired/touch sender/store
+received), sent messages (store at, store scheduled at, get,
+take, delete expired), pending inbound (store at, get, delete,
+delete expired, bounded read, bounded group read, conditional
+replace at, insert-batch probe and operation, conditional
+delete, conditional batch delete). Device operations: save,
+initialize mobile, load, link-preview load/save, exists, create
+at, snapshot, resource report, maintenance. Message-secret
+operations: put batch (returns count), get stored, delete
+expired. `PendingInboundRow/Key` are chat/sender/id (row adds
+message bytes); `PendingInboundPayload` and
+`PendingInboundRecord` carry bytes plus the revision of those
+bytes. `StorageResourceReport { memory_bytes, pages }` optional.
+
+Oracle defaults are derived helpers, named `*_default` where they
+encode a trait default: batch writes loop in order and stop on
+the first error; batch reads return only present rows (identities
+batch-load default is absent, meaning no batch read);
+`has_session` derives from get; has-signal-state default is
+conservatively true; address enumeration default fails closed
+with an `Io` unsupported message; atomic retirement default
+fails `Io` `backend does not store Kyber prekeys` when consumed
+ids are non-empty and otherwise batch-puts sessions; Kyber
+defaults report unsupported, load nothing, reserve and mutate
+fail with that message, set-plan store fails only when a plan is
+present, pq-migrated load is false; account-type defaults report
+unsupported and unknown, typed updates drop the type, and the
+batched typed update validates equal counts first with
+`device list and account type counts differ (records: N,
+updates: M)`; group metadata defaults are absent/no-op;
+retirement intent defaults fail `Io`
+`group retirement intent unsupported`; expired base-key and
+pending sweeps default to zero; pending operations default fail
+`Validation` with the durability-hook message, conditional batch
+delete default is absent, pending batch store/delete loop;
+scheduled sent default reads first, then stores; mobile init and
+link-preview save defaults fail `InvalidConfig` with the oracle
+messages, link-preview load default is absent, snapshot and
+maintenance defaults succeed, resource report default is all
+absent; message-secret single put is a batch of one with no
+expiry, byte get derives from stored get, WASA root defaults
+report unsupported and fail `Validation`.
+
+### Persistence (`store/persistence.rs`)
+
+`persistence_init_decision(exists)` is `LoadOnly` when a row
+exists, else `CreateThenLoad`. `PersistenceState { device,
+dirty, notify_count }`; processing a command applies it, marks
+dirty, and notifies once; marking dirty does the same without a
+command. `persistence_save_decision(state, save_succeeds)`
+attempts only when dirty: success clears dirty, failure keeps
+dirty for retry, clean state attempts nothing.
+`persistence_load_decision(loaded, fallback)` picks loaded when
+present. `persistence_snapshot_decision(enabled)` is
+`save-then-snapshot` or `warn-disabled-ok`. Background saver,
+runtime, and shutdown stay out.
+
+### In-memory backend (`store/in_memory.rs`)
+
+One shared state cell, `memory_backend()`, with a `Memory` layer
+per store service over `cell.share()`. Semantics follow the
+oracle: identities and sessions keyed by address; prekeys ignore
+the uploaded flag and marking uploaded never resurrects a deleted
+row; packed batches store every record; max prekey id is 0 when
+empty; signed prekeys replace by id and load-all keeps insertion
+order; Kyber store is all-or-nothing on id conflict with a
+different record (`Io`, `kyber prekey id N is still in use`),
+same-record restock is a no-op keeping the stored row, inserted
+rows start not uploaded, marking uploaded never resurrects,
+latest last-resort is max by creation then id among matching
+uploaded flag, id reservation starts at 1, wraps modulo
+16777215, rejects 0 and counts at or above the limit, set-plan
+store requires the reservation state row, pq-migrated store
+clears the set plan; atomic retirement stores sessions and
+removes consumed one-time Kyber keys, keeping last-resort keys;
+signal-state and enumeration match `user@` or `user:` prefixes
+across sessions, identities, and sender-key tracking.
+Sender-key tracking is per group map; row deletion spans groups.
+LID-PN put maintains the phone reverse index and drops a stale
+reverse entry. Base keys keep save time; expiry deletes strictly
+before cutoff. Device lists preserve/store/clear account type as
+directed and delete clears both. Group metadata blob and
+retirement token clear independently; token clear only on match.
+TC token expiry keeps a row while either window is live; touch
+advances sender time by max and inserts a byte-less placeholder
+stamped with the sender time; received store is newer-wins,
+placeholder always accepts, sender time preserved. Sent messages
+take atomically, scheduled store stamps `max(now, scheduled)`,
+expiry deletes strictly before cutoff, cap 4096 trims oldest to
+3072 before insert. Pending inbound conditional replace/delete
+compare revisions (identical replacement is applied), bounded
+reads fail `Validation` past the byte limit with
+`pending inbound length N exceeds limit M`, group bounded read
+selects the unique sender spelling, expiry deletes strictly
+before cutoff. Message secrets merge expiry and timestamp on
+conflict, count every entry, expiry deletes non-zero deadlines
+at or before cutoff, cap 8192. Device save/load/exists; create
+returns ids from 1 and materializes a default device only when
+absent; mobile initialize requires an empty namespace and a
+binding token, else `InvalidConfig`; link-preview settings
+roundtrip; resource report counts rows. Appstate tables, test
+gates, and failure injection stay out.
+
+### Signal cache pure core (`store/signal_cache.rs`)
+
+Constants: default max entries 2000, recent removals 64, unlocked
+cold-read attempts 2, eviction slack divisor 8 and floor 16,
+bootstrap identity batch 100, identity change capacity 1024.
+`signal_cache_high_watermark(max)` is
+`max + max(max / 8, 16)`, saturating.
+`user_of_protocol_address` strips a scoped-session suffix, then
+cuts at the first `@` or `:`. `protocol_address_matches_user`
+requires the user prefix followed by `@` or `:`.
+`is_companion_identity_address(address, device_id)` is true for
+scoped names, non-zero device id, or a PN/LID JID with device.
+`UserIndexedCache` is a pure value: insert registers the entry
+user, the user set is a superset (removals leave it, compact
+rebuilds it), removal ring records the last 64 removed keys,
+opaque removal (clear or retain that drops rows) invalidates
+every older reader, `removed_since` is conservative past the
+ring. `PendingWireGate` is an address set whose flag is
+non-empty. `ByteCacheState` tracks entries, dirty, and deleted:
+put marks dirty and un-deletes, delete marks deleted and
+un-dirties, flush plan is dirty entries plus deleted addresses,
+mark-flushed clears both sets, eviction past the high watermark
+trims clean entries oldest-first back to max and never drops
+dirty or deleted entries. Error models: session checkout,
+guarded identity move codes, identity persistence, and flush
+errors with the oracle messages. The async flush engine,
+checkout, identity continuity journal, and durability chaos stay
+out.
+
+Derived and default helper names: `store_error_detail` returns the
+inner detail string. Signal batch helpers are
+`signal_put_identities_batch`, `signal_delete_identities_batch`,
+`signal_put_sessions_batch`, `signal_get_sessions_batch`,
+`signal_delete_sessions_batch`, `signal_has_session`,
+`signal_store_prekeys_batch`, `signal_store_packed_prekeys`,
+`signal_load_prekeys_batch`, `signal_remove_prekeys_batch`,
+`signal_put_sender_keys_batch`, `signal_delete_sender_keys_batch`.
+Signal defaults are `signal_default_supports_atomic_kyber_retirement`,
+`signal_default_has_signal_state_for_user`,
+`signal_default_get_signal_addresses_for_user`,
+`signal_default_load_identities_batch`,
+`signal_default_put_sessions_and_retire_kyber_prekeys`, and the
+Kyber defaults `kyber_default_supports`, `kyber_default_store_prekeys`,
+`kyber_default_load_prekey`, `kyber_default_mark_uploaded`,
+`kyber_default_remove`, `kyber_default_load_latest_last_resort`,
+`kyber_default_reserve_ids`, `kyber_default_load_set_plan`,
+`kyber_default_set_set_plan`, `kyber_default_load_pq_migrated`,
+`kyber_default_set_pq_migrated`. Protocol helpers are
+`protocol_put_lid_mappings`, `protocol_update_device_lists`,
+`protocol_get_devices_batch`, `protocol_get_tc_tokens`,
+`protocol_store_pending_inbound_batch_at`,
+`protocol_delete_pending_inbound_batch`,
+`protocol_store_scheduled_sent_message_default`, and defaults
+`protocol_default_supports_device_account_types`,
+`protocol_default_supports_signal_address_enumeration`,
+`protocol_default_get_device_account_type`,
+`protocol_default_get_device_account_types`,
+`protocol_default_update_device_list_with_account_type`,
+`protocol_default_update_device_lists_with_account_types`,
+`protocol_default_get_group_metadata`,
+`protocol_default_put_group_metadata`,
+`protocol_default_delete_group_metadata`,
+`protocol_default_put_group_retirement_intent`,
+`protocol_default_group_retirement_intent`,
+`protocol_default_clear_group_retirement_intent`,
+`protocol_default_delete_expired_base_keys`,
+`protocol_default_delete_expired_pending_inbound`,
+`pending_default_store_at`, `pending_default_get`,
+`pending_default_delete`, `pending_default_read_bounded`,
+`pending_default_replace_if_at`,
+`pending_default_insert_batch_if_missing_at`,
+`pending_default_delete_if`, `pending_default_delete_batch_if`.
+Device defaults are `device_store_default_initialize_mobile_device`,
+`device_store_default_load_link_preview_settings`,
+`device_store_default_save_link_preview_settings`,
+`device_store_default_snapshot_db`,
+`device_store_default_resource_report`,
+`device_store_default_maintenance`. Message-secret helpers are
+`msg_secret_put_single`, `msg_secret_get_bytes`,
+`msg_secret_default_supports_wasa_active_root`,
+`msg_secret_default_get_wasa_active_root`,
+`msg_secret_default_apply_wasa_root_update`.
+Constants: `KYBER_PRE_KEY_ID_LIMIT`, `MAX_SENT_MESSAGES`,
+`MAX_MSG_SECRETS`, `SIGNAL_CACHE_DEFAULT_MAX_ENTRIES`,
+`SIGNAL_CACHE_RECENT_REMOVALS`,
+`SIGNAL_CACHE_UNLOCKED_COLD_READ_ATTEMPTS`,
+`SIGNAL_CACHE_EVICTION_SLACK_DIVISOR`,
+`SIGNAL_CACHE_EVICTION_SLACK_FLOOR`,
+`BOOTSTRAP_IDENTITY_BATCH_SIZE`, `IDENTITY_CHANGE_CAPACITY`,
+`SERVER_CLIENT_EXPIRATION_MIN_NOTICE_SECS`.
+`sent_message_trim_target(len)` is 3072 at or above the cap, else
+absent. Cache error models: `SessionCheckoutError`
+(`AlreadyCheckedOut`, `Store(StoreError)`) with
+`session_checkout_error_message`; `GuardedIdentityMove`
+(`NotApplied`, `Moved`, `Discarded`, `ProofFailed`) with
+`guarded_identity_move_code`; `IdentityPersistenceError`
+(`InvalidBootstrapIdentity`, `InvalidStoredBootstrapIdentity`,
+`WorkerStopped`, `BatchAdmissionClosed`, `Store(StoreError)`)
+with `identity_persistence_error_message`;
+`SignalCacheFlushError` (`Store(StoreError)`,
+`SenderKeyDeletion(StoreError)`,
+`InvalidIdentity(str, u64)`,
+`SenderKeySerialization(str, str)`) with
+`signal_cache_flush_error_message`.
+
+More names: `device_props_override_new`,
+`cached_server_cert_chain_from_verified`,
+`cached_server_cert_chain_legacy`,
+`protocol_default_get_sent_message`,
+`pending_inbound_payload_new`, `pending_inbound_record_new`,
+`user_cache_new`, `user_cache_insert`, `user_cache_remove`
+(returns cache and whether a row went), `user_cache_get`,
+`user_cache_len`, `user_cache_has_user`,
+`user_cache_removed_since`, `user_cache_compact_users`,
+`user_cache_clear`, `pending_wire_gate_new`,
+`pending_wire_gate_insert`, `pending_wire_gate_remove`,
+`pending_wire_gate_clear`, `pending_wire_gate_is_empty`,
+`pending_wire_gate_contains`, `pending_wire_gate_flag`,
+`byte_cache_new`, `byte_cache_put`, `byte_cache_delete`,
+`byte_cache_get`, `byte_cache_len`, `byte_cache_needs_flush`,
+`byte_cache_flush_plan`, `byte_cache_mark_flushed`,
+`byte_cache_evict_clean`.

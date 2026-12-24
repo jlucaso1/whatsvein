@@ -14,3 +14,10 @@ candidate. The Rust oracle was read, not executed, for this slice.
 ```sh
 python3 contract/sealed/parcel10/oracle/seal.py
 ```
+
+Slice 10b: `seal10b.py` appends the store-effects fixtures and
+checks and reseals the manifest. Run `seal.py` first, then
+`seal10b.py`. Tables transcribed from `store/traits.rs`,
+`store/device.rs`, `store/commands.rs`, `store/persistence.rs`,
+`store/in_memory.rs`, and `store/signal_cache.rs` at the same pin;
+the oracle was read, not executed.

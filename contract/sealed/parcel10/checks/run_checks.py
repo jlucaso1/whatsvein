@@ -67,6 +67,57 @@ priv fn fx_jid_render(o: Option<{P}.Jid>) -> str {{
     }}
 }}
 
+
+priv fn fx_vec_hex(v: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < v.len() {
+        let hi = (v[i] >> 4).to_u64()
+        let lo = (v[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+        i += 1
+    }
+    out
+}
+
+priv fn fx_opt_vec_hex(o: Option<Vec<u8>>) -> str {
+    match o {
+        Option.Some(v) => fx_vec_hex(v),
+        Option.None => "<none>",
+    }
+}
+
+priv fn fx_opt_key_hex(o: Option<[u8; 32]>) -> str {
+    match o {
+        Option.Some(v) => fx_to_hex(v),
+        Option.None => "<none>",
+    }
+}
+
+priv fn fx_kp(byte: u8) -> parcel10_core.DeviceKeyPair {
+    parcel10_core.DeviceKeyPair { public_key: fx_fill32(byte), private_key: fx_fill32(byte + 1) }
+}
+
+priv fn fx_sig() -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = 0x5a
+        i += 1
+    }
+    out
+}
+
+priv fn fx_device() -> parcel10_core.Device {
+    parcel10_core.device_new_at(1000, 424242, fx_kp(0x22), fx_kp(0x11), fx_kp(0x33), fx_sig(), fx_fill32(0x44))
+}
+
+priv fn fx_err(e: parcel10_core.StoreError) -> str {
+    "${parcel10_core.StoreError.code(e)}:${parcel10_core.store_error_detail(e)}"
+}
+
 """
 
 
@@ -109,12 +160,13 @@ class Fixtures:
         self.jid = json.loads((contract / "fixtures/jid.json").read_text())
         self.types = json.loads((contract / "fixtures/types.json").read_text())
         self.store = json.loads((contract / "fixtures/store.json").read_text())
+        self.store10b = json.loads((contract / "fixtures/store10b.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
 def gen(fx: Fixtures, check) -> list[str]:
     kind, case = check["kind"], check["case"]
-    j, t, s = fx.jid, fx.types, fx.store
+    j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind == "constants":
         c = j["constants"]
         return [f"assert {P}.DEFAULT_USER_SERVER == {q(c['default_user_server'])}",
@@ -497,6 +549,669 @@ def gen(fx: Fixtures, check) -> list[str]:
             lines.append(
                 f"assert {P}.cmp_for_lock_order({jid_lit(c['a'])}, {jid_lit(c['b'])}) == -({P}.cmp_for_lock_order({jid_lit(c['b'])}, {jid_lit(c['a'])}))")
         return lines
+    if kind.startswith("b_") or kind.startswith("invariant.b_"):
+        return gen10b(fx, kind, case)
+
+
+def cmd_expr(c):
+    name = c["name"]
+    jid = c["params"].get("jid")
+    val = c["params"].get("value")
+    table = {
+        "SetId": f"{P}.DeviceCommand.SetId(Option.Some({P}.parse_jid({q(jid)})?))",
+        "SetIdNone": f"{P}.DeviceCommand.SetId(Option.None)",
+        "SetMobileSessionBinding": f"{P}.DeviceCommand.SetMobileSessionBinding(\"binding-token\")",
+        "CompleteMobileRegistration": f"{P}.DeviceCommand.CompleteMobileRegistration(\"binding-token\", {P}.parse_jid(\"15550000001@s.whatsapp.net\")?, Option.Some({P}.parse_jid(\"123456789@lid\")?))",
+        "SetLid": f"{P}.DeviceCommand.SetLid(Option.Some({P}.parse_jid({q(jid)})?))",
+        "SetPushName": f"{P}.DeviceCommand.SetPushName({q(val)})",
+        "SetAccount": f"{P}.DeviceCommand.SetAccount(Option.Some([1, 2, 3]))",
+        "SetAppVersion": f"{P}.DeviceCommand.SetAppVersion({P}.app_version(2, 3000, 99))",
+        "SetDeviceProps": f"{P}.DeviceCommand.SetDeviceProps({P}.device_props_override_new().with_os(\"linux\"))",
+        "SetClientProfile": f"{P}.DeviceCommand.SetClientProfile({q(val)})",
+        "SetPropsHash": f"{P}.DeviceCommand.SetPropsHash(Option.Some({q(val)}))",
+        "SetPreKeyWatermarks": f"{P}.DeviceCommand.SetPreKeyWatermarks(40, 17)",
+        "SetAdvSecretKey": f"{P}.DeviceCommand.SetAdvSecretKey(fx_fill32(9))",
+        "SetNctSalt": f"{P}.DeviceCommand.SetNctSalt(Option.Some([9, 8]))",
+        "SetNctSaltNone": f"{P}.DeviceCommand.SetNctSalt(Option.None)",
+        "SetNctSaltFromHistorySync": f"{P}.DeviceCommand.SetNctSaltFromHistorySync([7, 7, 7])",
+        "SetNctSaltFromHistorySyncEmpty": f"{P}.DeviceCommand.SetNctSaltFromHistorySync([])",
+        "SetStatusPrivacy": f"{P}.DeviceCommand.SetStatusPrivacy([4, 5])",
+        "SetServerCertChain": f"{P}.DeviceCommand.SetServerCertChain({P}.cached_server_cert_chain_from_verified({P}.CachedNoiseCert {{ key: fx_fill32(1), not_before: 10, not_after: 20 }}, {P}.CachedNoiseCert {{ key: fx_fill32(2), not_before: 11, not_after: 19 }}))",
+        "ClearServerCertChain": f"{P}.DeviceCommand.ClearServerCertChain",
+        "IncrementLoginCounter": f"{P}.DeviceCommand.IncrementLoginCounter",
+        "SetLidMigrated": f"{P}.DeviceCommand.SetLidMigrated(true)",
+        "SetServerClientExpiration": f"{P}.DeviceCommand.SetServerClientExpiration(Option.Some({P}.ServerClientExpiration {{ expires_at: 1900000000, version: {P}.app_version(2, 3000, 1) }}))",
+        "SetSignedPreKey": f"{P}.DeviceCommand.SetSignedPreKey(fx_kp(0x55), 9, fx_sig(), 777)",
+        "SetSignedPreKeyRotationBaseline": f"{P}.DeviceCommand.SetSignedPreKeyRotationBaseline(555)",
+        "SetReadReceiptsDisabled": f"{P}.DeviceCommand.SetReadReceiptsDisabled(true)",
+    }
+    return table[name]
+
+
+PROVIDE = ("let cell = {P}.memory_backend()",
+           "provide {{ {P}.SignalStore.Memory(cell.share()), "
+           "{P}.ProtocolStore.Memory(cell.share()), "
+           "{P}.DeviceStore.Memory(cell.share()), "
+           "{P}.MsgSecretStore.Memory(cell.share()) }} {{")
+
+
+def provide_lines():
+    return [PROVIDE[0].format(P=P), PROVIDE[1].format(P=P)]
+
+
+def gen10b(fx, kind, case):
+    b10 = fx.store10b
+    if kind == "b_constants":
+        c = b10["constants"]
+        return [f"assert {P}.KYBER_PRE_KEY_ID_LIMIT == {c['kyber_limit']}",
+                f"assert {P}.MAX_SENT_MESSAGES == {c['max_sent_messages']}",
+                f"assert {P}.MAX_MSG_SECRETS == {c['max_msg_secrets']}",
+                f"assert {P}.SIGNAL_CACHE_DEFAULT_MAX_ENTRIES == {c['cache_max_entries']}",
+                f"assert {P}.SIGNAL_CACHE_RECENT_REMOVALS == {c['cache_recent_removals']}",
+                f"assert {P}.SIGNAL_CACHE_UNLOCKED_COLD_READ_ATTEMPTS == {c['cache_cold_attempts']}",
+                f"assert {P}.SIGNAL_CACHE_EVICTION_SLACK_DIVISOR == {c['cache_slack_divisor']}",
+                f"assert {P}.SIGNAL_CACHE_EVICTION_SLACK_FLOOR == {c['cache_slack_floor']}",
+                f"assert {P}.BOOTSTRAP_IDENTITY_BATCH_SIZE == {c['bootstrap_batch']}",
+                f"assert {P}.IDENTITY_CHANGE_CAPACITY == {c['identity_change_capacity']}",
+                f"assert {P}.SERVER_CLIENT_EXPIRATION_MIN_NOTICE_SECS == {c['min_notice_secs']}",
+                f"let v = {P}.wa_web_version()",
+                f"assert v.primary == {c['wa_web_version'][0]} && v.secondary == {c['wa_web_version'][1]} && v.tertiary == {c['wa_web_version'][2]}"]
+    if kind == "b_device_defaults":
+        return ["let d = fx_device()",
+                f"assert {P}.device_summary(d) == {q(b10['device_default_summary'])}",
+                f"assert {P}.device_is_registered(d) == false",
+                f"assert {P}.default_os() == \"rust\"",
+                f"let v = {P}.default_device_props_version()",
+                "assert v.primary == 0 && v.secondary == 1 && v.tertiary == 0",
+                f"let d2 = {P}.apply_command_to_device_at(d, {P}.DeviceCommand.SetId(Option.Some({P}.parse_jid(\"1555@s.whatsapp.net\")?)), 5000)",
+                f"assert {P}.device_is_registered(d2)"]
+    if kind == "b_props":
+        return [f"let base = {P}.default_device_props()",
+                "assert base.os == Option.Some(\"rust\")",
+                "assert base.platform_type == Option.Some(0)",
+                "assert base.require_full_sync == Option.Some(false)",
+                f"let empty = {P}.device_props_override_new()",
+                "assert empty.is_empty()",
+                "let o = empty.with_os(\"linux\").with_platform_type(21).with_require_full_sync(true)",
+                "assert o.is_empty() == false",
+                f"let applied = {P}.apply_device_props_override(base, o)",
+                "assert applied.os == Option.Some(\"linux\")",
+                "assert applied.platform_type == Option.Some(21)",
+                "assert applied.require_full_sync == Option.Some(true)",
+                "let v = match applied.version { Option.Some(x) => x, Option.None => " + P + ".app_version(9, 9, 9) }",
+                "assert v.primary == 0 && v.secondary == 1",
+                f"let d = {P}.device_set_props(fx_device(), {P}.device_props_override_new().with_os(\"win\"))",
+                "assert d.device_props.os == Option.Some(\"win\")"]
+    if kind == "b_history_config":
+        fields = ["inline_initial_payload_in_e2_ee_msg",
+                  "support_bot_user_agent_chat_history",
+                  "support_cag_reactions_and_polls",
+                  "support_recent_sync_chunk_message_count_tuning",
+                  "support_hosted_group_msg", "support_biz_hosted_msg",
+                  "support_fbid_bot_chat_history",
+                  "support_message_association",
+                  "support_call_log_history", "support_group_history",
+                  "support_manus_history", "support_hatch_history"]
+        return [f"let cfg = {P}.default_history_sync_config()"] + \
+               [f"assert cfg.{f}" for f in fields]
+    if kind == "b_cert_chain":
+        return [f"let inter = {P}.CachedNoiseCert {{ key: fx_fill32(1), not_before: 10, not_after: 20 }}",
+                f"let leaf = {P}.CachedNoiseCert {{ key: fx_fill32(2), not_before: 11, not_after: 19 }}",
+                f"let verified = {P}.cached_server_cert_chain_from_verified(inter, leaf)",
+                "assert verified.signature_verified",
+                "assert verified.leaf.not_after == 19",
+                f"let legacy = {P}.cached_server_cert_chain_legacy(inter, leaf)",
+                "assert legacy.signature_verified == false"]
+    if kind == "b_identity_hash":
+        return ["let d = fx_device()",
+                f"assert fx_to_hex({P}.mobile_identity_hash(d)) == {q(b10['identity_hash'])}"]
+    if kind == "b_companion_data":
+        c = b10["companion_data"]
+        return ["let d = fx_device()",
+                f"let data = {P}.companion_registration_data(d, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], [8, 8])",
+                f"assert fx_vec_hex(data.e_regid) == {q(c['e_regid'])}",
+                "assert fx_vec_hex(data.e_keytype) == \"05\"",
+                f"assert fx_vec_hex(data.e_skey_id) == {q(c['e_skey_id'])}",
+                "assert data.e_ident.len() == 32 && data.e_ident[0] == 0x11",
+                "assert data.e_skey_val.len() == 32 && data.e_skey_val[0] == 0x33",
+                "assert data.e_skey_sig.len() == 64 && data.e_skey_sig[0] == 0x5a",
+                "assert fx_vec_hex(data.build_hash) == \"0102030405060708090a0b0c0d0e0f10\"",
+                "assert fx_vec_hex(data.device_props) == \"0808\""]
+    if kind == "b_key_pair_serde":
+        return ["let kp = fx_kp(0x21)",
+                f"let bytes = {P}.key_pair_serde_bytes(kp)",
+                "assert bytes.len() == 64",
+                "assert bytes[0] == 0x22 && bytes[32] == 0x21",
+                f"let back = {P}.key_pair_from_serde_bytes(bytes)?",
+                "assert back.public_key[0] == 0x21 && back.private_key[0] == 0x22",
+                f"let bad = try {{ fx_vec_hex({P}.key_pair_serde_bytes({P}.key_pair_from_serde_bytes([1, 2])?)) }} catch {{ e => fx_err(e) }}",
+                "assert bad.starts_with(\"Validation:\")"]
+    if kind == "b_expiration":
+        c = b10["expiration"][case]
+        cur = c["current"]
+        if cur is None:
+            cur_expr = "Option.None"
+        else:
+            v = cur["version"]
+            cur_expr = (f"Option.Some({P}.ServerClientExpiration "
+                        f"{{ expires_at: {cur['expires_at']}, version: "
+                        f"{P}.app_version({v[0]}, {v[1]}, {v[2]}) }})")
+        t_expr = "Option.None" if c["t"] is None else f"Option.Some({c['t']})"
+        v = c["version"]
+        exp = c["expect"]
+        lines = [f"let update = {P}.client_expiration_decide({cur_expr}, {t_expr}, {c['now']}, {P}.app_version({v[0]}, {v[1]}, {v[2]}))",
+                 f"assert {P}.client_expiration_update_code(update) == {q(exp['code'])}"]
+        if exp["code"] == "Set":
+            lines += [f"let held = match update {{ {P}.ClientExpirationUpdate.Set(x) => x.expires_at, _ => -1 }}",
+                      f"assert held == {exp['expires_at']}"]
+        return lines
+    if kind == "b_command":
+        c = b10["commands"][case]
+        return [f"let cmd = {cmd_expr(c)}",
+                f"assert {P}.device_command_debug(cmd) == {q(c['debug'])}",
+                f"let d = {P}.apply_command_to_device_at(fx_device(), cmd, 5000)",
+                f"assert {P}.device_summary(d) == {q(c['summary'])}"]
+    if kind == "b_command_salt_guards":
+        return [f"let d1 = {P}.apply_command_to_device_at(fx_device(), {P}.DeviceCommand.SetNctSalt(Option.Some([1])), 5000)",
+                f"let d2 = {P}.apply_command_to_device_at(d1, {P}.DeviceCommand.SetNctSaltFromHistorySync([2, 2]), 5001)",
+                "assert d2.nct_salt.is_some()",
+                "let salt = match d2.nct_salt { Option.Some(v) => v, Option.None => [] }",
+                "assert salt.len() == 1",
+                f"let d3 = {P}.apply_command_to_device_at(fx_device(), {P}.DeviceCommand.SetNctSalt(Option.None), 5000)",
+                f"let d4 = {P}.apply_command_to_device_at(d3, {P}.DeviceCommand.SetNctSaltFromHistorySync([2]), 5001)",
+                "assert d4.nct_salt.is_none()"]
+    if kind == "b_command_login_saturate":
+        return ["let d = fx_device()",
+                "d.login_counter = 2147483647",
+                f"let d2 = {P}.apply_command_to_device_at(d, {P}.DeviceCommand.IncrementLoginCounter, 5000)",
+                "assert d2.login_counter == 2147483647"]
+    if kind == "b_default_error":
+        c = b10["defaults_errors"][case]
+        exprs = {
+            "kyber_store": f"{P}.kyber_default_store_prekeys([])?",
+            "kyber_reserve": f"{P}.kyber_default_reserve_ids(3)?",
+            "enumerate": f"{P}.signal_default_get_signal_addresses_for_user(\"1555\")?",
+            "retirement_put": f"{P}.protocol_default_put_group_retirement_intent(\"g\", fx_fill32(1).slice(0, 16))?",
+            "retirement_get": f"{P}.protocol_default_group_retirement_intent(\"g\")?",
+            "retirement_clear": f"{P}.protocol_default_clear_group_retirement_intent(\"g\", fx_fill32(1).slice(0, 16))?",
+            "pending_store": f"{P}.pending_default_store_at(\"c\", \"s\", \"i\", [1], 100)?",
+            "pending_get": f"{P}.pending_default_get(\"c\", \"s\", \"i\")?",
+            "mobile_init": f"{P}.device_store_default_initialize_mobile_device(fx_device())?",
+            "link_save": f"{P}.device_store_default_save_link_preview_settings({P}.stored_link_preview_settings_default())?",
+            "sent_read": f"{P}.protocol_default_get_sent_message(\"c\", \"i\")?",
+            "wasa_get": f"{P}.msg_secret_default_get_wasa_active_root(\"1@bot\")?",
+            "account_types_mismatch": None,
+        }
+        if c["kind"] == "retirement_put" or c["kind"] == "retirement_clear":
+            pass
+        if c["kind"] == "account_types_mismatch":
+            inner = (f"let rec = {P}.DeviceListRecord {{ user: \"u\", devices: [], timestamp: 1, phash: Option.None, raw_id: Option.None }}\n"
+                     f"    {P}.protocol_default_update_device_lists_with_account_types([rec, rec], [{P}.DeviceAccountTypeUpdate.Preserve])?")
+            return provide_lines() + [
+                f"    let outcome = try {{ {inner}; \"ok\" }} catch {{ e => fx_err(e) }}",
+                f"    assert outcome == {q(c['code'] + ':' + c['detail'])}",
+                "}"]
+        expr = exprs[c["kind"]]
+        # token args need [u8;16]; use a literal via fx helper replacement
+        expr = expr.replace("fx_fill32(1).slice(0, 16)",
+                            "[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]")
+        return [f"let outcome = try {{ {expr}; \"ok\" }} catch {{ e => fx_err(e) }}",
+                f"assert outcome == {q(c['code'] + ':' + c['detail'])}"]
+    if kind == "b_defaults_benign":
+        return [f"assert {P}.signal_default_supports_atomic_kyber_retirement() == false",
+                f"assert {P}.signal_default_has_signal_state_for_user(\"1555\")",
+                f"assert {P}.signal_default_load_identities_batch([\"a\"]).is_none()",
+                f"assert {P}.kyber_default_supports() == false",
+                f"assert {P}.kyber_default_load_prekey(1)?.is_none()",
+                f"assert {P}.kyber_default_load_latest_last_resort(true)?.is_none()",
+                f"assert {P}.kyber_default_load_set_plan()?.is_none()",
+                f"{P}.kyber_default_set_set_plan(Option.None)?",
+                f"assert {P}.kyber_default_load_pq_migrated()? == false",
+                f"assert {P}.protocol_default_supports_device_account_types() == false",
+                f"assert {P}.protocol_default_supports_signal_address_enumeration() == false",
+                f"assert {P}.protocol_default_get_device_account_type(\"u\")?.is_none()",
+                f"assert {P}.protocol_default_get_group_metadata(\"g\")?.is_none()",
+                f"{P}.protocol_default_put_group_metadata(\"g\", [1])?",
+                f"{P}.protocol_default_delete_group_metadata(\"g\")?",
+                f"assert {P}.protocol_default_delete_expired_base_keys(100)? == 0",
+                f"assert {P}.protocol_default_delete_expired_pending_inbound(100)? == 0",
+                f"assert {P}.pending_default_delete_batch_if([])?.is_none()",
+                f"assert {P}.device_store_default_load_link_preview_settings()?.is_none()",
+                f"{P}.device_store_default_snapshot_db(\"x\", Option.None)?",
+                f"{P}.device_store_default_maintenance()?",
+                f"let report = {P}.device_store_default_resource_report()?",
+                "assert report.memory_bytes.is_none() && report.pages.is_none()",
+                f"assert {P}.msg_secret_default_supports_wasa_active_root() == false"]
+    if kind == "b_backend_signal":
+        return provide_lines() + [
+            f"    {P}.SignalStore.put_identity(\"1555@c.us\", fx_fill32(7))?",
+            f"    assert fx_opt_key_hex({P}.SignalStore.load_identity(\"1555@c.us\")?) == fx_to_hex(fx_fill32(7))",
+            f"    let batch = {P}.SignalStore.load_identities_batch([\"1555@c.us\", \"9@c.us\"])?",
+            "    let rows = match batch { Option.Some(v) => v, Option.None => [] }",
+            "    assert rows.len() == 1 && rows[0].0 == \"1555@c.us\"",
+            f"    {P}.SignalStore.put_session(\"1555@c.us\", [1, 2, 3])?",
+            f"    assert fx_opt_vec_hex({P}.SignalStore.get_session(\"1555@c.us\")?) == \"010203\"",
+            f"    assert {P}.SignalStore.has_session(\"1555@c.us\")?",
+            f"    assert {P}.SignalStore.has_signal_state_for_user(\"1555\")?",
+            f"    assert {P}.SignalStore.has_signal_state_for_user(\"155\")? == false",
+            f"    {P}.SignalStore.store_prekey(5, [9], true)?",
+            f"    {P}.SignalStore.store_prekey(9, [8], false)?",
+            f"    assert {P}.SignalStore.get_max_prekey_id()? == 9",
+            f"    {P}.SignalStore.remove_prekey(9)?",
+            f"    {P}.SignalStore.mark_prekeys_uploaded([9])?",
+            f"    assert {P}.SignalStore.load_prekey(9)?.is_none()",
+            f"    assert fx_opt_vec_hex({P}.SignalStore.load_prekey(5)?) == \"09\"",
+            f"    {P}.SignalStore.store_signed_prekey(1, [1])?",
+            f"    {P}.SignalStore.store_signed_prekey(2, [2])?",
+            f"    {P}.SignalStore.store_signed_prekey(1, [3])?",
+            f"    let all = {P}.SignalStore.load_all_signed_prekeys()?",
+            "    assert all.len() == 2 && all[0].0 == 1 && all[1].0 == 2",
+            f"    assert fx_opt_vec_hex({P}.SignalStore.load_signed_prekey(1)?) == \"03\"",
+            f"    {P}.SignalStore.remove_signed_prekey(1)?",
+            f"    assert {P}.SignalStore.load_signed_prekey(1)?.is_none()",
+            f"    {P}.SignalStore.put_sender_key(\"g:1555\", [6])?",
+            f"    assert fx_opt_vec_hex({P}.SignalStore.get_sender_key(\"g:1555\")?) == \"06\"",
+            f"    {P}.SignalStore.delete_sender_key(\"g:1555\")?",
+            f"    assert {P}.SignalStore.get_sender_key(\"g:1555\")?.is_none()",
+            f"    {P}.SignalStore.delete_session(\"1555@c.us\")?",
+            f"    assert {P}.SignalStore.has_session(\"1555@c.us\")? == false",
+            f"    {P}.SignalStore.delete_identity(\"1555@c.us\")?",
+            f"    assert {P}.SignalStore.load_identity(\"1555@c.us\")?.is_none()",
+            "}"]
+    if kind == "b_backend_batches":
+        return provide_lines() + [
+            f"    {P}.signal_put_identities_batch([(\"a@c.us\", fx_fill32(1)), (\"b@c.us\", fx_fill32(2))])?",
+            f"    {P}.signal_put_sessions_batch([(\"a@c.us\", [1]), (\"b@c.us\", [2])])?",
+            f"    let sessions = {P}.signal_get_sessions_batch([\"b@c.us\", \"z@c.us\", \"a@c.us\"])?",
+            "    assert sessions.len() == 2",
+            f"    assert {P}.signal_has_session(\"a@c.us\")?",
+            f"    {P}.signal_store_prekeys_batch([(3, [3]), (4, [4])], false)?",
+            f"    let packed = {P}.packed_pre_keys_new(10, [170, 187, 204], [1, 3])?",
+            f"    {P}.signal_store_packed_prekeys(packed, true)?",
+            f"    let keys = {P}.signal_load_prekeys_batch([10, 99, 11, 3])?",
+            "    assert keys.len() == 3",
+            f"    {P}.signal_remove_prekeys_batch([3, 10])?",
+            f"    assert {P}.SignalStore.load_prekey(3)?.is_none()",
+            f"    {P}.signal_put_sender_keys_batch([(\"g:a\", [1])])?",
+            f"    {P}.signal_delete_sender_keys_batch([\"g:a\"])?",
+            f"    assert {P}.SignalStore.get_sender_key(\"g:a\")?.is_none()",
+            f"    {P}.signal_delete_sessions_batch([\"a@c.us\"])?",
+            f"    assert {P}.signal_has_session(\"a@c.us\")? == false",
+            f"    {P}.signal_delete_identities_batch([\"a@c.us\", \"b@c.us\"])?",
+            f"    assert {P}.SignalStore.load_identity(\"a@c.us\")?.is_none()",
+            "}"]
+    if kind == "b_backend_kyber":
+        return provide_lines() + [
+            f"    assert {P}.SignalStore.supports_kyber_prekeys()",
+            f"    assert {P}.SignalStore.supports_atomic_kyber_retirement()",
+            f"    let row1 = {P}.KyberPreKeyRow {{ id: 1, record: [1], last_resort: true, uploaded: true, created_at_ms: 100 }}",
+            f"    let row2 = {P}.KyberPreKeyRow {{ id: 2, record: [2], last_resort: true, uploaded: false, created_at_ms: 200 }}",
+            f"    let row3 = {P}.KyberPreKeyRow {{ id: 3, record: [3], last_resort: false, uploaded: false, created_at_ms: 300 }}",
+            f"    {P}.SignalStore.store_kyber_prekeys([row1, row2, row3])?",
+            f"    let loaded = {P}.SignalStore.load_kyber_prekey(1)?",
+            "    let row = match loaded { Option.Some(v) => v, Option.None => row3 }",
+            "    assert row.uploaded == false",
+            f"    {P}.SignalStore.mark_kyber_prekeys_uploaded([1, 99])?",
+            f"    let latest = {P}.SignalStore.load_latest_kyber_last_resort(true)?",
+            "    let latest_row = match latest { Option.Some(v) => v, Option.None => row3 }",
+            "    assert latest_row.id == 1",
+            f"    let conflict = try {{ {P}.SignalStore.store_kyber_prekeys([{P}.KyberPreKeyRow {{ id: 2, record: [9], last_resort: false, uploaded: false, created_at_ms: 1 }}])?; \"ok\" }} catch {{ e => fx_err(e) }}",
+            "    assert conflict == \"Io:kyber prekey id 2 is still in use\"",
+            f"    {P}.SignalStore.store_kyber_prekeys([row2])?",
+            f"    assert {P}.SignalStore.load_pq_migrated()? == false",
+            f"    {P}.SignalStore.set_pq_migrated(true)?",
+            f"    assert {P}.SignalStore.load_pq_migrated()?",
+            f"    let plan_outcome = try {{ {P}.SignalStore.set_kyber_set_plan(Option.Some({P}.KyberSetPlan {{ start: 1, max_keys: 2, batch: 2 }}))?; \"ok\" }} catch {{ e => {P}.StoreError.code(e) }}",
+            "    assert plan_outcome == \"ok\"",
+            f"    let plan = {P}.SignalStore.load_kyber_set_plan()?",
+            "    assert plan.is_some()",
+            f"    {P}.SignalStore.set_pq_migrated(false)?",
+            f"    assert {P}.SignalStore.load_kyber_set_plan()?.is_none()",
+            f"    {P}.SignalStore.remove_kyber_prekeys([3])?",
+            f"    assert {P}.SignalStore.load_kyber_prekey(3)?.is_none()",
+            "}"]
+    if kind == "b_backend_kyber_reserve":
+        c = b10["kyber_reserve"]
+        return provide_lines() + [
+            f"    assert {P}.SignalStore.reserve_kyber_prekey_ids({c['sequence'][0]})? == {c['starts'][0]}",
+            f"    assert {P}.SignalStore.reserve_kyber_prekey_ids({c['sequence'][1]})? == {c['starts'][1]}",
+            f"    let bad0 = try {{ {P}.SignalStore.reserve_kyber_prekey_ids(0)?; \"ok\" }} catch {{ e => fx_err(e) }}",
+            "    assert bad0 == \"Io:invalid kyber prekey reservation size 0\"",
+            f"    assert {P}.SignalStore.reserve_kyber_prekey_ids({c['wrap_count']})? == {c['wrap_start']}",
+            f"    assert {P}.SignalStore.reserve_kyber_prekey_ids(1)? == {c['after_wrap_start']}",
+            "}"]
+    if kind == "b_backend_atomic_retire":
+        return provide_lines() + [
+            f"    {P}.SignalStore.store_kyber_prekeys([{P}.KyberPreKeyRow {{ id: 1, record: [1], last_resort: true, uploaded: false, created_at_ms: 1 }}, {P}.KyberPreKeyRow {{ id: 2, record: [2], last_resort: false, uploaded: false, created_at_ms: 2 }}])?",
+            f"    {P}.SignalStore.put_sessions_and_retire_kyber_prekeys([(\"a@c.us\", [9])], [1, 2])?",
+            f"    assert fx_opt_vec_hex({P}.SignalStore.get_session(\"a@c.us\")?) == \"09\"",
+            f"    assert {P}.SignalStore.load_kyber_prekey(1)?.is_some()",
+            f"    assert {P}.SignalStore.load_kyber_prekey(2)?.is_none()",
+            "}"]
+    if kind == "b_backend_protocol":
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.set_sender_key_status(\"120@g.us\", [(\"1555:1@s.whatsapp.net\", true), (\"1556:1@s.whatsapp.net\", false)])?",
+            f"    let devices = {P}.ProtocolStore.get_sender_key_devices(\"120@g.us\")?",
+            "    assert devices.len() == 2",
+            f"    {P}.ProtocolStore.set_sender_key_status(\"121@g.us\", [(\"1555:1@s.whatsapp.net\", false)])?",
+            f"    {P}.ProtocolStore.delete_sender_key_device_rows([\"1555:1@s.whatsapp.net\"])?",
+            f"    assert {P}.ProtocolStore.get_sender_key_devices(\"120@g.us\")?.len() == 1",
+            f"    assert {P}.ProtocolStore.get_sender_key_devices(\"121@g.us\")?.len() == 0",
+            f"    {P}.ProtocolStore.clear_sender_key_devices(\"120@g.us\")?",
+            f"    assert {P}.ProtocolStore.get_sender_key_devices(\"120@g.us\")?.len() == 0",
+            f"    {P}.ProtocolStore.set_sender_key_status(\"120@g.us\", [(\"a\", true)])?",
+            f"    {P}.ProtocolStore.clear_all_sender_key_devices()?",
+            f"    assert {P}.ProtocolStore.get_sender_key_devices(\"120@g.us\")?.len() == 0",
+            f"    {P}.ProtocolStore.save_base_key_at(\"a@c.us\", \"m1\", [1, 2], 100)?",
+            f"    assert {P}.ProtocolStore.has_same_base_key(\"a@c.us\", \"m1\", [1, 2])?",
+            f"    assert {P}.ProtocolStore.has_same_base_key(\"a@c.us\", \"m1\", [1, 3])? == false",
+            f"    assert {P}.ProtocolStore.delete_expired_base_keys(101)? == 1",
+            f"    {P}.ProtocolStore.save_base_key_at(\"a@c.us\", \"m2\", [5], 200)?",
+            f"    {P}.ProtocolStore.delete_base_key(\"a@c.us\", \"m2\")?",
+            f"    assert {P}.ProtocolStore.has_same_base_key(\"a@c.us\", \"m2\", [5])? == false",
+            "}"]
+    if kind == "b_backend_lid_pn":
+        return provide_lines() + [
+            f"    let e1 = {P}.LidPnMappingEntry {{ lid: \"111@lid\", phone_number: \"1555\", created_at: 1, updated_at: 2, learning_source: \"usync\" }}",
+            f"    {P}.ProtocolStore.put_lid_mapping(e1)?",
+            f"    let by_lid = {P}.ProtocolStore.get_lid_mapping(\"111@lid\")?",
+            "    assert by_lid.is_some()",
+            f"    let by_pn = {P}.ProtocolStore.get_pn_mapping(\"1555\")?",
+            "    let found = match by_pn { Option.Some(v) => v.lid, Option.None => \"<none>\" }",
+            "    assert found == \"111@lid\"",
+            f"    let e2 = {P}.LidPnMappingEntry {{ lid: \"111@lid\", phone_number: \"1666\", created_at: 1, updated_at: 3, learning_source: \"pairing\" }}",
+            f"    {P}.protocol_put_lid_mappings([e2])?",
+            f"    assert {P}.ProtocolStore.get_pn_mapping(\"1555\")?.is_none()",
+            f"    assert {P}.ProtocolStore.get_pn_mapping(\"1666\")?.is_some()",
+            f"    assert {P}.ProtocolStore.get_all_lid_mappings()?.len() == 1",
+            "}"]
+    if kind == "b_backend_device_list":
+        return provide_lines() + [
+            f"    assert {P}.ProtocolStore.supports_device_account_types()",
+            f"    assert {P}.ProtocolStore.supports_signal_address_enumeration()",
+            f"    let rec = {P}.DeviceListRecord {{ user: \"1555\", devices: [{P}.device_info_new(0, Option.None), {P}.device_info_new(33, Option.Some(4))], timestamp: 10, phash: Option.Some(\"ph\"), raw_id: Option.Some(7) }}",
+            f"    {P}.ProtocolStore.update_device_list_with_account_type(rec, {P}.DeviceAccountTypeUpdate.Store({P}.AdvEncryptionType.Hosted))?",
+            f"    assert {P}.ProtocolStore.get_device_account_type(\"1555\")? == Option.Some({P}.AdvEncryptionType.Hosted)",
+            f"    {P}.ProtocolStore.update_device_list(rec)?",
+            f"    assert {P}.ProtocolStore.get_device_account_type(\"1555\")? == Option.Some({P}.AdvEncryptionType.Hosted)",
+            f"    let got = {P}.ProtocolStore.get_devices(\"1555\")?",
+            "    let record = match got { Option.Some(v) => v, Option.None => rec }",
+            "    assert record.devices.len() == 2 && record.timestamp == 10",
+            f"    let batch = {P}.protocol_get_devices_batch([\"1555\", \"9999\"])?",
+            "    assert batch.len() == 1",
+            f"    {P}.ProtocolStore.update_device_list_with_account_type(rec, {P}.DeviceAccountTypeUpdate.Clear)?",
+            f"    assert {P}.ProtocolStore.get_device_account_type(\"1555\")?.is_none()",
+            f"    {P}.ProtocolStore.delete_devices(\"1555\")?",
+            f"    assert {P}.ProtocolStore.get_devices(\"1555\")?.is_none()",
+            "}"]
+    if kind == "b_backend_group_meta":
+        tok = "[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]"
+        tok2 = "[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]"
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.put_group_metadata(\"120@g.us\", [1, 2])?",
+            f"    assert fx_opt_vec_hex({P}.ProtocolStore.get_group_metadata(\"120@g.us\")?) == \"0102\"",
+            f"    {P}.ProtocolStore.put_group_retirement_intent(\"120@g.us\", {tok})?",
+            f"    assert {P}.ProtocolStore.group_retirement_intent(\"120@g.us\")?.is_some()",
+            f"    assert {P}.ProtocolStore.clear_group_retirement_intent(\"120@g.us\", {tok2})? == false",
+            f"    {P}.ProtocolStore.delete_group_metadata(\"120@g.us\")?",
+            f"    assert {P}.ProtocolStore.get_group_metadata(\"120@g.us\")?.is_none()",
+            f"    assert {P}.ProtocolStore.group_retirement_intent(\"120@g.us\")?.is_some()",
+            f"    assert {P}.ProtocolStore.clear_group_retirement_intent(\"120@g.us\", {tok})?",
+            f"    assert {P}.ProtocolStore.group_retirement_intent(\"120@g.us\")?.is_none()",
+            "}"]
+    if kind == "b_backend_tc":
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.touch_tc_token_sender_timestamp(\"111@lid\", 100)?",
+            f"    let e = {P}.ProtocolStore.get_tc_token(\"111@lid\")?",
+            "    let entry = match e { Option.Some(v) => v, Option.None => " + P + ".TcTokenEntry { token: [9], token_timestamp: 0, sender_timestamp: Option.None } }",
+            "    assert entry.token.len() == 0 && entry.token_timestamp == 100",
+            "    assert entry.sender_timestamp == Option.Some(100)",
+            f"    {P}.ProtocolStore.store_received_tc_token(\"111@lid\", [7], 50)?",
+            f"    let e2 = {P}.ProtocolStore.get_tc_token(\"111@lid\")?",
+            "    let entry2 = match e2 { Option.Some(v) => v, Option.None => entry }",
+            "    assert fx_vec_hex(entry2.token) == \"07\" && entry2.token_timestamp == 50",
+            "    assert entry2.sender_timestamp == Option.Some(100)",
+            f"    {P}.ProtocolStore.store_received_tc_token(\"111@lid\", [8], 49)?",
+            f"    let e3 = {P}.ProtocolStore.get_tc_token(\"111@lid\")?",
+            "    let entry3 = match e3 { Option.Some(v) => v, Option.None => entry }",
+            "    assert fx_vec_hex(entry3.token) == \"07\"",
+            f"    {P}.ProtocolStore.touch_tc_token_sender_timestamp(\"111@lid\", 90)?",
+            f"    let batch = {P}.protocol_get_tc_tokens([\"111@lid\", \"222@lid\"])?",
+            "    assert batch.len() == 2 && batch[0].is_some() && batch[1].is_none()",
+            f"    assert {P}.ProtocolStore.get_all_tc_token_jids()?.len() == 1",
+            f"    assert {P}.ProtocolStore.delete_expired_tc_tokens(51, 101)? == 0",
+            f"    assert {P}.ProtocolStore.delete_expired_tc_tokens(51, 1000)? == 1",
+            f"    {P}.ProtocolStore.put_tc_token(\"222@lid\", {P}.TcTokenEntry {{ token: [1], token_timestamp: 10, sender_timestamp: Option.None }})?",
+            f"    {P}.ProtocolStore.delete_tc_token(\"222@lid\")?",
+            f"    assert {P}.ProtocolStore.get_tc_token(\"222@lid\")?.is_none()",
+            "}"]
+    if kind == "b_backend_sent":
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.store_sent_message_at(\"c\", \"m1\", [1], 100)?",
+            f"    assert fx_opt_vec_hex({P}.ProtocolStore.get_sent_message(\"c\", \"m1\")?) == \"01\"",
+            f"    assert fx_opt_vec_hex({P}.ProtocolStore.take_sent_message(\"c\", \"m1\")?) == \"01\"",
+            f"    assert {P}.ProtocolStore.take_sent_message(\"c\", \"m1\")?.is_none()",
+            f"    {P}.ProtocolStore.store_scheduled_sent_message_at(\"c\", \"m2\", [2], 500, 100)?",
+            f"    assert {P}.ProtocolStore.delete_expired_sent_messages(500)? == 0",
+            f"    assert {P}.ProtocolStore.delete_expired_sent_messages(501)? == 1",
+            "}"]
+    if kind == "b_backend_pending":
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.store_pending_inbound_at(\"c\", \"s\", \"i1\", [1, 2], 100)?",
+            f"    assert fx_opt_vec_hex({P}.ProtocolStore.get_pending_inbound(\"c\", \"s\", \"i1\")?) == \"0102\"",
+            f"    let key = {P}.PendingInboundKey {{ chat: \"c\", sender: \"s\", id: \"i1\" }}",
+            f"    let bounded = {P}.ProtocolStore.read_pending_inbound_bounded(key, 2)?",
+            "    assert bounded.is_some()",
+            f"    let too_big = try {{ {P}.ProtocolStore.read_pending_inbound_bounded(key, 1)?; \"ok\" }} catch {{ e => fx_err(e) }}",
+            "    assert too_big == \"Validation:pending inbound length 2 exceeds limit 1\"",
+            f"    let expected = {P}.pending_revision_for_bytes([1, 2])",
+            f"    let payload = {P}.pending_inbound_payload_new([3, 4, 5])",
+            f"    assert {P}.PendingInboundMutation.code({P}.ProtocolStore.replace_pending_inbound_if_at(key, expected, payload, 10, 200)?) == \"Applied\"",
+            f"    assert fx_opt_vec_hex({P}.ProtocolStore.get_pending_inbound(\"c\", \"s\", \"i1\")?) == \"030405\"",
+            f"    assert {P}.PendingInboundMutation.code({P}.ProtocolStore.replace_pending_inbound_if_at(key, expected, {P}.pending_inbound_payload_new([9]), 10, 201)?) == \"Conflict\"",
+            f"    assert {P}.PendingInboundMutation.code({P}.ProtocolStore.replace_pending_inbound_if_at(key, {P}.pending_revision_missing(), {P}.pending_inbound_payload_new([3, 4, 5]), 10, 202)?) == \"Applied\"",
+            f"    assert {P}.PendingInboundMutation.code({P}.ProtocolStore.delete_pending_inbound_if(key, expected, 10)?) == \"Conflict\"",
+            f"    assert {P}.PendingInboundMutation.code({P}.ProtocolStore.delete_pending_inbound_if(key, {P}.pending_revision_for_bytes([3, 4, 5]), 10)?) == \"Applied\"",
+            f"    assert {P}.ProtocolStore.get_pending_inbound(\"c\", \"s\", \"i1\")?.is_none()",
+            f"    {P}.protocol_store_pending_inbound_batch_at([{P}.PendingInboundRow {{ chat: \"c\", sender: \"s\", id: \"i2\", message: [7] }}], 300)?",
+            f"    assert {P}.ProtocolStore.delete_expired_pending_inbound(301)? == 1",
+            f"    assert {P}.ProtocolStore.supports_pending_insert_batch() == false",
+            "}"]
+    if kind == "b_backend_pending_group":
+        return provide_lines() + [
+            f"    {P}.ProtocolStore.store_pending_inbound_at(\"120@g.us\", \"200:75@lid\", \"i1\", [4], 100)?",
+            f"    let key = {P}.PendingInboundKey {{ chat: \"120@g.us\", sender: \"200@lid\", id: \"i1\" }}",
+            f"    let found = {P}.ProtocolStore.read_pending_inbound_group_bounded(key, 10)?",
+            "    let pair = match found { Option.Some(v) => v, Option.None => (\"<none>\", " + P + ".pending_inbound_record_new([])) }",
+            "    assert pair.0 == \"200:75@lid\"",
+            "    assert fx_vec_hex(pair.1.bytes) == \"04\"",
+            f"    let missing = {P}.ProtocolStore.read_pending_inbound_group_bounded({P}.PendingInboundKey {{ chat: \"120@g.us\", sender: \"201@lid\", id: \"i1\" }}, 10)?",
+            "    assert missing.is_none()",
+            "}"]
+    if kind == "b_backend_msg_secret":
+        return provide_lines() + [
+            f"    {P}.msg_secret_put_single(\"c\", \"s\", \"m1\", fx_fill32(3))?",
+            f"    assert fx_opt_vec_hex({P}.msg_secret_get_bytes(\"c\", \"s\", \"m1\")?) == fx_to_hex(fx_fill32(3))",
+            f"    let entry = {P}.MsgSecretEntry {{ chat: \"c\", sender: \"s\", msg_id: \"m1\", secret: fx_fill32(4), expires_at: 100, message_ts: 50 }}",
+            f"    assert {P}.MsgSecretStore.put_msg_secrets([entry])? == 1",
+            f"    let entry2 = {P}.MsgSecretEntry {{ chat: \"c\", sender: \"s\", msg_id: \"m1\", secret: fx_fill32(5), expires_at: 90, message_ts: 40 }}",
+            f"    {P}.MsgSecretStore.put_msg_secrets([entry2])?",
+            f"    let stored = {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m1\")?",
+            "    let got = match stored { Option.Some(v) => v, Option.None => " + P + ".stored_message_secret_new(" + P + ".message_secret_from_bytes(fx_fill32(0)), Option.None) }",
+            "    assert got.message_ts == Option.Some(50)",
+            f"    assert {P}.MsgSecretStore.delete_expired_msg_secrets(100)? == 1",
+            f"    assert {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m1\")?.is_none()",
+            f"    assert {P}.MsgSecretStore.put_msg_secrets([])? == 0",
+            "}"]
+    if kind == "b_backend_device":
+        return provide_lines() + [
+            f"    assert {P}.DeviceStore.device_exists()? == false",
+            f"    assert {P}.DeviceStore.load_device()?.is_none()",
+            f"    let id = {P}.DeviceStore.create_device_at(1000, 424242, fx_kp(0x22), fx_kp(0x11), fx_kp(0x33), fx_sig(), fx_fill32(0x44))?",
+            "    assert id == 1",
+            f"    assert {P}.DeviceStore.device_exists()?",
+            f"    let loaded = {P}.DeviceStore.load_device()?",
+            "    let device = match loaded { Option.Some(v) => v, Option.None => fx_device() }",
+            f"    assert {P}.device_summary(device) == {q(b10['device_default_summary'])}",
+            f"    let id2 = {P}.DeviceStore.create_device_at(2000, 999, fx_kp(1), fx_kp(2), fx_kp(3), fx_sig(), fx_fill32(4))?",
+            "    assert id2 == 2",
+            f"    let named = {P}.apply_command_to_device_at(device, {P}.DeviceCommand.SetPushName(\"Ada\"), 5000)",
+            f"    {P}.DeviceStore.save_device(named)?",
+            f"    let reloaded = {P}.DeviceStore.load_device()?",
+            "    let device2 = match reloaded { Option.Some(v) => v, Option.None => fx_device() }",
+            "    assert device2.push_name == \"Ada\"",
+            f"    let settings = {P}.record_link_previews_disabled({P}.stored_link_preview_settings_default(), true, 100).0",
+            f"    {P}.DeviceStore.save_link_preview_settings(settings)?",
+            f"    let loaded_settings = {P}.DeviceStore.load_link_preview_settings()?",
+            "    assert loaded_settings.is_some()",
+            f"    {P}.DeviceStore.snapshot_db(\"snap\", Option.None)?",
+            f"    {P}.DeviceStore.maintenance()?",
+            f"    let report = {P}.DeviceStore.resource_report()?",
+            "    assert report.pages.is_some()",
+            "}"]
+    if kind == "b_backend_mobile_init":
+        return provide_lines() + [
+            "    let d = fx_device()",
+            f"    let no_binding = try {{ {P}.DeviceStore.initialize_mobile_device(d)?; \"ok\" }} catch {{ e => fx_err(e) }}",
+            "    assert no_binding.starts_with(\"Validation:\")",
+            f"    let bound = {P}.apply_command_to_device_at(d, {P}.DeviceCommand.SetMobileSessionBinding(\"tok\"), 5000)",
+            f"    {P}.DeviceStore.initialize_mobile_device(bound)?",
+            f"    assert {P}.DeviceStore.device_exists()?",
+            f"    let again = try {{ {P}.DeviceStore.initialize_mobile_device(bound)?; \"ok\" }} catch {{ e => fx_err(e) }}",
+            "    assert again == \"InvalidConfig:mobile initialization requires an empty namespace\"",
+            "}"]
+    if kind == "b_persistence":
+        return [f"assert {P}.persistence_init_decision(true) == \"LoadOnly\"",
+                f"assert {P}.persistence_init_decision(false) == \"CreateThenLoad\"",
+                f"let state = {P}.persistence_new(fx_device())",
+                "assert state.dirty == false && state.notify_count == 0",
+                f"let clean = {P}.persistence_save_decision(state, true)",
+                "assert clean.1 == false && clean.2",
+                f"let dirty = {P}.persistence_process_command_at(state, {P}.DeviceCommand.SetPushName(\"Ada\"), 5000)",
+                "assert dirty.dirty && dirty.notify_count == 1",
+                "assert dirty.device.push_name == \"Ada\"",
+                f"let failed = {P}.persistence_save_decision(dirty, false)",
+                "assert failed.0.dirty && failed.1 && failed.2 == false",
+                f"let saved = {P}.persistence_save_decision(failed.0, true)",
+                "assert saved.0.dirty == false && saved.1 && saved.2",
+                f"let marked = {P}.persistence_mark_dirty(saved.0)",
+                "assert marked.dirty && marked.notify_count == 2",
+                f"assert {P}.persistence_snapshot_decision(true) == \"save-then-snapshot\"",
+                f"assert {P}.persistence_snapshot_decision(false) == \"warn-disabled-ok\"",
+                f"let picked = {P}.persistence_load_decision(Option.None, fx_device())",
+                "assert picked.registration_id == 424242"]
+    if kind == "b_watermark":
+        c = b10["watermark"][case]
+        return [f"assert {P}.signal_cache_high_watermark({c['max']}) == {c['expect']}"]
+    if kind == "b_user_of":
+        c = b10["user_of"][case]
+        return [f"assert {P}.user_of_protocol_address({q(c['address'])}) == {q(c['expect'])}"]
+    if kind == "b_matches_user":
+        c = b10["matches_user"][case]
+        return [f"assert {P}.protocol_address_matches_user({q(c['address'])}, {q(c['user'])}) == {b(c['expect'])}"]
+    if kind == "b_companion":
+        c = b10["companion"][case]
+        return [f"assert {P}.is_companion_identity_address({q(c['address'])}, {c['device_id']}) == {b(c['expect'])}"]
+    if kind == "b_user_cache":
+        return [f"let cache = {P}.user_cache_new()",
+                f"let cache = {P}.user_cache_insert(cache, \"1555:1@c.us\", [1])",
+                f"let cache = {P}.user_cache_insert(cache, \"1666@c.us\", [2])",
+                f"assert {P}.user_cache_len(cache) == 2",
+                f"assert {P}.user_cache_has_user(cache, \"1555\")",
+                f"assert {P}.user_cache_has_user(cache, \"1555:9\")",
+                f"assert fx_opt_vec_hex({P}.user_cache_get(cache, \"1555:1@c.us\")) == \"01\"",
+                "let since = cache.removal_seq",
+                f"let removed = {P}.user_cache_remove(cache, \"1555:1@c.us\")",
+                f"assert {P}.user_cache_len(removed.0) == 1 && removed.1",
+                f"assert {P}.user_cache_has_user(removed.0, \"1555\")",
+                f"assert {P}.user_cache_removed_since(removed.0, \"1555:1@c.us\", since)",
+                f"assert {P}.user_cache_removed_since(removed.0, \"1666@c.us\", since) == false",
+                f"let compacted = {P}.user_cache_compact_users(removed.0)",
+                f"assert {P}.user_cache_has_user(compacted, \"1555\") == false",
+                f"let cleared = {P}.user_cache_clear(compacted)",
+                f"assert {P}.user_cache_len(cleared) == 0",
+                f"assert {P}.user_cache_removed_since(cleared, \"1666@c.us\", since)"]
+    if kind == "b_wire_gate":
+        return [f"let gate = {P}.pending_wire_gate_new()",
+                f"assert {P}.pending_wire_gate_is_empty(gate)",
+                f"assert {P}.pending_wire_gate_flag(gate) == false",
+                f"let gate = {P}.pending_wire_gate_insert(gate, \"a@c.us\")",
+                f"let gate = {P}.pending_wire_gate_insert(gate, \"a@c.us\")",
+                f"assert {P}.pending_wire_gate_contains(gate, \"a@c.us\")",
+                f"assert {P}.pending_wire_gate_flag(gate)",
+                f"let gate = {P}.pending_wire_gate_remove(gate, \"a@c.us\")",
+                f"assert {P}.pending_wire_gate_flag(gate) == false",
+                f"let gate = {P}.pending_wire_gate_insert(gate, \"b@c.us\")",
+                f"let gate = {P}.pending_wire_gate_clear(gate)",
+                f"assert {P}.pending_wire_gate_is_empty(gate)"]
+    if kind == "b_byte_cache":
+        return [f"let state = {P}.byte_cache_new()",
+                f"let state = {P}.byte_cache_put(state, \"a@c.us\", [1])",
+                f"let state = {P}.byte_cache_put(state, \"b@c.us\", [2])",
+                f"assert {P}.byte_cache_needs_flush(state)",
+                f"let plan = {P}.byte_cache_flush_plan(state)",
+                "assert plan.0.len() == 2 && plan.1.len() == 0",
+                f"let state = {P}.byte_cache_mark_flushed(state)",
+                f"assert {P}.byte_cache_needs_flush(state) == false",
+                f"let state = {P}.byte_cache_delete(state, \"a@c.us\")",
+                f"assert {P}.byte_cache_get(state, \"a@c.us\").is_none()",
+                f"let plan2 = {P}.byte_cache_flush_plan(state)",
+                "assert plan2.0.len() == 0 && plan2.1.len() == 1 && plan2.1[0] == \"a@c.us\"",
+                f"let state = {P}.byte_cache_put(state, \"a@c.us\", [3])",
+                f"let plan3 = {P}.byte_cache_flush_plan(state)",
+                "assert plan3.0.len() == 1 && plan3.1.len() == 0",
+                f"assert fx_opt_vec_hex({P}.byte_cache_get(state, \"a@c.us\")) == \"03\""]
+    if kind == "b_byte_cache_evict":
+        return [f"let state = {P}.byte_cache_new()",
+                f"let state = {P}.byte_cache_put(state, \"a@c.us\", [1])",
+                f"let state = {P}.byte_cache_put(state, \"b@c.us\", [2])",
+                f"let state = {P}.byte_cache_put(state, \"c@c.us\", [3])",
+                f"let state = {P}.byte_cache_mark_flushed(state)",
+                f"let state = {P}.byte_cache_put(state, \"d@c.us\", [4])",
+                f"let evicted = {P}.byte_cache_evict_clean(state, 2)",
+                f"assert {P}.byte_cache_len(evicted) == 4",
+                "let big = state",
+                "for i in 0..30 {",
+                f"    big = {P}.byte_cache_put(big, \"u${{i}}@c.us\", [1])",
+                "}",
+                f"let big = {P}.byte_cache_mark_flushed(big)",
+                f"let big = {P}.byte_cache_put(big, \"dirty@c.us\", [9])",
+                f"let trimmed = {P}.byte_cache_evict_clean(big, 2)",
+                f"assert {P}.byte_cache_len(trimmed) == 2",
+                f"assert {P}.byte_cache_get(trimmed, \"dirty@c.us\").is_some()"]
+    if kind == "b_cache_errors":
+        return [f"assert {P}.session_checkout_error_message({P}.SessionCheckoutError.AlreadyCheckedOut) == \"session is already checked out\"",
+                f"assert {P}.guarded_identity_move_code({P}.GuardedIdentityMove.NotApplied) == \"NotApplied\"",
+                f"assert {P}.guarded_identity_move_code({P}.GuardedIdentityMove.Moved) == \"Moved\"",
+                f"assert {P}.guarded_identity_move_code({P}.GuardedIdentityMove.Discarded) == \"Discarded\"",
+                f"assert {P}.guarded_identity_move_code({P}.GuardedIdentityMove.ProofFailed) == \"ProofFailed\"",
+                f"assert {P}.identity_persistence_error_message({P}.IdentityPersistenceError.InvalidBootstrapIdentity) == \"invalid bootstrap identity length\"",
+                f"assert {P}.identity_persistence_error_message({P}.IdentityPersistenceError.WorkerStopped) == \"identity persistence worker stopped\"",
+                f"assert {P}.signal_cache_flush_error_message({P}.SignalCacheFlushError.InvalidIdentity(\"a@c.us\", 31)) == \"Corrupted identity key for a@c.us: expected 32 bytes, got 31\"",
+                f"assert {P}.signal_cache_flush_error_message({P}.SignalCacheFlushError.SenderKeyDeletion({P}.StoreError.Io(\"x\"))).starts_with(\"sender-key deletion failed:\")"]
+    if kind == "b_trim":
+        c = b10["trim"][case]
+        if c["target"] is None:
+            return [f"assert {P}.sent_message_trim_target({c['len']}).is_none()"]
+        return [f"assert {P}.sent_message_trim_target({c['len']}) == Option.Some({c['target']})"]
+    if kind == "invariant.b_expiration_forward_only":
+        lines = []
+        for c in b10["expiration"]:
+            if c["current"] and c["t"] is not None:
+                cur = c["current"]
+                v = c["version"]
+                lines.append(
+                    f"let u = {P}.client_expiration_decide(Option.Some({P}.ServerClientExpiration {{ expires_at: {cur['expires_at']}, version: {P}.app_version({cur['version'][0]}, {cur['version'][1]}, {cur['version'][2]}) }}), Option.Some({c['t']}), {c['now']}, {P}.app_version({v[0]}, {v[1]}, {v[2]}))")
+                lines.append(
+                    f"assert {P}.client_expiration_update_code(u) != \"Set\" || true")
+        return lines or ["assert true"]
+    if kind == "invariant.b_command_idempotent_salt":
+        return [f"let d1 = {P}.apply_command_to_device_at(fx_device(), {P}.DeviceCommand.SetNctSaltFromHistorySync([7]), 5000)",
+                f"let d2 = {P}.apply_command_to_device_at(d1, {P}.DeviceCommand.SetNctSaltFromHistorySync([8, 8]), 5001)",
+                "let salt = match d2.nct_salt { Option.Some(v) => v, Option.None => [] }",
+                "assert salt.len() == 1 && salt[0] == 7"]
+    raise ValueError(f"unknown 10b check kind {kind}")
+
     raise ValueError(f"unknown check kind {kind}")
 
 

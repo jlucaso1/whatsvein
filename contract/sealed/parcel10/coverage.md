@@ -42,3 +42,20 @@ and sync engines.
 - Fixtures are transcribed from the oracle pin by `oracle/seal.py`
   and computed independently of the candidate; the Rust oracle was
   not executed for this slice.
+
+## Slice 10b coverage
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/store/traits.rs` | P: `SignalStore`, `ProtocolStore`, `DeviceStore`, `MsgSecretStore` as service effects with oracle defaults as derived helpers. `AppSyncStore` and WASA root state stay parcel 9; only their fail-closed defaults are modeled. |
+| `wacore/src/store/device.rs` | P: device model and defaults, props override, history config, cert chain, client expiration, identity hash, companion registration fields. Client-payload protobuf, serde JSON, live key generation, and mobile validation stay out. |
+| `wacore/src/store/commands.rs` | C over the device model; mobile binding is an opaque token. |
+| `wacore/src/store/persistence.rs` | P: init, dirty/notify, save, snapshot, and load decisions. Background saver and runtime stay out. |
+| `wacore/src/store/in_memory.rs` | P: all four store services over shared state. Appstate tables, test gates, failure injection, packed-run representation, and resource byte accounting stay out; caps trim by the declared policy. |
+| `wacore/src/store/signal_cache.rs` | P: constants, watermark, address helpers, user-indexed cache, wire gate, dirty/deleted byte-store core, error models. Async flush, checkout, identity continuity, and chaos stay out. |
+
+Divergences: wall-clock reads become explicit `*_at` inputs with
+live Clock forms; user fingerprints become exact user strings
+(superset semantics preserved); pending leases are not modeled;
+account, status privacy, client profile, and mobile binding are
+opaque tokens or bytes until their slices.

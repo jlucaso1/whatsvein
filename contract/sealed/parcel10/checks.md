@@ -1,6 +1,6 @@
-# Parcel 10 slice 10a sealed checks
+# Parcel 10 slices 10a and 10b sealed checks
 
-347 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+462 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -349,3 +349,118 @@
 - P10-345 invariant.wire_enum_roundtrip None: wire enum roundtrip
 - P10-346 invariant.dedup_idempotent None: dedup idempotent
 - P10-347 invariant.lock_order_total None: lock order antisymmetry
+- P10-348 b_constants None: slice 10b constants
+- P10-349 b_device_defaults None: device defaults and registration
+- P10-350 b_props None: device props override builders and apply
+- P10-351 b_history_config None: default history sync config
+- P10-352 b_cert_chain None: cached cert chain verified and legacy
+- P10-353 b_identity_hash None: mobile identity hash
+- P10-354 b_companion_data None: companion registration data fields
+- P10-355 b_key_pair_serde None: key pair serde bytes roundtrip
+- P10-356 b_expiration 0: client expiration decision
+- P10-357 b_expiration 1: client expiration decision
+- P10-358 b_expiration 2: client expiration decision
+- P10-359 b_expiration 3: client expiration decision
+- P10-360 b_expiration 4: client expiration decision
+- P10-361 b_expiration 5: client expiration decision
+- P10-362 b_expiration 6: client expiration decision
+- P10-363 b_expiration 7: client expiration decision
+- P10-364 b_expiration 8: client expiration decision
+- P10-365 b_expiration 9: client expiration decision
+- P10-366 b_command 0: command SetId apply and debug
+- P10-367 b_command 1: command SetIdNone apply and debug
+- P10-368 b_command 2: command SetMobileSessionBinding apply and debug
+- P10-369 b_command 3: command CompleteMobileRegistration apply and debug
+- P10-370 b_command 4: command SetLid apply and debug
+- P10-371 b_command 5: command SetPushName apply and debug
+- P10-372 b_command 6: command SetAccount apply and debug
+- P10-373 b_command 7: command SetAppVersion apply and debug
+- P10-374 b_command 8: command SetDeviceProps apply and debug
+- P10-375 b_command 9: command SetClientProfile apply and debug
+- P10-376 b_command 10: command SetPropsHash apply and debug
+- P10-377 b_command 11: command SetPreKeyWatermarks apply and debug
+- P10-378 b_command 12: command SetAdvSecretKey apply and debug
+- P10-379 b_command 13: command SetNctSalt apply and debug
+- P10-380 b_command 14: command SetNctSaltNone apply and debug
+- P10-381 b_command 15: command SetNctSaltFromHistorySync apply and debug
+- P10-382 b_command 16: command SetNctSaltFromHistorySyncEmpty apply and debug
+- P10-383 b_command 17: command SetStatusPrivacy apply and debug
+- P10-384 b_command 18: command SetServerCertChain apply and debug
+- P10-385 b_command 19: command ClearServerCertChain apply and debug
+- P10-386 b_command 20: command IncrementLoginCounter apply and debug
+- P10-387 b_command 21: command SetLidMigrated apply and debug
+- P10-388 b_command 22: command SetServerClientExpiration apply and debug
+- P10-389 b_command 23: command SetSignedPreKey apply and debug
+- P10-390 b_command 24: command SetSignedPreKeyRotationBaseline apply and debug
+- P10-391 b_command 25: command SetReadReceiptsDisabled apply and debug
+- P10-392 b_command_salt_guards None: history sync salt guards
+- P10-393 b_command_login_saturate None: login counter saturates
+- P10-394 b_default_error 0: trait default fail-closed error
+- P10-395 b_default_error 1: trait default fail-closed error
+- P10-396 b_default_error 2: trait default fail-closed error
+- P10-397 b_default_error 3: trait default fail-closed error
+- P10-398 b_default_error 4: trait default fail-closed error
+- P10-399 b_default_error 5: trait default fail-closed error
+- P10-400 b_default_error 6: trait default fail-closed error
+- P10-401 b_default_error 7: trait default fail-closed error
+- P10-402 b_default_error 8: trait default fail-closed error
+- P10-403 b_default_error 9: trait default fail-closed error
+- P10-404 b_default_error 10: trait default fail-closed error
+- P10-405 b_default_error 11: trait default fail-closed error
+- P10-406 b_default_error 12: trait default fail-closed error
+- P10-407 b_defaults_benign None: trait defaults benign values
+- P10-408 b_backend_signal None: in-memory signal store roundtrip
+- P10-409 b_backend_batches None: derived batch helpers over memory layer
+- P10-410 b_backend_kyber None: in-memory kyber rows and plan
+- P10-411 b_backend_kyber_reserve None: kyber id reservation wrap
+- P10-412 b_backend_atomic_retire None: atomic session and kyber retirement
+- P10-413 b_backend_protocol None: in-memory protocol store roundtrip
+- P10-414 b_backend_lid_pn None: lid pn reverse index
+- P10-415 b_backend_device_list None: device list account types
+- P10-416 b_backend_group_meta None: group metadata and retirement intent
+- P10-417 b_backend_tc None: tc token merges and expiry
+- P10-418 b_backend_sent None: sent message store and expiry
+- P10-419 b_backend_pending None: pending inbound conditional mutations
+- P10-420 b_backend_pending_group None: pending inbound bounded group read
+- P10-421 b_backend_msg_secret None: message secret merge and expiry
+- P10-422 b_backend_device None: device store create save load
+- P10-423 b_backend_mobile_init None: mobile initialize empty namespace
+- P10-424 b_persistence None: persistence decisions and dirty state
+- P10-425 b_watermark 0: signal cache high watermark
+- P10-426 b_watermark 1: signal cache high watermark
+- P10-427 b_watermark 2: signal cache high watermark
+- P10-428 b_watermark 3: signal cache high watermark
+- P10-429 b_watermark 4: signal cache high watermark
+- P10-430 b_watermark 5: signal cache high watermark
+- P10-431 b_watermark 6: signal cache high watermark
+- P10-432 b_user_of 0: user of protocol address
+- P10-433 b_user_of 1: user of protocol address
+- P10-434 b_user_of 2: user of protocol address
+- P10-435 b_user_of 3: user of protocol address
+- P10-436 b_user_of 4: user of protocol address
+- P10-437 b_user_of 5: user of protocol address
+- P10-438 b_user_of 6: user of protocol address
+- P10-439 b_user_of 7: user of protocol address
+- P10-440 b_matches_user 0: protocol address matches user
+- P10-441 b_matches_user 1: protocol address matches user
+- P10-442 b_matches_user 2: protocol address matches user
+- P10-443 b_matches_user 3: protocol address matches user
+- P10-444 b_matches_user 4: protocol address matches user
+- P10-445 b_matches_user 5: protocol address matches user
+- P10-446 b_companion 0: companion identity address
+- P10-447 b_companion 1: companion identity address
+- P10-448 b_companion 2: companion identity address
+- P10-449 b_companion 3: companion identity address
+- P10-450 b_companion 4: companion identity address
+- P10-451 b_companion 5: companion identity address
+- P10-452 b_user_cache None: user indexed cache superset and removals
+- P10-453 b_wire_gate None: pending wire gate set
+- P10-454 b_byte_cache None: byte cache dirty deleted flush plan
+- P10-455 b_byte_cache_evict None: byte cache clean eviction
+- P10-456 b_cache_errors None: signal cache error models
+- P10-457 b_trim 0: sent message trim target
+- P10-458 b_trim 1: sent message trim target
+- P10-459 b_trim 2: sent message trim target
+- P10-460 b_trim 3: sent message trim target
+- P10-461 invariant.b_expiration_forward_only None: expiration never extends
+- P10-462 invariant.b_command_idempotent_salt None: history salt does not resurrect
