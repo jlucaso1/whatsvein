@@ -1,0 +1,28 @@
+# Coverage parcel 9 vs Rust oracle
+
+Oracle is `oxidezap/whatsapp-rust` at
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, crate `wacore/appstate`.
+Non-test lines below count lines before each file's `mod tests`.
+
+| File | Non-test lines | Tests | Slice | Status |
+|---|---:|---:|---|---|
+| `schemas.rs` | 1771 | 0 | 9a | registry data generated, lookups |
+| `schemas_unlisted.rs` | 61 | 2 | 9a | `label_message` |
+| `validation.rs` | 420 | 6 | 9b | typed projection, entry points |
+| `validation_generated.rs` | 478 | 0 | 9b | check order and metrics |
+| `validation_batch_generated.rs` | 134 | 0 | 9b | batch rules, effects |
+| `validation_value.rs` | 290 | 0 | 9b | reachable JS semantics only |
+| `processor.rs` | 1144 | 41 | 9c | snapshot/patch, summary, sanitize |
+| `patch_decode.rs` | 395 | 25 | 9c | node parse, collection errors |
+| `decode.rs` key-id collection | ~70 | (17 in file) | 9c | collect key ids |
+| `hash.rs`, `lthash.rs`, `keys.rs`, `encode.rs`, `decode.rs` record, `errors.rs` | — | — | 9c restate | sealed in parcel 4, restated standalone |
+
+Declared out: async sync and collection state (`wacore/src/appstate_sync.rs`,
+`sync_engine`, client features — parcel 10 core), persistence, downloads,
+event dispatch, zero-copy views (owned equivalents covered), log lines
+(the summary and sanitizer they render are covered), the full
+`SyncActionValue` action tree (raw value bytes plus timestamp carried;
+action dispatch is core), batch decoder caching (behavior identical),
+serde forms.
+
+Status per slice is recorded here as each slice seals and lands.
