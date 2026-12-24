@@ -20,6 +20,8 @@ gaps are in `coverage.md`.
 - `fixtures/validation.json` - slice 9b presence, order, safe-integer,
   decoded SET and batch diagnostic cases.
 - `fixtures/proto.json` - slice 9b Syncd wire decode/encode cases.
+- `fixtures/patches.json` - slice 9c node parsing, snapshot/patch
+  processing, key-id collection, record codec and crypto cases.
 - `checks.json` and `checks.md` - numbered checks from the extractor.
 - `checks/run_checks.py` - sealed runner.
 - `coverage.md` - inventory, mapping, declared gaps.

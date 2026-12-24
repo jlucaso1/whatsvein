@@ -193,7 +193,7 @@ follow the binary node rules: first attr with a key wins;
 `F`, `FALSE` to false, and any other present value records an attr
 error that `finish` reports as a `Binary` patch-decode error
 (`Multiple attribute parsing errors: [AttrParse("Failed to parse
-bool for key has_more_patches (N bytes)")]`, N the value byte
+bool for key other(len=16) (N bytes)")]`, N the value byte
 length), after name/has-more/type/version reads. Unread attributes
 are not an error.
 

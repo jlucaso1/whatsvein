@@ -25,12 +25,21 @@ event dispatch, zero-copy views (owned equivalents covered), log lines
 action dispatch is core), batch decoder caching (behavior identical),
 serde forms.
 
-Status: 9a sealed and landed, 254 checks. 9b sealed, 158 checks
-(102 validation, 56 proto); candidate lands with the slice commit.
-9c not yet sealed.
+Status: 9a sealed and landed, 254 checks. 9b sealed and landed,
+158 checks (102 validation, 56 proto). 9c sealed, 134 checks;
+candidate lands with the slice commit. Total 546 checks.
+
+`mutation_summary` and `value_mac_tail` are private in the oracle, so
+their 14 expectations are designer-computed from `PUBLIC_SPEC.md`
+(the summary format and the JS slice arithmetic), not oracle-run.
+Every other expectation is produced by running the oracle.
 
 Known approximations: `SyncActionValue` nested fields are not
 recursively schema-validated (raw bytes plus timestamp); record decode
 returns raw stored value bytes where the oracle canonical re-encodes
 the action value, so non-canonical inner bytes may differ; the shared
-unknown-field budget across a message tree is not fully modeled.
+unknown-field budget across a message tree is not fully modeled;
+`PatchDecodeError.Binary` stores the display string, so its `debug()`
+cannot reconstruct the oracle `AttrList` debug form exactly; the
+snapshot `mac_mismatch_fatal` reset lives in the sync layer, not the
+processor, so the processor keeps the flag.

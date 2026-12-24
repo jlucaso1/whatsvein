@@ -14,25 +14,25 @@ use wacore_appstate::validation::{
 use waproto::protobuf::Message as _;
 use waproto::whatsapp as wa;
 
-fn hex_bytes(s: &str) -> Vec<u8> {
+pub(crate) fn hex_bytes(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
         .collect()
 }
-fn to_hex(b: &[u8]) -> String {
+pub(crate) fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
-fn jhex(v: &Value) -> Option<Vec<u8>> {
+pub(crate) fn jhex(v: &Value) -> Option<Vec<u8>> {
     v.as_str().map(hex_bytes)
 }
-fn obytes(v: &Option<Vec<u8>>) -> String {
+pub(crate) fn obytes(v: &Option<Vec<u8>>) -> String {
     v.as_ref().map(|b| to_hex(b)).unwrap_or_else(|| "null".into())
 }
-fn onum<T: std::fmt::Display>(v: &Option<T>) -> String {
+pub(crate) fn onum<T: std::fmt::Display>(v: &Option<T>) -> String {
     v.as_ref().map(|n| n.to_string()).unwrap_or_else(|| "null".into())
 }
-fn verr(e: &ValidationError) -> String {
+pub(crate) fn verr(e: &ValidationError) -> String {
     format!(
         "err|{}|{}|{}",
         e.class,
@@ -41,7 +41,7 @@ fn verr(e: &ValidationError) -> String {
     )
 }
 
-fn oracle_record(j: &Value) -> wa::SyncdRecord {
+pub(crate) fn oracle_record(j: &Value) -> wa::SyncdRecord {
     let mut r = wa::SyncdRecord::default();
     if j["ip"].as_bool().unwrap() {
         let mut i = wa::SyncdIndex::default();
@@ -60,7 +60,7 @@ fn oracle_record(j: &Value) -> wa::SyncdRecord {
     }
     r
 }
-fn oracle_mutation(j: &Value) -> wa::SyncdMutation {
+pub(crate) fn oracle_mutation(j: &Value) -> wa::SyncdMutation {
     let mut m = wa::SyncdMutation::default();
     m.operation = j["op"].as_i64().map(|op| match op {
         0 => wa::syncd_mutation::SyncdOperation::SET.into(),
@@ -72,7 +72,7 @@ fn oracle_mutation(j: &Value) -> wa::SyncdMutation {
     }
     m
 }
-fn oracle_external(j: &Value) -> wa::ExternalBlobReference {
+pub(crate) fn oracle_external(j: &Value) -> wa::ExternalBlobReference {
     let mut r = wa::ExternalBlobReference::default();
     r.media_key = jhex(&j["mk"]);
     r.direct_path = j["dp"].as_str().map(|s| s.to_string());
@@ -82,17 +82,17 @@ fn oracle_external(j: &Value) -> wa::ExternalBlobReference {
     r.file_enc_sha256 = jhex(&j["enc"]);
     r
 }
-fn oracle_version(j: &Value) -> wa::SyncdVersion {
+pub(crate) fn oracle_version(j: &Value) -> wa::SyncdVersion {
     let mut v = wa::SyncdVersion::default();
     v.version = j.as_u64();
     v
 }
-fn oracle_key(j: &Value) -> wa::KeyId {
+pub(crate) fn oracle_key(j: &Value) -> wa::KeyId {
     let mut k = wa::KeyId::default();
     k.id = jhex(j);
     k
 }
-fn oracle_patch(j: &Value) -> wa::SyncdPatch {
+pub(crate) fn oracle_patch(j: &Value) -> wa::SyncdPatch {
     let mut p = wa::SyncdPatch::default();
     if j["vp"].as_bool().unwrap() {
         p.version = oracle_version(&j["v"]).into();
@@ -113,7 +113,7 @@ fn oracle_patch(j: &Value) -> wa::SyncdPatch {
     p.client_debug_data = jhex(&j["debug"]);
     p
 }
-fn oracle_snapshot(j: &Value) -> wa::SyncdSnapshot {
+pub(crate) fn oracle_snapshot(j: &Value) -> wa::SyncdSnapshot {
     let mut s = wa::SyncdSnapshot::default();
     if j["vp"].as_bool().unwrap() {
         s.version = oracle_version(&j["v"]).into();
@@ -125,7 +125,7 @@ fn oracle_snapshot(j: &Value) -> wa::SyncdSnapshot {
     }
     s
 }
-fn oracle_debug(j: &Value) -> wa::PatchDebugData {
+pub(crate) fn oracle_debug(j: &Value) -> wa::PatchDebugData {
     let mut d = wa::PatchDebugData::default();
     d.current_lthash = jhex(&j["cur"]);
     d.new_lthash = jhex(&j["new"]);
@@ -143,7 +143,7 @@ fn oracle_debug(j: &Value) -> wa::PatchDebugData {
     d
 }
 
-fn record_proj(r: &wa::SyncdRecord) -> String {
+pub(crate) fn record_proj(r: &wa::SyncdRecord) -> String {
     let ip = r.index.is_set();
     let ib = r.index.as_option().and_then(|i| i.blob.clone());
     let vp = r.value.is_set();
@@ -152,7 +152,7 @@ fn record_proj(r: &wa::SyncdRecord) -> String {
     let kid = r.key_id.as_option().and_then(|k| k.id.clone());
     format!("{ip}|{}|{vp}|{}|{kp}|{}", obytes(&ib), obytes(&vb), obytes(&kid))
 }
-fn mutation_proj(m: &wa::SyncdMutation) -> String {
+pub(crate) fn mutation_proj(m: &wa::SyncdMutation) -> String {
     let op = m.operation.map(|o| o.to_i32());
     let rp = m.record.is_set();
     let rec = m
@@ -162,7 +162,7 @@ fn mutation_proj(m: &wa::SyncdMutation) -> String {
         .unwrap_or_else(|| "false|null|false|null|false|null".into());
     format!("{}|{rp}|{rec}", onum(&op))
 }
-fn external_proj(r: &wa::ExternalBlobReference) -> String {
+pub(crate) fn external_proj(r: &wa::ExternalBlobReference) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}",
         obytes(&r.media_key),
@@ -173,7 +173,7 @@ fn external_proj(r: &wa::ExternalBlobReference) -> String {
         obytes(&r.file_enc_sha256)
     )
 }
-fn patch_proj(p: &wa::SyncdPatch) -> String {
+pub(crate) fn patch_proj(p: &wa::SyncdPatch) -> String {
     let vp = p.version.is_set();
     let v = p.version.as_option().and_then(|x| x.version);
     let muts: Vec<String> = p.mutations.iter().map(mutation_proj).collect();
@@ -197,7 +197,7 @@ fn patch_proj(p: &wa::SyncdPatch) -> String {
         obytes(&p.client_debug_data)
     )
 }
-fn snapshot_proj(s: &wa::SyncdSnapshot) -> String {
+pub(crate) fn snapshot_proj(s: &wa::SyncdSnapshot) -> String {
     let vp = s.version.is_set();
     let v = s.version.as_option().and_then(|x| x.version);
     let recs: Vec<String> = s.records.iter().map(record_proj).collect();
@@ -211,7 +211,7 @@ fn snapshot_proj(s: &wa::SyncdSnapshot) -> String {
         obytes(&kid)
     )
 }
-fn debug_proj(d: &wa::PatchDebugData) -> String {
+pub(crate) fn debug_proj(d: &wa::PatchDebugData) -> String {
     let platform = d.sender_platform.map(|p| p.to_i32());
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -229,32 +229,32 @@ fn debug_proj(d: &wa::PatchDebugData) -> String {
     )
 }
 
-fn base_record() -> Value {
+pub(crate) fn base_record() -> Value {
     json!({"ip": true, "ib": "aa", "vp": true, "vb": "bb", "kp": true, "kid": "6b6964"})
 }
-fn base_mutation() -> Value {
+pub(crate) fn base_mutation() -> Value {
     json!({"op": 0, "rp": true, "record": base_record()})
 }
-fn base_external() -> Value {
+pub(crate) fn base_external() -> Value {
     json!({"mk": "01", "dp": "/v/t62", "handle": null, "fsb": null, "sha": "02", "enc": "03"})
 }
-fn base_patch() -> Value {
+pub(crate) fn base_patch() -> Value {
     json!({
         "vp": true, "v": 1, "muts": [], "ep": false, "ext": base_external(),
         "smac": "0a", "pmac": "0b", "kp": true, "kid": "6b6964",
         "exit": false, "dev": null, "debug": null
     })
 }
-fn base_snapshot() -> Value {
+pub(crate) fn base_snapshot() -> Value {
     json!({"vp": true, "v": 2, "records": [], "mac": "0c", "kp": true, "kid": "6b6964"})
 }
-fn base_debug() -> Value {
+pub(crate) fn base_debug() -> Value {
     json!({
         "cur": "01", "new": "02", "pv": "03", "coll": "04", "first4": "05",
         "sub": "06", "add": 3, "remove": -2, "over": 0, "platform": 4, "primary": true
     })
 }
-fn with(mut v: Value, key: &str, val: Value) -> Value {
+pub(crate) fn with(mut v: Value, key: &str, val: Value) -> Value {
     v[key] = val;
     v
 }

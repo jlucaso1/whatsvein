@@ -3,6 +3,8 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+mod node_record_cases;
+mod patches_cases;
 mod schemas_cases;
 mod validation_cases;
 
@@ -25,12 +27,16 @@ fn main() {
     schemas_cases::schemas_cases(&mut cases);
     validation_cases::validation_cases(&mut cases);
     validation_cases::proto_cases(&mut cases);
+    patches_cases::processor_cases(&mut cases);
+    patches_cases::collect_cases(&mut cases);
+    node_record_cases::node_cases(&mut cases);
+    node_record_cases::record_crypto_cases(&mut cases);
 
     let mut checks: Vec<Value> = Vec::new();
     let mut md = String::from("# Checks parcel 9\n\n");
     let mut n = 0usize;
     // Stable slice order keeps earlier check ids fixed as slices land.
-    let mut order: Vec<&str> = vec!["schemas", "validation", "proto"];
+    let mut order: Vec<&str> = vec!["schemas", "validation", "proto", "patches"];
     for file in cases.files.keys() {
         if !order.contains(file) {
             order.push(file);
