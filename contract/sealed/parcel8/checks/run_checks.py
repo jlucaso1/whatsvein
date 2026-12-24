@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business", "contextual"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -4988,6 +4988,440 @@ def gen_slice9a(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice9a op {op}")
 
 
+S9B_HELPERS = r"""
+priv fn ctx_payload_key(arm: str, p: parcel8_iq_stanza.ContextualErrorPayload) -> str {
+    "${arm}|${p.text}|${p.code}|${p.name}|${p.reason}"
+}
+
+priv fn ctx_country_arm_key(v: Option<parcel8_iq_stanza.CountryCodeErrorArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.CountryCodeErrorArm.IQErrorBadRequest(p)) => ctx_payload_key("IQErrorBadRequest", p),
+        Option.Some(parcel8_iq_stanza.CountryCodeErrorArm.IQErrorInternalServerError(p)) => ctx_payload_key("IQErrorInternalServerError", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_country_key(r: parcel8_iq_stanza.CountryCodeResponse) -> str {
+    match r {
+        parcel8_iq_stanza.CountryCodeResponse.Success(v) => "Success|${v.country_code_iso}|${v.response_type}",
+        parcel8_iq_stanza.CountryCodeResponse.Error(v) => "Error|${v.response_type}|${ctx_country_arm_key(v.error_country_code_errors.clone())}",
+    }
+}
+
+priv fn ctx_active_key(r: parcel8_iq_stanza.ActiveIqResponse) -> str {
+    match r {
+        parcel8_iq_stanza.ActiveIqResponse.Success(v) => "Success|${v.response_type}|${v.from.render()}",
+    }
+}
+
+priv fn ctx_passive_key(r: parcel8_iq_stanza.PassiveIqResponse) -> str {
+    match r {
+        parcel8_iq_stanza.PassiveIqResponse.Success(v) => "Success|${v.response_type}|${v.from.render()}",
+    }
+}
+
+priv fn ctx_accept_client_key(v: Option<parcel8_iq_stanza.AcceptGroupAddClientArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorAlreadyExists(p)) => ctx_payload_key("IQErrorAlreadyExists", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorBadRequest(p)) => ctx_payload_key("IQErrorBadRequest", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorNotAuthorized(p)) => ctx_payload_key("IQErrorNotAuthorized", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorForbidden(p)) => ctx_payload_key("IQErrorForbidden", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorItemNotFound(p)) => ctx_payload_key("IQErrorItemNotFound", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorConflict(p)) => ctx_payload_key("IQErrorConflict", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorGone(p)) => ctx_payload_key("IQErrorGone", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorResourceLimit(p)) => ctx_payload_key("IQErrorResourceLimit", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorLocked(p)) => ctx_payload_key("IQErrorLocked", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorResourceConstraint(p)) => ctx_payload_key("IQErrorResourceConstraint", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorNotAllowed(p)) => ctx_payload_key("IQErrorNotAllowed", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorParentLinkedGroupsParticipantsResourceLimit(p)) => ctx_payload_key("IQErrorParentLinkedGroupsParticipantsResourceLimit", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddClientArm.IQErrorFallbackClient(p)) => ctx_payload_key("IQErrorFallbackClient", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_accept_server_key(v: Option<parcel8_iq_stanza.AcceptGroupAddServerArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddServerArm.IQErrorInternalServerError(p)) => ctx_payload_key("IQErrorInternalServerError", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddServerArm.IQErrorServiceUnavailable(p)) => ctx_payload_key("IQErrorServiceUnavailable", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddServerArm.IQErrorPartialServerError(p)) => ctx_payload_key("IQErrorPartialServerError", p),
+        Option.Some(parcel8_iq_stanza.AcceptGroupAddServerArm.IQErrorFallbackServer(p)) => ctx_payload_key("IQErrorFallbackServer", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_accept_key(r: parcel8_iq_stanza.AcceptGroupAddResponse) -> str {
+    match r {
+        parcel8_iq_stanza.AcceptGroupAddResponse.GroupJoinRequestSuccess(v) => "GroupJoinRequestSuccess|${v.response_type}",
+        parcel8_iq_stanza.AcceptGroupAddResponse.Success(v) => "Success|${v.response_type}",
+        parcel8_iq_stanza.AcceptGroupAddResponse.ClientError(v) => "ClientError|${v.response_type}|${ctx_accept_client_key(v.error_accept_group_add_client_errors.clone())}",
+        parcel8_iq_stanza.AcceptGroupAddResponse.ServerError(v) => "ServerError|${v.response_type}|${ctx_accept_server_key(v.error_server_errors.clone())}",
+    }
+}
+
+priv fn ctx_delete_client_key(v: Option<parcel8_iq_stanza.DeleteParentGroupClientArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupClientArm.IQErrorBadRequest(p)) => ctx_payload_key("IQErrorBadRequest", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupClientArm.IQErrorNotAuthorized(p)) => ctx_payload_key("IQErrorNotAuthorized", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupClientArm.IQErrorItemNotFound(p)) => ctx_payload_key("IQErrorItemNotFound", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupClientArm.IQErrorRateOverlimit(p)) => ctx_payload_key("IQErrorRateOverlimit", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_delete_server_key(v: Option<parcel8_iq_stanza.DeleteParentGroupServerArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupServerArm.IQErrorInternalServerError(p)) => ctx_payload_key("IQErrorInternalServerError", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupServerArm.IQErrorServiceUnavailable(p)) => ctx_payload_key("IQErrorServiceUnavailable", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupServerArm.IQErrorPartialServerError(p)) => ctx_payload_key("IQErrorPartialServerError", p),
+        Option.Some(parcel8_iq_stanza.DeleteParentGroupServerArm.IQErrorFallbackServer(p)) => ctx_payload_key("IQErrorFallbackServer", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_delete_key(r: parcel8_iq_stanza.DeleteParentGroupResponse) -> str {
+    match r {
+        parcel8_iq_stanza.DeleteParentGroupResponse.Success(v) => "Success|${v.response_type}",
+        parcel8_iq_stanza.DeleteParentGroupResponse.ClientError(v) => "ClientError|${v.response_type}|${ctx_delete_client_key(v.error_delete_parent_group_client_error.clone())}",
+        parcel8_iq_stanza.DeleteParentGroupResponse.ServerError(v) => "ServerError|${v.response_type}|${ctx_delete_server_key(v.error_server_errors.clone())}",
+    }
+}
+
+priv fn ctx_join_client_key(v: Option<parcel8_iq_stanza.JoinLinkedGroupClientArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorBadRequest(p)) => ctx_payload_key("IQErrorBadRequest", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorForbidden(p)) => ctx_payload_key("IQErrorForbidden", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorItemNotFound(p)) => ctx_payload_key("IQErrorItemNotFound", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorNotAllowed(p)) => ctx_payload_key("IQErrorNotAllowed", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorNotAcceptable(p)) => ctx_payload_key("IQErrorNotAcceptable", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorConflict(p)) => ctx_payload_key("IQErrorConflict", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorResourceLimit(p)) => ctx_payload_key("IQErrorResourceLimit", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorNotAuthorized(p)) => ctx_payload_key("IQErrorNotAuthorized", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorUpgradeRequired(p)) => ctx_payload_key("IQErrorUpgradeRequired", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorAlreadyExists(p)) => ctx_payload_key("IQErrorAlreadyExists", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupClientArm.IQErrorFallbackClient(p)) => ctx_payload_key("IQErrorFallbackClient", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_join_server_key(v: Option<parcel8_iq_stanza.JoinLinkedGroupServerArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupServerArm.IQErrorInternalServerError(p)) => ctx_payload_key("IQErrorInternalServerError", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupServerArm.IQErrorServiceUnavailable(p)) => ctx_payload_key("IQErrorServiceUnavailable", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupServerArm.IQErrorPartialServerError(p)) => ctx_payload_key("IQErrorPartialServerError", p),
+        Option.Some(parcel8_iq_stanza.JoinLinkedGroupServerArm.IQErrorFallbackServer(p)) => ctx_payload_key("IQErrorFallbackServer", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_join_key(r: parcel8_iq_stanza.JoinLinkedGroupResponse) -> str {
+    match r {
+        parcel8_iq_stanza.JoinLinkedGroupResponse.GroupJoinRequestSuccess(v) => "GroupJoinRequestSuccess|${v.response_type}",
+        parcel8_iq_stanza.JoinLinkedGroupResponse.Success(v) => "Success|${v.response_type}",
+        parcel8_iq_stanza.JoinLinkedGroupResponse.ClientError(v) => "ClientError|${v.response_type}|${ctx_join_client_key(v.error_join_linked_group_client_errors.clone())}",
+        parcel8_iq_stanza.JoinLinkedGroupResponse.ServerError(v) => "ServerError|${v.response_type}|${ctx_join_server_key(v.error_server_errors.clone())}",
+    }
+}
+
+priv fn ctx_subject_client_key(v: Option<parcel8_iq_stanza.SetSubjectClientArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorBadRequest(p)) => ctx_payload_key("IQErrorBadRequest", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorItemNotFound(p)) => ctx_payload_key("IQErrorItemNotFound", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorNotAuthorized(p)) => ctx_payload_key("IQErrorNotAuthorized", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorForbidden(p)) => ctx_payload_key("IQErrorForbidden", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorNotAcceptable(p)) => ctx_payload_key("IQErrorNotAcceptable", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorLocked(p)) => ctx_payload_key("IQErrorLocked", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorRateOverlimit(p)) => ctx_payload_key("IQErrorRateOverlimit", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectClientArm.IQErrorFallbackClient(p)) => ctx_payload_key("IQErrorFallbackClient", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_subject_server_key(v: Option<parcel8_iq_stanza.SetSubjectServerArm>) -> str {
+    match v {
+        Option.Some(parcel8_iq_stanza.SetSubjectServerArm.IQErrorInternalServerError(p)) => ctx_payload_key("IQErrorInternalServerError", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectServerArm.IQErrorServiceUnavailable(p)) => ctx_payload_key("IQErrorServiceUnavailable", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectServerArm.IQErrorPartialServerError(p)) => ctx_payload_key("IQErrorPartialServerError", p),
+        Option.Some(parcel8_iq_stanza.SetSubjectServerArm.IQErrorFallbackServer(p)) => ctx_payload_key("IQErrorFallbackServer", p),
+        Option.None => "null",
+    }
+}
+
+priv fn ctx_subject_key(r: parcel8_iq_stanza.SetSubjectResponse) -> str {
+    match r {
+        parcel8_iq_stanza.SetSubjectResponse.Success(v) => "Success|${v.response_type}",
+        parcel8_iq_stanza.SetSubjectResponse.ClientError(v) => "ClientError|${v.response_type}|${ctx_subject_client_key(v.error_set_subject_client_errors.clone())}",
+        parcel8_iq_stanza.SetSubjectResponse.ServerError(v) => "ServerError|${v.response_type}|${ctx_subject_server_key(v.error_server_errors.clone())}",
+    }
+}
+
+priv fn ctx_join_result_key(r: parcel8_iq_stanza.JoinGroupResult) -> str {
+    match r {
+        parcel8_iq_stanza.JoinGroupResult.Joined(j) => "Joined|${j.render()}",
+        parcel8_iq_stanza.JoinGroupResult.PendingApproval(j) => "PendingApproval|${j.render()}",
+    }
+}
+"""
+
+
+def ctx_spec_expr(spec: dict) -> str:
+    kind = spec["kind"]
+    if kind == "country":
+        return f"{P}.get_country_code_new()"
+    if kind == "active":
+        return f"{P}.active_iq_new()"
+    if kind == "passive_iq":
+        return f"{P}.passive_iq_new()"
+    if kind == "accept":
+        return (
+            f"{P}.accept_group_add_new({blood_str(spec['code'])}, {spec['expiration']}, "
+            f"pj({blood_str(spec['admin'])}), pj({blood_str(spec['target'])}))"
+        )
+    if kind == "delete_parent":
+        return f"{P}.delete_parent_group_new(pj({blood_str(spec['target'])}))"
+    if kind == "join_linked":
+        return (
+            f"{P}.join_linked_group_spec_new({opt_blood_str(spec['join_type'])}, "
+            f"pj({blood_str(spec['jid'])}), pj({blood_str(spec['target'])}))"
+        )
+    if kind == "set_subject":
+        return (
+            f"{P}.set_subject_new(pj({blood_str(spec['target'])}), "
+            f"hexv(\"{spec['subject_hex']}\"))"
+        )
+    if kind == "passive_mode":
+        return f"{P}.passive_mode_new({bstr(bool(spec['passive']))})"
+    if kind == "group_subject":
+        return (
+            f"{P}.set_group_subject_new(pj({blood_str(spec['group'])}), "
+            f"{P}.group_subject_unchecked({blood_str(spec['subject'])}))"
+        )
+    if kind == "accept_v4":
+        return (
+            f"{P}.accept_group_invite_v4_new(pj({blood_str(spec['group'])}), "
+            f"{blood_str(spec['code'])}, {spec['expiration']}, pj({blood_str(spec['admin'])}))"
+        )
+    if kind == "join_linked_group":
+        return (
+            f"{P}.join_linked_group_new(pj({blood_str(spec['parent'])}), "
+            f"pj({blood_str(spec['subgroup'])}))"
+        )
+    raise ValueError(f"unknown contextual spec {kind}")
+
+
+CTX_BUILD_FN = {
+    "country": "get_country_code_build",
+    "active": "active_iq_build",
+    "passive_iq": "passive_iq_build",
+    "accept": "accept_group_add_build",
+    "delete_parent": "delete_parent_group_build",
+    "join_linked": "join_linked_group_spec_build",
+    "set_subject": "set_subject_build",
+}
+
+CTX_PARSE_FN = {
+    "contextual.country_parse": ("get_country_code", "ctx_country_key"),
+    "contextual.active_parse": ("active_iq", "ctx_active_key"),
+    "contextual.passive_parse": ("passive_iq", "ctx_passive_key"),
+    "contextual.accept_parse": ("accept_group_add", "ctx_accept_key"),
+    "contextual.delete_parse": ("delete_parent_group", "ctx_delete_key"),
+    "contextual.join_parse": ("join_linked_group_spec", "ctx_join_key"),
+    "contextual.subject_parse": ("set_subject", "ctx_subject_key"),
+}
+
+CTX_ADAPTER_FN = {
+    "contextual.adapter_passive_active": ("passive_mode_parse_with_context", "bstr"),
+    "contextual.adapter_passive_passive": ("passive_mode_parse_with_context", "bstr"),
+    "contextual.adapter_subject": ("set_group_subject_parse_with_context", "bstr"),
+    "contextual.adapter_accept": ("accept_group_invite_v4_parse_with_context", "ctx_join_result_key"),
+    "contextual.adapter_join": ("join_linked_group_parse_with_context", "ctx_join_result_key"),
+}
+
+CTX_ERROR_FIELDS = {
+    "RequestContextRequired": ["module", "guard"],
+    "CorrelationMismatch": ["module", "field", "expected"],
+    "ResponseGuardFailed": ["module"],
+    "MissingChild": ["tag"],
+    "MissingAttribute": ["name"],
+    "MissingContent": ["tag"],
+    "NotANumber": ["field"],
+    "NotAJid": ["field"],
+    "OutOfRange": ["field", "value"],
+    "WrongLength": ["field", "length"],
+    "ValueNotAccepted": ["field", "value"],
+    "ValuePinnedMismatch": ["field", "expected", "value"],
+    "PayloadRejected": ["union_name", "arm"],
+    "RequiredPayloadMismatch": ["variant_name", "field"],
+    "NoResponseVariantMatched": ["union_name"],
+    "NotSuccessResponse": ["reason"],
+    "Rejection": ["module", "reason"],
+}
+
+
+def ctx_error_expr(construct: dict) -> str:
+    variant = construct["variant"]
+    if variant == "Other":
+        return f"{P}.IqResponseError.Other({blood_str(construct['message'])})"
+    fields = CTX_ERROR_FIELDS.get(variant)
+    if not fields:
+        return f"{P}.IqResponseError.{variant}"
+    parts = []
+    for field in fields:
+        name = "variant" if field == "variant_name" else field
+        value = construct[field]
+        if isinstance(value, int):
+            parts.append(f"{name}: {value}")
+        else:
+            parts.append(f"{name}: {blood_str(value)}")
+    return f"{P}.IqResponseError.{variant} {{ {', '.join(parts)} }}"
+
+
+def ctx_rejection_expr(construct: dict) -> str:
+    if construct["variant"] == "NotErrorStanza":
+        return f"{P}.ContextualRejection.NotErrorStanza"
+    inner = construct["iq_error"]
+    if inner["variant"] == "ServerError":
+        expr = (
+            f"{P}.IqError.ServerError {{ code: {inner['code']}, "
+            f"text: {blood_str(inner['text'])}, "
+            f"error_type: {opt_blood_str(inner['error_type'])}, "
+            f"backoff: {opt_blood_u64(inner['backoff'])} }}"
+        )
+    else:
+        expr = f"{P}.IqError.UnexpectedResponseType({opt_blood_str(inner['got'])})"
+    return f"{P}.ContextualRejection.Iq({expr})"
+
+
+def gen_slice9b(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    op = case["op"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def expect_lines(call: str, expect: dict) -> list[str]:
+        if expect["ok"]:
+            return [
+                f"let got: str = try {{ {call} }} {err_catch}",
+                f"assert got == {blood_str(expect['key'])}",
+            ]
+        err = expect["error"]
+        if err.get("diagnostic"):
+            return [
+                f"let got = try {{ {call}; \"ok\" }} catch {{ e => e.code() }}",
+                f"assert got == {blood_str(err['code'])}",
+                f"let gotm = try {{ {call}; \"ok\" }} catch {{ e => e.message() }}",
+                f"assert gotm.starts_with({blood_str(err['message_prefix'])})",
+                f"let gotd = try {{ {call}; \"ok\" }} catch {{ e => e.debug() }}",
+                f"assert gotd.starts_with({blood_str(err['debug_prefix'])})",
+            ]
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {blood_str(err_key(err))}",
+        ]
+
+    if kind == "contextual.constants":
+        return [
+            f"assert \"${{{P}.MD_NAMESPACE}}|${{{P}.W_G2_NAMESPACE}}|${{{P}.PASSIVE_NAMESPACE}}\" "
+            f"== {blood_str(case['expect']['key'])}"
+        ]
+    if kind == "contextual.flags":
+        pairs = [
+            ("get_country_code", ctx_spec_expr({"kind": "country"})),
+            ("active_iq", ctx_spec_expr({"kind": "active"})),
+            ("passive_iq", ctx_spec_expr({"kind": "passive_iq"})),
+            ("accept_group_add", ctx_spec_expr({"kind": "accept", "code": "CODE42",
+             "expiration": 12345, "admin": "15550000001@s.whatsapp.net",
+             "target": "123@g.us"})),
+            ("delete_parent_group", ctx_spec_expr({"kind": "delete_parent",
+             "target": "123@g.us"})),
+            ("join_linked_group_spec", ctx_spec_expr({"kind": "join_linked",
+             "join_type": None, "jid": "456@g.us", "target": "123@g.us"})),
+            ("set_subject", ctx_spec_expr({"kind": "set_subject", "target": "123@g.us",
+             "subject_hex": "48656c6c6f"})),
+            ("passive_mode", ctx_spec_expr({"kind": "passive_mode", "passive": True})),
+            ("set_group_subject", ctx_spec_expr({"kind": "group_subject",
+             "group": "123@g.us", "subject": "Hi"})),
+            ("accept_group_invite_v4", ctx_spec_expr({"kind": "accept_v4",
+             "group": "123@g.us", "code": "CODE42", "expiration": 12345,
+             "admin": "15550000001@s.whatsapp.net"})),
+            ("join_linked_group", ctx_spec_expr({"kind": "join_linked_group",
+             "parent": "123@g.us", "subgroup": "456@g.us"})),
+        ]
+        joined = "|".join(
+            f"${{bstr({P}.{prefix}_uses_contextual_response({expr}))}}/"
+            f"${{bstr({P}.{prefix}_handles_iq_errors({expr}))}}"
+            for prefix, expr in pairs
+        )
+        return [f"assert \"{joined}\" == {blood_str(case['expect']['key'])}"]
+    if kind == "contextual.build":
+        spec = case["spec"]
+        call = f"{P}.{CTX_BUILD_FN[spec['kind']]}({ctx_spec_expr(spec)})"
+        return [
+            f"assert query_key({call}) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if kind == "contextual.plain_parse":
+        prefix = {
+            "country": "get_country_code",
+            "active": "active_iq",
+            "passive_iq": "passive_iq",
+            "accept": "accept_group_add",
+            "delete_parent": "delete_parent_group",
+            "join_linked": "join_linked_group_spec",
+            "set_subject": "set_subject",
+        }[case["spec"]["kind"]]
+        call = (
+            f"{P}.{prefix}_parse({ctx_spec_expr(case['spec'])}, "
+            f"{blood_node(case['input'])})?; \"ok\""
+        )
+        return expect_lines(call, case["expect"])
+    if kind in CTX_PARSE_FN:
+        prefix, keyfn = CTX_PARSE_FN[kind]
+        spec_expr = ctx_spec_expr(case["spec"])
+        if op == "context_parse":
+            call = (
+                f"{keyfn}({P}.{prefix}_parse_with_context({spec_expr}, "
+                f"{blood_node(case['input'])}, {blood_node(case['request'])})?)"
+            )
+        else:
+            call = (
+                f"{keyfn}({P}.{prefix}_parse_with_request({spec_expr}, "
+                f"{blood_node(case['input'])}, {blood_str(case['request_id'])}, "
+                f"{blood_str(case['request_to'])})?)"
+            )
+        return expect_lines(call, case["expect"])
+    if kind in CTX_ADAPTER_FN:
+        fn, keyfn = CTX_ADAPTER_FN[kind]
+        call = (
+            f"{keyfn}({P}.{fn}({ctx_spec_expr(case['spec'])}, "
+            f"{blood_node(case['input'])}, {blood_node(case['request'])})?)"
+        )
+        return expect_lines(call, case["expect"])
+    if kind == "contextual.error_taxonomy":
+        if op == "error_from_parse_int":
+            expr = f"{P}.iq_response_error_from_parse_int_error()"
+        else:
+            expr = ctx_error_expr(case["input"]["construct"])
+        expect = case["expect"]
+        return [
+            f"let e = {expr}",
+            f"assert e.code() == {blood_str(expect['code'])}",
+            f"assert e.message() == {blood_str(expect['message'])}",
+            f"assert e.debug() == {blood_str(expect['debug'])}",
+        ]
+    if kind == "contextual.rejection":
+        if op == "rejection_construct":
+            expr = ctx_rejection_expr(case["input"]["construct"])
+        else:
+            expr = f"{P}.contextual_rejection({blood_node(case['input'])})"
+        expect = case["expect"]
+        return [
+            f"let e = {expr}",
+            f"assert e.code() == {blood_str(expect['code'])}",
+            f"assert e.message().starts_with({blood_str(expect['message_prefix'])})",
+            f"assert e.debug().starts_with({blood_str(expect['debug_prefix'])})",
+        ]
+    raise ValueError(f"unknown slice9b kind {kind}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -5030,6 +5464,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice8b(fx, check)
     elif kind.startswith("bot.") or kind.startswith("hatch.") or kind.startswith("biz."):
         body = gen_slice9a(fx, check)
+    elif kind.startswith("contextual."):
+        body = gen_slice9b(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -5067,7 +5503,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + S9B_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

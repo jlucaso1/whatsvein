@@ -7,6 +7,7 @@ mod businessnotif;
 mod chatstate;
 mod contacts;
 mod common;
+mod contextual;
 mod devicenotif;
 mod errors;
 mod groupnotif;
@@ -28,6 +29,17 @@ mod usync;
 mod wire_tags;
 
 use common::Checks;
+
+// Shims for the verbatim oracle contextual module loaded by
+// contextual.rs. Its crate:: paths resolve to the oracle crate.
+mod iq {
+    pub mod spec {
+        pub use wacore::iq::spec::*;
+    }
+}
+mod request {
+    pub use wacore::request::*;
+}
 use serde_json::json;
 
 fn main() {
@@ -77,6 +89,7 @@ fn main() {
     mex::gen(&out, &mut checks);
     botlist::gen(&out, &mut checks);
     bizprofile::gen(&out, &mut checks);
+    contextual::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

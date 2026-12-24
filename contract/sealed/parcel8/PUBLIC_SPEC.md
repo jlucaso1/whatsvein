@@ -30,8 +30,8 @@ Out of scope for this parcel. Each item is a named remaining slice in `coverage.
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX response parse (`iq/mex.rs`) is slice 8b (section 26). Generated MEX operations, unlisted operations and debug shapes (`iq/mex_operations.rs`, `iq/mex_operations_unlisted.rs`, `iq/mex_debug_shapes.rs`) stay out.
 - Bot list IQ (`iq/bot.rs`) and business profile IQ (`iq/business.rs`) are slice 9a (section 27).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
-- Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`). Passive mode keeps its plain response parse. Its contextual parse is out.
-- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b (section 26). Bot list and business profile are slice 9a (section 27). Contextual contracts stay out as slice 9b. Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
+- Contextual response contracts (`iq/contextual.rs`, `iq/contextual_tests.rs`) are slice 9b (section 28). Passive mode keeps its plain response parse from section 7. Its contextual parse is section 28.7.
+- Device notification stanza (`stanza/devices.rs`) is slice 5a (section 20). Business notification stanza (`stanza/business.rs`) is slice 5b (section 21). Privacy settings, blocklist and contacts profile picture IQ are slice 6 (section 22). Prekeys IQ and identity keys IQ are slice 7a (section 23). Usync is slice 7b (section 24). AB props and props stream reading are slice 8a (section 25). MEX response parse is slice 8b (section 26). Bot list and business profile are slice 9a (section 27). Contextual contracts are slice 9b (section 28). Receipt stanza pure helpers are slice 3 (section 17). Receipt dispatch in the client stays out.
 - Client lifecycle, request sending, retries, timeouts and request id generation. The envelope builder takes an explicit id.
 - Binary encoding of nodes to wire bytes. Parcel 1 owns that codec. This parcel compares stanza trees.
 
@@ -1783,3 +1783,206 @@ All in namespace `parcel8_iq_stanza`.
 - `CatalogNonceRequestSpec` with `catalog_nonce_new`, `catalog_nonce_build`, `catalog_nonce_additional_attributes` and `catalog_nonce_parse`.
 - `CatalogTokenExchangeSpec` with `catalog_token_exchange_new`, `catalog_token_exchange_build`, `catalog_token_exchange_additional_attributes` and `catalog_token_exchange_parse`.
 - `parse_catalog_nonce_notification`.
+
+## 28. Contextual response contracts slice 9b
+
+This section is slice 9b. It covers `iq/contextual.rs` and `iq/contextual_tests.rs`, the `ContextualRejection` type in `iq/spec.rs`, and the contextual response parses of the passive mode, group subject, V4 accept and linked join specs from sections 7 and 18. Item 8 in coverage.md pairs bot list, business profile and contextual contracts. Slice 9a covers the bot list and business profile halves in section 27. This slice covers the contextual half. Client dispatch, request sending and the calls a client makes with a parsed result stay out. Nothing in this section needs a clock, randomness or a network call.
+
+The oracle file is generated. One module per namespace holds seven specs. The candidate keeps the same seven contracts with short names. The generated per-arm payload structs collapse into one `ContextualErrorPayload` record. Every observable field survives. The `IqSpec` trait itself stays out, as in section 27.8. Its two flags and its three parse forms are pinned per spec as plain functions.
+
+Named out parts for this slice are the `IqSpec` and `IqStreamSpec` traits themselves, the direct encode form, and the diagnostic text form inside `IqError` messages and debug output from section 3. Each out part is named again where it would otherwise apply.
+
+### 28.1 IqResponseError
+
+`IqResponseError` has 22 variants. Codes are the variant names. Debug equals the message for every variant. The oracle derives debug from display for this type.
+
+- `RequestContextNotIq` is `request context is not an IQ`.
+- `RequestContextMissingId` is `request context has no id`.
+- `RequestContextMissingTo` is `request context has no to`.
+- `RequestContextRequired { module, guard }` is `{module}: guards.{guard}: use parse_response_with_request`.
+- `CorrelationMismatch { module, field, expected }` is `{module}: response.{field} does not match {expected}`.
+- `ResponseGuardFailed { module }` is `{module}: response guard failed`.
+- `MissingChild { tag }` is `missing <{tag}>`.
+- `MissingAttribute { name }` is `missing {name}`.
+- `MissingContent { tag }` is `<{tag}> has no content`.
+- `NotANumber { field }` is `{field} not a number`.
+- `NotAJid { field }` is `{field} not a JID`.
+- `OutOfRange { field, value }` is `{field} out of range: {value}`.
+- `WrongLength { field, length }` is `{field} wrong length: {length}`. The length is a u64.
+- `ValueNotAccepted { field, value }` is `{field} not accepted: {value}`.
+- `ValuePinnedMismatch { field, expected, value }` is `{field} is pinned to {expected}: {value}`.
+- `PayloadRejected { union_name, arm }` is `{union_name}: {arm} payload rejected`.
+- `InvalidErrorCode` is `invalid error code`.
+- `NoErrorPayloadMatched` is `no error payload matched`.
+- `RequiredPayloadMismatch { variant, field }` is `{variant}: required payload {field} did not match`.
+- `NoResponseVariantMatched { union_name }` is `{union_name}: no response variant matched`.
+- `NotSuccessResponse { reason }` is `not a success response: {reason}`.
+- `Rejection { module, reason }` is `{module}: {reason}`.
+- `Other(message)` is the message itself.
+
+`iq_response_error_from_parse_int_error()` gives `NotANumber` with field `unknown`. It is the oracle conversion from a Rust integer parse error. No parse in this section produces `ResponseGuardFailed`, `MissingContent`, `OutOfRange`, `WrongLength`, `PayloadRejected`, `NotSuccessResponse`, `Rejection` or `Other`. The taxonomy checks pin their text.
+
+`ContextualErrorPayload` holds `text`, `code` u64, `name` and `reason`, in that order. The `name` and `reason` fields are empty strings on every arm except the `IQErrorNotAcceptable` arms of sections 28.5 and 28.6, where they hold the `field` child attributes.
+
+### 28.2 Shared parse rules
+
+Every spec in sections 28.3 to 28.6 exposes the same five forms. The plain parse always fails with `RequestContextRequired` naming the spec module and guard `request_context_required`. It does not read the response. The context parse takes the response node and the request node. The request parse takes the response node, a request id string and a request to string. The two flag functions give the `uses_contextual_response` and `handles_iq_errors` values.
+
+The context parse reads the request first, in this order. A request tag other than `iq` fails with `RequestContextNotIq`. A missing `id` attribute fails with `RequestContextMissingId`. A missing `to` attribute fails with `RequestContextMissingTo`. Attribute reads take the first match, as in section 1. The parse then runs the correlated parse with those two values. The request parse runs the correlated parse directly.
+
+Correlation runs before any variant guard. The country code spec and the four `w:g2` specs check `from` first. The response `from` attribute must equal the request to string exactly. A missing or different value fails with `CorrelationMismatch` naming the module, field `from` and the request to string as expected. The response `id` attribute must then equal the request id string exactly, with field `id` on failure. The two passive specs check `id` only. Their request to value is read by the context parse and then ignored. A response `from` that differs from the request to passes correlation there and is judged by the variant guard alone.
+
+Variant guards then run in the order each spec lists. A guard reads the response tag, the `type` attribute and the child shape. The first guard that matches decides the outcome. Inside a matched success guard the field reads run and a read failure fails the whole parse with that error. The country code success is the one success shape whose reads can fail. Inside a matched error guard the payload arms run in listed order. An arm whose code and text match but whose payload read fails falls through to the next arm. When no guard matches, the parse fails with `NoResponseVariantMatched` naming the spec union.
+
+Child counts count direct children with the tag. A response with bytes content or string content has no children. The no-bytes-content guard term is true for empty content, string content and nodes content. It is false only for bytes content. Extra children with other tags do not break a guard unless the guard counts their tag.
+
+The error guard is shared. The response tag is `iq`, the `type` attribute is `error`, the response has no bytes content, exactly one direct child has tag `error`, that child carries a `text` attribute, and its `code` attribute reads as an error code that matches one arm of the spec table. An error response that misses any term matches no error variant and falls to `NoResponseVariantMatched`, unless a success guard already matched. Success guards require `type` `result`, so the two never compete.
+
+The error code read trims leading whitespace, then takes an optional `+` or `-` sign and the longest run of ASCII digits after it. The whitespace set is tab through carriage return, space, no-break space, ogham space mark, en quad through hair space, line separator, paragraph separator, narrow no-break space, medium mathematical space, ideographic space and the byte order mark. Trailing characters after the digit run are ignored, so `400x` and `400.9` both read 400. A value with no digit after the sign gives no code. A digit run past the i64 range gives no code. The stored payload code is the read value as u64. Only positive table codes match an arm, so a negative read never matches.
+
+An arm matches when the read code and the `text` attribute equal the arm row, or when the code falls in the fallback range where the table lists one. The payload `text` is the attribute as sent and the payload `code` is the read code. A named arm wins over the fallback arm. The fallback arm keeps the sent text, whatever it is.
+
+### 28.3 Country code spec
+
+Constants are `MD_NAMESPACE` at `md` and `W_G2_NAMESPACE` at `w:g2`. The passive namespace constant is `PASSIVE_NAMESPACE` from section 7.
+
+`GetCountryCodeSpec` holds no fields. `get_country_code_new()` constructs it. The module is `WASmaxMdGetCountryCodeRPC` and the union is `MakeGetCountryCodeRequestResponse`. Both flags are true.
+
+`get_country_code_build(spec)` is `iq_get(MD_NAMESPACE, empty PN, Nodes([child]))`. The child has tag `link_code_companion_reg`, one attribute `stage` set to `get_country_code`, and no content.
+
+`CountryCodeResponse` is `Success(CountryCodeSuccess)` or `Error(CountryCodeError)`. `CountryCodeSuccess` holds `country_code_iso` and `response_type`. `CountryCodeError` holds `response_type` and `error_country_code_errors` as an option `CountryCodeErrorArm`. The arm enum is `IQErrorBadRequest(payload)` and `IQErrorInternalServerError(payload)`.
+
+The success guard is tag `iq` with `type` `result`. The first `country_code` child is required. A missing child fails with `MissingChild` tag `country_code`. Its `iso` attribute is required. A missing attribute fails with `MissingAttribute` name `iso`. The success `response_type` is `result`. Extra children and any content shape pass this guard.
+
+The error guard uses this table. There is no fallback arm. A crossed code and text pair matches no arm and gives `NoResponseVariantMatched`.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 400 | `bad-request` | `IQErrorBadRequest` |
+| 500 | `internal-server-error` | `IQErrorInternalServerError` |
+
+The error `response_type` is `error` and the payload option is always present on a matched error.
+
+### 28.4 Passive active and passive specs
+
+`ActiveIqSpec` and `PassiveIqSpec` hold no fields. `active_iq_new()` and `passive_iq_new()` construct them. The modules are `WASmaxPassiveModeActiveIQRPC` and `WASmaxPassiveModePassiveIQRPC`. The unions are `MakeActiveIQRequestResponse` and `MakePassiveIQRequestResponse`. The uses flag is true and the handles flag is false for both.
+
+`active_iq_build(spec)` is `iq_set(PASSIVE_NAMESPACE, empty PN, Nodes([child]))` with a childless `active` child. `passive_iq_build(spec)` is the same with a `passive` child.
+
+`ActiveIqResponse` is `Success(ActiveIqSuccess)` and `PassiveIqResponse` is `Success(PassiveIqSuccess)`. Each success record holds `response_type` and `from` as a JID. There is no error variant. An error stanza gives `NoResponseVariantMatched` after correlation passes.
+
+The one guard is tag `iq`, `type` `result`, `from` exactly `s.whatsapp.net`, no bytes content, and exactly one direct child with the mode tag. The success `response_type` is `result` and `from` is the empty PN JID parsed from `s.whatsapp.net`. A second mode child, the other mode child alone, a missing mode child and a different `from` each give `NoResponseVariantMatched`. Extra children with other tags pass.
+
+### 28.5 Group accept, delete parent and join linked specs
+
+The four specs in this section and section 28.6 share the `w:g2` namespace, both flags true, and the correlation rule for `w:g2` in section 28.2. Each success record holds only `response_type`, which is `result` on a success and `error` on a client or server error record. Each error record holds `response_type` and one option arm field. The option is always present on a matched error.
+
+The server table is the same for all four specs.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 500 | `internal-server-error` | `IQErrorInternalServerError` |
+| 503 | `service-unavailable` | `IQErrorServiceUnavailable` |
+| 530 | `partial-server-error` | `IQErrorPartialServerError` |
+| 500 to 599 | any | `IQErrorFallbackServer` |
+
+`AcceptGroupAddSpec` holds `code`, `expiration` u64, `admin` JID and `target` JID. `accept_group_add_new(code, expiration, admin, target)` constructs it. The module is `WASmaxGroupsAcceptGroupAddRPC` and the union is `MakeAcceptGroupAddRequestResponse`. `accept_group_add_build(spec)` is `iq_set(W_G2_NAMESPACE, target, Nodes([child]))`. The child has tag `accept` with attributes `code`, then `expiration` in decimal, then `admin` rendered, and no content.
+
+`AcceptGroupAddResponse` is `GroupJoinRequestSuccess`, `Success`, `ClientError` or `ServerError`, each holding its record. The client record field is `error_accept_group_add_client_errors` and the server record field is `error_server_errors`. The approval guard runs first. It is tag `iq`, `type` `result`, no bytes content and exactly one `membership_approval_request` child. The bare success guard is tag `iq` with `type` `result` and no content term. Two approval children, or bytes content, fall through to bare success. The client table is below. The 500 `resource-constraint` row is a client arm, not a server arm.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 304 | `already-exists` | `IQErrorAlreadyExists` |
+| 400 | `bad-request` | `IQErrorBadRequest` |
+| 401 | `not-authorized` | `IQErrorNotAuthorized` |
+| 403 | `forbidden` | `IQErrorForbidden` |
+| 404 | `item-not-found` | `IQErrorItemNotFound` |
+| 409 | `conflict` | `IQErrorConflict` |
+| 410 | `gone` | `IQErrorGone` |
+| 419 | `resource-limit` | `IQErrorResourceLimit` |
+| 423 | `locked` | `IQErrorLocked` |
+| 500 | `resource-constraint` | `IQErrorResourceConstraint` |
+| 405 | `not-allowed` | `IQErrorNotAllowed` |
+| 412 | `linked-groups-participants-resource-limit` | `IQErrorParentLinkedGroupsParticipantsResourceLimit` |
+| 400 to 499 | any | `IQErrorFallbackClient` |
+
+`DeleteParentGroupSpec` holds `target`. `delete_parent_group_new(target)` constructs it. The module is `WASmaxGroupsDeleteParentGroupRPC` and the union is `MakeDeleteParentGroupRequestResponse`. `delete_parent_group_build(spec)` is `iq_set(W_G2_NAMESPACE, target, Nodes([child]))` with a childless `delete_parent` child. `DeleteParentGroupResponse` is `Success`, `ClientError` or `ServerError`. The client record field is `error_delete_parent_group_client_error`, singular, and the server record field is `error_server_errors`. The success guard is the bare guard. The client table has no fallback arm. A client-range code outside the table, such as 418, gives `NoResponseVariantMatched`. That asymmetry against the other three specs is pinned.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 400 | `bad-request` | `IQErrorBadRequest` |
+| 401 | `not-authorized` | `IQErrorNotAuthorized` |
+| 404 | `item-not-found` | `IQErrorItemNotFound` |
+| 429 | `rate-overlimit` | `IQErrorRateOverlimit` |
+
+`JoinLinkedGroupSpec` holds `join_type` option string, `jid` and `target`. `join_linked_group_spec_new(join_type, jid, target)` constructs it. The module is `WASmaxGroupsJoinLinkedGroupRPC` and the union is `MakeJoinLinkedGroupRequestResponse`. `join_linked_group_spec_build(spec)` is `iq_set(W_G2_NAMESPACE, target, Nodes([child]))`. The child has tag `join_linked_group` with attribute `type` first when present, then `jid` rendered, and no content. `JoinLinkedGroupResponse` is `GroupJoinRequestSuccess`, `Success`, `ClientError` or `ServerError`. The client record field is `error_join_linked_group_client_errors` and the server record field is `error_server_errors`. The approval and bare success guards match the accept spec. The client table is below.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 400 | `bad-request` | `IQErrorBadRequest` |
+| 403 | `forbidden` | `IQErrorForbidden` |
+| 404 | `item-not-found` | `IQErrorItemNotFound` |
+| 405 | `not-allowed` | `IQErrorNotAllowed` |
+| 406 | `not-acceptable` | `IQErrorNotAcceptable` |
+| 409 | `conflict` | `IQErrorConflict` |
+| 419 | `resource-limit` | `IQErrorResourceLimit` |
+| 401 | `not-authorized` | `IQErrorNotAuthorized` |
+| 426 | `upgrade-required` | `IQErrorUpgradeRequired` |
+| 304 | `already-exists` | `IQErrorAlreadyExists` |
+| 400 to 499 | any | `IQErrorFallbackClient` |
+
+The `IQErrorNotAcceptable` arm reads one `field` child of the error node. The arm guard adds two terms. The error node has no bytes content and at most one direct `field` child. With no `field` child the payload `name` and `reason` are empty strings. With one `field` child both attributes are required. A missing `name` or `reason` fails that arm read and the parse falls through to the fallback arm, which keeps the sent text and code with empty `name` and `reason`. Two `field` children and bytes content on the error node each break the arm guard and also land on the fallback arm. String content on the error node passes the no-bytes term.
+
+### 28.6 Group set subject spec
+
+`SetSubjectSpec` holds `target` and `subject_content` bytes. `set_subject_new(target, subject_content)` constructs it. The module is `WASmaxGroupsSetSubjectRPC` and the union is `MakeSetSubjectRequestResponse`. `set_subject_build(spec)` is `iq_set(W_G2_NAMESPACE, target, Nodes([child]))`. The child has tag `subject`, no attributes and bytes content holding the subject bytes as given. Empty subject bytes give empty bytes content, not empty content.
+
+`SetSubjectResponse` is `Success`, `ClientError` or `ServerError`. The client record field is `error_set_subject_client_errors` and the server record field is `error_server_errors`. The success guard is the bare guard. The client table is below. The `IQErrorNotAcceptable` arm follows the field rule in section 28.5.
+
+| Code | Text | Arm |
+|---:|---|---|
+| 400 | `bad-request` | `IQErrorBadRequest` |
+| 404 | `item-not-found` | `IQErrorItemNotFound` |
+| 401 | `not-authorized` | `IQErrorNotAuthorized` |
+| 403 | `forbidden` | `IQErrorForbidden` |
+| 406 | `not-acceptable` | `IQErrorNotAcceptable` |
+| 423 | `locked` | `IQErrorLocked` |
+| 429 | `rate-overlimit` | `IQErrorRateOverlimit` |
+| 400 to 499 | any | `IQErrorFallbackClient` |
+
+### 28.7 Contextual parses of the section 7 and 18 specs
+
+`PassiveModeError` in section 3 gains the variant `Context(IqResponseError)`. Its code is `Context`. Its message is the inner message. Its debug equals the message, as for `Parse`.
+
+`passive_mode_parse_with_context(spec, response, request)` fails with `PassiveModeError` and otherwise gives true. A passive spec runs the passive spec context parse of section 28.4. An active spec runs the active spec context parse. A failure gives `Context` with the inner error. `passive_mode_uses_contextual_response(spec)` is true and `passive_mode_handles_iq_errors(spec)` is false.
+
+`ContextualRejection` is `Iq(IqError)` or `NotErrorStanza`. Codes are the variant names. The `Iq` message is the inner `IqError` message from section 3. The `NotErrorStanza` message is `contextual contract returned a rejection outside an error stanza`. Debug is `Iq(...)` with the inner debug inside, or the bare `NotErrorStanza`. The inner debug forms are the section 3 forms. `ServerError` debug is the struct form with plain field values and `UnexpectedResponseType` debug is the struct form with the option value. The diagnostic text form inside those fields stays out, as in section 3. Sealed checks pin the code and the message and debug prefixes before any diagnostic segment for rejection outcomes. Where the oracle renders plainly, the prefix is the whole string.
+
+`contextual_rejection(node)` runs the envelope check of section 4 on the node. A check failure gives `Iq` with that error. A passing `result` node gives `NotErrorStanza`.
+
+The three group adapters fail with `GroupNodeError`. A generated parse failure gives `Context` holding the `IqResponseError` message, as section 18.3 states. A client or server error variant gives `Rejection` holding the `contextual_rejection(response)` message. The flags are true for both functions on all three adapters.
+
+`set_group_subject_parse_with_context(spec, response, request)` runs the set subject context parse of section 28.6. A success variant gives true. The spec subject text and group JID do not enter the parse. Only the request node correlation does.
+
+`accept_group_invite_v4_parse_with_context(spec, response, request)` runs the accept context parse of section 28.5. An approval variant gives `PendingApproval` for the spec group, even when a `group` or `community` child is also present. A bare success variant runs the plain parse of section 18.16 on the response and gives its result or its error. A client or server error variant gives `Rejection`.
+
+`join_linked_group_parse_with_context(spec, response, request)` runs the join linked context parse of section 28.5. An approval variant gives `PendingApproval` for the spec subgroup. A bare success variant runs the plain parse of section 18.16 and gives its result or its error. A client or server error variant gives `Rejection`.
+
+### 28.8 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `IqResponseError` with `code()`, `message()` and `debug()`, and `iq_response_error_from_parse_int_error`. `ContextualErrorPayload`.
+- Constants `MD_NAMESPACE` and `W_G2_NAMESPACE`.
+- `GetCountryCodeSpec` with `get_country_code_new`, `get_country_code_build`, `get_country_code_parse`, `get_country_code_parse_with_context`, `get_country_code_parse_with_request`, `get_country_code_uses_contextual_response` and `get_country_code_handles_iq_errors`. `CountryCodeResponse`, `CountryCodeSuccess`, `CountryCodeError` and `CountryCodeErrorArm`.
+- `ActiveIqSpec` with `active_iq_new`, `active_iq_build`, `active_iq_parse`, `active_iq_parse_with_context`, `active_iq_parse_with_request`, `active_iq_uses_contextual_response` and `active_iq_handles_iq_errors`. `ActiveIqResponse` and `ActiveIqSuccess`.
+- `PassiveIqSpec` with `passive_iq_new`, `passive_iq_build`, `passive_iq_parse`, `passive_iq_parse_with_context`, `passive_iq_parse_with_request`, `passive_iq_uses_contextual_response` and `passive_iq_handles_iq_errors`. `PassiveIqResponse` and `PassiveIqSuccess`.
+- `AcceptGroupAddSpec` with `accept_group_add_new`, `accept_group_add_build`, `accept_group_add_parse`, `accept_group_add_parse_with_context`, `accept_group_add_parse_with_request`, `accept_group_add_uses_contextual_response` and `accept_group_add_handles_iq_errors`. `AcceptGroupAddResponse` with its success, client error and server error records and arm enums.
+- `DeleteParentGroupSpec` with `delete_parent_group_new`, `delete_parent_group_build`, `delete_parent_group_parse`, `delete_parent_group_parse_with_context`, `delete_parent_group_parse_with_request`, `delete_parent_group_uses_contextual_response` and `delete_parent_group_handles_iq_errors`. `DeleteParentGroupResponse` with its records and arm enums.
+- `JoinLinkedGroupSpec` with `join_linked_group_spec_new`, `join_linked_group_spec_build`, `join_linked_group_spec_parse`, `join_linked_group_spec_parse_with_context`, `join_linked_group_spec_parse_with_request`, `join_linked_group_spec_uses_contextual_response` and `join_linked_group_spec_handles_iq_errors`. `JoinLinkedGroupResponse` with its records and arm enums.
+- `SetSubjectSpec` with `set_subject_new`, `set_subject_build`, `set_subject_parse`, `set_subject_parse_with_context`, `set_subject_parse_with_request`, `set_subject_uses_contextual_response` and `set_subject_handles_iq_errors`. `SetSubjectResponse` with its records and arm enums.
+- `PassiveModeError.Context`, `passive_mode_parse_with_context`, `passive_mode_uses_contextual_response` and `passive_mode_handles_iq_errors`.
+- `ContextualRejection` with `code()`, `message()` and `debug()`, and `contextual_rejection`.
+- `set_group_subject_parse_with_context`, `set_group_subject_uses_contextual_response` and `set_group_subject_handles_iq_errors`.
+- `accept_group_invite_v4_parse_with_context`, `accept_group_invite_v4_uses_contextual_response` and `accept_group_invite_v4_handles_iq_errors`.
+- `join_linked_group_parse_with_context`, `join_linked_group_uses_contextual_response` and `join_linked_group_handles_iq_errors`.
