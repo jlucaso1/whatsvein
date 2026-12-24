@@ -1,0 +1,152 @@
+namespace parcel10_core
+
+test "media encrypt decrypt roundtrip with sidecar" {
+    let key: [u8; 32] = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+    let enc = encrypt_media_with_key([1, 2, 3, 4, 5], MediaType.Video, key)?
+    assert enc.streaming_sidecar.is_some()
+    let pt = verify_and_decrypt_with_hashes(
+        enc.data_to_upload, key, MediaType.Video,
+        Option.Some(enc.file_enc_sha256.to_vec()),
+        Option.Some(enc.file_sha256.to_vec()))?
+    assert pt == [1, 2, 3, 4, 5]
+    let tampered = enc.data_to_upload.clone()
+    tampered[0] ^= 1
+    let outcome = try {
+        let _v = verify_and_decrypt(tampered, key, MediaType.Video)?
+        "ok"
+    } catch {
+        e => MediaDecryptionError.code(e)
+    }
+    assert outcome == "InvalidMac"
+}
+
+test "media incremental encryptor matches buffered" {
+    let key: [u8; 32] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+    let pt: Vec<u8> = []
+    for i in 0..100 {
+        pt.push(i.to_u8())
+    }
+    let buffered = encrypt_media_with_key(pt, MediaType.Audio, key)?
+    let state = media_encryptor_new(key, MediaType.Audio, true)?
+    let out: Vec<u8> = []
+    for byte in media_encryptor_update(mut state, pt.slice(0, 30)) {
+        out.push(byte)
+    }
+    for byte in media_encryptor_update(mut state, pt.slice(30, 100)) {
+        out.push(byte)
+    }
+    let done = media_encryptor_finalize(state)?
+    for byte in done.0 {
+        out.push(byte)
+    }
+    assert out == buffered.data_to_upload
+    assert done.1.file_length == 100
+}
+
+test "http memory client records calls" {
+    let cell = http_memory_client([http_response_new(200, [111, 107])])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { HttpClient.Memory(cell.share()) } {
+        let response = http_execute(http_request_get("https://example.invalid/x"))?
+        assert response.status_code == 200
+        assert http_response_body_string(response)? == "ok"
+        assert http_supports_streaming() == false
+    }
+    assert http_memory_calls(cell) == ["GET https://example.invalid/x"]
+}
+
+test "download preparation pins origin" {
+    let meta = DownloadableMeta {
+        direct_path: Option.Some("/mms/image/abc"),
+        static_url: Option.None,
+        media_key: Option.Some([7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]),
+        file_enc_sha256: Option.Some([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]),
+        file_sha256: Option.None,
+        file_length: Option.None,
+        media_type: MediaType.Image,
+        requires_encrypted_hash: true,
+    }
+    let requests = prepare_download_requests_with_hosts(
+        meta, [media_host_new("mmg.whatsapp.net")])?
+    assert requests.len() == 1
+    assert requests[0].url.starts_with("https://mmg.whatsapp.net/mms/image/abc?token=")
+    assert same_media_host("[::ffff:1.2.3.4]", "[::ffff:102:304]")
+}
+
+test "flush engine sender phases are independent" {
+    let script = FlushBackendScript {
+        failures: ["put_sender_keys"],
+        rows: [],
+        error_message: "backend down",
+    }
+    let cell = flush_backend_memory(script)
+    defer std.sync.Shared.release_mutex(move cell)
+    let sender: Vec<FlushRecordState> = [
+        FlushRecordState {
+            address: "g1", entry: FlushEntryKind.Present, version: 1,
+            dirty: true, deleted: false, gate_pending: true,
+            reservation_pending: false, wire_snapshot: false,
+        },
+        FlushRecordState {
+            address: "g2", entry: FlushEntryKind.Absent, version: 1,
+            dirty: true, deleted: false, gate_pending: true,
+            reservation_pending: false, wire_snapshot: false,
+        },
+    ]
+    provide { SignalFlushBackend.Memory(cell.share()) } {
+        let result = signal_flush_engine([], [], sender, [])
+        assert result.error == Option.Some("backend down")
+        assert result.sender_keys[0].dirty
+        assert result.sender_keys[1].dirty == false
+    }
+    assert flush_backend_calls(cell) == ["put_sender_keys", "delete_sender_keys"]
+}
+
+test "flush scheduler coalesces" {
+    let armed = flush_schedule(0, 2, 2)
+    assert armed.1.code() == "Arm"
+    let dirty = flush_schedule(armed.0, 2, 2)
+    assert dirty.1.code() == "MarkDirty"
+    let again = flush_settle(dirty.0, 2)
+    assert again.1.code() == "RunAgain"
+    let exit = flush_settle(again.0, 2)
+    assert exit.1.code() == "Exit"
+    assert flush_retry_backoff_ms(4000) == 5000
+}
+
+test "lifecycle backoff sampling" {
+    let state = lifecycle_default()
+    let driven = lifecycle_start_drive(state, DriveKind.Supervisor)?
+    state = driven.0
+    let next = lifecycle_next_connection(state, 0)?
+    state = next.0
+    assert next_connection_summary(next.1)
+        == "SampleBackoff(attempt=0,base=1000,sample_max=200)"
+    let request = match next_connection_backoff_request(next.1) {
+        Option.Some(value) => value,
+        Option.None => BackoffRequest {
+            serial: 0, base_millis: 0, attempt: 0, pause_generation: 0,
+        },
+    }
+    let sampled = lifecycle_sample_backoff(state, request, 0)?
+    assert sampled.1 == 900
+}
+
+test "sync retry budget exhausts" {
+    let budget = retry_budget_default()
+    let delays: Vec<u64> = []
+    for _i in 0..9 {
+        let step = retry_budget_next_delay_ms(budget)
+        budget = step.0
+        match step.1 {
+            Option.Some(delay) => {
+                delays.push(delay)
+                budget = retry_budget_record_attempt(budget)
+            },
+            Option.None => {},
+        }
+    }
+    assert delays == [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000]
+    assert retry_budget_attempts(budget) == 8
+    assert sync_retry_backoff_ms(100) == 3600000
+}

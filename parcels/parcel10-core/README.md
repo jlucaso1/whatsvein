@@ -2,7 +2,7 @@
 
 Core types, store pure models, store effects, device, commands,
 persistence, pure backends, the send path pure core, and mobile,
-history-sync and media pure models, slices 10a, 10b, 10c and 10d
+history-sync and media pure models, slices 10a, 10b, 10c, 10d and 10g
 of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
@@ -64,3 +64,22 @@ and activity), and `media_models.blood` (media type table, error
 taxonomies, route, encrypted length, media retry mapping). HTTP,
 inflate, protobuf walks, cipher streams, token derivation and
 handshakes stay out.
+
+Slice 10g adds media HTTP/crypto pure models, the signal-cache flush
+engine, and session/sync engine state models: `media_crypto.blood`
+(HKDF media keys, local AES-256-CBC, truncated HMAC, streaming
+sidecar, incremental encryptor/decryptor), `media_http.blood`
+(request/response/error records, HttpClient service effect with a
+memory layer), `media_download.blood` (metadata validation, origin
+pinned request preparation, static URL allowlist),
+`media_upload.blood` (mobile media HTTP profile, upload/resume
+requests and progress, status classification and retry decisions),
+`signal_flush.blood` (ordered flush phases over explicit record
+states, consumed-prekey probing and retirement, scheduler word),
+`session_engine.blood` and `lifecycle.blood` (reconnect backoff and
+the connection lifecycle state machine), `exchange_retry.blood`
+(exchange, signal-publication and retransmission typestates), and
+`sync_engine.blood` (app-state sync scope, reservation, outcome,
+retry budget, bootstrap word, disposition, recovery, pagination).
+Real HTTP transport, sockets, timers, and client orchestration stay
+host-side.

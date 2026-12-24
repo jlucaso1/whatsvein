@@ -1,0 +1,759 @@
+namespace parcel10_core
+
+// Download request preparation: URI-reference resolution against a
+// media route origin, static URL allowlist, token query, and
+// download metadata validation.
+
+pub fn http_is_alnum(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn http_is_hex(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+// URI-reference character gate: signed references are already encoded,
+// so malformed escapes, whitespace, and backslashes are refused
+// instead of repaired.
+pub fn http_uri_ref_valid(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 37 {
+            if i + 2 >= text.len() || !http_is_hex(text.byte(i + 1)) || !http_is_hex(text.byte(i + 2)) {
+                return false
+            }
+            i += 3
+        } else if http_is_alnum(c) || c == 45 || c == 46 || c == 95 || c == 126
+            || c == 58 || c == 47 || c == 63 || c == 35 || c == 91 || c == 93
+            || c == 64 || c == 33 || c == 36 || c == 38 || c == 39 || c == 40
+            || c == 41 || c == 42 || c == 43 || c == 44 || c == 59 || c == 61 {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+pub struct HttpUriParts {
+    pub scheme: Option<str>,
+    pub authority: Option<str>,
+    pub path: str,
+    pub query: Option<str>,
+    pub fragment: Option<str>,
+}
+
+priv fn http_find_from(text: str, needle: str, start: u64) -> Option<u64> {
+    let i = start
+    while i + needle.len() <= text.len() {
+        if text[i..i + needle.len()] == needle {
+            return Option.Some(i)
+        }
+        i += 1
+    }
+    Option.None
+}
+
+priv fn http_scheme_end(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return Option.None
+    }
+    let first = text.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+        return Option.None
+    }
+    let i: u64 = 1
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 58 {
+            return Option.Some(i)
+        }
+        if !http_is_alnum(c) && c != 43 && c != 45 && c != 46 {
+            return Option.None
+        }
+        i += 1
+    }
+    Option.None
+}
+
+pub fn http_parse_uri_ref(text: str) -> Option<HttpUriParts> {
+    if !http_uri_ref_valid(text) {
+        return Option.None
+    }
+    let rest = text.clone()
+    let fragment: Option<str> = Option.None
+    match http_find_from(rest, "#", 0) {
+        Option.Some(pos) => {
+            fragment = Option.Some(rest[pos + 1..rest.len()].clone())
+            rest = rest[0..pos].clone()
+        },
+        Option.None => {},
+    }
+    let scheme: Option<str> = Option.None
+    match http_scheme_end(rest) {
+        Option.Some(pos) => {
+            scheme = Option.Some(rest[0..pos].clone())
+            rest = rest[pos + 1..rest.len()].clone()
+        },
+        Option.None => {},
+    }
+    let authority: Option<str> = Option.None
+    if rest.starts_with("//") {
+        let after = rest[2..rest.len()]
+        let end = after.len()
+        for i in 0..after.len() {
+            let c = after.byte(i)
+            if c == 47 || c == 63 {
+                end = i
+                break
+            }
+        }
+        authority = Option.Some(after[0..end].clone())
+        rest = after[end..after.len()].clone()
+    }
+    let query: Option<str> = Option.None
+    match http_find_from(rest, "?", 0) {
+        Option.Some(pos) => {
+            query = Option.Some(rest[pos + 1..rest.len()].clone())
+            rest = rest[0..pos].clone()
+        },
+        Option.None => {},
+    }
+    Option.Some(HttpUriParts { scheme, authority, path: rest, query, fragment })
+}
+
+priv fn http_remove_dot_segments(path: str) -> str {
+    let segments: Vec<str> = []
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..path.len() + 1 {
+        if i == path.len() || path.byte(i) == 47 {
+            parts.push(path[start..i].clone())
+            start = i + 1
+        }
+    }
+    let trailing = path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..")
+    for part in parts {
+        if part == ".." {
+            if !segments.is_empty() {
+                segments = segments.slice(0, segments.len() - 1)
+            }
+        } else if part != "." && !part.is_empty() {
+            segments.push(part.clone())
+        }
+    }
+    let out = ""
+    for segment in segments {
+        out.push("/")
+        out.push(segment.clone())
+    }
+    if out.is_empty() {
+        out.push("/")
+    } else if trailing {
+        out.push("/")
+    }
+    out
+}
+
+pub struct HttpAuthority {
+    pub userinfo: bool,
+    pub host: str,
+    pub port_text: Option<str>,
+    pub bracketed: bool,
+}
+
+pub fn http_parse_authority(authority: str) -> HttpAuthority {
+    let rest = authority.clone()
+    let userinfo = false
+    let at: Option<u64> = Option.None
+    for i in 0..rest.len() {
+        if rest.byte(i) == 64 {
+            at = Option.Some(i)
+        }
+    }
+    match at {
+        Option.Some(pos) => {
+            userinfo = true
+            rest = rest[pos + 1..rest.len()].clone()
+        },
+        Option.None => {},
+    }
+    if rest.starts_with("[") {
+        match http_find_from(rest, "]", 0) {
+            Option.Some(close) => {
+                let host = rest[0..close + 1].clone()
+                let tail = rest[close + 1..rest.len()]
+                if tail.starts_with(":") {
+                    return HttpAuthority {
+                        userinfo, host,
+                        port_text: Option.Some(tail[1..tail.len()].clone()),
+                        bracketed: true,
+                    }
+                }
+                return HttpAuthority {
+                    userinfo, host, port_text: Option.None, bracketed: true,
+                }
+            },
+            Option.None => {},
+        }
+    }
+    let colon: Option<u64> = Option.None
+    for i in 0..rest.len() {
+        if rest.byte(i) == 58 {
+            colon = Option.Some(i)
+        }
+    }
+    match colon {
+        Option.Some(pos) => HttpAuthority {
+            userinfo,
+            host: rest[0..pos].clone(),
+            port_text: Option.Some(rest[pos + 1..rest.len()].clone()),
+            bracketed: false,
+        },
+        Option.None => HttpAuthority {
+            userinfo, host: rest, port_text: Option.None, bracketed: false,
+        },
+    }
+}
+
+// None is an unparseable or overflowing port; empty text is the
+// caller's separate refusal.
+pub fn http_port_value(port_text: Option<str>) -> Option<u64> {
+    match port_text {
+        Option.None => Option.Some(443),
+        Option.Some(text) => {
+            if text.is_empty() {
+                return Option.None
+            }
+            let value: u64 = 0
+            for i in 0..text.len() {
+                let c = text.byte(i)
+                if c < 48 || c > 57 {
+                    return Option.None
+                }
+                value = value * 10 + (c - 48).to_u64()
+                if value > 65535 {
+                    return Option.None
+                }
+            }
+            Option.Some(value)
+        },
+    }
+}
+
+pub fn http_reg_name_valid(host: str, allow_underscore: bool) -> bool {
+    if host.is_empty() {
+        return false
+    }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !http_is_alnum(c) && c != 46 && c != 45 && !(allow_underscore && c == 95) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn http_ipv6_groups(host: str) -> Option<Vec<u64>> {
+    if !host.starts_with("[") || !host.ends_with("]") {
+        return Option.None
+    }
+    let inner = host[1..host.len() - 1]
+    if inner.is_empty() {
+        return Option.None
+    }
+    // Expand an embedded IPv4 tail into two groups first.
+    let text = inner.clone()
+    match http_find_from(text, ".", 0) {
+        Option.Some(_) => {
+            let colon: Option<u64> = Option.None
+            for i in 0..text.len() {
+                if text.byte(i) == 58 {
+                    colon = Option.Some(i)
+                }
+            }
+            match colon {
+                Option.Some(pos) => {
+                    let v4 = text[pos + 1..text.len()]
+                    let octets: Vec<u64> = []
+                    let start: u64 = 0
+                    for i in 0..v4.len() + 1 {
+                        if i == v4.len() || v4.byte(i) == 46 {
+                            let piece = v4[start..i]
+                            if piece.is_empty() || piece.len() > 3 {
+                                return Option.None
+                            }
+                            let value: u64 = 0
+                            for j in 0..piece.len() {
+                                let c = piece.byte(j)
+                                if c < 48 || c > 57 {
+                                    return Option.None
+                                }
+                                value = value * 10 + (c - 48).to_u64()
+                            }
+                            if value > 255 {
+                                return Option.None
+                            }
+                            octets.push(value)
+                            start = i + 1
+                        }
+                    }
+                    if octets.len() != 4 {
+                        return Option.None
+                    }
+                    let hi = octets[0] * 256 + octets[1]
+                    let lo = octets[2] * 256 + octets[3]
+                    text = "${text[0..pos]}:${http_hex_u64(hi)}:${http_hex_u64(lo)}"
+                },
+                Option.None => return Option.None,
+            }
+        },
+        Option.None => {},
+    }
+    let halves: Vec<str> = []
+    match http_find_from(text, "::", 0) {
+        Option.Some(pos) => {
+            halves.push(text[0..pos].clone())
+            halves.push(text[pos + 2..text.len()].clone())
+            if http_find_from(halves[1], "::", 0).is_some() {
+                return Option.None
+            }
+        },
+        Option.None => halves.push(text.clone()),
+    }
+    let groups: Vec<u64> = []
+    for half_index in 0..halves.len() {
+        let half = halves[half_index].clone()
+        let parsed: Vec<u64> = []
+        if !half.is_empty() {
+            let start: u64 = 0
+            for i in 0..half.len() + 1 {
+                if i == half.len() || half.byte(i) == 58 {
+                    let piece = half[start..i]
+                    if piece.is_empty() || piece.len() > 4 {
+                        return Option.None
+                    }
+                    let value: u64 = 0
+                    for j in 0..piece.len() {
+                        let c = piece.byte(j)
+                        let digit = if c >= 48 && c <= 57 {
+                            (c - 48).to_u64()
+                        } else if c >= 97 && c <= 102 {
+                            (c - 87).to_u64()
+                        } else if c >= 65 && c <= 70 {
+                            (c - 55).to_u64()
+                        } else {
+                            return Option.None
+                        }
+                        value = value * 16 + digit
+                    }
+                    parsed.push(value)
+                    start = i + 1
+                }
+            }
+        }
+        if halves.len() == 2 && half_index == 0 {
+            for value in parsed {
+                groups.push(value)
+            }
+            if groups.len() > 7 {
+                return Option.None
+            }
+            let fill = 8 - groups.len()
+            // The right half length is not known yet; pad after parsing
+            // both halves by marking with a sentinel pass below.
+            groups.push(65536 + fill)
+        } else {
+            for value in parsed {
+                groups.push(value)
+            }
+        }
+    }
+    let out: Vec<u64> = []
+    for value in groups {
+        if value >= 65536 {
+            let fill = value - 65536
+            let right_len = groups.len() - out.len() - 1
+            if fill < right_len + 1 {
+                return Option.None
+            }
+            for _i in 0..fill - right_len {
+                out.push(0)
+            }
+        } else {
+            out.push(value)
+        }
+    }
+    if out.len() != 8 {
+        return Option.None
+    }
+    Option.Some(out)
+}
+
+priv fn http_hex_u64(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    if value == 0 {
+        return "0"
+    }
+    let out = ""
+    let rest = value
+    while rest > 0 {
+        let digit = rest % 16
+        out = "${digits[digit..digit + 1]}${out}"
+        rest = rest / 16
+    }
+    out
+}
+
+// IPv6 permits multiple spellings for one address; DNS names keep
+// their case-insensitive comparison.
+pub fn same_media_host(left: str, right: str) -> bool {
+    if http_eq_ignore_case(left, right) {
+        return true
+    }
+    match http_ipv6_groups(left) {
+        Option.Some(a) => {
+            match http_ipv6_groups(right) {
+                Option.Some(b) => a == b,
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+}
+
+pub fn base64_url_no_pad(data: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = ""
+    let i: u64 = 0
+    while i + 3 <= data.len() {
+        let n = data[i].to_u64() * 65536 + data[i + 1].to_u64() * 256 + data[i + 2].to_u64()
+        for shift in [18u64, 12, 6, 0] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+        i += 3
+    }
+    let rest = data.len() - i
+    if rest == 1 {
+        let n = data[i].to_u64() * 65536
+        for shift in [18u64, 12] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    } else if rest == 2 {
+        let n = data[i].to_u64() * 65536 + data[i + 1].to_u64() * 256
+        for shift in [18u64, 12, 6] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    }
+    out
+}
+
+pub struct DownloadableMeta {
+    pub direct_path: Option<str>,
+    pub static_url: Option<str>,
+    pub media_key: Option<Vec<u8>>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub media_type: MediaType,
+    pub requires_encrypted_hash: bool,
+}
+
+pub fn validate_download_metadata(meta: DownloadableMeta) -> bool fails { DownloadPreparationError } {
+    let encrypted = meta.media_key.is_some() || meta.media_type == MediaType.MusicArtwork
+    if encrypted && !meta.media_type.is_encrypted() {
+        fail DownloadPreparationError.RequiresPlaintext
+    }
+    if !encrypted && meta.media_type == MediaType.MusicArtwork {
+        fail DownloadPreparationError.RequiresEncryption
+    }
+    if encrypted && meta.media_key.is_none() {
+        fail DownloadPreparationError.MissingMediaKey
+    }
+    if !encrypted && meta.file_sha256.is_none() {
+        fail DownloadPreparationError.MissingPlaintextHash
+    }
+    match meta.file_sha256 {
+        Option.Some(hash) => {
+            if hash.len() != 32 {
+                fail DownloadPreparationError.InvalidPlaintextHashLength
+            }
+        },
+        Option.None => {},
+    }
+    match meta.file_enc_sha256 {
+        Option.Some(hash) => {
+            if hash.len() != 32 {
+                fail DownloadPreparationError.InvalidEncryptedHashLength
+            }
+        },
+        Option.None => {},
+    }
+    if meta.static_url.is_none() {
+        if meta.direct_path.is_none() {
+            fail DownloadPreparationError.MissingDirectPath
+        }
+        if encrypted && meta.requires_encrypted_hash && meta.file_enc_sha256.is_none() {
+            fail DownloadPreparationError.MissingEncryptedHash
+        }
+    }
+    true
+}
+
+pub struct DownloadRequest {
+    pub url: str,
+    pub decryption: MediaDecryption,
+}
+
+pub fn download_request_debug(request: DownloadRequest) -> str {
+    let host: Option<str> = Option.None
+    match http_parse_uri_ref(request.url) {
+        Option.Some(parts) => {
+            match parts.authority {
+                Option.Some(authority) => {
+                    let parsed = http_parse_authority(authority)
+                    if !parsed.host.is_empty() {
+                        host = Option.Some(match parsed.port_text {
+                            Option.Some(port) => "${parsed.host}:${port}",
+                            Option.None => parsed.host.clone(),
+                        })
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    let host_text = match host {
+        Option.Some(name) => "Some(\"${name}\")",
+        Option.None => "None",
+    }
+    "DownloadRequest { host: ${host_text}, decryption: ${media_decryption_debug(request.decryption)} }"
+}
+
+// A route host is an origin: optional port, no userinfo, path, query,
+// or fragment. The port refusal is distinct from the host refusal.
+priv fn http_route_origin(hostname: str) -> (str, u64) fails { DownloadPreparationError } {
+    let parsed = match http_parse_uri_ref("https://${hostname}/") {
+        Option.Some(parts) => parts,
+        Option.None => fail DownloadPreparationError.InvalidRouteHost,
+    }
+    if parsed.query.is_some() || parsed.fragment.is_some() || parsed.path != "/" {
+        fail DownloadPreparationError.InvalidRouteHost
+    }
+    let authority = match parsed.authority {
+        Option.Some(value) => http_parse_authority(value),
+        Option.None => fail DownloadPreparationError.InvalidRouteHost,
+    }
+    if authority.userinfo {
+        fail DownloadPreparationError.InvalidRouteHost
+    }
+    match authority.port_text {
+        Option.Some(text) => {
+            if text.is_empty() {
+                fail DownloadPreparationError.InvalidRoutePort
+            }
+        },
+        Option.None => {},
+    }
+    let port = match http_port_value(authority.port_text) {
+        Option.Some(value) => value,
+        Option.None => fail DownloadPreparationError.InvalidRoutePort,
+    }
+    let host_ok = if authority.bracketed {
+        http_ipv6_groups(authority.host).is_some()
+    } else {
+        http_reg_name_valid(authority.host, true)
+    }
+    if !host_ok {
+        fail DownloadPreparationError.InvalidRouteHost
+    }
+    (authority.host.clone(), port)
+}
+
+priv fn http_host_download_request(hostname: str, direct_path: str, token: Option<str>, decryption: MediaDecryption) -> DownloadRequest fails { DownloadPreparationError } {
+    let origin = http_route_origin(hostname)?
+    let reference = match http_parse_uri_ref(direct_path) {
+        Option.Some(parts) => parts,
+        Option.None => fail DownloadPreparationError.InvalidDirectPath,
+    }
+    let scheme = match reference.scheme {
+        Option.Some(value) => value.clone(),
+        Option.None => "https",
+    }
+    let authority_text = match reference.authority {
+        Option.Some(value) => value.clone(),
+        Option.None => hostname.clone(),
+    }
+    let authority = http_parse_authority(authority_text)
+    let port = match http_port_value(authority.port_text) {
+        Option.Some(value) => value,
+        Option.None => fail DownloadPreparationError.InvalidDirectPathPort,
+    }
+    let empty_port = match authority.port_text {
+        Option.Some(text) => text.is_empty(),
+        Option.None => false,
+    }
+    if authority.userinfo || empty_port || !http_eq_ignore_case(scheme, "https")
+        || !same_media_host(authority.host, origin.0) || port != origin.1 {
+        fail DownloadPreparationError.OriginChanged
+    }
+    let path = if reference.path.is_empty() {
+        "/"
+    } else if reference.path.starts_with("/") {
+        http_remove_dot_segments(reference.path)
+    } else {
+        http_remove_dot_segments("/${reference.path}")
+    }
+    let query = reference.query.clone()
+    match token {
+        Option.Some(value) => {
+            let current = match query {
+                Option.Some(existing) => existing.clone(),
+                Option.None => "",
+            }
+            if current.is_empty() {
+                query = Option.Some("token=${value}")
+            } else {
+                query = Option.Some("${current}&token=${value}")
+            }
+        },
+        Option.None => {},
+    }
+    let url = "${scheme}://${authority_text}${path}"
+    match query {
+        Option.Some(value) => url.push("?${value}"),
+        Option.None => {},
+    }
+    match reference.fragment {
+        Option.Some(value) => url.push("#${value}"),
+        Option.None => {},
+    }
+    DownloadRequest { url, decryption: decryption.clone() }
+}
+
+priv fn http_static_url_allowed(static_url: str, hosts: Vec<MediaHost>) -> bool {
+    let parts = match http_parse_uri_ref(static_url) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let scheme_ok = match parts.scheme {
+        Option.Some(value) => http_eq_ignore_case(value, "https"),
+        Option.None => false,
+    }
+    if !scheme_ok {
+        return false
+    }
+    let authority = match parts.authority {
+        Option.Some(value) => http_parse_authority(value),
+        Option.None => return false,
+    }
+    if authority.userinfo {
+        return false
+    }
+    match authority.port_text {
+        Option.Some(text) => {
+            if text.is_empty() {
+                return false
+            }
+        },
+        Option.None => {},
+    }
+    let port = match http_port_value(authority.port_text) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let host_ok = if authority.bracketed {
+        http_ipv6_groups(authority.host).is_some()
+    } else {
+        http_reg_name_valid(authority.host, false)
+    }
+    if !host_ok {
+        return false
+    }
+    if !authority.bracketed && port == 443 {
+        let lower = http_ascii_lower(authority.host)
+        if lower == "whatsapp.net" || lower.ends_with(".whatsapp.net") {
+            return true
+        }
+    }
+    for host in hosts {
+        let origin = try {
+            http_route_origin(host.hostname)?
+        } catch {
+            _ => continue
+        }
+        if same_media_host(authority.host, origin.0) && port == origin.1 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn prepare_download_requests_with_hosts(meta: DownloadableMeta, hosts: Vec<MediaHost>) -> Vec<DownloadRequest> fails { DownloadPreparationError } {
+    validate_download_metadata(meta)?
+    let encrypted = meta.media_key.is_some() || meta.media_type == MediaType.MusicArtwork
+    let decryption = if encrypted {
+        let key = match meta.media_key {
+            Option.Some(value) => value.clone(),
+            Option.None => [],
+        }
+        MediaDecryption.Encrypted(key, meta.media_type)
+    } else {
+        let hash = match meta.file_sha256 {
+            Option.Some(value) => value.clone(),
+            Option.None => [],
+        }
+        MediaDecryption.Plaintext(hash)
+    }
+    match meta.static_url {
+        Option.Some(static_url) => {
+            if !http_static_url_allowed(static_url, hosts) {
+                fail DownloadPreparationError.UntrustedStaticUrl
+            }
+            return [DownloadRequest { url: static_url.clone(), decryption }]
+        },
+        Option.None => {},
+    }
+    let direct_path = match meta.direct_path {
+        Option.Some(value) => value.clone(),
+        Option.None => fail DownloadPreparationError.MissingDirectPath,
+    }
+    let token_source: Option<Vec<u8>> = if encrypted {
+        meta.file_enc_sha256.clone()
+    } else {
+        meta.file_sha256.clone()
+    }
+    let token: Option<str> = match token_source {
+        Option.Some(hash) => Option.Some(base64_url_no_pad(hash)),
+        Option.None => Option.None,
+    }
+    let requests: Vec<DownloadRequest> = []
+    let last_error: Option<DownloadPreparationError> = Option.None
+    for host in hosts {
+        let request = try {
+            http_host_download_request(host.hostname, direct_path, token, decryption)?
+        } catch {
+            e => {
+                last_error = Option.Some(e)
+                continue
+            }
+        }
+        requests.push(request)
+    }
+    if requests.is_empty() {
+        match last_error {
+            Option.Some(e) => fail e,
+            Option.None => {},
+        }
+    }
+    requests
+}
+
+pub fn prepare_download_requests(meta: DownloadableMeta, route: MediaRoute) -> Vec<DownloadRequest> fails { DownloadPreparationError } {
+    prepare_download_requests_with_hosts(meta, route.hosts)?
+}

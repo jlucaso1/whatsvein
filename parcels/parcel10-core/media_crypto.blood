@@ -1,0 +1,708 @@
+namespace parcel10_core
+
+// Media crypto pure models: HKDF key expansion, AES-256-CBC with
+// PKCS#7, truncated HMAC-SHA256, streaming sidecar, and incremental
+// encryptor/decryptor state. AES is local (Blood std has AES-GCM but
+// no raw block or CBC operation); the S-box is computed from the
+// GF(2^8) inverse plus the affine transform.
+
+pub const MEDIA_AES_BLOCK_SIZE: u64 = 16
+pub const MEDIA_SHA256_BLOCK_SIZE: u64 = 64
+pub const MEDIA_STREAM_CHUNK_SIZE: u64 = 8192
+pub const MEDIA_WITHHELD: u64 = 26
+pub const MEDIA_KEY_EXPANDED_LEN: u64 = 112
+pub const MEDIA_SIDECAR_CHUNK: u64 = 65536
+pub const MEDIA_SIDECAR_MAC_LEN: u64 = 10
+pub const MEDIA_SIDECAR_OVERLAP: u64 = 16
+pub const MEDIA_ENCRYPT_BATCH: u64 = 128
+pub const MEDIA_WRITE_FLUSH: u64 = 8192
+
+priv fn media_gf_mul(a: u8, b: u8) -> u8 {
+    let result = 0u64
+    let aa = a.to_u64()
+    let bb = b.to_u64()
+    let i = 0u64
+    while i < 8 {
+        if bb & 1 == 1 {
+            result ^= aa
+        }
+        let hi = aa & 128
+        aa = (aa << 1) & 255
+        if hi != 0 {
+            aa ^= 283
+        }
+        bb >>= 1
+        i += 1
+    }
+    result.to_u8()
+}
+
+priv fn media_gf_inv(a: u8) -> u8 {
+    if a == 0 {
+        return 0
+    }
+    let result = 1u64
+    let base = a.to_u64()
+    let exp = 254u64
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = media_gf_mul(result.to_u8(), base.to_u8()).to_u64()
+        }
+        base = media_gf_mul(base.to_u8(), base.to_u8()).to_u64()
+        exp >>= 1
+    }
+    result.to_u8()
+}
+
+priv fn media_aes_sbox(x: u8) -> u8 {
+    let inv = media_gf_inv(x)
+    let s = inv.to_u64()
+    s ^= ((inv.to_u64() << 1) | (inv.to_u64() >> 7)) & 255
+    s ^= ((inv.to_u64() << 2) | (inv.to_u64() >> 6)) & 255
+    s ^= ((inv.to_u64() << 3) | (inv.to_u64() >> 5)) & 255
+    s ^= ((inv.to_u64() << 4) | (inv.to_u64() >> 4)) & 255
+    (s ^ 99).to_u8()
+}
+
+priv fn media_aes_inv_sbox(x: u8) -> u8 {
+    let target = x
+    let i: u64 = 0
+    let found: u8 = 0
+    while i < 256 {
+        if media_aes_sbox(i.to_u8()) == target {
+            found = i.to_u8()
+            break
+        }
+        i += 1
+    }
+    found
+}
+
+priv fn media_aes256_expand_key(key: [u8; 32]) -> [u8; 240] {
+    let w: [u8; 240] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        w[i] = key[i]
+        i += 1
+    }
+    let rcon: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128]
+    let word = 8u64
+    while word < 60 {
+        let t0 = w[(word - 1) * 4]
+        let t1 = w[(word - 1) * 4 + 1]
+        let t2 = w[(word - 1) * 4 + 2]
+        let t3 = w[(word - 1) * 4 + 3]
+        if word % 8 == 0 {
+            let a0 = media_aes_sbox(t1)
+            let a1 = media_aes_sbox(t2)
+            let a2 = media_aes_sbox(t3)
+            let a3 = media_aes_sbox(t0)
+            t0 = a0 ^ rcon[word / 8 - 1]
+            t1 = a1
+            t2 = a2
+            t3 = a3
+        } else if word % 8 == 4 {
+            t0 = media_aes_sbox(t0)
+            t1 = media_aes_sbox(t1)
+            t2 = media_aes_sbox(t2)
+            t3 = media_aes_sbox(t3)
+        }
+        w[word * 4] = w[(word - 8) * 4] ^ t0
+        w[word * 4 + 1] = w[(word - 8) * 4 + 1] ^ t1
+        w[word * 4 + 2] = w[(word - 8) * 4 + 2] ^ t2
+        w[word * 4 + 3] = w[(word - 8) * 4 + 3] ^ t3
+        word += 1
+    }
+    w
+}
+
+priv fn media_aes_add_round_key(state: [u8; 16], w: [u8; 240], round: u64) -> [u8; 16] {
+    let out = state
+    let i: u64 = 0
+    while i < 16 {
+        out[i] ^= w[round * 16 + i]
+        i += 1
+    }
+    out
+}
+
+priv fn media_aes_sub_bytes(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = media_aes_sbox(out[i])
+        i += 1
+    }
+    out
+}
+
+priv fn media_aes_inv_sub_bytes(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let table: Vec<u8> = []
+    let i: u64 = 0
+    while i < 256 {
+        table.push(0)
+        i += 1
+    }
+    let j: u64 = 0
+    while j < 256 {
+        table[media_aes_sbox(j.to_u8()).to_u64()] = j.to_u8()
+        j += 1
+    }
+    let k: u64 = 0
+    while k < 16 {
+        out[k] = table[out[k].to_u64()]
+        k += 1
+    }
+    out
+}
+
+priv fn media_aes_shift_rows(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let orig = state
+    let r: u64 = 1
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            out[r + 4 * c] = orig[r + 4 * ((c + r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+    out
+}
+
+priv fn media_aes_inv_shift_rows(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let orig = state
+    let r: u64 = 1
+    while r < 4 {
+        let c: u64 = 0
+        while c < 4 {
+            out[r + 4 * c] = orig[r + 4 * ((c + 4 - r) % 4)]
+            c += 1
+        }
+        r += 1
+    }
+    out
+}
+
+priv fn media_aes_mix_columns(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let c: u64 = 0
+    while c < 4 {
+        let a0 = media_gf_mul(out[4 * c], 2)
+        let a1 = media_gf_mul(out[4 * c + 1], 2)
+        let a2 = media_gf_mul(out[4 * c + 2], 2)
+        let a3 = media_gf_mul(out[4 * c + 3], 2)
+        let s0 = out[4 * c]
+        let s1 = out[4 * c + 1]
+        let s2 = out[4 * c + 2]
+        let s3 = out[4 * c + 3]
+        out[4 * c] = a0 ^ media_gf_mul(s1, 3) ^ s2 ^ s3
+        out[4 * c + 1] = s0 ^ a1 ^ media_gf_mul(s2, 3) ^ s3
+        out[4 * c + 2] = s0 ^ s1 ^ a2 ^ media_gf_mul(s3, 3)
+        out[4 * c + 3] = media_gf_mul(s0, 3) ^ s1 ^ s2 ^ a3
+        c += 1
+    }
+    out
+}
+
+priv fn media_aes_inv_mix_columns(state: [u8; 16]) -> [u8; 16] {
+    let out = state
+    let c: u64 = 0
+    while c < 4 {
+        let s0 = out[4 * c]
+        let s1 = out[4 * c + 1]
+        let s2 = out[4 * c + 2]
+        let s3 = out[4 * c + 3]
+        out[4 * c] = media_gf_mul(s0, 14) ^ media_gf_mul(s1, 11) ^ media_gf_mul(s2, 13) ^ media_gf_mul(s3, 9)
+        out[4 * c + 1] = media_gf_mul(s0, 9) ^ media_gf_mul(s1, 14) ^ media_gf_mul(s2, 11) ^ media_gf_mul(s3, 13)
+        out[4 * c + 2] = media_gf_mul(s0, 13) ^ media_gf_mul(s1, 9) ^ media_gf_mul(s2, 14) ^ media_gf_mul(s3, 11)
+        out[4 * c + 3] = media_gf_mul(s0, 11) ^ media_gf_mul(s1, 13) ^ media_gf_mul(s2, 9) ^ media_gf_mul(s3, 14)
+        c += 1
+    }
+    out
+}
+
+pub fn media_aes256_encrypt_block(key: [u8; 32], block: [u8; 16]) -> [u8; 16] {
+    let w = media_aes256_expand_key(key)
+    let state = media_aes_add_round_key(block, w, 0)
+    let round = 1u64
+    while round < 14 {
+        state = media_aes_sub_bytes(state)
+        state = media_aes_shift_rows(state)
+        state = media_aes_mix_columns(state)
+        state = media_aes_add_round_key(state, w, round)
+        round += 1
+    }
+    state = media_aes_sub_bytes(state)
+    state = media_aes_shift_rows(state)
+    media_aes_add_round_key(state, w, 14)
+}
+
+pub fn media_aes256_decrypt_block(key: [u8; 32], block: [u8; 16]) -> [u8; 16] {
+    let w = media_aes256_expand_key(key)
+    let state = media_aes_add_round_key(block, w, 14)
+    let round = 13u64
+    while round >= 1 {
+        state = media_aes_inv_shift_rows(state)
+        state = media_aes_inv_sub_bytes(state)
+        state = media_aes_add_round_key(state, w, round)
+        state = media_aes_inv_mix_columns(state)
+        if round == 1 {
+            break
+        }
+        round -= 1
+    }
+    state = media_aes_inv_shift_rows(state)
+    state = media_aes_inv_sub_bytes(state)
+    media_aes_add_round_key(state, w, 0)
+}
+
+priv fn media_slice16(data: [u8], offset: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..16 {
+        out[i] = data[offset + i]
+    }
+    out
+}
+
+priv fn media_slice32(data: [u8], offset: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..32 {
+        out[i] = data[offset + i]
+    }
+    out
+}
+
+
+priv fn media_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+pub fn media_ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u64 = 0
+    for i in 0..a.len() {
+        diff |= (a[i] ^ b[i]).to_u64()
+    }
+    diff == 0
+}
+
+pub struct MediaKeys {
+    pub iv: [u8; 16],
+    pub cipher_key: [u8; 32],
+    pub mac_key: [u8; 32],
+}
+
+// HKDF-SHA256 with zero salt over the media type app-info, 112 bytes;
+// the tail past the MAC key is unused by the oracle.
+pub fn media_expanded_keys(media_key: [u8], media_type: MediaType) -> Vec<u8> {
+    let prk = std.crypto.hkdf_sha256_extract(b"", media_key)
+    let okm = std.bytes.Bytes.zeroed(112)
+    let view = okm.slice_mut(0, 112)
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, std.bytes.of_str(media_type.app_info()), mut view)?
+    } catch {
+        _ => {}
+    }
+    okm.view_of().to_vec()
+}
+
+pub fn media_keys(media_key: [u8], media_type: MediaType) -> MediaKeys {
+    let expanded = media_expanded_keys(media_key, media_type)
+    MediaKeys {
+        iv: media_slice16(expanded, 0),
+        cipher_key: media_slice32(expanded, 16),
+        mac_key: media_slice32(expanded, 48),
+    }
+}
+
+priv fn media_hmac(mac_key: [u8], parts: Vec<Vec<u8>>) -> [u8; 32] {
+    let mac = std.crypto.HmacSha256.new(mac_key)
+    for part in parts {
+        mac.update(part)
+    }
+    mac.finish()
+}
+
+priv fn media_mac10(mac_key: [u8; 32], iv: [u8; 16], ciphertext: [u8]) -> Vec<u8> {
+    let full = media_hmac(mac_key, [iv.to_vec(), ciphertext.to_vec()])
+    media_sub(full, 0, 10)
+}
+
+pub fn media_aes256_cbc_encrypt(key: [u8; 32], iv: [u8; 16], plaintext: [u8]) -> Vec<u8> {
+    let pad_len = (16 - plaintext.len() % 16).to_u8()
+    let total = plaintext.len() + pad_len.to_u64()
+    let out: Vec<u8> = []
+    let prev = iv
+    let offset: u64 = 0
+    while offset < total {
+        let block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for i in 0..16 {
+            let pos = offset + i
+            let byte = if pos < plaintext.len() { plaintext[pos] } else { pad_len }
+            block[i] = byte ^ prev[i]
+        }
+        let enc = media_aes256_encrypt_block(key, block)
+        for j in 0..16 {
+            out.push(enc[j])
+        }
+        prev = enc
+        offset += 16
+    }
+    out
+}
+
+
+// Whole-block CBC encryption without padding, for incremental use.
+pub fn media_aes256_cbc_encrypt_blocks(key: [u8; 32], iv: [u8; 16], plaintext: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let prev = iv
+    let offset: u64 = 0
+    while offset + 16 <= plaintext.len() {
+        let block: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for i in 0..16 {
+            block[i] = plaintext[offset + i] ^ prev[i]
+        }
+        let enc = media_aes256_encrypt_block(key, block)
+        for j in 0..16 {
+            out.push(enc[j])
+        }
+        prev = enc
+        offset += 16
+    }
+    out
+}
+
+// Whole-block CBC decryption without unpadding; the caller owns the
+// padding decision, as in the oracle stream finish.
+pub fn media_aes256_cbc_decrypt_blocks(key: [u8; 32], iv: [u8; 16], ciphertext: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let prev = iv
+    let offset: u64 = 0
+    while offset + 16 <= ciphertext.len() {
+        let block = media_slice16(ciphertext, offset)
+        let dec = media_aes256_decrypt_block(key, block)
+        for i in 0..16 {
+            out.push(dec[i] ^ prev[i])
+        }
+        prev = block
+        offset += 16
+    }
+    out
+}
+
+pub fn media_sidecar_for(media_type: MediaType, override: Option<bool>) -> bool {
+    match override {
+        Option.Some(want) => want,
+        Option.None => media_type_uses_sidecar(media_type),
+    }
+}
+
+// One truncated HMAC per 64 KiB window of the blob; each window is
+// prefixed by the 16 bytes before it, the IV for the first.
+pub fn media_sidecar(mac_key: [u8; 32], iv: [u8; 16], blob: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let overlap = iv.to_vec()
+    let pos: u64 = 0
+    while pos < blob.len() {
+        let end = if pos + MEDIA_SIDECAR_CHUNK < blob.len() { pos + MEDIA_SIDECAR_CHUNK } else { blob.len() }
+        let window = media_sub(blob, pos, end)
+        let full = media_hmac(mac_key, [overlap.clone(), window.clone()])
+        for i in 0..10 {
+            out.push(full[i])
+        }
+        let joined = overlap.clone()
+        for byte in window {
+            joined.push(byte)
+        }
+        overlap = joined.slice(joined.len() - 16, joined.len())
+        pos = end
+    }
+    out
+}
+
+pub fn encrypt_media_with_key_and_sidecar(plaintext: [u8], media_type: MediaType, media_key: [u8; 32], sidecar: Option<bool>) -> EncryptedMedia fails { MediaEncryptionError } {
+    let keys = media_keys(media_key, media_type)
+    let ciphertext = media_aes256_cbc_encrypt(keys.cipher_key, keys.iv, plaintext)
+    let mac = media_mac10(keys.mac_key, keys.iv, ciphertext)
+    let blob = ciphertext.clone()
+    for byte in mac {
+        blob.push(byte)
+    }
+    EncryptedMedia {
+        data_to_upload: blob.clone(),
+        media_key,
+        file_sha256: std.crypto.sha256(plaintext),
+        file_enc_sha256: std.crypto.sha256(blob),
+        streaming_sidecar: if media_sidecar_for(media_type, sidecar) {
+            Option.Some(media_sidecar(keys.mac_key, keys.iv, blob))
+        } else {
+            Option.None
+        },
+    }
+}
+
+pub fn encrypt_media_with_key(plaintext: [u8], media_type: MediaType, media_key: [u8; 32]) -> EncryptedMedia fails { MediaEncryptionError } {
+    encrypt_media_with_key_and_sidecar(plaintext, media_type, media_key, Option.None)?
+}
+
+pub fn encrypt_media_live(plaintext: [u8], media_type: MediaType, sidecar: Option<bool>) -> EncryptedMedia needs { std.sys.Random } fails { MediaEncryptionError, std.os.Errno } {
+    let drawn = std.sys.Random.bytes(32)?
+    let media_key = media_slice32(drawn, 0)
+    encrypt_media_with_key_and_sidecar(plaintext, media_type, media_key, sidecar)?
+}
+
+pub fn media_decryption_error_detail(e: MediaDecryptionError) -> str {
+    match e {
+        MediaDecryptionError.Decryption(detail) => detail.clone(),
+        MediaDecryptionError.Mac(detail) => detail.clone(),
+        MediaDecryptionError.MacProvider(detail) => detail.clone(),
+        MediaDecryptionError.HkdfExpand(detail) => detail.clone(),
+        MediaDecryptionError.HkdfLength(detail) => detail.clone(),
+        MediaDecryptionError.Io(detail) => detail.clone(),
+        MediaDecryptionError.PlaintextChecksumMismatch(expected, got) => "expected ${expected}, got ${got}",
+        _ => "",
+    }
+}
+
+priv fn media_hex(data: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..data.len() {
+        let hi = (data[i] >> 4).to_u64()
+        let lo = (data[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+pub fn validate_plaintext_sha256(data: [u8], expected: [u8]) -> bool fails { MediaDecryptionError } {
+    let actual = std.crypto.sha256(data)
+    if !media_ct_eq(actual, expected) {
+        fail MediaDecryptionError.PlaintextChecksumMismatch(media_hex(expected), media_hex(actual))
+    }
+    true
+}
+
+pub fn verify_and_decrypt(payload: [u8], media_key: [u8], media_type: MediaType) -> Vec<u8> fails { MediaDecryptionError } {
+    verify_and_decrypt_with_hashes(payload, media_key, media_type, Option.None, Option.None)?
+}
+
+// Authentication completes before any plaintext is produced; the
+// encrypted digest is checked after decryption, then the plaintext
+// digest, matching the oracle order.
+pub fn verify_and_decrypt_with_hashes(payload: [u8], media_key: [u8], media_type: MediaType, expected_enc_sha256: Option<Vec<u8>>, expected_sha256: Option<Vec<u8>>) -> Vec<u8> fails { MediaDecryptionError } {
+    if payload.len() <= MEDIA_MAC_LEN {
+        fail MediaDecryptionError.PayloadTooShort
+    }
+    let ciphertext_len = payload.len() - MEDIA_MAC_LEN
+    let ciphertext = media_sub(payload, 0, ciphertext_len)
+    let received_mac = media_sub(payload, ciphertext_len, payload.len())
+    let keys = media_keys(media_key, media_type)
+    let computed = media_mac10(keys.mac_key, keys.iv, ciphertext)
+    if !media_ct_eq(computed, received_mac) {
+        fail MediaDecryptionError.InvalidMac
+    }
+    if ciphertext_len == 0 || ciphertext_len % 16 != 0 {
+        fail MediaDecryptionError.Decryption("invalid ciphertext length")
+    }
+    let padded = media_aes256_cbc_decrypt_blocks(keys.cipher_key, keys.iv, ciphertext)
+    let pad_len = padded[padded.len() - 1].to_u64()
+    if pad_len == 0 || pad_len > 16 || pad_len > padded.len() {
+        fail MediaDecryptionError.Decryption("invalid PKCS#7 padding")
+    }
+    for i in 0..pad_len {
+        if padded[padded.len() - 1 - i] != pad_len.to_u8() {
+            fail MediaDecryptionError.Decryption("invalid PKCS#7 padding")
+        }
+    }
+    let plaintext = padded.slice(0, padded.len() - pad_len)
+    match expected_enc_sha256 {
+        Option.Some(expected) => {
+            if !media_ct_eq(std.crypto.sha256(payload), expected) {
+                fail MediaDecryptionError.EncryptedSha256Mismatch
+            }
+        },
+        Option.None => {},
+    }
+    match expected_sha256 {
+        Option.Some(expected) => {
+            if !media_ct_eq(std.crypto.sha256(plaintext), expected) {
+                fail MediaDecryptionError.PlaintextSha256Mismatch
+            }
+        },
+        Option.None => {},
+    }
+    plaintext
+}
+
+pub struct MediaEncryptorState {
+    priv media_key: [u8; 32],
+    priv media_type: MediaType,
+    priv sidecar: bool,
+    priv plaintext: Vec<u8>,
+    priv emitted: u64,
+}
+
+pub fn media_encryptor_new(media_key: [u8; 32], media_type: MediaType, sidecar: bool) -> MediaEncryptorState fails { MediaEncryptionError } {
+    MediaEncryptorState {
+        media_key,
+        media_type,
+        sidecar,
+        plaintext: [],
+        emitted: 0,
+    }
+}
+
+pub fn media_encryptor_file_length(state: MediaEncryptorState) -> u64 {
+    state.plaintext.len()
+}
+
+pub fn media_encryptor_remainder_len(state: MediaEncryptorState) -> u64 {
+    state.plaintext.len() - state.emitted
+}
+
+// Emits the ciphertext of every whole block completed so far; the
+// partial tail stays buffered as the remainder.
+pub fn media_encryptor_update(mut state: MediaEncryptorState, plaintext: [u8]) -> Vec<u8> {
+    for i in 0..plaintext.len() {
+        state.plaintext.push(plaintext[i])
+    }
+    let whole = state.plaintext.len() / 16 * 16
+    if whole <= state.emitted {
+        return []
+    }
+    let keys = media_keys(state.media_key, state.media_type)
+    let ciphertext = media_aes256_cbc_encrypt_blocks(
+        keys.cipher_key, keys.iv, state.plaintext.slice(0, whole))
+    let fresh = ciphertext.slice(state.emitted, whole)
+    state.emitted = whole
+    fresh
+}
+
+pub fn media_encryptor_finalize(state: MediaEncryptorState) -> (Vec<u8>, EncryptedMediaInfo) fails { MediaEncryptionError } {
+    let enc = encrypt_media_with_key_and_sidecar(
+        state.plaintext, state.media_type, state.media_key,
+        Option.Some(state.sidecar))?
+    let tail = enc.data_to_upload.slice(state.emitted, enc.data_to_upload.len())
+    let info = EncryptedMediaInfo {
+        media_key: enc.media_key,
+        file_sha256: enc.file_sha256,
+        file_enc_sha256: enc.file_enc_sha256,
+        file_length: state.plaintext.len(),
+        streaming_sidecar: enc.streaming_sidecar.clone(),
+    }
+    (tail, info)
+}
+
+pub struct MediaDecryptorState {
+    priv media_key: Vec<u8>,
+    priv media_type: MediaType,
+    priv check_encrypted: bool,
+    priv check_plaintext: bool,
+    priv payload: Vec<u8>,
+    priv emitted: u64,
+}
+
+pub fn media_decryptor_new(media_key: [u8], media_type: MediaType, check_encrypted: bool, check_plaintext: bool) -> MediaDecryptorState {
+    MediaDecryptorState {
+        media_key: media_key.to_vec(),
+        media_type,
+        check_encrypted,
+        check_plaintext,
+        payload: [],
+        emitted: 0,
+    }
+}
+
+pub fn media_decryptor_bytes_written(state: MediaDecryptorState) -> u64 {
+    state.emitted
+}
+
+pub fn media_decryptor_buffered_len(state: MediaDecryptorState) -> u64 {
+    state.payload.len() - state.emitted
+}
+
+// The withheld tail may be the final block plus MAC, so only whole
+// SHA-256 blocks past it are emitted, before authentication.
+pub fn media_decryptor_push(mut state: MediaDecryptorState, chunk: [u8]) -> Vec<u8> {
+    for i in 0..chunk.len() {
+        state.payload.push(chunk[i])
+    }
+    let total = state.payload.len()
+    let processable = if total > MEDIA_WITHHELD {
+        (total - MEDIA_WITHHELD) / MEDIA_SHA256_BLOCK_SIZE * MEDIA_SHA256_BLOCK_SIZE
+    } else {
+        0
+    }
+    if processable <= state.emitted {
+        return []
+    }
+    let keys = media_keys(state.media_key, state.media_type)
+    let plain = media_aes256_cbc_decrypt_blocks(
+        keys.cipher_key, keys.iv, state.payload.slice(0, processable))
+    let fresh = plain.slice(state.emitted, processable)
+    state.emitted = processable
+    fresh
+}
+
+pub fn media_decryptor_finish(state: MediaDecryptorState, expected_enc_sha256: Option<Vec<u8>>, expected_sha256: Option<Vec<u8>>) -> (Vec<u8>, u64) fails { MediaDecryptionError } {
+    let total = state.payload.len()
+    let tail_len = total - state.emitted
+    if tail_len < MEDIA_WITHHELD || (tail_len - MEDIA_MAC_LEN) % 16 != 0 {
+        fail MediaDecryptionError.InvalidFinalMediaSize
+    }
+    let ciphertext_len = total - MEDIA_MAC_LEN
+    let ciphertext = state.payload.slice(0, ciphertext_len)
+    let received_mac = state.payload.slice(ciphertext_len, total)
+    let keys = media_keys(state.media_key, state.media_type)
+    if !media_ct_eq(media_mac10(keys.mac_key, keys.iv, ciphertext), received_mac) {
+        fail MediaDecryptionError.InvalidMac
+    }
+    if state.check_encrypted {
+        match expected_enc_sha256 {
+            Option.Some(expected) => {
+                if !media_ct_eq(std.crypto.sha256(state.payload), expected) {
+                    fail MediaDecryptionError.EncryptedSha256Mismatch
+                }
+            },
+            Option.None => {},
+        }
+    }
+    let padded = media_aes256_cbc_decrypt_blocks(keys.cipher_key, keys.iv, ciphertext)
+    if padded.is_empty() {
+        fail MediaDecryptionError.EmptyPlaintext
+    }
+    let pad_len = padded[padded.len() - 1].to_u64()
+    if pad_len == 0 || pad_len > 16 || pad_len > padded.len() {
+        fail MediaDecryptionError.InvalidPkcs7Padding
+    }
+    for i in 0..pad_len {
+        if padded[padded.len() - 1 - i] != pad_len.to_u8() {
+            fail MediaDecryptionError.BadPkcs7PaddingBytes
+        }
+    }
+    let plaintext = padded.slice(0, padded.len() - pad_len)
+    if state.check_plaintext {
+        match expected_sha256 {
+            Option.Some(expected) => {
+                if !media_ct_eq(std.crypto.sha256(plaintext), expected) {
+                    fail MediaDecryptionError.PlaintextSha256Mismatch
+                }
+            },
+            Option.None => {},
+        }
+    }
+    let final_plain = plaintext.slice(state.emitted, plaintext.len())
+    (final_plain, plaintext.len())
+}

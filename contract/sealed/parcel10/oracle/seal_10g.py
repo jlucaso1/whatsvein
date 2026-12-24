@@ -259,7 +259,7 @@ def fixture():
     enc = encrypt(pt, "Video", bytes([13] * 32))
     fx["encrypt_stream"] = {
         "pt": pt.hex(), "type": "Video", "key_byte": 13,
-        "chunks": [3, 13, 16, 1, 67], "emitted": [0, 16, 32, 0, 48],
+        "chunks": [3, 13, 16, 1, 67], "emitted": [0, 16, 16, 0, 64],
         **enc}
     # Decrypt success with hash combinations.
     pt = b"synthetic music artwork"
@@ -315,11 +315,11 @@ def fixture():
          "expected": bytes(32).hex(), "ok": False,
          "got": hashlib.sha256(b"synthetic newsletter artwork").hexdigest()},
     ]
-    # Incremental decryptor over a 200-byte plaintext (208 blob bytes).
+    # Incremental decryptor over a 200-byte plaintext (218 blob bytes).
     pt = pattern(200, 3)
     enc = encrypt(pt, "Image", bytes([21] * 32))
     blob = bytes.fromhex(enc["data"])
-    chunks = [10, 80, 64, 54]
+    chunks = [10, 80, 64, 64]
     totals, emitted = [], []
     total = 0
     for chunk in chunks:
@@ -848,7 +848,7 @@ def engine_scenarios():
             "sender_write_fails_delete_runs", [], [], happy_sender, [],
             ["put_sender_keys", "delete_sender_keys"], [],
             [], [], [record("g1", dirty=True, gate=True),
-                     record("g2", entry="Absent")],
+                     record("g2", entry="Absent", dirty=True, gate=True)],
             "", "", "", "", "put_sender_keys,delete_sender_keys",
             "backend down"),
         scenario(
@@ -1038,19 +1038,19 @@ def lifecycle_scenarios():
          "steps": ["begin_attempt", "pause", "resume",
                    "err:handshake:StaleCompletion"],
          "summary": snap(transport="Opening", pause_gen=1, attempt=True,
-                         pause_exit=True, intent="Intentional"),
+                         pause_exit=True),
          "last": "true"},
         {"name": "pause_connected_parks",
          "steps": CONNECTED + ["pause", "transport_lost", "next:0"],
          "summary": snap(drive="Supervisor(1,Parked)", desired="Paused",
-                         intent="ExpectedAndIntentional", gen=1,
+                         intent="Intentional", gen=1,
                          pause_gen=1, paused=True),
          "last": "Park"},
         {"name": "pause_teardown_immediate_resume",
          "steps": CONNECTED + ["pause", "transport_lost", "resume",
                                "next:0"],
          "summary": snap(drive="Supervisor(1,Reading)",
-                         intent="ExpectedAndIntentional", gen=1,
+                         intent="Intentional", gen=1,
                          pause_gen=1),
          "last": "Connect"},
         {"name": "shutdown_not_undone",
@@ -1113,7 +1113,8 @@ def lifecycle_scenarios():
          "summary": snap(transport="Retiring", auth="Admitted(1)",
                          drive="Supervisor(1,Reading)",
                          intent="Intentional", gen=1, backoff=4,
-                         penalty=True, connected=True, logged_in=True),
+                         penalty=True, connected=True, logged_in=True,
+                         can_reach=True),
          "last": ""},
         {"name": "manual_reconnect_attempt_four",
          "steps": CONNECTED + ["request_reconnect:0", "transport_lost",
@@ -1130,7 +1131,7 @@ def lifecycle_scenarios():
          "last": "Connect"},
         {"name": "no_driver_stops_and_resets",
          "steps": ["penalty:3", "next:0"],
-         "summary": snap(), "last": "Stop(NoDriver)"},
+         "summary": snap(penalty=True), "last": "Stop(NoDriver)"},
         {"name": "disabled_policy_stops_without_reset",
          "steps": ["drive_sup", "set_reconnect:0", "penalty:3", "next:0"],
          "summary": snap(drive="Supervisor(1,Connecting)",

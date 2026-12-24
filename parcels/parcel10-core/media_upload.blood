@@ -1,0 +1,517 @@
+namespace parcel10_core
+
+// Mobile media HTTP profile, upload and resume request building,
+// upload progress parsing, status classification, retry decisions,
+// and the upload source model.
+
+pub struct MediaUploadRoute {
+    pub media_type: MediaType,
+    pub path: str,
+}
+
+pub struct MobileMediaHttpProfile {
+    pub user_agent: str,
+    pub origin: Option<str>,
+    pub upload_routes: Vec<MediaUploadRoute>,
+}
+
+priv fn upload_trimmed_empty(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c != 32 && !(c >= 9 && c <= 13) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn upload_origin_valid(origin: str) -> bool {
+    if origin.len() > 512 {
+        return false
+    }
+    let parts = match http_parse_uri_ref(origin) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let scheme_ok = match parts.scheme {
+        Option.Some(value) => value == "https",
+        Option.None => false,
+    }
+    if !scheme_ok || !parts.path.is_empty() || parts.query.is_some()
+        || parts.fragment.is_some() {
+        return false
+    }
+    let authority = match parts.authority {
+        Option.Some(value) => http_parse_authority(value),
+        Option.None => return false,
+    }
+    if authority.userinfo {
+        return false
+    }
+    match authority.port_text {
+        Option.Some(text) => {
+            if text.is_empty() {
+                return false
+            }
+        },
+        Option.None => {},
+    }
+    if http_port_value(authority.port_text).is_none() {
+        return false
+    }
+    if authority.bracketed {
+        http_ipv6_groups(authority.host).is_some()
+    } else {
+        http_reg_name_valid(authority.host, false)
+    }
+}
+
+pub fn mobile_media_http_profile_new(user_agent: str, origin: Option<str>, upload_routes: Vec<MediaUploadRoute>) -> MobileMediaHttpProfile fails { MobileMediaHttpProfileError } {
+    if upload_trimmed_empty(user_agent) || user_agent.len() > 1024
+        || upload_routes.len() > 64 {
+        fail MobileMediaHttpProfileError.InvalidProfile
+    }
+    for i in 0..user_agent.len() {
+        let c = user_agent.byte(i)
+        if c < 32 || c > 126 {
+            fail MobileMediaHttpProfileError.InvalidProfile
+        }
+    }
+    match origin {
+        Option.Some(value) => {
+            if !upload_origin_valid(value) {
+                fail MobileMediaHttpProfileError.InvalidOrigin
+            }
+        },
+        Option.None => {},
+    }
+    for i in 0..upload_routes.len() {
+        let route = upload_routes[i].clone()
+        for j in 0..i {
+            if upload_routes[j].media_type == route.media_type {
+                fail MobileMediaHttpProfileError.InvalidUploadRoute
+            }
+        }
+        if route.path.len() > 128 || !route.path.starts_with("/")
+            || route.path.ends_with("/") || route.path.contains("..")
+            || route.path.contains("//") {
+            fail MobileMediaHttpProfileError.InvalidUploadRoute
+        }
+        for k in 0..route.path.len() {
+            let c = route.path.byte(k)
+            if !http_is_alnum(c) && c != 47 && c != 45 && c != 95 {
+                fail MobileMediaHttpProfileError.InvalidUploadRoute
+            }
+        }
+    }
+    MobileMediaHttpProfile {
+        user_agent: user_agent.clone(),
+        origin: origin.clone(),
+        upload_routes: upload_routes.clone(),
+    }
+}
+
+pub fn mobile_media_http_profile_native_mms(user_agent: str) -> MobileMediaHttpProfile fails { MobileMediaHttpProfileError } {
+    mobile_media_http_profile_new(user_agent, Option.None, [
+        MediaUploadRoute { media_type: MediaType.Sticker, path: "/mms/sticker" },
+        MediaUploadRoute { media_type: MediaType.Ptt, path: "/mms/ptt" },
+        MediaUploadRoute { media_type: MediaType.Gif, path: "/mms/gif" },
+    ])?
+}
+
+pub fn mobile_media_http_profile_upload_path(profile: MobileMediaHttpProfile, media_type: MediaType) -> str {
+    for route in profile.upload_routes {
+        if route.media_type == media_type {
+            return route.path.clone()
+        }
+    }
+    media_type.upload_path()
+}
+
+pub fn mobile_media_http_profile_apply(profile: MobileMediaHttpProfile, request: HttpRequest) -> HttpRequest {
+    let headers: Vec<HttpHeader> = []
+    for header in request.headers {
+        if !http_eq_ignore_case(header.name, "origin")
+            && !http_eq_ignore_case(header.name, "user-agent") {
+            headers.push(header.clone())
+        }
+    }
+    let out = HttpRequest {
+        url: request.url.clone(),
+        method: request.method.clone(),
+        headers,
+        body: request.body.clone(),
+    }
+    out = http_request_with_header(out, "User-Agent", profile.user_agent)
+    match profile.origin {
+        Option.Some(origin) => {
+            out = http_request_with_header(out, "Origin", origin)
+        },
+        Option.None => {},
+    }
+    out
+}
+
+pub fn upload_token(file_enc_sha256: [u8; 32]) -> str {
+    base64_url_no_pad(file_enc_sha256)
+}
+
+pub fn build_upload_request(hostname: str, upload_path: str, auth: str, token: str, file_offset: Option<u64>) -> HttpRequest {
+    let url = "https://${hostname}${upload_path}/${token}?auth=${auth}&token=${token}"
+    match file_offset {
+        Option.Some(offset) => url.push("&file_offset=${offset}"),
+        Option.None => {},
+    }
+    let request = http_request_post(url)
+    request = http_request_with_header(request, "Content-Type", "application/octet-stream")
+    http_request_with_header(request, "Origin", WHATSAPP_WEB_ORIGIN)
+}
+
+pub fn build_resume_check_request(hostname: str, upload_path: str, auth: str, token: str) -> HttpRequest {
+    let url = "https://${hostname}${upload_path}/${token}?auth=${auth}&token=${token}&resume=1"
+    http_request_with_header(http_request_post(url), "Origin", WHATSAPP_WEB_ORIGIN)
+}
+
+pub enum UploadExistsResult {
+    Complete(str, str),
+    Resume(u64),
+    NotFound,
+}
+
+pub fn UploadExistsResult.code(result: UploadExistsResult) -> str {
+    match result {
+        UploadExistsResult.Complete(_, _) => "Complete",
+        UploadExistsResult.Resume(_) => "Resume",
+        UploadExistsResult.NotFound => "NotFound",
+    }
+}
+
+pub fn upload_exists_url(result: UploadExistsResult) -> str {
+    match result {
+        UploadExistsResult.Complete(url, _) => url.clone(),
+        _ => "",
+    }
+}
+
+pub fn upload_exists_direct_path(result: UploadExistsResult) -> str {
+    match result {
+        UploadExistsResult.Complete(_, path) => path.clone(),
+        _ => "",
+    }
+}
+
+pub fn upload_exists_offset(result: UploadExistsResult) -> u64 {
+    match result {
+        UploadExistsResult.Resume(offset) => offset,
+        _ => 0,
+    }
+}
+
+// Minimal JSON string-field extraction for the upload progress body;
+// only url, direct_path, and resume are read, as strings.
+priv fn upload_json_string(body: str, field: str) -> Option<str> {
+    let needle = "\"${field}\""
+    let at: Option<u64> = Option.None
+    let i: u64 = 0
+    while i + needle.len() <= body.len() {
+        if body[i..i + needle.len()] == needle {
+            at = Option.Some(i + needle.len())
+            break
+        }
+        i += 1
+    }
+    let pos = match at {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    while pos < body.len() && (body.byte(pos) == 32 || body.byte(pos) == 9
+        || body.byte(pos) == 10 || body.byte(pos) == 13) {
+        pos += 1
+    }
+    if pos >= body.len() || body.byte(pos) != 58 {
+        return Option.None
+    }
+    pos += 1
+    while pos < body.len() && (body.byte(pos) == 32 || body.byte(pos) == 9
+        || body.byte(pos) == 10 || body.byte(pos) == 13) {
+        pos += 1
+    }
+    if pos >= body.len() || body.byte(pos) != 34 {
+        return Option.None
+    }
+    pos += 1
+    let out = ""
+    while pos < body.len() {
+        let c = body.byte(pos)
+        if c == 34 {
+            return Option.Some(out)
+        }
+        if c == 92 {
+            if pos + 1 >= body.len() {
+                return Option.None
+            }
+            let esc = body.byte(pos + 1)
+            if esc == 110 {
+                out.push("\n")
+            } else if esc == 116 {
+                out.push("\t")
+            } else if esc == 114 {
+                out.push("\r")
+            } else if esc == 34 {
+                out.push("\"")
+            } else if esc == 92 {
+                out.push("\\")
+            } else if esc == 47 {
+                out.push("/")
+            } else if esc == 98 {
+                out.push("\u{8}")
+            } else if esc == 102 {
+                out.push("\u{c}")
+            } else if esc == 117 {
+                // Unicode escapes are outside the progress model.
+                return Option.None
+            } else {
+                return Option.None
+            }
+            pos += 2
+        } else {
+            out.push(body[pos..pos + 1])
+            pos += 1
+        }
+    }
+    Option.None
+}
+
+priv fn upload_parse_offset(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        if value > 1844674407370955161 {
+            return Option.None
+        }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    Option.Some(value)
+}
+
+pub fn parse_upload_progress(status: u64, body: Vec<u8>, total_size: u64) -> UploadExistsResult {
+    if status >= 400 {
+        return UploadExistsResult.NotFound
+    }
+    let text = try {
+        std.text.from_utf8_slice(body)?
+    } catch {
+        _ => return UploadExistsResult.NotFound
+    }
+    let resume = match upload_json_string(text, "resume") {
+        Option.Some(value) => value,
+        Option.None => return UploadExistsResult.NotFound,
+    }
+    if resume == "complete" {
+        let url = upload_json_string(text, "url")
+        let path = upload_json_string(text, "direct_path")
+        match url {
+            Option.Some(url_value) => {
+                match path {
+                    Option.Some(path_value) => {
+                        return UploadExistsResult.Complete(url_value, path_value)
+                    },
+                    Option.None => return UploadExistsResult.NotFound,
+                }
+            },
+            Option.None => return UploadExistsResult.NotFound,
+        }
+    }
+    match upload_parse_offset(resume) {
+        Option.Some(offset) => {
+            if offset > 0 && offset < total_size {
+                UploadExistsResult.Resume(offset)
+            } else {
+                UploadExistsResult.NotFound
+            }
+        },
+        Option.None => UploadExistsResult.NotFound,
+    }
+}
+
+pub enum UploadResumePlan {
+    Complete(str, str),
+    ResumeAt(u64),
+    FromStart,
+}
+
+pub fn UploadResumePlan.code(plan: UploadResumePlan) -> str {
+    match plan {
+        UploadResumePlan.Complete(_, _) => "Complete",
+        UploadResumePlan.ResumeAt(_) => "ResumeAt",
+        UploadResumePlan.FromStart => "FromStart",
+    }
+}
+
+pub fn upload_resume_plan(ciphertext_len: u64, result: UploadExistsResult) -> UploadResumePlan {
+    if ciphertext_len < RESUMABLE_UPLOAD_THRESHOLD {
+        return UploadResumePlan.FromStart
+    }
+    match result {
+        UploadExistsResult.Complete(url, path) => UploadResumePlan.Complete(url.clone(), path.clone()),
+        UploadExistsResult.Resume(offset) => {
+            if offset < ciphertext_len {
+                UploadResumePlan.ResumeAt(offset)
+            } else {
+                UploadResumePlan.FromStart
+            }
+        },
+        UploadExistsResult.NotFound => UploadResumePlan.FromStart,
+    }
+}
+
+pub fn is_media_auth_error(status: u64) -> bool {
+    status == HTTP_STATUS_UNAUTHORIZED || status == HTTP_STATUS_FORBIDDEN
+}
+
+pub fn is_media_throttle_status(status: u64) -> bool {
+    status == HTTP_STATUS_TOO_MANY_REQUESTS || status == HTTP_STATUS_INSUFFICIENT_STORAGE
+}
+
+pub enum DownloadStatusClass {
+    Ok,
+    Auth,
+    NotFound,
+    Refused,
+}
+
+pub fn DownloadStatusClass.code(class: DownloadStatusClass) -> str {
+    match class {
+        DownloadStatusClass.Ok => "Ok",
+        DownloadStatusClass.Auth => "Auth",
+        DownloadStatusClass.NotFound => "NotFound",
+        DownloadStatusClass.Refused => "Refused",
+    }
+}
+
+pub fn download_status_class(status: u64) -> DownloadStatusClass {
+    if status < HTTP_STATUS_REDIRECTION_START {
+        DownloadStatusClass.Ok
+    } else if is_media_auth_error(status) {
+        DownloadStatusClass.Auth
+    } else if status == HTTP_STATUS_NOT_FOUND || status == HTTP_STATUS_GONE {
+        DownloadStatusClass.NotFound
+    } else {
+        DownloadStatusClass.Refused
+    }
+}
+
+pub fn download_status_message(status: u64) -> str {
+    match download_status_class(status) {
+        DownloadStatusClass.Ok => "",
+        DownloadStatusClass.NotFound => "Download media not found/expired with status: ${status}",
+        _ => "Download failed with status: ${status}",
+    }
+}
+
+pub fn download_should_refresh_route(status: u64) -> bool {
+    status == HTTP_STATUS_UNAUTHORIZED
+}
+
+pub enum DownloadFailureKind {
+    Status(u64),
+    Transport,
+    WriterIo,
+    ResourcePolicy,
+    Prepare,
+    NoHosts,
+}
+
+pub enum DownloadRetryDecision {
+    RefreshRoute,
+    Stop,
+    NextHost,
+}
+
+pub fn DownloadRetryDecision.code(decision: DownloadRetryDecision) -> str {
+    match decision {
+        DownloadRetryDecision.RefreshRoute => "RefreshRoute",
+        DownloadRetryDecision.Stop => "Stop",
+        DownloadRetryDecision.NextHost => "NextHost",
+    }
+}
+
+pub fn download_retry_decision(failure: DownloadFailureKind, attempt: u64, max_refresh_attempts: u64) -> DownloadRetryDecision {
+    match failure {
+        DownloadFailureKind.Status(status) => {
+            if download_should_refresh_route(status) && attempt < max_refresh_attempts {
+                DownloadRetryDecision.RefreshRoute
+            } else if is_media_auth_error(status)
+                || status == HTTP_STATUS_NOT_FOUND
+                || status == HTTP_STATUS_GONE
+                || is_media_throttle_status(status) {
+                DownloadRetryDecision.Stop
+            } else {
+                DownloadRetryDecision.NextHost
+            }
+        },
+        DownloadFailureKind.Transport => DownloadRetryDecision.NextHost,
+        _ => DownloadRetryDecision.Stop,
+    }
+}
+
+pub enum UploadRetryDecision {
+    Success,
+    StopThrottle,
+    RefreshAuth,
+    StopAuth,
+    NextHost,
+}
+
+pub fn UploadRetryDecision.code(decision: UploadRetryDecision) -> str {
+    match decision {
+        UploadRetryDecision.Success => "Success",
+        UploadRetryDecision.StopThrottle => "StopThrottle",
+        UploadRetryDecision.RefreshAuth => "RefreshAuth",
+        UploadRetryDecision.StopAuth => "StopAuth",
+        UploadRetryDecision.NextHost => "NextHost",
+    }
+}
+
+pub fn upload_retry_decision(status: u64, attempt: u64) -> UploadRetryDecision {
+    if status < 400 {
+        UploadRetryDecision.Success
+    } else if is_media_throttle_status(status) {
+        UploadRetryDecision.StopThrottle
+    } else if is_media_auth_error(status) {
+        if attempt < MEDIA_AUTH_REFRESH_RETRY_ATTEMPTS {
+            UploadRetryDecision.RefreshAuth
+        } else {
+            UploadRetryDecision.StopAuth
+        }
+    } else {
+        UploadRetryDecision.NextHost
+    }
+}
+
+pub struct UploadSourceModel {
+    pub data: Vec<u8>,
+}
+
+pub fn upload_source_new(data: Vec<u8>) -> UploadSourceModel {
+    UploadSourceModel { data: data.clone() }
+}
+
+pub fn upload_source_len(source: UploadSourceModel) -> u64 {
+    source.data.len()
+}
+
+pub fn upload_source_is_empty(source: UploadSourceModel) -> bool {
+    source.data.is_empty()
+}
+
+pub fn upload_source_reader_from(source: UploadSourceModel, offset: u64) -> Vec<u8> {
+    let start = if offset < source.data.len() { offset } else { source.data.len() }
+    source.data.slice(start, source.data.len())
+}

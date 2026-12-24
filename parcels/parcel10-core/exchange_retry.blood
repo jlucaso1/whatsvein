@@ -1,0 +1,194 @@
+namespace parcel10_core
+
+// Exchange, signal-publication, and retransmission typestates.
+
+pub struct RegisteredExchange {
+    pub registration: u64,
+}
+
+pub struct SendingExchange {
+    pub registration: u64,
+}
+
+pub struct AwaitingExchange {
+    pub registration: u64,
+}
+
+pub struct CompletedExchange {
+    pub registration: u64,
+    pub response: u64,
+}
+
+pub fn registered_exchange_new(registration: u64) -> RegisteredExchange {
+    RegisteredExchange { registration }
+}
+
+pub fn registered_exchange_begin_send(exchange: RegisteredExchange) -> SendingExchange {
+    SendingExchange { registration: exchange.registration }
+}
+
+pub fn sending_exchange_sent(exchange: SendingExchange) -> AwaitingExchange {
+    AwaitingExchange { registration: exchange.registration }
+}
+
+pub fn awaiting_exchange_response(exchange: AwaitingExchange, response: u64) -> CompletedExchange {
+    CompletedExchange { registration: exchange.registration, response }
+}
+
+pub fn completed_exchange_registration(exchange: CompletedExchange) -> u64 {
+    exchange.registration
+}
+
+pub fn completed_exchange_into_response(exchange: CompletedExchange) -> u64 {
+    exchange.response
+}
+
+@derive(Copy, Eq)
+pub enum SignalCommitOutcome {
+    DurableLease,
+    CommittedWrite,
+}
+
+pub fn SignalCommitOutcome.code(outcome: SignalCommitOutcome) -> str {
+    match outcome {
+        SignalCommitOutcome.DurableLease => "DurableLease",
+        SignalCommitOutcome.CommittedWrite => "CommittedWrite",
+    }
+}
+
+pub fn signal_commit_outcome_for_gate(required: bool) -> SignalCommitOutcome {
+    if required {
+        SignalCommitOutcome.CommittedWrite
+    } else {
+        SignalCommitOutcome.DurableLease
+    }
+}
+
+pub struct PreparedSignal {
+    pub payload: Vec<u8>,
+}
+
+pub struct CommittingSignal {
+    pub payload: Vec<u8>,
+}
+
+pub struct DurableSignal {
+    pub payload: Vec<u8>,
+    pub outcome: SignalCommitOutcome,
+}
+
+pub fn prepared_signal_new(payload: Vec<u8>) -> PreparedSignal {
+    PreparedSignal { payload: payload.clone() }
+}
+
+pub fn prepared_signal_begin_commit(signal: PreparedSignal) -> CommittingSignal {
+    CommittingSignal { payload: signal.payload.clone() }
+}
+
+pub fn committing_signal_confirm(signal: CommittingSignal, outcome: SignalCommitOutcome) -> DurableSignal {
+    DurableSignal { payload: signal.payload.clone(), outcome }
+}
+
+pub fn durable_signal_payload(signal: DurableSignal) -> Vec<u8> {
+    signal.payload.clone()
+}
+
+pub fn durable_signal_into_payload(signal: DurableSignal) -> Vec<u8> {
+    signal.payload.clone()
+}
+
+@derive(Copy, Eq)
+pub enum RetransmissionRoute {
+    Direct,
+    Group,
+    Status,
+    BroadcastList,
+}
+
+pub fn RetransmissionRoute.code(route: RetransmissionRoute) -> str {
+    match route {
+        RetransmissionRoute.Direct => "Direct",
+        RetransmissionRoute.Group => "Group",
+        RetransmissionRoute.Status => "Status",
+        RetransmissionRoute.BroadcastList => "BroadcastList",
+    }
+}
+
+pub fn retransmission_route_uses_sender_key(route: RetransmissionRoute) -> bool {
+    route == RetransmissionRoute.Group || route == RetransmissionRoute.Status
+}
+
+pub struct RetryAdmission {
+    pub route: RetransmissionRoute,
+}
+
+pub struct RetryLookup {
+    pub route: RetransmissionRoute,
+}
+
+pub struct RetryRateAdmission {
+    pub route: RetransmissionRoute,
+    pub history_bundle: bool,
+}
+
+pub struct RetrySessionRepair {
+    pub route: RetransmissionRoute,
+    pub history_bundle: bool,
+}
+
+pub struct RetryPublication {
+    pub route: RetransmissionRoute,
+}
+
+pub fn retry_admission_new(route: RetransmissionRoute) -> RetryAdmission {
+    RetryAdmission { route }
+}
+
+pub fn retransmission_route_device_checked(route: RetransmissionRoute, device_known: bool, keys_present: bool) -> Option<RetryAdmission> {
+    if device_known {
+        Option.Some(RetryAdmission { route })
+    } else {
+        Option.None
+    }
+}
+
+pub fn retry_admission_operator_policy_applies(admission: RetryAdmission, own_device: bool) -> bool {
+    retransmission_route_uses_sender_key(admission.route) && !own_device
+}
+
+pub fn retry_admission_admitted(admission: RetryAdmission) -> RetryLookup {
+    RetryLookup { route: admission.route }
+}
+
+pub fn retry_lookup_repair_missing_sender_key(lookup: RetryLookup, known_history_bundle: bool) -> bool {
+    retransmission_route_uses_sender_key(lookup.route) && !known_history_bundle
+}
+
+pub fn retry_lookup_install_missing_keys(lookup: RetryLookup) -> bool {
+    lookup.route != RetransmissionRoute.Direct
+}
+
+pub fn retry_lookup_found(lookup: RetryLookup, history_bundle: bool) -> RetryRateAdmission {
+    RetryRateAdmission { route: lookup.route, history_bundle }
+}
+
+pub fn retry_rate_admission_admitted(admission: RetryRateAdmission) -> RetrySessionRepair {
+    RetrySessionRepair { route: admission.route, history_bundle: admission.history_bundle }
+}
+
+pub fn retry_session_repair_refresh_sender_key(repair: RetrySessionRepair) -> bool {
+    retransmission_route_uses_sender_key(repair.route) && !repair.history_bundle
+}
+
+pub fn retry_session_repair_rotate_sender_key(repair: RetrySessionRepair, requester_is_lid: bool, participant_known: bool) -> bool {
+    repair.route == RetransmissionRoute.Group && !repair.history_bundle
+        && !requester_is_lid && !participant_known
+}
+
+pub fn retry_session_repair_reconciled(repair: RetrySessionRepair) -> RetryPublication {
+    RetryPublication { route: repair.route }
+}
+
+pub fn retry_publication_route(publication: RetryPublication) -> RetransmissionRoute {
+    publication.route
+}

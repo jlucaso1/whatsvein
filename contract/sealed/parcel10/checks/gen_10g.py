@@ -154,12 +154,12 @@ def gen_10g(fx, check) -> list[str]:
             f"let state = {P}.media_encryptor_new(fx_fill32({c['key_byte']}), "
             f"{P}.MediaType.{c['type']}, true)?",
             "let out: Vec<u8> = []",
-            f"let pt = {bytes_lit(c['pt'])}",
+            f"let pt: Vec<u8> = {bytes_lit(c['pt'])}",
             "let pos: u64 = 0",
         ]
         for chunk, emitted in zip(c["chunks"], c["emitted"]):
             lines += [
-                f"let part = {P}.media_encryptor_update(state, "
+                f"let part = {P}.media_encryptor_update(mut state, "
                 f"pt.slice(pos, pos + {chunk}))",
                 f"assert part.len() == {emitted}",
                 "for byte in part { out.push(byte) }",
@@ -228,12 +228,12 @@ def gen_10g(fx, check) -> list[str]:
             f"let state = {P}.media_decryptor_new(fx_fill32({c['key_byte']}), "
             f"{P}.MediaType.{c['type']}, true, true)",
             "let out: Vec<u8> = []",
-            f"let payload = {bytes_lit(c['payload'])}",
+            f"let payload: Vec<u8> = {bytes_lit(c['payload'])}",
             "let pos: u64 = 0",
         ]
         for chunk, emitted in zip(c["chunks"], c["emitted_total"]):
             lines += [
-                f"let part = {P}.media_decryptor_push(state, "
+                f"let part = {P}.media_decryptor_push(mut state, "
                 f"payload.slice(pos, pos + {chunk}))",
                 "for byte in part { out.push(byte) }",
                 f"assert out.len() == {emitted}",
@@ -253,7 +253,7 @@ def gen_10g(fx, check) -> list[str]:
         return [
             f"let state = {P}.media_decryptor_new(fx_fill32({c['key_byte']}), "
             f"{P}.MediaType.{c['type']}, true, true)",
-            f"let _pushed = {P}.media_decryptor_push(state, "
+            f"let _pushed = {P}.media_decryptor_push(mut state, "
             f"{bytes_lit(c['payload'])})",
             f"let outcome = try {{ let _v = {P}.media_decryptor_finish("
             f"state, {opt_bytes(c['enc_hash'])}, "
@@ -335,6 +335,7 @@ def gen_10g(fx, check) -> list[str]:
             f"let cell = {P}.http_memory_client(["
             f"{P}.http_response_new(200, [111, 107]), "
             f"{P}.http_response_new(404, [])])",
+            "defer std.sync.Shared.release_mutex(move cell)",
             f"provide {{ {P}.HttpClient.Memory(cell.share()) }} {{",
             f"    assert {P}.http_supports_streaming() == false",
             f"    assert {P}.http_supports_async_streaming() == false",
@@ -1005,6 +1006,7 @@ def gen_flush_engine(c) -> list[str]:
         f"let script = {P}.FlushBackendScript {{ failures: {failures}, "
         f"rows: {rows}, error_message: \"backend down\" }}",
         f"let cell = {P}.flush_backend_memory(script)",
+        "defer std.sync.Shared.release_mutex(move cell)",
         f"provide {{ {P}.SignalFlushBackend.Memory(cell.share()) }} {{",
         f"    let result = {P}.signal_flush_engine("
         f"{records_lit(c['sessions'])}, {records_lit(c['identities'])}, "

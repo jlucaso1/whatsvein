@@ -1,0 +1,440 @@
+namespace parcel10_core
+
+// Session engine state models: the connection lifecycle state
+// machine over explicit monotonic milliseconds, reconnect backoff
+// helpers, and exchange, signal-publication, and retransmission
+// typestates. Sockets, tasks, and timers stay host-side.
+
+pub const SESSION_CHECK_BATCH_SIZE: u64 = 50
+pub const MANUAL_RECONNECT_ATTEMPT: u64 = 4
+pub const WORKER_GENERATION_MAX: u64 = 4611686018427387903
+pub const STABLE_CONNECTION_RESET_MS: u64 = 30000
+pub const MAX_BACKOFF_ATTEMPTS: u64 = 64
+pub const MAX_BACKOFF_BASE_MS: u64 = 900000
+
+pub fn should_reset_backoff(connected_at_ms: Option<u64>, now_ms: u64, penalty_pending: bool) -> bool {
+    if penalty_pending {
+        return false
+    }
+    match connected_at_ms {
+        Option.Some(start) => now_ms >= start && now_ms - start >= STABLE_CONNECTION_RESET_MS,
+        Option.None => false,
+    }
+}
+
+pub fn next_backoff_attempt(previous: u64) -> u64 {
+    if previous >= MAX_BACKOFF_ATTEMPTS {
+        MAX_BACKOFF_ATTEMPTS
+    } else {
+        previous + 1
+    }
+}
+
+pub fn fibonacci_base_millis(attempt: u64) -> u64 {
+    let a: u64 = 1000
+    let b: u64 = 1000
+    let i: u64 = 0
+    while i < attempt {
+        if a >= MAX_BACKOFF_BASE_MS {
+            return MAX_BACKOFF_BASE_MS
+        }
+        let next = a + b
+        a = b
+        b = if next > MAX_BACKOFF_BASE_MS { MAX_BACKOFF_BASE_MS } else { next }
+        i += 1
+    }
+    a
+}
+
+pub fn backoff_sample_max(base_millis: u64) -> u64 {
+    base_millis / 10 * 2
+}
+
+pub fn backoff_delay_ms(base_millis: u64, sample: u64) -> Option<u64> {
+    if base_millis > MAX_BACKOFF_BASE_MS || sample > backoff_sample_max(base_millis) {
+        Option.None
+    } else {
+        Option.Some(base_millis - base_millis / 10 + sample)
+    }
+}
+
+pub enum ReconnectAction {
+    Stop,
+    Immediate,
+    Backoff,
+}
+
+pub fn ReconnectAction.code(action: ReconnectAction) -> str {
+    match action {
+        ReconnectAction.Stop => "Stop",
+        ReconnectAction.Immediate => "Immediate",
+        ReconnectAction.Backoff => "Backoff",
+    }
+}
+
+pub fn reconnect_action(stopping: bool, expected_disconnect: bool) -> ReconnectAction {
+    if stopping {
+        ReconnectAction.Stop
+    } else if expected_disconnect {
+        ReconnectAction.Immediate
+    } else {
+        ReconnectAction.Backoff
+    }
+}
+
+pub enum LifecycleError {
+    Shutdown,
+    Paused,
+    AlreadyDriving,
+    AlreadyConnecting,
+    AlreadyConnected,
+    CleanupRequired,
+    AlreadyCleaning,
+    StaleCompletion,
+    InvalidTransition,
+    GenerationExhausted,
+    InvalidBackoffSample,
+}
+
+pub fn LifecycleError.code(e: LifecycleError) -> str {
+    match e {
+        LifecycleError.Shutdown => "Shutdown",
+        LifecycleError.Paused => "Paused",
+        LifecycleError.AlreadyDriving => "AlreadyDriving",
+        LifecycleError.AlreadyConnecting => "AlreadyConnecting",
+        LifecycleError.AlreadyConnected => "AlreadyConnected",
+        LifecycleError.CleanupRequired => "CleanupRequired",
+        LifecycleError.AlreadyCleaning => "AlreadyCleaning",
+        LifecycleError.StaleCompletion => "StaleCompletion",
+        LifecycleError.InvalidTransition => "InvalidTransition",
+        LifecycleError.GenerationExhausted => "GenerationExhausted",
+        LifecycleError.InvalidBackoffSample => "InvalidBackoffSample",
+    }
+}
+
+pub fn LifecycleError.message(e: LifecycleError) -> str {
+    match e {
+        LifecycleError.Shutdown => "session is shut down",
+        LifecycleError.Paused => "session is paused",
+        LifecycleError.AlreadyDriving => "session already has a driver",
+        LifecycleError.AlreadyConnecting => "connection attempt already in progress",
+        LifecycleError.AlreadyConnected => "transport is already established",
+        LifecycleError.CleanupRequired => "cancelled reader requires connection cleanup",
+        LifecycleError.AlreadyCleaning => "connection cleanup is already in progress",
+        LifecycleError.StaleCompletion => "completion belongs to a retired operation",
+        LifecycleError.InvalidTransition => "transition is invalid in the current phase",
+        LifecycleError.GenerationExhausted => "session generation is exhausted",
+        LifecycleError.InvalidBackoffSample => "backoff sample is outside its requested range",
+    }
+}
+
+pub fn worker_generation_new(value: u64) -> u64 fails { LifecycleError } {
+    if value > WORKER_GENERATION_MAX {
+        fail LifecycleError.GenerationExhausted
+    }
+    value
+}
+
+pub fn worker_generation_next(value: u64) -> u64 fails { LifecycleError } {
+    if value >= WORKER_GENERATION_MAX {
+        fail LifecycleError.GenerationExhausted
+    }
+    value + 1
+}
+
+@derive(Copy, Eq)
+pub enum DriveKind {
+    Supervisor,
+    DirectReader,
+}
+
+pub fn DriveKind.code(kind: DriveKind) -> str {
+    match kind {
+        DriveKind.Supervisor => "Supervisor",
+        DriveKind.DirectReader => "DirectReader",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SupervisorPhase {
+    Connecting,
+    Reading,
+    Backoff,
+    Parked,
+}
+
+pub fn SupervisorPhase.code(phase: SupervisorPhase) -> str {
+    match phase {
+        SupervisorPhase.Connecting => "Connecting",
+        SupervisorPhase.Reading => "Reading",
+        SupervisorPhase.Backoff => "Backoff",
+        SupervisorPhase.Parked => "Parked",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DriveState {
+    Idle,
+    Supervisor(u64, SupervisorPhase),
+    DirectReader(u64),
+}
+
+pub fn DriveState.code(state: DriveState) -> str {
+    match state {
+        DriveState.Idle => "Idle",
+        DriveState.Supervisor(_, _) => "Supervisor",
+        DriveState.DirectReader(_) => "DirectReader",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TransportPhase {
+    Absent,
+    Opening,
+    Handshaking,
+    Established,
+    Retiring,
+}
+
+pub fn TransportPhase.code(phase: TransportPhase) -> str {
+    match phase {
+        TransportPhase.Absent => "Absent",
+        TransportPhase.Opening => "Opening",
+        TransportPhase.Handshaking => "Handshaking",
+        TransportPhase.Established => "Established",
+        TransportPhase.Retiring => "Retiring",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AuthenticationPhase {
+    LoggedOut,
+    Claimed(u64),
+    Admitted(u64),
+    Ready(u64),
+}
+
+pub fn AuthenticationPhase.code(phase: AuthenticationPhase) -> str {
+    match phase {
+        AuthenticationPhase.LoggedOut => "LoggedOut",
+        AuthenticationPhase.Claimed(_) => "Claimed",
+        AuthenticationPhase.Admitted(_) => "Admitted",
+        AuthenticationPhase.Ready(_) => "Ready",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ReconnectPolicy {
+    Enabled,
+    Disabled,
+    Forbidden,
+}
+
+pub fn ReconnectPolicy.code(policy: ReconnectPolicy) -> str {
+    match policy {
+        ReconnectPolicy.Enabled => "Enabled",
+        ReconnectPolicy.Disabled => "Disabled",
+        ReconnectPolicy.Forbidden => "Forbidden",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DisconnectIntent {
+    Unexpected,
+    Expected,
+    Intentional,
+    ExpectedAndIntentional,
+}
+
+pub fn DisconnectIntent.code(intent: DisconnectIntent) -> str {
+    match intent {
+        DisconnectIntent.Unexpected => "Unexpected",
+        DisconnectIntent.Expected => "Expected",
+        DisconnectIntent.Intentional => "Intentional",
+        DisconnectIntent.ExpectedAndIntentional => "ExpectedAndIntentional",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DesiredConnection {
+    Active,
+    Paused,
+    Shutdown(bool),
+}
+
+pub fn DesiredConnection.code(desired: DesiredConnection) -> str {
+    match desired {
+        DesiredConnection.Active => "Active",
+        DesiredConnection.Paused => "Paused",
+        DesiredConnection.Shutdown(_) => "Shutdown",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CloseCause {
+    Unmarked,
+    Unexpected,
+}
+
+pub fn CloseCause.code(cause: CloseCause) -> str {
+    match cause {
+        CloseCause.Unmarked => "Unmarked",
+        CloseCause.Unexpected => "Unexpected",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BackoffPenalty {
+    None,
+    Preserved,
+    RateLimited,
+}
+
+pub fn BackoffPenalty.code(penalty: BackoffPenalty) -> str {
+    match penalty {
+        BackoffPenalty.None => "None",
+        BackoffPenalty.Preserved => "Preserved",
+        BackoffPenalty.RateLimited => "RateLimited",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StopReason {
+    Shutdown,
+    ReconnectDisabled,
+    NoDriver,
+}
+
+pub fn StopReason.code(reason: StopReason) -> str {
+    match reason {
+        StopReason.Shutdown => "Shutdown",
+        StopReason.ReconnectDisabled => "ReconnectDisabled",
+        StopReason.NoDriver => "NoDriver",
+    }
+}
+
+pub struct AttemptTicket {
+    pub id: u64,
+    pub pause_generation: u64,
+}
+
+pub fn attempt_ticket_transport(ticket: AttemptTicket) -> u64 {
+    ticket.id
+}
+
+pub struct CleanupTicket {
+    pub operation: u64,
+    pub owner: Option<u64>,
+}
+
+pub struct BackoffRequest {
+    pub serial: u64,
+    pub base_millis: u64,
+    pub attempt: u64,
+    pub pause_generation: u64,
+}
+
+pub enum NextConnection {
+    Stop(StopReason),
+    Park,
+    Connect,
+    SampleBackoff(BackoffRequest),
+}
+
+pub fn NextConnection.code(next: NextConnection) -> str {
+    match next {
+        NextConnection.Stop(_) => "Stop",
+        NextConnection.Park => "Park",
+        NextConnection.Connect => "Connect",
+        NextConnection.SampleBackoff(_) => "SampleBackoff",
+    }
+}
+
+pub fn next_connection_summary(next: NextConnection) -> str {
+    match next {
+        NextConnection.Stop(reason) => "Stop(${reason.code()})",
+        NextConnection.Park => "Park",
+        NextConnection.Connect => "Connect",
+        NextConnection.SampleBackoff(request) => "SampleBackoff(attempt=${request.attempt},base=${request.base_millis},sample_max=${backoff_sample_max(request.base_millis)})",
+    }
+}
+
+pub fn next_connection_backoff_request(next: NextConnection) -> Option<BackoffRequest> {
+    match next {
+        NextConnection.SampleBackoff(request) => Option.Some(request.clone()),
+        _ => Option.None,
+    }
+}
+
+
+
+pub fn lifecycle_next_connection(state: Lifecycle, now_ms: u64) -> (Lifecycle, NextConnection) fails { LifecycleError } {
+    if lifecycle_is_shutdown(state) {
+        return (lifecycle_reset_backoff(state), NextConnection.Stop(StopReason.Shutdown))
+    }
+    if !lifecycle_driving(state) {
+        return (lifecycle_reset_backoff(state), NextConnection.Stop(StopReason.NoDriver))
+    }
+    if state.policy != ReconnectPolicy.Enabled {
+        return (state.clone(), NextConnection.Stop(StopReason.ReconnectDisabled))
+    }
+    if state.pause_exit_pending || lifecycle_paused(state) {
+        let out = state.clone()
+        out.pause_exit_pending = false
+        out = lifecycle_reset_backoff(out)
+        if lifecycle_paused(out) {
+            out = lifecycle_supervisor_phase(out, SupervisorPhase.Parked)
+            return (out, NextConnection.Park)
+        }
+        return (out, NextConnection.Connect)
+    }
+    if state.intent == DisconnectIntent.Expected
+        || state.intent == DisconnectIntent.ExpectedAndIntentional {
+        return (lifecycle_reset_backoff(state), NextConnection.Connect)
+    }
+    match state.pending_backoff {
+        Option.Some(request) => {
+            return (state.clone(), NextConnection.SampleBackoff(request.clone()))
+        },
+        Option.None => {},
+    }
+    let out = state.clone()
+    let serial = lifecycle_allocate(mut out)?
+    if should_reset_backoff(out.connected_at_ms, now_ms, lifecycle_penalty_pending(out)) {
+        out.backoff_attempt = 0
+    }
+    out.connected_at_ms = Option.None
+    let attempt = out.backoff_attempt
+    out.backoff_attempt = next_backoff_attempt(attempt)
+    let request = BackoffRequest {
+        serial,
+        base_millis: fibonacci_base_millis(attempt),
+        attempt,
+        pause_generation: out.pause_generation,
+    }
+    out.pending_backoff = Option.Some(request.clone())
+    (out, NextConnection.SampleBackoff(request))
+}
+
+pub fn lifecycle_sample_backoff(state: Lifecycle, request: BackoffRequest, sample: u64) -> (Lifecycle, u64) fails { LifecycleError } {
+    lifecycle_connect_refusal(state)?
+    match state.pending_backoff {
+        Option.Some(pending) => {
+            if pending.serial != request.serial
+                || pending.attempt != request.attempt
+                || request.pause_generation != state.pause_generation {
+                fail LifecycleError.StaleCompletion
+            }
+        },
+        Option.None => fail LifecycleError.StaleCompletion,
+    }
+    let delay = match backoff_delay_ms(request.base_millis, sample) {
+        Option.Some(value) => value,
+        Option.None => fail LifecycleError.InvalidBackoffSample,
+    }
+    let out = state.clone()
+    out.pending_backoff = Option.None
+    out = lifecycle_supervisor_phase(out, SupervisorPhase.Backoff)
+    (out, delay)
+}
+
