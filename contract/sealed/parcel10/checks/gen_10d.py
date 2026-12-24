@@ -226,11 +226,13 @@ def gen_10d(fx, check):
     if kind == "10d.primary_pn":
         jid, ok = fx["primary_pn"][case]
         want = "ok" if ok else "Validation"
-        return [f'assert {outcome(f"{P}.validate_mobile_primary_pn({P}.parse_jid({q(jid)})?)", "StoreError")} == {q(want)}']
+        return [f'let pn = {P}.parse_jid({q(jid)})?',
+                f'assert {outcome(f"{P}.validate_mobile_primary_pn(pn)", "StoreError")} == {q(want)}']
     if kind == "10d.companion_pn":
         jid, ok = fx["companion_pn"][case]
         want = "ok" if ok else "Validation"
-        return [f'assert {outcome(f"{P}.validate_mobile_companion_pn({P}.parse_jid({q(jid)})?)", "StoreError")} == {q(want)}']
+        return [f'let pn = {P}.parse_jid({q(jid)})?',
+                f'assert {outcome(f"{P}.validate_mobile_companion_pn(pn)", "StoreError")} == {q(want)}']
     if kind == "10d.history_error":
         code, msg = fx["history_errors"][case]
         payload = {"DecompressionError": '"io-x"', "ProtobufDecodeError": '"pb-x"',
@@ -307,12 +309,12 @@ def gen_10d(fx, check):
         return [
             f'let cell = {P}.history_visitor_counter()',
             f'let record_ref = {P}.HistoryMsgSecretRecordRef {{ conversation_index: 0, chat_id: "15550000001@s.whatsapp.net", from_me: false, key_participant: Option.None, web_msg_participant: Option.None, msg_id: "M1", secret: [1], timestamp: Option.None, is_poll_or_event: false, is_bot_invocation: false }}',
-            f'provide {{ {P}.HistoryMsgSecretVisitor.Counting(cell.clone()) }} {{',
+            f'provide {{ {P}.HistoryMsgSecretVisitor.Counting(cell) }} {{',
             f'    assert {P}.history_visit_record(record_ref) == 1',
             f'    assert {P}.history_visit_record(record_ref) == 1',
             f'    assert {P}.history_visitor_retained_item_size().is_none()',
+            f'    assert {P}.history_visitor_count() == 2',
             '}',
-            f'assert {P}.history_visitor_counter_value(cell) == 2',
         ]
     if kind == "10d.history_admission":
         return [
@@ -450,7 +452,7 @@ def gen_10d(fx, check):
                 continue
             lines.append(
                 f'assert {P}.MediaType.upload_path({P}.MediaType.{c["variant"]}) '
-                f'== "/mms/" + {P}.MediaType.mms_type({P}.MediaType.{c["variant"]})')
+                f'== "/mms/${{{P}.MediaType.mms_type({P}.MediaType.{c["variant"]})}}"')
         return lines
     if kind == "10d.invariant.workflow_budget":
         return workflow(2) + [
@@ -545,7 +547,7 @@ def workflow_scenario(fx, name):
             f'let commit = match {P}.registration_pending_persistence(wf) {{ Option.Some(v) => v, Option.None => {P}.RegistrationCommitToken {{ attempt: first.1, checkpoint_time_ms: 0 }} }}',
             'assert commit.checkpoint_time_ms == 14',
             'assert commit.attempt.sequence == 2',
-            f'let wrong = {P}.RegistrationCommitToken {{ attempt: commit.attempt, checkpoint_time_ms: 13 }}',
+            f'let wrong = {P}.RegistrationCommitToken {{ attempt: commit.attempt.clone(), checkpoint_time_ms: 13 }}',
             f'assert {outcome(f"{P}.registration_confirm_persisted(wf, wrong)", "RegistrationError")} == "StaleCompletion"',
             f'wf = {P}.registration_confirm_persisted(wf, commit)?',
             f'assert {stage()} == "Registered"',
@@ -671,7 +673,7 @@ def workflow_scenario(fx, name):
             f'let fresh = {P}.registration_workflow_new(env10.binding, id10, {P}.registration_run_id_from_bytes(fx_fill32(7)), {P}.registration_policy_new(2, 100)?)',
             'let cp_stage = fresh.checkpoint',
             f'cp_stage.stage = {P}.RegistrationStage.Verified',
-            'cp_stage.retry_stage = cp_stage.stage',
+            'cp_stage.retry_stage = cp_stage.stage.clone()',
             f'assert {outcome(f"{P}.registration_workflow_restore(cp_stage, env10.binding, id10)", "RegistrationError")} == "InvalidCheckpoint"',
             'let cp_token = wf.checkpoint',
             f'cp_token.stage = {P}.RegistrationStage.OutcomeUnknown({P}.AttemptToken {{ sequence: 9, context: first.1.context }}, {P}.RegistrationOperation.RequestCode)',

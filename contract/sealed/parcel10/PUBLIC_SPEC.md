@@ -219,7 +219,8 @@ equality is by content. Message-secret and TC-token records keep
 the oracle fields; TC-token inline capacity is 32. Own pushname:
 bare user or PN-family JID matches, the `-` sentinel means absent.
 The record visitor is a service effect (`visit` returns retained
-count, `reserve`, `retained_item_size`) with a counting layer.
+count, `reserve`, `retained_item_size`, plus a layer `count`) with
+a counting layer.
 Recovery `Session` stops on shutdown, `Durable` on permanent stop;
 admission rejects when skipped or policy rejects; publication
 receipt is `Parsed` for durable, `Captured` for session with chunk
