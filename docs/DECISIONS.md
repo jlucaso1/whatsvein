@@ -688,3 +688,79 @@ encryption, response JSON parsing, typed history-sync decode,
 real HTTP transport, mediaconn refresh, signal-cache checkout and
 eviction, and client orchestration around these engines are later
 slices.
+
+## 2026-12-24 Parcel 10 slice 10i declared: device resolution, proto decode, ADV signing, DH/AEAD exchange, envelope encryption
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10g sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10i extends the parcel 10 sealed contract append-only
+(the 1883 checks of slices 10a to 10g stay byte-identical, new
+checks append after them as P10-1884 onward) and the
+`parcel10-core` package with pure models and effects only. The
+oracle is read, not executed, for this slice. Curve field and
+Edwards arithmetic reuse the parcel 3 libsignal model, X25519 and
+AES-GCM come from Blood std, AES block reuse is slice 10g media
+crypto, and the stanza node and proto field-presence models are
+slices 10e; nothing is duplicated where a sealed model exists.
+
+In scope, from the oracle pin:
+
+- Device resolution (`wacore/src/usync.rs`, the pure decisions of
+  `src/client/device_registry.rs`): usync device-list projection
+  over the stanza node model (grouped lists with phash and
+  key-index bytes, flat device JIDs, hosted bit), user lookup keys
+  (LID/PN/unknown/PN-only, canonical key, signal namespaces),
+  chunk resolution against explicit LID-PN mappings, device-list
+  containment and identity alias, cleanup merge/union and record
+  equality, signed-timestamp migration preference, successful
+  positions, and group device normalization for LID/PN addressing
+  modes over explicit reciprocal mappings. Registry storage,
+  memoization, guards and client orchestration stay out.
+- Proto decode (`wacore/src/messages.rs` plaintext decode,
+  `waproto/src/whatsapp.proto` Message schema): padding removal
+  with the oracle error taxonomy, protobuf wire reading (varint,
+  tag, length-delimited, fixed, group skipping, unknown fields,
+  recursion bound, wire-type validation), and decoding a Message
+  into the slice 10e field-presence model: field names by number,
+  FutureProof/DeviceSent wrappers decoded recursively, and the
+  extracted scalars classification reads (protocol and secret-enc
+  types, matched and reaction text, member label, protocol and
+  keep keys, poll vote, view-once, gif, ptt and live flags, chat
+  theme). Typed decode of every submessage stays parcel 4; this
+  slice decodes what the core classification consumes.
+- ADV signing (`wacore/src/adv.rs`,
+  `wacore/src/mobile/primary/identity.rs`): account/device/key-index
+  signature prefixes and messages, ADV protobuf encode/decode,
+  `validate_adv_with_identity_key` (Valid/Invalid/NoAccountKey,
+  hosted prefixes, trusted-key pinning), key-index list decode and
+  verification (ordinary, hosted, typed), device filtering by key
+  index, effective account type and account-type change predicates,
+  building signed companion identity and signed key-index list with
+  explicit signing randomness, companion proof verification, and
+  primary self-identity validation under both profiles. XEdDSA
+  signing and verification follow the libsignal key model.
+- DH/AEAD exchange (`wacore/src/mobile/primary/pair_code.rs`,
+  `exchange.rs`, `wacore/src/pair_code.rs` utilities): pair-code
+  PBKDF2-HMAC-SHA256 key derivation, AES-256-CTR ephemeral wrapping
+  and unwrapping, primary hello preparation (companion ephemeral
+  DH with low-order rejection), bundle completion (HKDF bundle key,
+  AES-256-GCM open, identity binding, ADV secret derivation), and
+  the acknowledged-companion proof exchange decisions (reference
+  and device binding, primary identity pinning, target selection,
+  ambiguity, rejection and size-budget outcomes over explicit
+  prekey-response records). IQ stanza building stays parcel 8;
+  entropy, salt and IV are explicit inputs with live Random forms
+  where the oracle generates them.
+- Envelope encryption
+  (`wacore/src/mobile/registration_wire/envelope.rs`): ephemeral
+  X25519 registration envelope seal with form-limit, invalid server
+  key and all-zero agreement rejection, zero-nonce AES-256-GCM
+  under the raw shared secret, and URL-safe padded base64 wire
+  form. HTTP transport and body attestation stay out.
+
+Declared out: libsignal cipher operations and prekey bundle
+processing, reporting tokens, plaintext padding generation,
+response JSON parsing, typed history-sync decode, real HTTP
+transport, mediaconn refresh, signal-cache checkout and eviction,
+registry storage and client orchestration.
