@@ -588,7 +588,7 @@ def cmd_expr(c):
     return table[name]
 
 
-PROVIDE = ("let cell = {P}.memory_backend()",
+PROVIDE = ("let cell = {P}.memory_backend()\n    defer std.sync.Shared.release_mutex(move cell)",
            "provide {{ {P}.SignalStore.Memory(cell.share()), "
            "{P}.ProtocolStore.Memory(cell.share()), "
            "{P}.DeviceStore.Memory(cell.share()), "
