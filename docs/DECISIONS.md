@@ -189,3 +189,57 @@ shared file is this log: the parcel 10 declaration appends after the
 parcel 8 close entry, and this entry records the parcel 9 close.
 Sealed checks across parcels 0 to 10 total 6149. Parcel 10 stays
 open for its later slices.
+
+## 2026-12-24 Parcel 10 slice 10c declared: send path pure core
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a and 8 sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10c is the send-path pure core of parcel 10, disjoint
+from slice 10a types/store models and from parcel 9 appstate: no
+encryption, session stores, stanza node building over proto
+messages, transport, or async orchestration enters here. In scope,
+from the oracle pin:
+
+- `wacore/src/send.rs` stanza constants and `StanzaType`;
+  `send/classify.rs` ciphertext-kind to enc-type extraction only
+  (proto classification stays with the message parcel);
+  `send/dm.rs` device partition, recipient fanout, DM and pairwise
+  retry error taxonomies, pairwise retry route validation;
+  `send/group.rs` SKDM target retention, reportable-device
+  retention, group phash set, stale-user selection, distribution
+  policy and required-distribution causes; `send/peer.rs` and
+  `send/status.rs` error model and status participant assembly;
+  `messages.rs` participant list hash and BCL hash validation;
+  `types/message.rs` addressing mode and message category wire
+  models the send path branches on.
+- `wacore/src/protocol/retry.rs` pure retry core: count admission
+  and sender-count parsing, diagnostic buckets, session recreation
+  policy, registration mismatch and id parsing, base-key action,
+  retry reasons, key-inclusion policy, unknown-device drop, receipt
+  meta mode. The live session-recreation form needs `std.sys.Clock`;
+  the decision core takes explicit seconds.
+- `wacore/src/protocol/nack.rs` nack reason codes, including 421
+  stale group addressing mode, plus the nack class and
+  failure-reason meta gates from `src/receipt.rs`.
+- `src/receipt.rs` pure receipt models: visibility self-only
+  decision, aggregate chunk bound, peer-thread and receipt-user
+  predicates, sender alt, simple receipt addressing classification,
+  delivery receipt type and addressing model.
+- Ack settlement decision from `src/client/node_io.rs`
+  (`check_phash_against_ack`, `check_scheduled_phash`) as a pure
+  model over explicit ack attributes, with a settlement service
+  effect and a memory layer. Two issue behaviours are pinned as
+  sealed checks: the phash bind of #2498 (only an agreeing ack with
+  no code or error and an id binds group audience evidence; a
+  missing phash binds nothing, a mismatch repairs instead of
+  binding) and the 421 of #2388 (420/421 group rejection rolls back
+  SKDM marks and group metadata, binds and confirms nothing, and a
+  stale connection generation pends the cleanup as unconfirmed).
+  The group audience envelope and group retry authorization from
+  `src/retry.rs` are the evidence half of that bind.
+
+Later parcel 10 slices own encryption and stanza preparation over
+proto messages, resolved-device memos, the async store traits,
+device, commands, persistence, backends, mobile, history sync,
+media, and the session and sync engines.
