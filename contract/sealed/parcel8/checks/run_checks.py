@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business", "contextual"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business", "contextual", "callbuild"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -5422,6 +5422,180 @@ def gen_slice9b(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice9b kind {kind}")
 
 
+S10A_HELPERS = r"""
+priv fn call_blob_hex(b: Vec<u8>) -> str {
+    hex_of(b)
+}
+
+priv fn call_const_key() -> str {
+    let offer = hex_of([parcel8_iq_stanza.CAPABILITY_OFFER[0], parcel8_iq_stanza.CAPABILITY_OFFER[1], parcel8_iq_stanza.CAPABILITY_OFFER[2], parcel8_iq_stanza.CAPABILITY_OFFER[3], parcel8_iq_stanza.CAPABILITY_OFFER[4], parcel8_iq_stanza.CAPABILITY_OFFER[5], parcel8_iq_stanza.CAPABILITY_OFFER[6]])
+    let pre = hex_of([parcel8_iq_stanza.CAPABILITY_PREACCEPT[0], parcel8_iq_stanza.CAPABILITY_PREACCEPT[1], parcel8_iq_stanza.CAPABILITY_PREACCEPT[2], parcel8_iq_stanza.CAPABILITY_PREACCEPT[3], parcel8_iq_stanza.CAPABILITY_PREACCEPT[4], parcel8_iq_stanza.CAPABILITY_PREACCEPT[5], parcel8_iq_stanza.CAPABILITY_PREACCEPT[6]])
+    let video = hex_of([parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[0], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[1], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[2], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[3], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[4], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[5], parcel8_iq_stanza.CAPABILITY_VIDEO_OFFER[6]])
+    let std_offer = hex_of([parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[0], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[1], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[2], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[3], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[4], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[5], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_OFFER[6]])
+    let std_pre = hex_of([parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[0], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[1], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[2], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[3], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[4], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[5], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_PREACCEPT[6]])
+    let std_video = hex_of([parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[0], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[1], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[2], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[3], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[4], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[5], parcel8_iq_stanza.CAPABILITY_STANDARD_OPUS_VIDEO_OFFER[6]])
+    "${offer}|${pre}|${video}|${std_offer}|${std_pre}|${std_video}|${parcel8_iq_stanza.CAPABILITY_INDEX_MLOW_V1}|${parcel8_iq_stanza.DEFAULT_AUDIO_RATES[0]},${parcel8_iq_stanza.DEFAULT_AUDIO_RATES[1]}|${parcel8_iq_stanza.TERMINATE_REASON_ACCEPTED_ELSEWHERE}|${parcel8_iq_stanza.TERMINATE_REASON_REJECTED_ELSEWHERE}|${parcel8_iq_stanza.TERMINATE_REASON_TIMEOUT}|${parcel8_iq_stanza.TERMINATE_REASON_GROUP_CALL_ENDED}|${parcel8_iq_stanza.REJECT_REASON_BUSY}|${parcel8_iq_stanza.REJECT_REASON_ENC}"
+}
+
+priv fn call_bit_of(s: str) -> parcel8_iq_stanza.CapabilityBit {
+    match s {
+        "Set" => parcel8_iq_stanza.CapabilityBit.Set,
+        "Clear" => parcel8_iq_stanza.CapabilityBit.Clear,
+        _ => parcel8_iq_stanza.CapabilityBit.Unknown,
+    }
+}
+
+priv fn call_elsewhere_key(v: Option<parcel8_iq_stanza.ElsewhereOutcome>) -> str {
+    match v {
+        Option.Some(o) => o.debug(),
+        Option.None => "null",
+    }
+}
+
+priv fn call_video_state_key(s: parcel8_iq_stanza.VideoState) -> str {
+    "${s.debug()}|${s.code()}|${bstr(s.is_inactive_for_call_mode())}|${bstr(s.is_upgrade_request())}"
+}
+"""
+
+
+def gen_slice10a(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    inp = case.get("input", {})
+
+    def opt_hex(v) -> str:
+        return "Option.None" if v is None else f'Option.Some(hexv("{v}"))'
+
+    def opt_u32(v) -> str:
+        return "Option.None" if v is None else f"Option.Some({v})"
+
+    def str_list(v) -> str:
+        return "[" + ", ".join(blood_str(s) for s in v) + "]"
+
+    def jid_list(v) -> str:
+        return "[" + ", ".join(f"pj({blood_str(s)})" for s in v) + "]"
+
+    def node_assert(expr: str) -> list[str]:
+        return [f"assert node_key({expr}) == {blood_str(node_key_of(case['expect']))}"]
+
+    if kind == "call.constants":
+        return [f"assert call_const_key() == {blood_str(case['expect']['key'])}"]
+    if kind == "call.capability_bit":
+        expr = (f"{P}.capability_bit({opt_u32(inp['version'])}, "
+                f"hexv(\"{inp['bytes']}\"), {inp['index']}).debug()")
+        return [f"assert {expr} == {blood_str(case['expect']['key'])}"]
+    if kind == "call.mlow":
+        expr = (f"bstr({P}.mlow_after_peer_capability({bstr(bool(inp['local']))}, "
+                f"call_bit_of({blood_str(inp['peer'])})))")
+        return [f"assert {expr} == {blood_str(case['expect']['key'])}"]
+    if kind == "call.elsewhere":
+        expr = f"call_elsewhere_key({P}.elsewhere_outcome({opt_blood_str(inp['reason'])}))"
+        return [f"assert {expr} == {blood_str(case['expect']['key'])}"]
+    if kind == "call.encode_latency":
+        return [f"assert {P}.encode_latency({inp['rtt_ms']}) == {blood_str(case['expect']['key'])}"]
+    if kind == "call.opus_settings":
+        expr = f"hex_of({P}.standard_opus_voip_settings({bstr(bool(inp['enable_48khz']))}))"
+        return [f"assert {expr} == {blood_str(case['expect']['key'])}"]
+    if kind == "call.video_state":
+        expr = f"call_video_state_key({P}.video_state_from_code({inp['code']}))"
+        return [f"assert {expr} == {blood_str(case['expect']['key'])}"]
+    if kind == "call.offer_build":
+        keys = ", ".join(
+            f"{P}.OfferDeviceKey {{ device_jid: pj({blood_str(k['device_jid'])}), "
+            f"ciphertext: hexv(\"{k['ciphertext']}\"), enc_type: {blood_str(k['enc_type'])} }}"
+            for k in inp["device_keys"])
+        expr = (f"{P}.build_offer({P}.OfferParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"device_keys: [{keys}], privacy_token: {opt_hex(inp['privacy_token'])}, "
+                f"capability: {opt_hex(inp['capability'])}, device_identity: {opt_hex(inp['device_identity'])}, "
+                f"id: {opt_blood_str(inp['id'])}, multi_device: {bstr(bool(inp['multi_device']))}, "
+                f"video: {bstr(bool(inp['video']))}, audio_rates: {str_list(inp['audio_rates'])} }})")
+        return node_assert(expr)
+    if kind == "call.accept_build":
+        expr = (f"{P}.build_accept({P}.AcceptParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), id: {blood_str(inp['id'])}, "
+                f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"audio_rates: {str_list(inp['audio_rates'])}, relay_te: {opt_hex(inp['relay_te'])}, "
+                f"rte: {opt_hex(inp['rte'])}, voip_settings: {opt_hex(inp['voip_settings'])}, "
+                f"capability: {opt_hex(inp['capability'])}, video: {bstr(bool(inp['video']))}, "
+                f"peer_abtest_bucket: {opt_blood_str(inp['peer_abtest_bucket'])}, "
+                f"peer_abtest_bucket_id_list: {opt_blood_str(inp['peer_abtest_bucket_id_list'])} }})")
+        return node_assert(expr)
+    if kind == "call.preaccept_build":
+        base = (f"{blood_str(inp['call_id'])}, pj({blood_str(inp['to'])}), "
+                f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['wrapper_id'])}, "
+                f"{str_list(inp['audio_rates'])}")
+        if inp["capability"] is None:
+            expr = f"{P}.build_preaccept({base}, {bstr(bool(inp['video']))})"
+        else:
+            expr = (f"{P}.build_preaccept_with_capability({base}, "
+                    f"hexv(\"{inp['capability']}\"), {bstr(bool(inp['video']))})")
+        return node_assert(expr)
+    if kind == "call.transport_build":
+        expr = (f"{P}.build_transport({P}.TransportParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"p2p_cand_round: {opt_blood_str(inp['p2p_cand_round'])}, "
+                f"transport_message_type: {opt_blood_str(inp['transport_message_type'])}, "
+                f"relay_te: {opt_hex(inp['relay_te'])} }})")
+        return node_assert(expr)
+    if kind == "call.relay_latency_build":
+        expr = (f"{P}.build_relay_latency({P}.RelayLatencyParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"latency_ms: {inp['latency_ms']}, relay_name: {blood_str(inp['relay_name'])}, "
+                f"address_bytes: hexv(\"{inp['address_bytes']}\"), devices: {jid_list(inp['devices'])} }})")
+        return node_assert(expr)
+    if kind == "call.relay_report_build":
+        entries = ", ".join(
+            f"{P}.RelayLatencyEntry {{ kind: {P}.RelayLatencyKind."
+            f"{'Normal' if e['kind'] == 'latency' else 'Xpop'}, "
+            f"latency: {P}.PackedRelayLatency.new({e['raw']}), "
+            f"relay_name: {opt_blood_str(e['relay_name'])}, address: hexv(\"{e['address']}\") }}"
+            for e in inp["entries"])
+        expr = (f"{P}.build_relay_latency_report({P}.RelayLatencyReportParams {{ "
+                f"call_id: {blood_str(inp['call_id'])}, to_jid: pj({blood_str(inp['to'])}), "
+                f"call_creator: pj({blood_str(inp['call_creator'])}), entries: [{entries}], "
+                f"devices: {jid_list(inp['devices'])} }})?")
+        expect = case["expect"]
+        if expect["ok"]:
+            return [f"assert node_key({expr}) == {blood_str(node_key_of(expect['node']))}"]
+        err = expect["error"]
+        return [
+            f"let got: str = try {{ node_key({expr}) }} "
+            f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+            f"assert got == {blood_str(err_key(err))}",
+        ]
+    if kind == "call.heartbeat_build":
+        expr = (f"{P}.build_heartbeat({blood_str(inp['call_id'])}, "
+                f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['wrapper_id'])})")
+        return node_assert(expr)
+    if kind == "call.terminate_build":
+        expr = (f"{P}.build_terminate({P}.TerminateParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), id: {opt_blood_str(inp['id'])}, "
+                f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"reason: {opt_blood_str(inp['reason'])} }})")
+        return node_assert(expr)
+    if kind == "call.video_state_build":
+        orient = ("Option.None" if inp["device_orientation"] is None
+                  else f"Option.Some({inp['device_orientation']})")
+        expr = (f"{P}.build_video_state({P}.VideoStateParams {{ call_id: {blood_str(inp['call_id'])}, "
+                f"to_jid: pj({blood_str(inp['to'])}), id: {blood_str(inp['id'])}, "
+                f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                f"state: {P}.video_state_from_code({inp['code']}), "
+                f"dec: {opt_blood_str(inp['dec'])}, device_orientation: {orient} }})")
+        return node_assert(expr)
+    if kind == "call.mute_build":
+        expr = (f"{P}.build_mute_v2({blood_str(inp['call_id'])}, pj({blood_str(inp['to'])}), "
+                f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['wrapper_id'])}, "
+                f"{bstr(bool(inp['muted']))})")
+        return node_assert(expr)
+    if kind == "call.reject_build":
+        expr = (f"{P}.build_reject({blood_str(inp['call_id'])}, pj({blood_str(inp['to'])}), "
+                f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['wrapper_id'])})")
+        return node_assert(expr)
+    raise ValueError(f"unknown slice10a kind {kind}")
+
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -5466,6 +5640,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice9a(fx, check)
     elif kind.startswith("contextual."):
         body = gen_slice9b(fx, check)
+    elif kind.startswith("call."):
+        body = gen_slice10a(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -5503,7 +5679,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + S9B_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + S9B_HELPERS + S10A_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

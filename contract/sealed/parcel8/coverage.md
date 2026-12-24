@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-2389 checks in `checks.json`. 2385 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. Slice 8b adds 122 MEX response parse checks as P8-1713 to P8-1834. Slice 9a adds 284 bot list and business profile checks as P8-1835 to P8-2118. Slice 9b adds 271 contextual checks as P8-2119 to P8-2389. The first 1834 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 9a and wrote identical bot and business fixtures and checks both times. The extractor ran twice for slice 9b and wrote identical contextual fixtures both times. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
+2510 checks in `checks.json`. 2506 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. Slice 8b adds 122 MEX response parse checks as P8-1713 to P8-1834. Slice 9a adds 284 bot list and business profile checks as P8-1835 to P8-2118. Slice 9b adds 271 contextual checks as P8-2119 to P8-2389. Slice 10a adds 121 call builder checks as P8-2390 to P8-2510. The first 1834 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 9a and wrote identical bot and business fixtures and checks both times. The extractor ran twice for slice 9b and wrote identical contextual fixtures both times. The extractor ran twice for slice 10a and wrote identical callbuild fixtures and checks both times. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
@@ -56,6 +56,24 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | businessnotif.type_wire | 1 |
 | businessnotif.verified_level | 1 |
 | businessnotif.verified_name_parse | 27 |
+| call.accept_build | 6 |
+| call.capability_bit | 25 |
+| call.constants | 1 |
+| call.elsewhere | 8 |
+| call.encode_latency | 7 |
+| call.heartbeat_build | 2 |
+| call.mlow | 6 |
+| call.mute_build | 2 |
+| call.offer_build | 8 |
+| call.opus_settings | 2 |
+| call.preaccept_build | 4 |
+| call.reject_build | 1 |
+| call.relay_latency_build | 3 |
+| call.relay_report_build | 12 |
+| call.terminate_build | 4 |
+| call.transport_build | 6 |
+| call.video_state | 19 |
+| call.video_state_build | 5 |
 | chatstate.child_build | 3 |
 | chatstate.from_child | 5 |
 | chatstate.parse | 15 |
@@ -514,6 +532,7 @@ Every expected value was produced by running the oracle extractor at the pin abo
 - Slice 9a types need no replica for the builds or parses. The extractor calls the public oracle forms directly. Those are the bot theme, entry, section, default and list ProtocolNode forms, the get bot list spec, the Muse helpers, the Hatch profile and identity decode, the business profile read, update, cover photo and catalog specs, and the catalog nonce notification. Build cases for bot nodes parse the input node with the oracle and record the oracle node build of that value, because the oracle structs are non-exhaustive. Error code, message and debug text come from the oracle error value on every error case, except InvalidJson cases where the runner pins the code only. The extractor ran twice and wrote byte-identical bot and business fixtures and checks both times. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal.
 
 - Slice 9b loads the private generated `iq/contextual.rs` module verbatim in the extractor, because the oracle re-exports only `IqResponseError` from it. Expected values come from running the generated oracle specs, the public passive and group adapter specs, and constructed `IqResponseError` and `ContextualRejection` values. The node form of `ContextualRejection` is a small replica over the public envelope parse, because the oracle helper is crate private. Adapter rejection cases cross-check its message. Rejection checks pin the code plus message and debug prefixes before any diagnostic segment, as section 28.7 states. Generation ran against a pin worktree, because the sibling checkout was not at the pin. The sealed extractor paths name the sibling layout again.
+- Slice 10a types need no replica for the constants, helpers or builds. The extractor calls the public oracle forms directly. Those are the capability constants and bit read, the mlow gate, the elsewhere outcome, latency encoding, opus settings, the video state code mapping, and the offer, accept, preaccept, transport, relay latency, relay latency report, heartbeat, terminate, video state, mute and reject builders. Error code, message and debug text come from the oracle error value on every relay report error case. The extractor ran twice and wrote byte-identical callbuild fixtures and checks. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal.
 
 ## Declared gaps
 
@@ -554,8 +573,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24.
 7. AB props and props stream reading, then MEX response parse. Slice 8a covers AB props and props stream reading in PUBLIC_SPEC section 25. Slice 8b covers MEX response parse in PUBLIC_SPEC section 26 with 122 new checks.
 8. Bot list, business profile, contextual contracts. Slice 9a covers bot list and business profile in PUBLIC_SPEC section 27 with 284 new checks. Slice 9b covers contextual contracts in PUBLIC_SPEC section 28 with 271 new checks.
-9. Call and group call stanzas. Slice 10a covers the 1:1 builders and helpers in PUBLIC_SPEC section 29, declared after slice 9. Slice 10b covers the 1:1 parse, slice 10c the group call builders and slice 10d the group call parses with their `parse_call_stanza` integration.
+9. Call and group call stanzas. Slice 10a covers the 1:1 builders and helpers in PUBLIC_SPEC section 29 with 121 new checks. Slice 10b covers the 1:1 parse, slice 10c the group call builders and slice 10d the group call parses with their `parse_call_stanza` integration.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b adds MEX response parse under PUBLIC_SPEC section 26 with 122 new checks. Slice 9a adds bot list and business profile under PUBLIC_SPEC section 27 with 284 new checks. Slice 9b adds contextual contracts under PUBLIC_SPEC section 28 with 271 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 2389 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b adds MEX response parse under PUBLIC_SPEC section 26 with 122 new checks. Slice 9a adds bot list and business profile under PUBLIC_SPEC section 27 with 284 new checks. Slice 9b adds contextual contracts under PUBLIC_SPEC section 28 with 271 new checks. Slice 10a adds call stanza builders under PUBLIC_SPEC section 29 with 121 new checks. The candidate in `parcels/parcel8-iq-stanza` passes the first 2389 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
