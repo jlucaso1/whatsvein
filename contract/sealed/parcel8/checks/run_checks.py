@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business", "contextual", "callbuild"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business", "contextual", "callbuild", "callparse", "groupbuild", "groupparse"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -5458,6 +5458,218 @@ priv fn call_video_state_key(s: parcel8_iq_stanza.VideoState) -> str {
 """
 
 
+S10BCD_HELPERS = r"""
+priv fn cp_device_key(d: parcel8_iq_stanza.GroupCallDevice) -> str {
+    "${d.jid.render()}|${ostr(d.platform)}|${ou32(d.pid)}|${ou32(d.capability_version)}|${hex_of(d.capability)}"
+}
+
+priv fn cp_participant_key(p: parcel8_iq_stanza.GroupCallParticipant) -> str {
+    let devices = ""
+    for d in p.devices {
+        if devices.len() > 0 { devices.push(";") }
+        devices.push(cp_device_key(d))
+    }
+    "${p.jid.render()}|${ojstr(p.pn)}|${ostr(p.state)}|${ostr(p.participant_type)}|${ou32(p.error)}|[${devices}]|${bstr(p.is_connected())}"
+}
+
+priv fn cp_endpoint_key(e: parcel8_iq_stanza.GroupCallRelayEndpoint) -> str {
+    "${e.relay_id}|${e.token_id}|${e.auth_token_id}|${e.relay_name}|${ostr(e.domain_name)}|${ou32(e.rtt_ms)}|${bstr(e.is_fna)}|${hex_of(e.address)}|${ostr(e.ipv4)}|${ou16(e.port)}"
+}
+
+priv fn cp_bytes_list_key(v: Vec<Vec<u8>>) -> str {
+    let out = ""
+    let first = true
+    for b in v {
+        if first { first = false } else { out.push(",") }
+        out.push(hex_of(b))
+    }
+    out
+}
+
+priv fn cp_relay_key(r: parcel8_iq_stanza.GroupCallRelay) -> str {
+    let endpoints = ""
+    for e in r.endpoints {
+        if endpoints.len() > 0 { endpoints.push(";") }
+        endpoints.push(cp_endpoint_key(e))
+    }
+    "${ou32(r.transaction_id)}|${ou32(r.self_pid)}|${r.uuid}|${r.participant_uuid}|${bstr(r.attribute_padding)}|${ou32(r.warp_mi_tag_len)}|${hex_of(r.key)}|${hex_of(r.hbh_key)}|[${cp_bytes_list_key(r.tokens)}]|[${cp_bytes_list_key(r.auth_tokens)}]|[${endpoints}]"
+}
+
+priv fn cp_update_key(u: parcel8_iq_stanza.GroupCallUpdate) -> str {
+    let participants = ""
+    for p in u.participants {
+        if participants.len() > 0 { participants.push(";") }
+        participants.push(cp_participant_key(p))
+    }
+    let relay = match u.relay {
+        Option.Some(r) => cp_relay_key(r),
+        Option.None => "null",
+    }
+    "${u.call_id}|${u.call_creator.render()}|${ojstr(u.group_jid)}|${u.transaction_id}|${u.media}|${u.connected_limit}|${bstr(u.joinable)}|${bstr(u.av_upgradable)}|${bstr(u.rekey_requested)}|[${participants}]|${relay}|${bstr(u.connected_pids_complete())}"
+}
+
+priv fn cp_opt_update_key(u: Option<parcel8_iq_stanza.GroupCallUpdate>) -> str {
+    match u {
+        Option.Some(v) => cp_update_key(v),
+        Option.None => "null",
+    }
+}
+
+priv fn cp_rekey_key(r: parcel8_iq_stanza.GroupCallEncRekey) -> str {
+    "${r.call_id}|${r.call_creator.render()}|${r.transaction_id}|${r.key_generation}|${r.encryption_type}|${r.encryption_version}|${hex_of(r.ciphertext)}|${r.retry_count}"
+}
+
+priv fn cp_link_key(l: parcel8_iq_stanza.CallLink) -> str {
+    "${l.token}|${l.media.debug()}|${l.media.wire()}|${l.url()}"
+}
+
+priv fn cp_preview_key(p: parcel8_iq_stanza.CallLinkPreview) -> str {
+    "${p.token}|${p.media.debug()}|${p.creator.render()}|${ojstr(p.creator_pn)}|${bstr(p.waiting_room_enabled)}|${bstr(p.is_admin)}"
+}
+
+priv fn cp_waiting_user_key(u: parcel8_iq_stanza.WaitingRoomUser) -> str {
+    "${u.jid.render()}|${ojstr(u.pn)}|${u.state}"
+}
+
+priv fn cp_waiting_room_key(w: parcel8_iq_stanza.WaitingRoom) -> str {
+    let users = ""
+    for u in w.users {
+        if users.len() > 0 { users.push(";") }
+        users.push(cp_waiting_user_key(u))
+    }
+    "${w.call_id}|${w.call_creator.render()}|${w.link_token}|${w.media.debug()}|${bstr(w.enabled)}|${bstr(w.is_admin)}|${ou32(w.transaction_id)}|[${users}]"
+}
+
+priv fn cp_join_key(j: parcel8_iq_stanza.CallLinkJoin) -> str {
+    let waiting = match j.waiting_room {
+        Option.Some(w) => cp_waiting_room_key(w),
+        Option.None => "null",
+    }
+    let pending = match j.pending_waiting_room() {
+        Option.Some(w) => cp_waiting_room_key(w),
+        Option.None => "null",
+    }
+    "${j.token}|${j.media.debug()}|${j.call_id}|${j.call_creator.render()}|${bstr(j.waiting_room_enabled)}|${bstr(j.in_waiting_room)}|${bstr(j.is_admin)}|${waiting}|${cp_opt_update_key(j.group)}|${pending}"
+}
+
+priv fn cp_screen_share_key(s: parcel8_iq_stanza.ScreenShare) -> str {
+    "${s.state.debug()}|${s.state.code()}|${s.version}|${ou32(s.screen_share_id)}"
+}
+
+priv fn cp_relay_report_key(r: parcel8_iq_stanza.RelayLatencyReport) -> str {
+    let out = ""
+    for e in r.entries {
+        if out.len() > 0 { out.push(";") }
+        out.push("${e.kind.wire()}:${e.latency.raw()}:${e.latency.round()}:${oi32(e.latency.rtt_ms())}:${ostr(e.relay_name)}:${hex_of(e.address)}")
+    }
+    out
+}
+
+priv fn cp_audio_key(audio: Vec<parcel8_iq_stanza.CallAudioCodec>) -> str {
+    let out = ""
+    for a in audio {
+        if out.len() > 0 { out.push(",") }
+        out.push("${a.enc}:${a.rate}")
+    }
+    out
+}
+
+priv fn cp_action_key(a: parcel8_iq_stanza.CallAction) -> str {
+    let head = "${a.wire_tag()}|${a.call_id()}|${a.call_creator().render()}"
+    match a {
+        parcel8_iq_stanza.CallAction.Offer { caller_pn, caller_country_code, device_class, joinable, is_video, audio, group_jid, .. } => "${head}|${ojstr(caller_pn)}|${ostr(caller_country_code)}|${ostr(device_class)}|${bstr(joinable)}|${bstr(is_video)}|[${cp_audio_key(audio)}]|${ojstr(group_jid)}",
+        parcel8_iq_stanza.CallAction.OfferNotice { is_video, is_group, .. } => "${head}|${bstr(is_video)}|${bstr(is_group)}",
+        parcel8_iq_stanza.CallAction.PreAccept { audio, .. } => "${head}|[${cp_audio_key(audio)}]",
+        parcel8_iq_stanza.CallAction.Accept { audio, .. } => "${head}|[${cp_audio_key(audio)}]",
+        parcel8_iq_stanza.CallAction.Reject { reason, .. } => "${head}|${ostr(reason)}",
+        parcel8_iq_stanza.CallAction.Terminate { reason, duration, audio_duration, .. } => "${head}|${ostr(reason)}|${ou32(duration)}|${ou32(audio_duration)}",
+        parcel8_iq_stanza.CallAction.Transport { p2p_cand_round, transport_message_type, .. } => "${head}|${ostr(p2p_cand_round)}|${ostr(transport_message_type)}",
+        parcel8_iq_stanza.CallAction.RelayLatency { .. } => head,
+        parcel8_iq_stanza.CallAction.VideoState { state, orientation, dec, .. } => "${head}|${state.debug()}|${ou8_key(orientation)}|${ostr(dec)}",
+        parcel8_iq_stanza.CallAction.GroupUpdate { update } => "${head}|${cp_update_key(update)}",
+        parcel8_iq_stanza.CallAction.EncRekey { rekey } => "${head}|${cp_rekey_key(rekey)}",
+        parcel8_iq_stanza.CallAction.WaitingRoomUpdate { room } => "${head}|${cp_waiting_room_key(room)}",
+        parcel8_iq_stanza.CallAction.RaiseHand { raised, .. } => "${head}|${bstr(raised)}",
+        parcel8_iq_stanza.CallAction.ScreenShare { screen_share, .. } => "${head}|${cp_screen_share_key(screen_share)}",
+        parcel8_iq_stanza.CallAction.MuteV2 { muted, .. } => "${head}|${bstr(muted)}",
+    }
+}
+
+priv fn ou8_key(v: Option<u8>) -> str {
+    match v {
+        Option.Some(n) => "${n}",
+        Option.None => "null",
+    }
+}
+
+priv fn cp_incoming_key(c: parcel8_iq_stanza.IncomingCall) -> str {
+    let relay = match c.relay_latency {
+        Option.Some(r) => cp_relay_report_key(r),
+        Option.None => "null",
+    }
+    "${c.from.render()}|${c.stanza_id}|${ostr(c.notify)}|${ostr(c.platform)}|${ostr(c.version)}|${ojstr(c.participant)}|${ojstr(c.recipient)}|${oi64(c.timestamp)}|${bstr(c.offline)}|${bstr(c.call_ended)}|${ostr(c.terminate_reason)}|${ou64(c.queued_secs)}|${cp_action_key(c.action)}|${relay}|${ostr(c.caller_username)}|${ou8_key(c.video_orientation)}|${cp_opt_update_key(c.group)}"
+}
+
+priv fn cp_opt_incoming_key(c: Option<parcel8_iq_stanza.IncomingCall>) -> str {
+    match c {
+        Option.Some(v) => cp_incoming_key(v),
+        Option.None => "null",
+    }
+}
+
+priv fn cp_dummy_call() -> parcel8_iq_stanza.IncomingCall {
+    parcel8_iq_stanza.IncomingCall {
+        from: pj("15551234567@s.whatsapp.net"), stanza_id: "", notify: Option.None,
+        platform: Option.None, version: Option.None, participant: Option.None,
+        recipient: Option.None, timestamp: Option.None, offline: false,
+        call_ended: false, terminate_reason: Option.None, queued_secs: Option.None,
+        action: parcel8_iq_stanza.CallAction.Reject { call_id: "dummy", call_creator: pj("15557654321@s.whatsapp.net"), reason: Option.None },
+        relay_latency: Option.None, caller_username: Option.None,
+        video_orientation: Option.None, group: Option.None,
+    }
+}
+
+priv fn cp_media_of(s: str) -> parcel8_iq_stanza.CallLinkMedia {
+    if s == "video" { parcel8_iq_stanza.CallLinkMedia.Video } else { parcel8_iq_stanza.CallLinkMedia.Audio }
+}
+
+priv fn cp_screen_state_of(s: str) -> parcel8_iq_stanza.ScreenShareState {
+    if s == "Stopped" { parcel8_iq_stanza.ScreenShareState.Stopped } else { parcel8_iq_stanza.ScreenShareState.Started }
+}
+
+priv fn cp_role_of(s: str) -> parcel8_iq_stanza.SenderIdentityRole {
+    match s {
+        "primary_omit" => parcel8_iq_stanza.SenderIdentityRole.MobilePrimary(parcel8_iq_stanza.PrimaryDeviceIdentityPolicy.Omit),
+        "primary_attach" => parcel8_iq_stanza.SenderIdentityRole.MobilePrimary(parcel8_iq_stanza.PrimaryDeviceIdentityPolicy.AttachWhenAvailable),
+        "unknown" => parcel8_iq_stanza.SenderIdentityRole.Unknown,
+        _ => parcel8_iq_stanza.SenderIdentityRole.Companion,
+    }
+}
+
+priv fn ou32_debug(v: Option<u32>) -> str {
+    match v {
+        Option.Some(n) => "Some(${n})",
+        Option.None => "None",
+    }
+}
+
+priv fn cp_types_key() -> str {
+    let link = parcel8_iq_stanza.CallLink { token: "tok123", media: parcel8_iq_stanza.CallLinkMedia.Audio }
+    let share = parcel8_iq_stanza.ScreenShare.new(parcel8_iq_stanza.ScreenShareState.Started, Option.Some(7))
+    let connected = parcel8_iq_stanza.GroupCallParticipant { jid: pj("15551234567@s.whatsapp.net"), pn: Option.None, state: Option.Some("connected"), participant_type: Option.None, error: Option.None, devices: [] }
+    "${parcel8_iq_stanza.GROUP_CALL_MAX_PARTICIPANTS}|${parcel8_iq_stanza.GROUP_CALL_MAX_REMOTE_PARTICIPANTS}|${parcel8_iq_stanza.group_call_min_remote_participants(true)}|${parcel8_iq_stanza.group_call_min_remote_participants(false)}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment("voice"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment("video"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment("audio"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment("VOICE"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment("Video"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment(" voice"))}|${cp_seg_key(parcel8_iq_stanza.call_link_media_from_url_segment(""))}|${link.url()}|${parcel8_iq_stanza.CallLinkMedia.Video.url_segment()}|${share.state.debug()}|${share.version}|${ou32_debug(share.screen_share_id)}|${bstr(connected.is_connected())}"
+}
+
+priv fn cp_seg_key(m: Option<parcel8_iq_stanza.CallLinkMedia>) -> str {
+    match m {
+        Option.Some(v) => v.debug(),
+        Option.None => "null",
+    }
+}
+"""
+
+
+
 def gen_slice10a(fx: Fixtures, check: dict) -> list[str]:
     _fixture_name, case = fx.case(check)
     kind = check["kind"]
@@ -5595,6 +5807,222 @@ def gen_slice10a(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice10a kind {kind}")
 
 
+def _cp_err_assert(expr: str, expect: dict, key_expr: str) -> list[str]:
+    if expect["ok"]:
+        return [f"let got: str = try {{ {key_expr} }} "
+                f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+                f"assert got == {blood_str(expect['key'])}"]
+    return [f"let got: str = try {{ {key_expr} }} "
+            f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+            f"assert got == {blood_str(err_key(expect['error']))}"]
+
+
+def _cp_node_expect(expr: str, expect: dict) -> list[str]:
+    if expect["ok"]:
+        if expect["node"] is None:
+            return [f"let got = {expr}",
+                    "assert match got { Option.Some(_) => \"some\", Option.None => \"null\" } == \"null\""]
+        return [f"let got = {expr}",
+                "let key = match got { Option.Some(n) => node_key(n), Option.None => \"null\" }",
+                f"assert key == {blood_str(node_key_of(expect['node']))}"]
+    return [f"let got: str = try {{ node_key({expr}) }} "
+            f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+            f"assert got == {blood_str(err_key(expect['error']))}"]
+
+
+def gen_slice10b(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    node = blood_node(case["node"])
+    if kind == "callparse.parse":
+        return _cp_err_assert("", case["expect"],
+            f"cp_opt_incoming_key({P}.parse_call_stanza({node})?)")
+    if kind == "callparse.offer_receipt":
+        own = opt_blood_jid(case["own_ad"])
+        return [
+            f"let call = {P}.parse_call_stanza({node})? ?? cp_dummy_call()",
+            f"let got = {P}.build_offer_ack_receipt(call, {own})",
+            "let key = match got { Option.Some(n) => node_key(n), Option.None => \"null\" }",
+            f"assert key == {blood_str(node_key_of(case['expect']['node']) if case['expect']['node'] else 'null')}",
+        ]
+    if kind == "callparse.video_ack":
+        original = blood_node(case["original"])
+        return [
+            f"let call = {P}.parse_call_stanza({node})? ?? cp_dummy_call()",
+            f"let got = {P}.build_call_video_ack(call, {original})",
+            "let key = match got { Option.Some(n) => node_key(n), Option.None => \"null\" }",
+            f"assert key == {blood_str(node_key_of(case['expect']['node']) if case['expect']['node'] else 'null')}",
+        ]
+    raise ValueError(f"unknown slice10b kind {kind}")
+
+
+def _cp_participants(parts: list) -> str:
+    def device(d: dict) -> str:
+        return (f"{P}.GroupCallDevice {{ jid: pj({blood_str(d['jid'])}), "
+                f"platform: {opt_blood_str(d['platform'])}, "
+                f"pid: {'Option.None' if d['pid'] is None else 'Option.Some(' + str(d['pid']) + ')'}, "
+                f"capability_version: {'Option.None' if d['capability_version'] is None else 'Option.Some(' + str(d['capability_version']) + ')'}, "
+                f"capability: hexv(\"{d['capability']}\") }}")
+    out = []
+    for p in parts:
+        devices = ", ".join(device(d) for d in p["devices"])
+        out.append(
+            f"{P}.GroupCallParticipant {{ jid: pj({blood_str(p['jid'])}), "
+            f"pn: {opt_blood_jid(p['pn'])}, state: {opt_blood_str(p['state'])}, "
+            f"participant_type: {opt_blood_str(p['participant_type'])}, "
+            f"error: {'Option.None' if p['error'] is None else 'Option.Some(' + str(p['error']) + ')'}, "
+            f"devices: [{devices}] }}")
+    return "[" + ", ".join(out) + "]"
+
+
+def _cp_rekey_record(r: dict) -> str:
+    return (f"{P}.GroupCallEncRekey {{ call_id: {blood_str(r['call_id'])}, "
+            f"call_creator: pj({blood_str(r['call_creator'])}), "
+            f"transaction_id: {r['transaction_id']}, key_generation: {r['key_generation']}, "
+            f"encryption_type: {blood_str(r['encryption_type'])}, "
+            f"encryption_version: {r['encryption_version']}, "
+            f"ciphertext: hexv(\"{r['ciphertext']}\"), retry_count: {r['retry_count']} }}")
+
+
+def gen_slice10c(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    inp = case.get("input", {})
+    expect = case["expect"]
+
+    def build(expr: str) -> list[str]:
+        if expect["ok"]:
+            return [f"let got: str = try {{ node_key({expr}) }} "
+                    f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+                    f"assert got == {blood_str(node_key_of(expect['node']))}"]
+        return [f"let got: str = try {{ node_key({expr}) }} "
+                f"catch {{ e => \"ERR|${{e.code()}}|${{e.message()}}|${{e.debug()}}\" }}",
+                f"assert got == {blood_str(err_key(expect['error']))}"]
+
+    if kind == "groupbuild.types":
+        return [f"assert cp_types_key() == {blood_str(expect['key'])}"]
+    if kind == "groupbuild.active_preaccept":
+        return build(f"{P}.build_active_group_preaccept({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['request_id'])}, "
+                     f"{bstr(bool(inp['video']))})?")
+    if kind == "groupbuild.active_accept":
+        return build(f"{P}.build_active_group_accept({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['call_creator'])}), {blood_str(inp['request_id'])}, "
+                     f"{bstr(bool(inp['video']))})?")
+    if kind == "groupbuild.initial_offer":
+        return build(f"{P}.build_initial_group_offer({P}.InitialGroupOfferParams {{ "
+                     f"call_id: {blood_str(inp['call_id'])}, id: {blood_str(inp['id'])}, "
+                     f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                     f"group_jid: {opt_blood_jid(inp['group_jid'])}, "
+                     f"participants: {_cp_participants(inp['participants'])}, "
+                     f"audio_rate: {inp['audio_rate']}, video: {bstr(bool(inp['video']))} }})?")
+    if kind == "groupbuild.invite_offer":
+        targets = "[" + ", ".join(f"pj({blood_str(t)})" for t in inp["target_devices"]) + "]"
+        return build(f"{P}.build_group_invite_offer({P}.GroupInviteOfferParams {{ "
+                     f"call_id: {blood_str(inp['call_id'])}, id: {blood_str(inp['id'])}, "
+                     f"to_jid: pj({blood_str(inp['to'])}), "
+                     f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                     f"target_devices: {targets}, "
+                     f"participants: {_cp_participants(inp['participants'])}, "
+                     f"video: {bstr(bool(inp['video']))}, "
+                     f"device_orientation: {inp['device_orientation']} }})?")
+    if kind == "groupbuild.enc_rekey":
+        identity = ("Option.None" if inp["device_identity"] is None
+                    else f"Option.Some(hexv(\"{inp['device_identity']}\"))")
+        params = (f"{P}.GroupEncRekeyParams {{ call_id: {blood_str(inp['call_id'])}, "
+                  f"id: {blood_str(inp['id'])}, to_jid: pj({blood_str(inp['to'])}), "
+                  f"call_creator: pj({blood_str(inp['call_creator'])}), "
+                  f"transaction_id: {inp['transaction_id']}, "
+                  f"device_key: {P}.OfferDeviceKey {{ device_jid: pj({blood_str(inp['device_jid'])}), "
+                  f"ciphertext: hexv(\"{inp['ciphertext']}\"), enc_type: {blood_str(inp['enc_type'])} }}, "
+                  f"device_identity: {identity} }}")
+        if inp["role"] == "companion":
+            return build(f"{P}.build_group_enc_rekey({params})?")
+        return build(f"{P}.build_group_enc_rekey_for_role({params}, "
+                     f"cp_role_of({blood_str(inp['role'])}))?")
+    if kind == "groupbuild.rekey_receipt":
+        return [f"assert node_key({P}.build_enc_rekey_receipt(pj({blood_str(inp['to'])}), "
+                f"{blood_str(inp['stanza_id'])}, {_cp_rekey_record(inp['rekey'])})) "
+                f"== {blood_str(node_key_of(expect['node']))}"]
+    if kind == "groupbuild.rekey_retry_receipt":
+        return [f"assert node_key({P}.build_enc_rekey_retry_receipt(pj({blood_str(inp['to'])}), "
+                f"{blood_str(inp['stanza_id'])}, {_cp_rekey_record(inp['rekey'])}, "
+                f"{inp['registration_id']})) == {blood_str(node_key_of(expect['node']))}"]
+    if kind == "groupbuild.link_create":
+        return build(f"{P}.build_call_link_create(cp_media_of({blood_str(inp['media'])}), "
+                     f"{blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.link_query":
+        return build(f"{P}.build_call_link_query({blood_str(inp['token'])}, "
+                     f"cp_media_of({blood_str(inp['media'])}), {blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.link_join":
+        return build(f"{P}.build_call_link_join({blood_str(inp['token'])}, "
+                     f"cp_media_of({blood_str(inp['media'])}), {blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.link_join_cap":
+        return build(f"{P}.build_call_link_join_with_capability({blood_str(inp['token'])}, "
+                     f"cp_media_of({blood_str(inp['media'])}), {blood_str(inp['request_id'])}, "
+                     f"hexv(\"{inp['capability']}\"))?")
+    if kind == "groupbuild.wr_toggle":
+        return build(f"{P}.build_waiting_room_toggle({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['creator'])}), {bstr(bool(inp['enabled']))}, "
+                     f"{blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.wr_heartbeat":
+        return build(f"{P}.build_waiting_room_heartbeat({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['creator'])}), {blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.wr_admit":
+        return build(f"{P}.build_waiting_room_admit({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['creator'])}), pj({blood_str(inp['user'])}), "
+                     f"{blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.wr_deny":
+        return build(f"{P}.build_waiting_room_deny({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['creator'])}), pj({blood_str(inp['user'])}), "
+                     f"{blood_str(inp['request_id'])})?")
+    if kind == "groupbuild.raise_hand":
+        return build(f"{P}.build_raise_hand({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['to'])}), pj({blood_str(inp['creator'])}), "
+                     f"{blood_str(inp['request_id'])}, {bstr(bool(inp['raised']))})?")
+    if kind == "groupbuild.screen_share":
+        share_id = ("Option.None" if inp["screen_share_id"] is None
+                    else f"Option.Some({inp['screen_share_id']})")
+        return build(f"{P}.build_screen_share({blood_str(inp['call_id'])}, "
+                     f"pj({blood_str(inp['to'])}), pj({blood_str(inp['creator'])}), "
+                     f"{blood_str(inp['request_id'])}, cp_screen_state_of({blood_str(inp['state'])}), "
+                     f"{share_id})?")
+    raise ValueError(f"unknown slice10c kind {kind}")
+
+
+def gen_slice10d(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    node = blood_node(case["node"])
+    expect = case["expect"]
+    simple = {
+        "groupparse.invite_snapshot": f"cp_opt_update_key({P}.parse_group_invite_snapshot({node})?)",
+        "groupparse.group_update": f"cp_update_key({P}.parse_group_update({node})?)",
+        "groupparse.initial_ack": f"cp_opt_update_key({P}.parse_initial_group_call_ack({node})?)",
+        "groupparse.enc_rekey": f"cp_rekey_key({P}.parse_group_enc_rekey({node})?)",
+        "groupparse.link_create_ack": f"cp_link_key({P}.parse_call_link_create_ack({node})?)",
+        "groupparse.link_query_ack": f"cp_preview_key({P}.parse_call_link_query_ack({node})?)",
+        "groupparse.link_join_call_id": f"{P}.parse_call_link_join_call_id({node})?",
+        "groupparse.waiting_room_update": f"cp_waiting_room_key({P}.parse_waiting_room_update({node})?)",
+        "groupparse.wr_toggle_ack": f"bstr({P}.parse_waiting_room_toggle_ack({node})?)",
+        "groupparse.wr_admit_ack": f"bstr({P}.parse_waiting_room_admit_ack({node})?)",
+        "groupparse.wr_deny_ack": f"bstr({P}.parse_waiting_room_deny_ack({node})?)",
+        "groupparse.raise_hand": f"bstr({P}.parse_raise_hand({node})?)",
+        "groupparse.screen_share": f"cp_screen_share_key({P}.parse_screen_share({node})?)",
+        "groupparse.integration": f"cp_opt_incoming_key({P}.parse_call_stanza({node})?)",
+    }
+    if kind in simple:
+        return _cp_err_assert("", expect, simple[kind])
+    if kind == "groupparse.link_join_ack":
+        return _cp_err_assert("", expect,
+            f"cp_join_key({P}.parse_call_link_join_ack({node}, "
+            f"{blood_str(case['requested_token'])})?)")
+    if kind == "groupparse.control_ack":
+        return _cp_node_expect(
+            f"{P}.build_call_control_ack({node}, {blood_str(case['action_type'])})", expect)
+    raise ValueError(f"unknown slice10d kind {kind}")
+
+
 
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
@@ -5640,6 +6068,12 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice9a(fx, check)
     elif kind.startswith("contextual."):
         body = gen_slice9b(fx, check)
+    elif kind.startswith("callparse."):
+        body = gen_slice10b(fx, check)
+    elif kind.startswith("groupbuild."):
+        body = gen_slice10c(fx, check)
+    elif kind.startswith("groupparse."):
+        body = gen_slice10d(fx, check)
     elif kind.startswith("call."):
         body = gen_slice10a(fx, check)
     elif kind == "errors.taxonomy":
@@ -5679,7 +6113,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + S9B_HELPERS + S10A_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + S9B_HELPERS + S10A_HELPERS + S10BCD_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

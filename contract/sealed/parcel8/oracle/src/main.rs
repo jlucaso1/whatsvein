@@ -5,6 +5,10 @@ mod blocklist;
 mod botlist;
 mod businessnotif;
 mod callbuild;
+mod callparse;
+mod callproj;
+mod groupbuild;
+mod groupparse;
 mod chatstate;
 mod contacts;
 mod common;
@@ -92,6 +96,9 @@ fn main() {
     bizprofile::gen(&out, &mut checks);
     contextual::gen(&out, &mut checks);
     callbuild::gen(&out, &mut checks);
+    callparse::gen(&out, &mut checks);
+    groupbuild::gen(&out, &mut checks);
+    groupparse::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);

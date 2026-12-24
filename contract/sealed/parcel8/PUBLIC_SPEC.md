@@ -5,7 +5,7 @@ Behavior oracle is `oxidezap/whatsapp-rust` at commit `162a04aa152007cdb9f7fe817
 Blood 0.0.22. Std and official Blood packages only. Zero third-party deps.
 A divergence between Blood and Rust is a port bug, including pinned oracle asymmetries.
 
-This parcel seals the typed IQ layer over the binary node model from parcels 0 and 1. Parcel 7 sealed message stanza parsing. This parcel seals `InfoQuery` build and response handling, the `IqSpec` pattern in candidate form (one build function and one parse function per spec), the small specs that need no client state, and the small pure stanza parsers. The full file inventory with covered, partial and out status per oracle file is in `coverage.md`. Remaining slices are named there and in the out scope list below.
+This parcel seals the typed IQ layer over the binary node model from parcels 0 and 1. Parcel 7 sealed message stanza parsing. This parcel seals `InfoQuery` build and response handling, the `IqSpec` pattern in candidate form (one build function and one parse function per spec), the small specs that need no client state, and the small pure stanza parsers. The full file inventory with covered, partial and out status per oracle file is in `coverage.md`. All planned slices are sealed; the declared gaps are named there and in the out scope list below.
 
 ## Scope
 
@@ -26,7 +26,7 @@ In scope, all pure functions below.
 Out of scope for this parcel. Each item is a named remaining slice in `coverage.md`.
 
 - Stanza group notifications and normalized group actions, creates, links, unlinks and suggestions (`stanza/groups.rs` and siblings). These are slice 4b (section 19). Group IQ (`iq/groups.rs`) is section 18.
-- Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`) are slice 10, split as 10a to 10d in section 29. Slice 10a covers the 1:1 builders and helpers.
+- Call and group call stanzas (`stanza/call.rs`, `stanza/group_call.rs`) are slice 10, split as 10a to 10d in sections 29 to 32: 1:1 builders, 1:1 parse, group call builders, group call parses with integration. The feature gated `voip-control` media offer capture stays out, as section 32.10 states.
 - AB props (`iq/abprops.rs` stream spec, `iq/props.rs`) is slice 8a (section 25). MEX response parse (`iq/mex.rs`) is slice 8b (section 26). Generated MEX operations, unlisted operations and debug shapes (`iq/mex_operations.rs`, `iq/mex_operations_unlisted.rs`, `iq/mex_debug_shapes.rs`) stay out.
 - Bot list IQ (`iq/bot.rs`) and business profile IQ (`iq/business.rs`) are slice 9a (section 27).
 - Trusted contact token expiry and issue logic (`iq/tctoken.rs`). The `tctoken` node build used by the spam report spec is in scope from slice 1. The expiry rules, issue spec, notification parse and token choice are slice 2 (section 16).
@@ -2104,3 +2104,966 @@ All in namespace `parcel8_iq_stanza`.
 - `RelayLatencyParams`, `build_relay_latency(params)`, `RelayLatencyReportParams`, `RelayLatencyReportError` with `code()`, `message()` and `debug()`, `build_relay_latency_report(params)`.
 - `build_heartbeat(call_id, call_creator, wrapper_id)`.
 - `TerminateParams`, `build_terminate(params)`, `VideoStateParams`, `build_video_state(params)`, `build_mute_v2(call_id, to_jid, call_creator, wrapper_id, muted)`, `build_reject(call_id, to_jid, call_creator, wrapper_id)`.
+
+## 30. Call stanza parse slice 10b
+
+This section is slice 10b. It covers the 1:1 parse in `stanza/call.rs`:
+`parse_call_stanza` for the non-group actions, `CallParseError`, the offer
+ack receipt and the typed call ack, plus the `CallAction`, `IncomingCall`,
+`CallAudioCodec` and `RelayLatencyReport` records from `types/call.rs` and
+`types/relay_latency.rs` those forms name. The group actions
+(`group_update`, `enc_rekey`, `waiting_room_update`, `user_action`,
+`screen_share`) and the group invite snapshot on an offer are slice 10d in
+section 32; their record types are section 31. The `voip-control` media
+offer capture stays out of every slice. Nothing in this section needs a
+clock, randomness or a network call. The stanza timestamp is data.
+
+### 30.1 Records
+
+`CallAudioCodec` has `enc` string and `rate` u32. `RelayLatencyReport` has
+`entries`, a list of `RelayLatencyEntry` from section 11.
+
+`CallAction` variants, each with the named fields:
+
+- `Offer { call_id, call_creator, caller_pn, caller_country_code,
+  device_class, joinable, is_video, audio, group_jid }`. `caller_pn` and
+  `group_jid` are options of JID, `caller_country_code` and `device_class`
+  options of string, `joinable` and `is_video` bool, `audio` a list of
+  `CallAudioCodec`.
+- `OfferNotice { call_id, call_creator, is_video, is_group }`, bools.
+- `PreAccept { call_id, call_creator, audio }` and
+  `Accept { call_id, call_creator, audio }`.
+- `Reject { call_id, call_creator, reason }`, reason an option of string.
+- `Terminate { call_id, call_creator, reason, duration, audio_duration }`,
+  reason an option of string, the durations options of u32.
+- `Transport { call_id, call_creator, p2p_cand_round,
+  transport_message_type }`, options of string.
+- `RelayLatency { call_id, call_creator }`.
+- `VideoState { call_id, call_creator, state, orientation, dec }`, state a
+  `VideoState` from section 29.3, orientation an option of u8, dec an
+  option of string.
+- `GroupUpdate { update }`, `EncRekey { rekey }` and
+  `WaitingRoomUpdate { room }` carry the section 31 records.
+- `RaiseHand { call_id, call_creator, raised }`, raised bool.
+- `ScreenShare { call_id, call_creator, screen_share }` carries the
+  section 31 `ScreenShare` record.
+- `MuteV2 { call_id, call_creator, muted }`, muted bool.
+
+`call_id` is a string and `call_creator` a JID in every variant that names
+them. `wire_tag()` gives the action tag: `offer`, `offer_notice`,
+`preaccept`, `accept`, `reject`, `terminate`, `transport`, `relaylatency`,
+`video`, `group_update`, `enc_rekey`, `waiting_room_update`, `user_action`,
+`screen_share`, `mute_v2`. `debug()` gives the variant name. `call_id()`
+and `call_creator()` read the identity from any variant, through the
+carried record for `GroupUpdate`, `EncRekey` and `WaitingRoomUpdate`.
+
+`IncomingCall` has `from` JID, `stanza_id` string, `notify`, `platform`
+and `version` options of string, `participant` and `recipient` options of
+JID, `timestamp` an option of i64 in whole Unix seconds, `offline`,
+`call_ended` bool, `terminate_reason` an option of string, `queued_secs`
+an option of u64, `action` a `CallAction`, `relay_latency` an option of
+`RelayLatencyReport`, `caller_username` an option of string,
+`video_orientation` an option of u8, and `group` an option of the section
+31 `GroupCallUpdate`.
+
+### 30.2 Parse error
+
+`CallParseError` variants with `code()` giving the variant name and
+`message()` and `debug()` both giving the message text:
+
+- `UnexpectedTag { actual }`: `expected <call>, got <{actual}>`.
+- `MissingFrom`: `<call> missing 'from' attribute`.
+- `InvalidTimestamp`: `<call> invalid 't' attribute`.
+- `TimestampOutOfRange { value }`: `<call> 't'={value} out of range`.
+- `MissingTimestamp`: `<call> missing 't' attribute`.
+- `Attributes { node, source }`: `<{node}> attrs: {source}`.
+- `MissingAudioEncoding { source }`: `<audio> missing 'enc': {source}`.
+- `InvalidAudioRate { encoding }`:
+  `<audio enc={encoding}> missing or invalid 'rate'`.
+- `AudioRateOverflow { encoding, rate }`:
+  `<audio enc={encoding}> 'rate'={rate} overflows u32`, rate a u64.
+- `MissingCallId { node, source }`: `<{node}> missing 'call-id': {source}`.
+- `MissingCallCreator { node }`: `<{node}> missing 'call-creator'`.
+- `InvalidVideoState`: `<video> missing or non-numeric 'state'`.
+- `InvalidMuteState`: `<mute_v2> missing or invalid 'mute-state'`.
+- `Group { source }`: the message is `source` verbatim. Section 32 wraps
+  a group parse error message here; the group error code stays readable
+  through the section 32 forms.
+
+Attribute reads accumulate errors the way the oracle attribute reader
+does. Reading an optional JID attribute whose value does not parse as a
+JID records `Invalid JID for key {key} ({n} bytes)`, where `n` is the
+value length in bytes and `{key}` is the key rendered as a protocol atom:
+a known token renders as itself and any other key renders
+`other(len={k})` with `k` the key length. Reading an optional u64 or i64
+attribute whose value does not parse as that integer records
+`Failed to parse u64 for key {key} ({n} bytes): {parse message}` or the
+i64 form, with the Rust integer parse message from section 1. A finish
+step fails with `Attributes` whose source is
+`Multiple attribute parsing errors: [AttrParse("{record}"), ...]` listing
+every recorded error in read order, each record quoted with Rust debug
+string escaping. A missing required string attribute is not recorded; its
+source text is `Missing required attribute: {key}`.
+
+### 30.3 Wrapper parse
+
+`parse_call_stanza(node)` fails with `CallParseError` and otherwise gives
+an option of `IncomingCall`.
+
+1. A node whose tag is not `call` fails `UnexpectedTag` with the tag.
+2. The action child is the first child whose tag is one of the fifteen
+   wire tags of section 30.1. Children with other tags are skipped, in
+   order, and later known children are ignored. With no known child the
+   result is absent, before any attribute is read: a wrapper with no
+   `from` and an unknown action still gives absent. A wrapper with string
+   or bytes content has no children and gives absent.
+3. `from` is read as an optional JID. Absent or unparseable fails
+   `MissingFrom` at once; an unparseable value also records an attribute
+   error, but the `MissingFrom` failure comes first.
+4. `stanza_id` is the `id` attribute verbatim, or the empty string when
+   absent. `notify` is the `notify` attribute, absent when missing or
+   empty. `platform` and `version` are the attributes verbatim, empty
+   kept. `participant` and `recipient` are optional JID reads; an
+   unparseable value gives absent and records an attribute error.
+5. When a `t` attribute is present it must parse as a Rust i64, else
+   `InvalidTimestamp`. The seconds value must lie in the timestamp range:
+   milliseconds between -8334601228800000 and 8210266876799999 inclusive,
+   so whole seconds from -8334601228800 to 8210266876799 inclusive. Outside
+   fails `TimestampOutOfRange` with the seconds value. When `t` is absent
+   the timestamp is absent only for an `enc_rekey` action; every other
+   action fails `MissingTimestamp`. An unparseable `t` records an
+   attribute error, but `InvalidTimestamp` comes first.
+6. `offline` is true when an `offline` attribute is present, any value
+   including empty. `queued_secs` is the `e` attribute parsed as a Rust
+   u64, absent when missing or unparseable; this read records no error.
+7. The wrapper attributes finish: any recorded error fails `Attributes`
+   with node `call`. Unknown extra attributes record nothing.
+8. Offer-only wrapper facts, read from the action child with no finish
+   step, so bad values there record nothing that can fail: `call_ended`
+   is true only for an offer whose `is_call_ended` attribute is exactly
+   `1`. `terminate_reason` is present only when `call_ended`: the
+   `terminate_reason` attribute of the first `terminate_hint` child when
+   that child exists, even when the hint carries no such attribute, else
+   the offer's own `terminate_reason` attribute. `caller_username` is the
+   offer's `username` attribute, absent on other actions.
+9. `video_orientation` is read only for offer and accept actions: the
+   `device_orientation` attribute of the first `video` child parsed as a
+   Rust u8 and kept only when at most 3. Absent child, absent attribute,
+   unparseable and out of range all give absent.
+10. `relay_latency` is present only for a `relaylatency` action whose
+    entries parse to a non-empty list through section 11
+    `parse_relay_latency_entries` over the action child.
+11. The action parses by section 30.4. `group` is absent in this slice;
+    section 32 fills it on offers.
+
+Duplicate attributes read as the first occurrence everywhere in sections
+30 to 32.
+
+### 30.4 Action parse
+
+The action identity reads first for every action: `call-id` as a required
+string, absent fails `MissingCallId` with the action tag as node and the
+missing attribute source of section 30.2; an empty `call-id` is present
+and kept. `call-creator` as an optional JID, absent or unparseable fails
+`MissingCallCreator` with the action tag. Then per action. A finish step
+on the action attributes runs where named; recorded errors there fail
+`Attributes` with the action tag as node, except the video action whose
+node name is `video` and the relay latency action whose node name is
+`relaylatency`, which are also their tags.
+
+- Offer: `caller_pn` optional JID, `caller_country_code` and
+  `device_class` optional strings, `joinable` true only when the
+  attribute is exactly `1`, `group_jid` optional JID, then finish.
+  `is_video` is true when any child is tagged `video`. `audio` is every
+  `audio` child in order parsed by the audio rule below.
+- OfferNotice: `is_video` when `media` is exactly `video`, `is_group`
+  when `type` is exactly `group`, then finish.
+- PreAccept and Accept: finish, then `audio` as for offer. The finish
+  runs before any audio child is read.
+- Reject: `reason` optional string, then finish.
+- Terminate: `reason` optional string; `duration` and `audio_duration`
+  optional u64 reads kept only when they fit u32, so a value past u32
+  gives absent with no recorded error, while an unparseable value records
+  an attribute error and the finish then fails `Attributes`.
+- Transport: `p2p-cand-round` and `transport-message-type` optional
+  strings, then finish.
+- RelayLatency: finish only.
+- VideoState: `state` parsed as a Rust i32, absent or unparseable fails
+  `InvalidVideoState` before the finish; the value maps through
+  `video_state_from_code`. `orientation` is the action's own
+  `device_orientation` under the section 30.3 rule 9 filter. `dec`
+  optional string. A `voip_settings` attribute is read and discarded.
+  Then finish.
+- MuteV2: `mute-state` exactly `1` gives true and exactly `0` gives
+  false; anything else, absent included, fails `InvalidMuteState` before
+  the finish. Then finish.
+
+The audio rule: `enc` is a required string, absent fails
+`MissingAudioEncoding` with the missing attribute source; an empty `enc`
+is kept. `rate` is an optional u64 read: absent or unparseable fails
+`InvalidAudioRate` with the encoding, and the recorded error from an
+unparseable rate is discarded with that failure. A rate past u32 fails
+`AudioRateOverflow` with the encoding and the u64 rate. Then the audio
+attributes finish, failing `Attributes` with node `audio` on any recorded
+error; no read in the audio rule records except the rate read, which has
+already failed or succeeded cleanly, so the finish never fails on a
+present valid rate.
+
+### 30.5 Ack and receipt builders
+
+`build_offer_ack_receipt(call, own_ad)` gives absent unless the call
+action is `Offer`. Otherwise a `receipt` node with attributes `to`
+rendered from the call `from`, then `id` the stanza id verbatim, then
+`from` rendered from `own_ad` when present, holding one `offer` child
+with `call-id` then `call-creator` rendered and empty content.
+
+`build_typed_call_ack(original, action_type)` gives absent when the
+original tag is not `call`, when `action_type` is empty, or when the
+original has no `id` or no `from` attribute. Otherwise an `ack` node
+with empty content and attributes in order: `class` `call`, `id` the
+original `id` verbatim, `to` the original `from` verbatim, `type` the
+action type verbatim, then `participant` verbatim when present and not
+equal as a string to `from`, then `recipient` verbatim when present.
+Attribute values are copied as strings; nothing is parsed or rendered.
+
+`build_call_video_ack(call, original)` gives absent when the call stanza
+id is empty, else `build_typed_call_ack(original, "video")`. The call
+action is not checked.
+
+### 30.6 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `CallAudioCodec`, `RelayLatencyReport`.
+- `CallAction` with `wire_tag()`, `debug()`, `call_id()`,
+  `call_creator()`.
+- `IncomingCall`.
+- `CallParseError` with `code()`, `message()` and `debug()`.
+- `parse_call_stanza(node)`.
+- `build_offer_ack_receipt(call, own_ad)`,
+  `build_typed_call_ack(original, action_type)`,
+  `build_call_video_ack(call, original)`.
+
+## 31. Group call builders slice 10c
+
+This section is slice 10c. It covers the group call builders in
+`stanza/group_call.rs` and the records from `types/group_call.rs` they
+name, plus the sender identity role records the enc rekey builder names.
+The group call parses are slice 10d in section 32. Nothing in this
+section needs a clock, randomness or a network call. Wrapper ids and
+request ids are arguments, as in the oracle.
+
+### 31.1 Records and constants
+
+`GROUP_CALL_MAX_PARTICIPANTS` is 32 and
+`GROUP_CALL_MAX_REMOTE_PARTICIPANTS` is 31.
+`group_call_min_remote_participants(group_bound)` is 1 when true and 2
+when false.
+
+`CallLinkMedia` is `Audio` or `Video`. `wire()` and `debug()` give
+`audio` or `video` for wire and `Audio` or `Video` for debug.
+`url_segment()` gives `voice` for audio and `video` for video.
+`call_link_media_from_url_segment(segment)` gives `Video` for `video`,
+`Audio` for `voice` or `audio`, compared case-insensitively over ASCII,
+and absent otherwise; surrounding space is not trimmed.
+
+`GroupCallDevice` has `jid`, `platform` an option of string, `pid` and
+`capability_version` options of u32, and `capability` bytes.
+`GroupCallDevice.new(jid)` gives absent platform, pid and version and
+empty capability. `with_capability(version, capability)` sets the version
+to present and the blob verbatim, keeping the other fields.
+
+`GroupCallParticipant` has `jid`, `pn` an option of JID, `state` and
+`participant_type` options of string, `error` an option of u32, and
+`devices` a list of `GroupCallDevice`. `GroupCallParticipant.new(jid,
+devices)` gives absent pn, state, type and error. `is_connected()` is
+true only when `state` is present and exactly `connected`.
+
+`GroupCallRelayEndpoint` has `relay_id`, `token_id` and `auth_token_id`
+u32, `relay_name` string, `domain_name` an option of string, `rtt_ms` an
+option of u32, `is_fna` bool, `address` bytes, `ipv4` an option of
+string and `port` an option of u16.
+
+`GroupCallRelay` has `transaction_id` and `self_pid` options of u32,
+`uuid` and `participant_uuid` strings, `attribute_padding` bool,
+`warp_mi_tag_len` an option of u32, `key` and `hbh_key` bytes, `tokens`
+and `auth_tokens` lists of byte lists, and `endpoints` a list of
+`GroupCallRelayEndpoint`.
+
+`GroupCallUpdate` has `call_id` string, `call_creator` JID, `group_jid`
+an option of JID, `transaction_id` u32, `media` string,
+`connected_limit` u32, `joinable`, `av_upgradable` and `rekey_requested`
+bool, `participants` a list of `GroupCallParticipant`, and `relay` an
+option of `GroupCallRelay`. `connected_pids_complete()` is true when
+every device of every connected participant has a present `pid`; with no
+connected participant, or a connected participant with no devices, it is
+true.
+
+`GroupCallEncRekey` has `call_id`, `call_creator`, `transaction_id`,
+`key_generation` and `encryption_version` u32, `encryption_type` string,
+`ciphertext` bytes and `retry_count` u32.
+
+`CallLink` has `token` string and `media` a `CallLinkMedia`. `url()` is
+`https://call.whatsapp.com/` then the media url segment, then `/`, then
+the token verbatim. `CallLinkPreview` has `token`, `media`, `creator`
+JID, `creator_pn` an option of JID, and `waiting_room_enabled` and
+`is_admin` bool. `WaitingRoomUser` has `jid`, `pn` an option of JID and
+`state` string. `WaitingRoom` has `call_id`, `call_creator`,
+`link_token` string, `media`, `enabled` and `is_admin` bool,
+`transaction_id` an option of u32, and `users` a list of
+`WaitingRoomUser`. `CallLinkJoin` has `token`, `media`, `call_id`,
+`call_creator`, `waiting_room_enabled`, `in_waiting_room` and `is_admin`
+bool, `waiting_room` an option of `WaitingRoom`, and `group` an option of
+`GroupCallUpdate`. `pending_waiting_room()` gives the waiting room when
+`in_waiting_room` is true and a room is present, else absent.
+
+`ScreenShareState` is `Started` with code 1 or `Stopped` with code 2.
+`code()` gives the code and `debug()` the variant name.
+`ScreenShare` has `state`, `version` u32 and `screen_share_id` an option
+of u32. `ScreenShare.new(state, screen_share_id)` sets version 2.
+
+`PrimaryDeviceIdentityPolicy` is `Omit` or `AttachWhenAvailable`, with
+`debug()` giving the variant name. `SenderIdentityRole` is `Companion`,
+`MobilePrimary(policy)` or `Unknown`, with `debug()` giving `Companion`,
+`MobilePrimary(Omit)`, `MobilePrimary(AttachWhenAvailable)` or
+`Unknown`. `DeviceIdentityError` is `UnknownRole` with message
+`unknown sending identity role` or `MissingAccount` with message
+`pkmsg requires <device-identity> but no ADV account is present`;
+`code()` gives the variant name and `debug()` gives the message.
+
+### 31.2 Build error
+
+`GroupCallBuildError` variants with `code()` giving the variant name and
+`message()` and `debug()` both giving the message text:
+
+- `MissingCallId`: `call id is required`.
+- `MissingStanzaId`: `call stanza id is required`.
+- `MissingCreator`: `call creator is required`.
+- `GroupOfferNeedsRemote`:
+  `group-bound offer requires self and at least one remote participant`.
+- `OfferNeedsTwoRemotes`:
+  `group offer requires self and at least two remote participants`.
+- `TooManyParticipants { actual }`:
+  `group offer has {actual} participants, maximum is 32`.
+- `InvalidAudioRate`: `group offer audio rate must be non-zero`.
+- `InvalidGroupJid`: `group offer group_jid must use @g.us`.
+- `MissingInviteTarget`: `group invite target is required`.
+- `MissingInviteDevices`: `group invite requires at least one target device`.
+- `MissingInviteRoster`: `group invite requires an active roster`.
+- `InvalidOrientation`:
+  `group invite device orientation must be quarter turns in 0..=3`.
+- `MissingParticipantJid { participant }`:
+  `participant {participant} has no jid`.
+- `MissingParticipantDevices { participant }`:
+  `participant {participant} has no devices`.
+- `MissingParticipantDeviceJid { participant, device }`:
+  `participant {participant} device {device} has no jid`.
+- `DeviceIdentity { source }`: the message is the `DeviceIdentityError`
+  message verbatim.
+- `MissingTransactionId`: `group epoch transaction id must be non-zero`.
+- `EpochTargetMismatch`:
+  `group epoch ciphertext target does not match stanza target`.
+- `EmptyEpochCiphertext`: `group epoch ciphertext is empty`.
+- `UnsupportedEpochEncryption`: `unsupported group epoch encryption type`.
+- `MissingDeviceIdentity`: `pre-key group epoch requires device identity`.
+- `MissingLinkToken`: `call-link token is required`.
+- `MissingLinkCapability`: `call-link capability is required`.
+- `MissingRequestId`: `call request id is required`.
+- `MissingWaitingRoomUser`: `waiting-room user is required`.
+- `MissingRaiseHandTarget`: `raise-hand target is required`.
+- `MissingScreenShareTarget`: `screen-share target is required`.
+
+Indices are zero based. The shared identity check runs in this order:
+empty call id fails `MissingCallId`, then empty stanza or request id
+fails `MissingStanzaId`, then a creator with an empty user fails
+`MissingCreator`. A JID with an empty user is the empty JID of its
+server; rendering and server checks below use the record fields, not the
+rendered string.
+
+### 31.3 Shared node shapes
+
+A call wrapper is a `call` node with attributes `to` rendered then `id`
+verbatim, holding exactly one action child. The call server JID for a
+call id is the JID with that user on the call server, rendering
+`{call_id}@call`; for an empty user it renders `call`. An action node
+carries `call-id` then `call-creator` rendered, then the attributes the
+subsection names, in the named order.
+
+An audio child is `audio` with `enc=opus` then `rate` verbatim and empty
+content. A video offer child is `video` with attributes `enc=h.264`,
+`dec=H264`, `screen_width=1920`, `screen_height=1080`,
+`device_orientation` the decimal orientation, in that order, and empty
+content. A destination child holds one `to` per device JID in order,
+each with only `jid` rendered and empty content.
+
+The group users build takes participants, an optional video creator JID
+and a video flag, and fails with `GroupCallBuildError`. Per participant
+in order, with its zero based index: an empty user fails
+`MissingParticipantJid`, then no devices fails
+`MissingParticipantDevices`. Per device in order: an empty user fails
+`MissingParticipantDeviceJid`. A device node is `device` with `jid`
+rendered. When the device capability blob is non-empty it holds one
+`capability` child with the blob as bytes content and, when a capability
+version is present, attribute `ver` its decimal string; with no version
+the child has no attributes. When the video flag is true, a video creator
+is present, and the device JID with agent and device cleared equals the
+creator with agent and device cleared, a blob equal to `CAPABILITY_OFFER`
+becomes `CAPABILITY_VIDEO_OFFER` and a blob equal to
+`CAPABILITY_STANDARD_OPUS_OFFER` becomes
+`CAPABILITY_STANDARD_OPUS_VIDEO_OFFER`; any other blob is verbatim. With
+an empty blob the device node has empty content. A user node is `user`
+with `jid` rendered, then `state` verbatim when present, holding the
+device nodes. Participant pn, type and error are not written. Device
+platform and pid are not written.
+
+### 31.4 Active group preaccept and accept
+
+`build_active_group_preaccept(call_id, call_creator, request_id, video)`
+runs the identity check with the request id as stanza id, then builds
+section 29 `build_preaccept` to the call server JID for the call id, with
+wrapper id the request id, audio rates the single rate `16000`, and the
+video flag. It fails with `GroupCallBuildError`.
+
+`build_active_group_accept(call_id, call_creator, request_id, video)`
+runs the identity check, then section 29 `build_accept` to the call
+server JID with id the request id, audio rates `16000`, no relay te, rte,
+voip settings, capability or abtest values, and the video flag.
+
+### 31.5 Initial group offer
+
+`InitialGroupOfferParams` has `call_id`, `id`, `call_creator`,
+`group_jid` an option of JID, `participants`, `audio_rate` u32 and
+`video` bool. `build_initial_group_offer(params)` fails with
+`GroupCallBuildError`, checks in this order:
+
+1. The identity check on call id, id and creator.
+2. Fewer participants than one plus the minimum remote count for a
+   present group JID: with a group JID present fails
+   `GroupOfferNeedsRemote`, without fails `OfferNeedsTwoRemotes`. So a
+   group-bound offer needs at least 2 participants and an ad-hoc offer at
+   least 3.
+3. More than 32 participants fails `TooManyParticipants` with the count.
+4. A zero audio rate fails `InvalidAudioRate`.
+5. The group users build with video creator the call creator and the
+   video flag; its failures surface here, before the group JID server
+   check.
+6. A present group JID whose server is not the group server fails
+   `InvalidGroupJid`.
+
+The action is `offer` with `call-id`, `call-creator`, then `group-jid`
+rendered when present. Children in order: an audio child with the decimal
+audio rate, a video offer child with orientation 0 when video, a `net`
+child with `medium=3` and empty content, and a `group_info` child with no
+attributes holding the user nodes. The wrapper goes to the call server
+JID for the call id with id the params id.
+
+### 31.6 Group invite offer
+
+`GroupInviteOfferParams` has `call_id`, `id`, `to_jid`, `call_creator`,
+`target_devices` a list of JIDs, `participants`, `video` bool and
+`device_orientation` u8. `build_group_invite_offer(params)` fails with
+`GroupCallBuildError`, checks in this order: the identity check; a target
+with an empty user fails `MissingInviteTarget`; no target devices fails
+`MissingInviteDevices`; no participants fails `MissingInviteRoster`; an
+orientation past 3 fails `InvalidOrientation`; then the group users
+build with no video creator and the video flag false, so capability
+blobs are verbatim even on a video invite.
+
+The action is `offer` with `call-id` and `call-creator`. Children in
+order: an audio child with rate `16000`, a video offer child with the
+params orientation when video, a `net` child with `medium=2`, a
+destination child over the target devices, and a `group_info` child
+holding the user nodes. The wrapper goes to `to_jid` with id the params
+id. There is no participant count limit and no group JID attribute.
+
+### 31.7 Enc rekey build and receipts
+
+`GroupEncRekeyParams` has `call_id`, `id`, `to_jid`, `call_creator`,
+`transaction_id` u32, `device_key` an `OfferDeviceKey` from section 29.5
+and `device_identity` an option of bytes.
+
+`build_group_enc_rekey(params)` is the role form with role `Companion`.
+`build_group_enc_rekey_for_role(params, role)` fails with
+`GroupCallBuildError`, checks in this order:
+
+1. Role `Unknown` fails `DeviceIdentity` carrying `UnknownRole`, before
+   every other check.
+2. The effective device identity is absent for role
+   `MobilePrimary(Omit)` whatever the params carry, and the params value
+   for every other role.
+3. The identity check on call id, id and creator.
+4. A zero transaction id fails `MissingTransactionId`.
+5. A device key JID not equal to `to_jid` as a whole record, agent and
+   device included, fails `EpochTargetMismatch`.
+6. An empty ciphertext fails `EmptyEpochCiphertext`.
+7. An enc type other than exactly `msg` or `pkmsg` fails
+   `UnsupportedEpochEncryption`.
+8. Enc type `pkmsg` with no effective identity and role `Companion`
+   fails `MissingDeviceIdentity`. A mobile primary role never fails here.
+
+The action is `enc_rekey` with `call-id`, `call-creator`, then
+`transaction-id` decimal. Children in order: an `encopt` child with
+`keygen=2` and empty content; an `enc` child with attributes `v=2`,
+`type` verbatim, `count=0` and the ciphertext as bytes content; and,
+when an effective identity is present, a `device-identity` child with
+those bytes and no attributes, present even when empty. The wrapper goes
+to `to_jid` with id the params id.
+
+`build_enc_rekey_receipt(to_jid, stanza_id, rekey)` is a `receipt` node
+with attributes `to` rendered then `id` verbatim, holding one
+`enc_rekey` child with `call-id` then `call-creator` rendered from the
+rekey record and empty content. Nothing is validated.
+
+`build_enc_rekey_retry_receipt(to_jid, stanza_id, rekey,
+registration_id)` is a `receipt` node with attributes `to` rendered,
+`id` verbatim, then `type=enc_rekey_retry`, holding an `enc_rekey` child
+with attributes `call-creator` rendered, `call-id`, then `count` the
+decimal of retry count plus one computed in u64, so a maximum u32 retry
+count gives `4294967296`, and a `registration` child with the
+registration id as four big endian bytes and no attributes.
+
+### 31.8 Call link builders
+
+A call service request wraps an action to the empty call server JID,
+rendering `call`, with id the request id. An empty request id fails
+`MissingRequestId`; that check runs after the action is built, so the
+token and capability checks below come first.
+
+A token is missing when trimming Unicode whitespace from both ends leaves
+it empty. The token written is verbatim, untrimmed.
+
+- `build_call_link_create(media, request_id)` fails with
+  `GroupCallBuildError`. The action is `link_create` with attribute
+  `media` the media wire string and empty content.
+- `build_call_link_query(token, media, request_id)`: a missing token
+  fails `MissingLinkToken`. The action is `link_query` with `token`
+  verbatim then `media`, empty content.
+- `build_call_link_join(token, media, request_id)` is the capability form
+  with `CAPABILITY_VIDEO_OFFER` for video media and `CAPABILITY_OFFER`
+  for audio.
+- `build_call_link_join_with_capability(token, media, request_id,
+  capability)`: a missing token fails `MissingLinkToken`, then an empty
+  capability fails `MissingLinkCapability`. The action is `link_join`
+  with `token` then `media`. Children in order: an audio child with rate
+  `16000`; when video, a `video` child with attributes `dec=H264` then
+  `device_orientation=0` and empty content; a `net` child with
+  `medium=2`; a `capability` child with `ver=1` and the capability bytes
+  verbatim.
+
+### 31.9 Waiting room, raise hand and screen share builders
+
+Each builder in this subsection runs the identity check on call id,
+request id and creator first and fails with `GroupCallBuildError`. The
+wrapper goes to the call server JID for the call id with id the request
+id, except raise hand and screen share, whose wrapper goes to `to_jid`.
+
+- `build_waiting_room_toggle(call_id, creator, enabled, request_id)`:
+  action `waiting_room_toggle` with `call-id`, `call-creator`, then
+  `enabled` `1` or `0`, empty content.
+- `build_waiting_room_heartbeat(call_id, creator, request_id)`: action
+  `heartbeat` with `call-id`, `call-creator`, then `type=waiting_room`,
+  empty content.
+- `build_waiting_room_admit(call_id, creator, user, request_id)` and
+  `build_waiting_room_deny(call_id, creator, user, request_id)`: a user
+  with an empty user part fails `MissingWaitingRoomUser`. The action tag
+  is `waiting_room_admit` or `waiting_room_deny` with `call-id` and
+  `call-creator`, holding one `user` child with `jid` rendered and empty
+  content.
+- `build_raise_hand(call_id, to_jid, creator, request_id, raised)`: a
+  target with an empty user part fails `MissingRaiseHandTarget`. The
+  action is `user_action` with `call-id`, `call-creator`, then
+  `action=raise_hand`, holding one `raise_hand` child with attribute
+  `raise-hand-state` `1` or `0` and empty content.
+- `build_screen_share(call_id, to_jid, creator, request_id, state,
+  screen_share_id)`: a target with an empty user part fails
+  `MissingScreenShareTarget`. The action is `screen_share` with
+  `call-id`, `call-creator`, `screenshare_state` the decimal state code,
+  `version=2`, then `screen_share_id` decimal when present, and empty
+  content.
+
+### 31.10 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `GROUP_CALL_MAX_PARTICIPANTS`, `GROUP_CALL_MAX_REMOTE_PARTICIPANTS`,
+  `group_call_min_remote_participants(group_bound)`.
+- `CallLinkMedia` with `wire()`, `debug()`, `url_segment()`, and
+  `call_link_media_from_url_segment(segment)`.
+- `GroupCallDevice` with `new(jid)` and
+  `with_capability(version, capability)`, `GroupCallParticipant` with
+  `new(jid, devices)` and `is_connected()`, `GroupCallRelayEndpoint`,
+  `GroupCallRelay`, `GroupCallUpdate` with `connected_pids_complete()`,
+  `GroupCallEncRekey`, `CallLink` with `url()`, `CallLinkPreview`,
+  `WaitingRoomUser`, `WaitingRoom`, `CallLinkJoin` with
+  `pending_waiting_room()`, `ScreenShareState` with `code()` and
+  `debug()`, `ScreenShare` with `new(state, screen_share_id)`.
+- `PrimaryDeviceIdentityPolicy` and `SenderIdentityRole` with `debug()`,
+  `DeviceIdentityError` with `code()`, `message()` and `debug()`.
+- `GroupCallBuildError` with `code()`, `message()` and `debug()`.
+- `build_active_group_preaccept(call_id, call_creator, request_id,
+  video)`, `build_active_group_accept(call_id, call_creator, request_id,
+  video)`.
+- `InitialGroupOfferParams`, `build_initial_group_offer(params)`,
+  `GroupInviteOfferParams`, `build_group_invite_offer(params)`.
+- `GroupEncRekeyParams`, `build_group_enc_rekey(params)`,
+  `build_group_enc_rekey_for_role(params, role)`,
+  `build_enc_rekey_receipt(to_jid, stanza_id, rekey)`,
+  `build_enc_rekey_retry_receipt(to_jid, stanza_id, rekey,
+  registration_id)`.
+- `build_call_link_create(media, request_id)`,
+  `build_call_link_query(token, media, request_id)`,
+  `build_call_link_join(token, media, request_id)`,
+  `build_call_link_join_with_capability(token, media, request_id,
+  capability)`.
+- `build_waiting_room_toggle(call_id, creator, enabled, request_id)`,
+  `build_waiting_room_heartbeat(call_id, creator, request_id)`,
+  `build_waiting_room_admit(call_id, creator, user, request_id)`,
+  `build_waiting_room_deny(call_id, creator, user, request_id)`,
+  `build_raise_hand(call_id, to_jid, creator, request_id, raised)`,
+  `build_screen_share(call_id, to_jid, creator, request_id, state,
+  screen_share_id)`.
+
+## 32. Group call parses slice 10d
+
+This section is slice 10d. It covers the group call parses in
+`stanza/group_call.rs` and their integration into `parse_call_stanza`:
+group update, enc rekey, waiting room, raise hand, screen share, the
+group invite snapshot on an offer, the initial group call ack, the call
+link acks and the waiting room acks. It closes parcel 8: after this
+slice the only declared out parts of `stanza/call.rs` and
+`stanza/group_call.rs` are the feature gated `voip-control` media offer
+capture and the retained byte accounting named in section 32.9. Nothing
+in this section needs a clock, randomness or a network call.
+
+### 32.1 Parse error and shared reads
+
+`GroupCallParseError` variants with `code()` giving the variant name and
+`message()` and `debug()` both giving the message text:
+
+- `MissingGroupInfo`: `group_update is missing group_info`.
+- `InvalidSnapshotEnvelope`: `unexpected group snapshot envelope`.
+- `OfferRejected { error }`: `group offer rejected with error {error}`.
+- `GroupJidMismatch`: `group_info group-jid does not match offer`.
+- `CallIdMismatch`: `group_info call-id does not match offer`.
+- `CreatorMismatch`: `group_info call-creator does not match offer`.
+- `ExpectedEncRekey`: `expected an enc_rekey stanza`.
+- `MissingEncopt`: `enc_rekey is missing encopt`.
+- `MissingEnc`: `enc_rekey is missing enc`.
+- `UnsupportedEpochEncryption`: `unsupported group epoch encryption`.
+- `MissingCiphertext`: `enc_rekey has no ciphertext`.
+- `EmptyRequestedToken`: `requested call-link token is empty`.
+- `MissingJoinResult`:
+  `<link_join> ack has neither waiting_room nor group_info`.
+- `WaitingRoomTokenMismatch`:
+  `waiting-room token differs from the requested call link`.
+- `WaitingRoomNotEnabled`:
+  `<link_join> waiting-room-only ack is not enabled`.
+- `WaitingRoomIdentityMismatch`:
+  `waiting-room and admitted group identities differ`.
+- `WaitingRoomMediaMismatch`:
+  `waiting-room and admitted group media modes differ`.
+- `ExpectedWaitingRoomUpdate`: `expected a waiting_room_update stanza`.
+- `MissingWaitingRoom`: `waiting_room_update is missing waiting_room`.
+- `WaitingRoomUpdateMismatch`: `waiting-room update identity mismatch`.
+- `ExpectedWaitingRoom`: `expected a waiting_room stanza`.
+- `WaitingRoomUserLimit`: `waiting-room snapshot exceeds the user limit`.
+- `WaitingRoomByteLimit`:
+  `waiting-room snapshot exceeds the retained-byte limit`.
+- `ExpectedUserAction`: `expected a user_action stanza`.
+- `UnsupportedUserAction`: `unsupported group user action`.
+- `MissingRaiseHand`: `user_action is missing raise_hand`.
+- `InvalidRaiseHandState`: `invalid raise-hand-state`.
+- `ExpectedScreenShare`: `expected a screen_share stanza`.
+- `UnsupportedScreenShareState`: `unsupported screen-share state`.
+- `InvalidAckEnvelope { expected }`:
+  `unexpected {expected} ack envelope`.
+- `AckRejected { expected, error }`:
+  `{expected} rejected with error {error}`.
+- `MissingAckPayload { expected }`: `<ack type={expected}> missing payload`.
+- `UnsupportedLinkMedia`: `unsupported call-link media`.
+- `UnexpectedAttributes`: `unexpected group-call attributes`.
+- `MissingStringAttribute`: `missing group-call string attribute`.
+- `MissingJidAttribute`: `missing or invalid group-call jid`.
+- `MissingIntegerAttribute`: `missing group-call integer attribute`.
+- `InvalidIntegerAttribute`: `invalid group-call integer attribute`.
+
+Shared reads over a node, in the order each parse names them. A required
+string is the attribute verbatim when present and non-empty, else fails
+`MissingStringAttribute`; an empty value fails the same way. A required
+JID is the attribute parsed as a JID, absent or unparseable fails
+`MissingJidAttribute`. An optional u32 is absent when the attribute is
+absent, the Rust u32 parse when present, and fails
+`InvalidIntegerAttribute` when present and unparseable, empty included.
+A required u32 is the optional read, absent failing
+`MissingIntegerAttribute`. A bool attribute is true only when exactly
+`1`. Optional string and JID reads keep empty strings and give absent on
+an unparseable JID, recording nothing that can fail later, except where
+a finish step is named: the finish fails `UnexpectedAttributes` when an
+earlier optional JID read on the same node saw an unparseable value or an
+earlier optional u64 read saw an unparseable value. Unknown extra
+attributes never fail a finish.
+
+### 32.2 Group snapshot parse
+
+Three envelopes share one snapshot parse. `parse_group_invite_snapshot`
+takes an `offer` node and gives an option of `GroupCallUpdate`.
+`parse_group_update` takes a `group_update` node and gives a
+`GroupCallUpdate`. `parse_initial_group_call_ack` takes an `ack` node and
+gives an option. Each fails with `GroupCallParseError`. A node with any
+other tag fails `InvalidSnapshotEnvelope`, checked first.
+
+On the ack envelope only, the `error` attribute is a status: absent,
+empty, `0` and `207` proceed; any other value fails `OfferRejected`
+with that value verbatim, before the snapshot is read.
+
+The snapshot is the first `group_info` child. Without one, the offer and
+ack envelopes give absent and the update envelope fails
+`MissingGroupInfo`.
+
+Identity: on the offer and update envelopes `call-id` is a required
+string and `call-creator` a required JID on the envelope node; on the ack
+envelope both are required on the `group_info` child instead. On the
+update envelope the envelope attributes then finish. The group info then
+parses:
+
+- `group-jid` optional JID, `media` required string, in that order.
+- `transaction-id` and `connected-limit`: required u32 on the offer and
+  update envelopes; on the ack envelope optional u32 defaulting to 0,
+  still failing `InvalidIntegerAttribute` when present and unparseable.
+- `joinable` and `rekey_requested` are the bool attributes `joinable` and
+  `rekey` on the group info.
+- `participants` is every `user` child in order; other children are
+  skipped. No count limit applies.
+- `av_upgradable` starts false and `relay` absent.
+
+A participant: `jid` required JID, `pn` the optional JID attribute
+`user_pn`, `state` the `state` attribute kept only when present and
+non-empty, `participant_type` the `type` attribute verbatim, `error` an
+optional u32, then `devices` every `device` child in order. A device:
+`jid` required JID, `platform` optional string, `pid` optional u32, then
+the first `capability` child: `capability_version` its optional u32
+attribute `ver`, failing when present and unparseable, and `capability`
+its bytes content, empty when the content is not bytes. Without a
+capability child the version is absent and the blob empty.
+
+Envelope finishing, after the group info parses:
+
+- Offer: when the offer carries a parseable `group-jid` attribute, a
+  nested group JID present and different fails `GroupJidMismatch`, and
+  the update group JID becomes the offer value. An unparseable offer
+  `group-jid` is ignored. Then a `call-id` attribute on the group info
+  present and different from the update call id fails `CallIdMismatch`;
+  an empty one differs unless the call id is empty, which the required
+  read already excluded. Then a parseable `call-creator` on the group
+  info different from the update creator fails `CreatorMismatch`; an
+  unparseable one is ignored. Then a `joinable` attribute on the offer,
+  any value, sets `joinable` to whether it is exactly `1`, overriding the
+  group info value.
+- Update: `av_upgradable` is true when the first `av_upgrade` child has
+  attribute `av-upgradable` exactly `1`. `relay` is the first `relay`
+  child parsed by section 32.3 when present.
+- Ack: `relay` as on update. The ack identity attributes on the group
+  info are the update identity, so no mismatch checks run.
+
+### 32.3 Group relay parse
+
+A relay node reads, in order: `transaction-id` optional u32, `self_pid`
+optional u32, `uuid` required string, `participant_uuid` required
+string, `attribute_padding` the bool attribute of that name,
+`warp_mi_tag_len` optional u32. `key` is the bytes content of the first
+`key` child and `hbh_key` of the first `hbh_key` child, empty when the
+child is absent or its content is not bytes.
+
+`tokens` collects the `token` children and `auth_tokens` the
+`auth_token` children, each by the indexed rule: a child whose content
+is not bytes is skipped and consumes no slot. The index is the `id`
+attribute parsed as a Rust unsigned integer of machine width, or the
+current list length when absent or unparseable. An index of 64 or more
+skips the child. The list grows with empty byte lists up to the index
+and the child bytes replace that slot, so a later child at the same
+index wins and gaps stay empty.
+
+`endpoints` is every `te2` child in order. An endpoint reads in order:
+`relay_id` required u32; `token_id` optional u32, falling back to a
+required u32 `xtoken_id` only when `token_id` is absent, so a present
+unparseable `token_id` fails instead of falling back; `auth_token_id`
+optional u32 defaulting to 0; `relay_name` required string;
+`domain_name` optional string; `rtt_ms` the optional u32 attribute
+`c2r_rtt`; `is_fna` the bool attribute of that name. `address` is the
+bytes content, empty when not bytes. When the address is exactly 6
+bytes, `ipv4` is the dotted decimal of the first four bytes and `port`
+the big endian u16 of the last two; otherwise both are absent.
+
+### 32.4 Enc rekey parse
+
+`parse_group_enc_rekey(node)` fails with `GroupCallParseError`. A tag
+other than `enc_rekey` fails `ExpectedEncRekey`. Then `call-id` required
+string, `call-creator` required JID, `transaction-id` required u32, then
+the attributes finish. The first `encopt` child absent fails
+`MissingEncopt`, then the first `enc` child absent fails `MissingEnc`.
+`key_generation` is the required u32 attribute `keygen` on the encopt,
+`encryption_type` the required string `type` on the enc,
+`encryption_version` the required u32 `v` on the enc, and `retry_count`
+the optional u32 `count` on the enc read leniently: absent or
+unparseable gives 0 and never fails. A key generation other than 2, an
+encryption version other than 2, or a type other than exactly `msg` or
+`pkmsg` fails `UnsupportedEpochEncryption`. The ciphertext is the enc
+bytes content, absent, not bytes or empty failing `MissingCiphertext`.
+
+### 32.5 Call link and waiting room acks
+
+The ack envelope check for an expected type: the tag must be `ack`, the
+`class` attribute exactly `call` and the `type` attribute exactly the
+expected type, else `InvalidAckEnvelope` with the expected type. Then a
+present non-empty `error` attribute fails `AckRejected` with the
+expected type and the error verbatim; an empty error proceeds. Note the
+initial group call ack of section 32.2 does not run this check: its
+`error` is the offer status there.
+
+`parse_call_link_create_ack(node)` runs the envelope check for
+`link_create`, then the first `link_create` child absent fails
+`MissingAckPayload`. On that child, `token` required string then `media`
+required string parsed as a call link media wire value, exactly `audio`
+or `video`, else `UnsupportedLinkMedia`.
+
+`parse_call_link_query_ack(node)` is the same shape for `link_query`,
+then on the child: `token`, `media` as above, `creator` the required JID
+attribute `link_creator`, `creator_pn` the optional JID
+`link_creator_pn`, and from the first `waiting_room` child when present
+the bool attributes `enabled` and `is_admin`, both false without one.
+The waiting room child is not parsed further here.
+
+The waiting room snapshot parse takes a `waiting_room` node; any other
+tag fails `ExpectedWaitingRoom`. Reads in order: `call-id` required
+string, `call-creator` required JID, `link_token` the required string
+attribute `link-token`, `media` required string parsed as above, `enabled`
+and `is_admin` bool attributes, `transaction-id` optional u32. Then
+`users` over the `user` children in order, other children skipped: a
+129th user child fails `WaitingRoomUserLimit` before that user is read.
+Each user reads `jid` required JID, `pn` optional JID `user_pn`, `state`
+required string. Retained bytes accumulate per user and past 1048576
+fails `WaitingRoomByteLimit`; the exact accounting is section 32.9.
+
+`parse_call_link_join_ack(node, requested_token)` fails with
+`GroupCallParseError`. An empty requested token fails
+`EmptyRequestedToken` before the envelope check; a whitespace token is
+not empty here. Then the envelope check for `link_join`. Then the first
+`waiting_room` child, when present, parses as a snapshot, and the group
+snapshot parses as the initial group call ack over the same node, in
+that order, so a waiting room failure surfaces before a group failure
+and an ack `error` of `207` still delivers the group snapshot while any
+other non-empty error except `0` already failed the envelope check. With
+neither waiting room nor group snapshot the parse fails
+`MissingJoinResult`. Identity comes from the waiting room when present,
+else from the group snapshot with the group media parsed as a call link
+media, failing `UnsupportedLinkMedia` when it is neither `audio` nor
+`video`, and waiting room enabled and admin false. Then, in order: a
+waiting room whose link token differs from the requested token fails
+`WaitingRoomTokenMismatch`; no group snapshot and waiting room not
+enabled fails `WaitingRoomNotEnabled`; a group snapshot whose call id
+or creator differs from the chosen identity fails
+`WaitingRoomIdentityMismatch`; a group snapshot whose media string
+differs from the chosen media wire string fails
+`WaitingRoomMediaMismatch`. The result token is the requested token
+verbatim, `in_waiting_room` is true only with a waiting room present,
+enabled, and no group snapshot.
+
+`parse_call_link_join_call_id(node)` runs the envelope check for
+`link_join`, then reads the required string `call-id` on the first
+`waiting_room` child when present and on the first `group_info` child
+when present, waiting room first. Both present and equal gives that id;
+both present and different fails `WaitingRoomIdentityMismatch`; exactly
+one gives it; neither fails `MissingJoinResult`.
+
+`parse_waiting_room_toggle_ack(node)`,
+`parse_waiting_room_admit_ack(node)` and
+`parse_waiting_room_deny_ack(node)` run the envelope check for
+`waiting_room_toggle`, `waiting_room_admit` and `waiting_room_deny` and
+give true on success.
+
+### 32.6 Waiting room update, raise hand and screen share parses
+
+`parse_waiting_room_update(node)` fails with `GroupCallParseError`. A
+tag other than `waiting_room_update` fails `ExpectedWaitingRoomUpdate`.
+Then `call-id` required string, `call-creator` required JID, then the
+attributes finish. The first `waiting_room` child absent fails
+`MissingWaitingRoom`; it parses as a snapshot, and a snapshot call id or
+creator different from the envelope identity fails
+`WaitingRoomUpdateMismatch`.
+
+`parse_raise_hand(node)` gives a bool and fails with
+`GroupCallParseError`. A tag other than `user_action` fails
+`ExpectedUserAction`. Reads in order: `action` required string,
+`call-id` required string, `call-creator` required JID, then the
+attributes finish. An action other than exactly `raise_hand` fails
+`UnsupportedUserAction`. The first `raise_hand` child absent fails
+`MissingRaiseHand`. Its `raise-hand-state` attribute exactly `1` gives
+true, exactly `0` gives false, anything else including absent fails
+`InvalidRaiseHandState`.
+
+`parse_screen_share(node)` fails with `GroupCallParseError`. A tag other
+than `screen_share` fails `ExpectedScreenShare`. Reads in order:
+`call-id` required string, `call-creator` required JID,
+`screenshare_state` required u32, mapped to a state only when the value
+fits i32 and is 1 or 2, else `UnsupportedScreenShareState`, `version`
+required u32, `screen_share_id` optional u32, then the attributes
+finish. The version is kept verbatim, any u32.
+
+`build_call_control_ack(original, action_type)` is section 30.5
+`build_typed_call_ack` under this name.
+
+### 32.7 Integration into `parse_call_stanza`
+
+Section 30.3 and 30.4 extend to the group actions. The action identity
+reads of section 30.4 run first for every action, group included, so a
+missing `call-id` on a group action fails `MissingCallId` and a missing
+or unparseable `call-creator` fails `MissingCallCreator`, before the
+group parse. Then:
+
+- `group_update` parses by `parse_group_update`, `enc_rekey` by
+  `parse_group_enc_rekey`, `waiting_room_update` by
+  `parse_waiting_room_update`, each over the action child, giving the
+  `GroupUpdate`, `EncRekey` and `WaitingRoomUpdate` variants. The
+  identity the group parse re-reads is the same node identity.
+- `user_action` gives `RaiseHand` with the section 30.4 identity and
+  `raised` from `parse_raise_hand` over the action child.
+- `screen_share` gives `ScreenShare` with the identity and the record
+  from `parse_screen_share`.
+- A group parse failure inside `parse_call_stanza` fails `Group` carrying
+  the group error message verbatim as its source.
+- On an offer, after the action parses, `group` is
+  `parse_group_invite_snapshot` over the offer child; its failure also
+  fails `Group`. On every other action `group` is absent.
+- The wrapper timestamp rule of section 30.3 already names `enc_rekey` as
+  the only action that may omit `t`.
+
+### 32.8 Candidate API additions
+
+All in namespace `parcel8_iq_stanza`.
+
+- `GroupCallParseError` with `code()`, `message()` and `debug()`.
+- `parse_group_invite_snapshot(node)`, `parse_group_update(node)`,
+  `parse_initial_group_call_ack(node)`, `parse_group_enc_rekey(node)`.
+- `parse_call_link_create_ack(node)`, `parse_call_link_query_ack(node)`,
+  `parse_call_link_join_ack(node, requested_token)`,
+  `parse_call_link_join_call_id(node)`.
+- `parse_waiting_room_update(node)`,
+  `parse_waiting_room_toggle_ack(node)`,
+  `parse_waiting_room_admit_ack(node)`,
+  `parse_waiting_room_deny_ack(node)`.
+- `parse_raise_hand(node)`, `parse_screen_share(node)`,
+  `build_call_control_ack(original, action_type)`.
+
+### 32.9 Declared gaps
+
+The waiting room retained byte limit keeps its error and its 1048576
+threshold, and a single user whose state alone passes the threshold
+fails `WaitingRoomByteLimit`. The exact per user accounting is the
+oracle struct size plus heap capacities, which is not wire behavior; the
+candidate counts a fixed per user allowance plus the user, pn and state
+string lengths, so the exact boundary user count at a given string size
+is not pinned. The user count limit of 128 is exact.
+
+The `voip-control` media offer capture, relay data parsing and the
+client dispatch, call state machines and media stay out, as in section
+29. Serde forms of the call and group call records stay out.

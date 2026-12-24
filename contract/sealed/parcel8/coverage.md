@@ -7,7 +7,7 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 
 ## Sealed checks
 
-2510 checks in `checks.json`. 2506 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. Slice 8b adds 122 MEX response parse checks as P8-1713 to P8-1834. Slice 9a adds 284 bot list and business profile checks as P8-1835 to P8-2118. Slice 9b adds 271 contextual checks as P8-2119 to P8-2389. Slice 10a adds 121 call builder checks as P8-2390 to P8-2510. The first 1834 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 9a and wrote identical bot and business fixtures and checks both times. The extractor ran twice for slice 9b and wrote identical contextual fixtures both times. The extractor ran twice for slice 10a and wrote identical callbuild fixtures and checks both times. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
+2785 checks in `checks.json`. 2781 come from fixtures. 4 are runner invariants. Slice 1 to 3 checks are unchanged. Slice 4a adds 263 group checks. Slice 4b adds 324 group notification checks as P8-521 to P8-844. Slice 5a adds 88 device notification checks as P8-845 to P8-932. Slice 5b adds 82 business notification checks as P8-933 to P8-1014. Slice 6 adds 217 privacy, blocklist and contacts checks as P8-1015 to P8-1231. Slice 7a adds 151 prekeys checks as P8-1232 to P8-1382. Slice 7b adds 206 usync checks as P8-1383 to P8-1588. Slice 8a adds 124 AB props checks as P8-1589 to P8-1712. Slice 8b adds 122 MEX response parse checks as P8-1713 to P8-1834. Slice 9a adds 284 bot list and business profile checks as P8-1835 to P8-2118. Slice 9b adds 271 contextual checks as P8-2119 to P8-2389. Slice 10a adds 121 call builder checks as P8-2390 to P8-2510. Slice 10b adds 107 call parse checks as P8-2511 to P8-2617. Slice 10c adds 70 group call builder checks as P8-2618 to P8-2687. Slice 10d adds 98 group call parse checks as P8-2688 to P8-2785. The first 1834 checks keep their ids and assertions, invariants included at P8-517 to P8-520. The extractor ran twice for slice 9a and wrote identical bot and business fixtures and checks both times. The extractor ran twice for slice 9b and wrote identical contextual fixtures both times. The extractor ran twice for slice 10a and wrote identical callbuild fixtures and checks both times. The extractor ran twice for slices 10b to 10d and wrote identical callparse, groupbuild and groupparse fixtures and checks both times; the first 2510 checks keep their ids and assertions. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal. The pre-existing fixture files keep their sealed bytes. A fresh notification timestamp reading in `fixtures/stanza_helpers.json` was not resealed, because the runner asserts only the candidate option for those cases.
 
 | Kind | Count |
 |---|---:|
@@ -74,6 +74,9 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | call.transport_build | 6 |
 | call.video_state | 19 |
 | call.video_state_build | 5 |
+| callparse.offer_receipt | 4 |
+| callparse.parse | 95 |
+| callparse.video_ack | 8 |
 | chatstate.child_build | 3 |
 | chatstate.from_child | 5 |
 | chatstate.parse | 15 |
@@ -115,6 +118,24 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | envelope.build | 5 |
 | envelope.parse | 13 |
 | errors.taxonomy | 22 |
+| groupbuild.active_accept | 2 |
+| groupbuild.active_preaccept | 5 |
+| groupbuild.enc_rekey | 12 |
+| groupbuild.initial_offer | 14 |
+| groupbuild.invite_offer | 7 |
+| groupbuild.link_create | 3 |
+| groupbuild.link_join | 2 |
+| groupbuild.link_join_cap | 3 |
+| groupbuild.link_query | 5 |
+| groupbuild.raise_hand | 3 |
+| groupbuild.rekey_receipt | 1 |
+| groupbuild.rekey_retry_receipt | 2 |
+| groupbuild.screen_share | 4 |
+| groupbuild.types | 1 |
+| groupbuild.wr_admit | 2 |
+| groupbuild.wr_deny | 1 |
+| groupbuild.wr_heartbeat | 1 |
+| groupbuild.wr_toggle | 2 |
 | groupnotif.action_parse | 81 |
 | groupnotif.create_parse | 28 |
 | groupnotif.envelope_parse | 38 |
@@ -132,6 +153,22 @@ Status C means the behavior is pinned by a fixture or invariant in this parcel. 
 | groupnotif.suggestion_revoked | 6 |
 | groupnotif.unlink_parse | 15 |
 | groupnotif.with_context_parse | 14 |
+| groupparse.control_ack | 2 |
+| groupparse.enc_rekey | 12 |
+| groupparse.group_update | 14 |
+| groupparse.initial_ack | 8 |
+| groupparse.integration | 9 |
+| groupparse.invite_snapshot | 8 |
+| groupparse.link_create_ack | 5 |
+| groupparse.link_join_ack | 11 |
+| groupparse.link_join_call_id | 5 |
+| groupparse.link_query_ack | 2 |
+| groupparse.raise_hand | 5 |
+| groupparse.screen_share | 5 |
+| groupparse.waiting_room_update | 6 |
+| groupparse.wr_admit_ack | 2 |
+| groupparse.wr_deny_ack | 2 |
+| groupparse.wr_toggle_ack | 2 |
 | groups.action_build | 10 |
 | groups.action_parse | 8 |
 | groups.batch_build | 4 |
@@ -364,10 +401,10 @@ Every expected value was produced by running the oracle extractor at the pin abo
 | File | Lines | Tests | Status |
 |---|---:|---:|---|
 | `stanza/business.rs` | 707 | 12 | C in slice 5b. PUBLIC_SPEC section 21 pins the notification envelope and branch chain, the verified name parse, and the certificate protobuf fill. |
-| `stanza/call.rs` | 3778 | 70 | P in slice 10a. PUBLIC_SPEC section 29 pins the capability blobs and bit read, the elsewhere outcome, latency encoding, opus settings, the video state codes, and the offer, accept, preaccept, transport, relay latency, relay latency report, heartbeat, terminate, video state, mute and reject builders. Out parts are the parse, the offer ack receipt and the typed call ack in slice 10b, and the feature gated media offer capture. |
+| `stanza/call.rs` | 3778 | 70 | P in slices 10a, 10b and 10d. PUBLIC_SPEC sections 29, 30 and 32 pin the builders and helpers, the 1:1 parse with the offer ack receipt and typed call ack, and the group action integration into `parse_call_stanza`. The feature gated `voip-control` media offer capture stays out. |
 | `stanza/connect_failure.rs` | 189 | 5 | C, with `ConnectFailureReason` and `LogoutMessage` from `types/events.rs`. |
 | `stanza/devices.rs` | 728 | 13 | C in slice 5a. PUBLIC_SPEC section 20 pins the type wire table, the key index list and device element parse and build, the operation parse with remove over add over update priority, the notification parse, the user read and the lid pn mapping. |
-| `stanza/group_call.rs` | 3089 | 38 | F in slice 10a. Group call builders are slice 10c and group call parses with their `parse_call_stanza` integration are slice 10d, as declared in PUBLIC_SPEC section 29. |
+| `stanza/group_call.rs` | 3089 | 38 | C in slices 10c and 10d. PUBLIC_SPEC sections 31 and 32 pin the group call builders, the snapshot, relay, enc rekey, call link, waiting room, raise hand and screen share parses, and their `parse_call_stanza` integration. The waiting room retained byte boundary is the declared gap in section 32.9. |
 | `stanza/groups.rs` | 2143 | 34 | C in slice 4b. PUBLIC_SPEC section 19.5 pins the legacy notification parse, all action variants, participant info, requested users and the groups dirty parse. |
 | `stanza/groups/actions_conformance.rs` | 2532 | 1 | F. Generated conformance test harness. The action behaviors it exercises run through the normalized action parse in slice 4b. |
 | `stanza/groups/actions_normalized.rs` | 1080 | 7 | C in slice 4b. PUBLIC_SPEC sections 19.7 and 19.8 pin the normalized action types and parse. |
@@ -533,12 +570,13 @@ Every expected value was produced by running the oracle extractor at the pin abo
 
 - Slice 9b loads the private generated `iq/contextual.rs` module verbatim in the extractor, because the oracle re-exports only `IqResponseError` from it. Expected values come from running the generated oracle specs, the public passive and group adapter specs, and constructed `IqResponseError` and `ContextualRejection` values. The node form of `ContextualRejection` is a small replica over the public envelope parse, because the oracle helper is crate private. Adapter rejection cases cross-check its message. Rejection checks pin the code plus message and debug prefixes before any diagnostic segment, as section 28.7 states. Generation ran against a pin worktree, because the sibling checkout was not at the pin. The sealed extractor paths name the sibling layout again.
 - Slice 10a types need no replica for the constants, helpers or builds. The extractor calls the public oracle forms directly. Those are the capability constants and bit read, the mlow gate, the elsewhere outcome, latency encoding, opus settings, the video state code mapping, and the offer, accept, preaccept, transport, relay latency, relay latency report, heartbeat, terminate, video state, mute and reject builders. Error code, message and debug text come from the oracle error value on every relay report error case. The extractor ran twice and wrote byte-identical callbuild fixtures and checks. The first 1834 checks in `checks.json` are deep equal to the slice 8b seal.
+- Slices 10b to 10d call the public oracle parse and build forms directly. Two projection replicas exist because oracle fields are crate private: the relay secret fields (`key`, `hbh_key`, `tokens`, `auth_tokens`) and endpoint `address` are read back from the source node under the section 32.3 rules, and the call link URL in the types table is formatted from the public media segment because `CallLink` is non-exhaustive with no constructor. Error code, message and debug text come from the oracle error value on every error case. The extractor ran twice and wrote byte-identical callparse, groupbuild and groupparse fixtures and checks. The first 2510 checks in `checks.json` are deep equal to the slice 10a seal.
 
 ## Declared gaps
 
 - Group notification conformance harnesses (`envelope_conformance.rs`, `actions_conformance.rs`, `create_conformance.rs`, `normalization_conformance.rs`) and the test only JSON projection in `actions_oracle_projection.rs`. Their behaviors run through the public parses in PUBLIC_SPEC section 19. The warning sink forms (`parse_*_with_warnings`) stay out. Null link, unlink and action results are pinned through the ignore warnings forms.
 - The generated envelope value program internals in `envelope_generated.rs` and `envelope_runtime.rs`. Locals, conversions and diagnostics beyond the participant_pn diagnostic are not observable in the public result and stay out.
-- Call parse and group call stanzas. Slice 10a in PUBLIC_SPEC section 29 pins the 1:1 builders and helpers. Slice 10b is the 1:1 parse with the offer ack and typed call ack, slice 10c is the group call builders and slice 10d is the group call parses with their integration into `parse_call_stanza`. The feature gated `voip-control` media offer capture stays out of every slice.
+- The feature gated `voip-control` media offer capture in `stanza/call.rs` stays out of every slice, with client dispatch, call state machines and media. The waiting room retained byte exact accounting boundary is declared in PUBLIC_SPEC section 32.9; the user limit and a single oversized state are pinned.
 - MEX operations, unlisted operations and debug shapes. Slice 8b covers the MEX response parse in `iq/mex.rs` in PUBLIC_SPEC section 26. AB props and the props stream reader are slice 8a in PUBLIC_SPEC section 25.
 - MEX Json diagnostic text, raw DEL bytes in JSON strings, and half-nanosecond backoff ties. Checks pin the Json code only. An escaped DEL parses in both. Detailed cases pin oracle backoff values away from ties. The stale persisted query warn log line is out. The predicate is pinned in section 26.8.
 - Props wire byte marshal and stream byte decoding. The stream consume behavior is pinned over sibling node lists in section 25.6. Byte decoding stays in parcel 1. The Binary error variant has no fixture case.
@@ -573,8 +611,8 @@ Every expected value was produced by running the oracle extractor at the pin abo
 6. Prekeys IQ and usync. Slice 7a covers Prekeys IQ in PUBLIC_SPEC section 23. Slice 7b covers usync in PUBLIC_SPEC section 24.
 7. AB props and props stream reading, then MEX response parse. Slice 8a covers AB props and props stream reading in PUBLIC_SPEC section 25. Slice 8b covers MEX response parse in PUBLIC_SPEC section 26 with 122 new checks.
 8. Bot list, business profile, contextual contracts. Slice 9a covers bot list and business profile in PUBLIC_SPEC section 27 with 284 new checks. Slice 9b covers contextual contracts in PUBLIC_SPEC section 28 with 271 new checks.
-9. Call and group call stanzas. Slice 10a covers the 1:1 builders and helpers in PUBLIC_SPEC section 29 with 121 new checks. Slice 10b covers the 1:1 parse, slice 10c the group call builders and slice 10d the group call parses with their `parse_call_stanza` integration.
+9. Call and group call stanzas. Slice 10a covers the 1:1 builders and helpers in PUBLIC_SPEC section 29 with 121 new checks. Slice 10b covers the 1:1 parse in section 30 with 107 new checks, slice 10c the group call builders in section 31 with 70 new checks and slice 10d the group call parses with their `parse_call_stanza` integration in section 32 with 98 new checks. Parcel 8 is closed with the declared gaps above.
 
 ## Slice status
 
-Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b adds MEX response parse under PUBLIC_SPEC section 26 with 122 new checks. Slice 9a adds bot list and business profile under PUBLIC_SPEC section 27 with 284 new checks. Slice 9b adds contextual contracts under PUBLIC_SPEC section 28 with 271 new checks. Slice 10a adds call stanza builders under PUBLIC_SPEC section 29 with 121 new checks. The candidate in `parcels/parcel8-iq-stanza` passes all 2510 sealed checks through `checks/run_checks.py`, plus its own tests. The slices marked F above stay out of this parcel and are named in Remaining slices.
+Slice 1 sealed the foundation, the small specs, chatstate and the small stanza parsers. Slice 2 adds trusted contact tokens. Slice 3 adds receipt helpers. Slice 4a adds group IQ under PUBLIC_SPEC section 18 with 263 new checks. Slice 4b adds group notifications under PUBLIC_SPEC section 19 with 324 new checks. Slice 5a adds device notifications under PUBLIC_SPEC section 20 with 88 new checks. Slice 5b adds business notifications under PUBLIC_SPEC section 21 with 82 new checks. Slice 6 adds privacy settings, blocklist and contacts profile picture under PUBLIC_SPEC section 22 with 217 new checks. Slice 7a adds prekeys IQ under PUBLIC_SPEC section 23 with 151 new checks. Slice 7b adds usync under PUBLIC_SPEC section 24 with 206 new checks. Slice 8a adds AB props under PUBLIC_SPEC section 25 with 124 new checks. Slice 8b adds MEX response parse under PUBLIC_SPEC section 26 with 122 new checks. Slice 9a adds bot list and business profile under PUBLIC_SPEC section 27 with 284 new checks. Slice 9b adds contextual contracts under PUBLIC_SPEC section 28 with 271 new checks. Slice 10a adds call stanza builders under PUBLIC_SPEC section 29 with 121 new checks. Slice 10b adds the 1:1 call parse under section 30 with 107 new checks. Slice 10c adds group call builders under section 31 with 70 new checks. Slice 10d adds group call parses and integration under section 32 with 98 new checks, closing parcel 8. The candidate in `parcels/parcel8-iq-stanza` passes all 2785 sealed checks through `checks/run_checks.py`, plus its own tests. The declared gaps above stay out of this parcel.
