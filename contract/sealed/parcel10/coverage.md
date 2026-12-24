@@ -93,3 +93,64 @@ settlement effect records actions instead of performing them.
 Slice 10d out, declared: `mobile/token.rs`, `mobile/primary/*`,
 `mobile/registration_wire/*`, history inflate/extraction, media
 HTTP and crypto, session/sync engines beyond history admission.
+
+## Slice 10e covered
+
+| Oracle file | Status |
+|---|---|
+| `send/classify.rs` | P: proto classification over a field-presence model (stanza/media type, meta, hide rule, peer options, bot welcome, status meta, member label, chat theme). Proto decode stays out. |
+| `send/encrypt.rs` | P: preparation core (errors, sender identity, recorded errors, raw fan-out fold, participant node, summary, session plan/overrides/memo/fingerprint, addressing modes, probe-loop planning, prekey fetch decision, chunk bounds). Cipher operations and bundle processing out. |
+| `send/resolved_devices.rs` | C for the pure model: frozen prune/sort/dedup, phash, DM signal addressing memo. |
+| `send/dm.rs`, `send/group.rs`, `send/peer.rs`, `send/status.rs` stanza assembly | P: node assembly and preparation decisions over an explicit stanza node model. Engines and transport out. |
+| `store/ab_props.rs` | C for the runtime model: watched table, PQ codes, cache/snapshot state, generation/seed/revision, typed reads, service effect. Catalog and props IQ stay in parcel 8. |
+| `client_profile.rs`, `store/device.rs` payload assembly | P: profiles, base/login/registration payload, MD5 build hash, protobuf encoding of payload and device props. Handshake and transport out. |
+| `types/message.rs` | P: edit attribute, push, envelope coherence, member label and chat theme shapes. |
+
+Slice 10e divergences: proto messages are field-presence models, not
+decoded protobuf; session existence is an explicit address set;
+interest and stale-user sets return sorted; address lookup out of
+range is absent where the oracle indexes; client profile is explicit
+where the stored profile stays opaque; the stanza node model renders
+canonically for checks, not as wire bytes.
+
+Slice 10e out, declared: mobile, history, media, session/sync
+engines, libsignal cipher operations, prekey bundle processing,
+reporting tokens, plaintext padding/encoding, device resolution,
+transport, handshake.
+
+## Slice 10f covered
+
+| Oracle file | Status |
+|---|---|
+| `mobile/token.rs` | C: material validation, PBKDF2-HMAC-SHA1 derivation, HMAC-SHA1 token (base64 and form-encoded), iOS MD5 registration token. SHA-1, MD5, HMAC and PBKDF2 are pure Blood. |
+| `mobile/primary/*` | P: error taxonomy, pairing method/challenge vocabularies, challenge support/response validation, location, continuation/timestamp validation, companion QR and pairing-code parsing, account/companion JID validation, key-index allocation, identity-parameter validation, PEM profile validation and HKDF derivation, pending/acknowledged companion, remove/hello/publish/code-notification models. ADV signing, DH/AEAD exchange, notification node parsing and IQ stanza building stay out. |
+| `mobile/registration_wire/*` | P: endpoint paths, wire errors, form encodings, consent birth date and app-store age signal, verification method/platform/app version, header profile and request-token validation, common-field/builder validation, common form assembly, token-use and code normalization, request operations, context fingerprint, flash code, HTTP finish/attestation model, material persistence policy, wait/delivery hints, challenge decode, response status and endpoint-scoped decision. Envelope encryption, material snapshot serde, HTTP transport and response JSON parsing stay out; response inputs are extracted fields. |
+| `history_sync.rs` inflate/extraction | P: bounded zlib inflate, protobuf varint/tag/field skipping, top-level walk with conversation counting, own pushname, NCT salt, bulk LID mapping, call-record count/byte budget with whole-harvest suppression, conversation metadata (chat id, message count, TC-token candidate, PN/LID mapping). Streaming windows, typed HistorySync/CallLogRecord decode, message-secret fast extraction and visitor sink density reserve stay out; conversation messages are counted and secret records stay empty. |
+
+Slice 10f divergences: extracted response fields replace JSON
+parsing; call records are counted by framing and budget only;
+conversation message secrets are not extracted.
+
+## Slice 10g covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/download.rs` | P: media key expansion, buffered and incremental decrypt with hash checks and oracle error order, metadata validation, request preparation with static-URL allowlist and origin pinning, mobile HTTP profile. Proto `Downloadable` impls stay with the message parcel; the metadata record is the model. |
+| `wacore/src/upload.rs` | P: buffered and incremental encrypt, sidecar windows, upload source offset. Writer destinations collapse to returned bytes. |
+| `wacore/src/net.rs` | P: HTTP request/response/error records, `HttpClient` service effect with memory layer. Transport, racing, and streaming bodies stay host-side. |
+| `src/download.rs`, `src/upload.rs`, `src/mediaconn.rs`, `src/http.rs` | P: status classification, retry/failover/refresh decisions, upload and resume request building, progress parsing, resume plan. Client orchestration and mediaconn refresh stay out. |
+| `wacore/src/store/signal_cache.rs` flush | P: ordered flush engine over explicit record states and a scripted backend effect, version-matched clearing, sender-key phase independence, consumed-prekey probe/retirement, deletion marker restore, pre-wire gate. Checkout, identity journal, eviction timing, and chaos stay out. |
+| `src/signal_flush.rs` | P: scheduler state word, arm/dirty/settle, retry backoff. Worker task and lifecycle gate stay out. |
+| `wacore/src/session_engine/` | P: lifecycle state machine over explicit milliseconds, exchange/publication/retry typestates with opaque payloads. Simulator stays out. |
+| `wacore/src/protocol/reconnect.rs`, `wacore/src/session.rs` | C. |
+| `wacore/src/sync_engine/app_state.rs` | C over restated collection names. History admission landed in slice 10d. |
+
+Slice 10g divergences: flush batch order is input order where the
+oracle iterates hash sets; incremental crypto models retain bytes
+instead of hash state, with identical emission and error order;
+the flush engine result carries the first error message with the
+final states where the oracle returns `Err` after mutating;
+typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
+are an ordered list where the oracle uses a map (replacement by
+exact name); upload progress JSON extraction reads the three
+string fields only.

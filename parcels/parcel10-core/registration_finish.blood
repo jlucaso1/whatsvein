@@ -1,0 +1,191 @@
+namespace parcel10_core
+
+// Registration HTTP finish, material persistence policy and flash
+// code models. See registration_wire.blood for the form and
+// vocabularies.
+
+pub struct AttestationPolicy {
+    pub require_body_attestation: bool,
+    pub require_authorization: bool,
+}
+
+pub fn registration_attestation_policy_new(
+    require_body_attestation: bool,
+    require_authorization: bool) -> AttestationPolicy {
+    AttestationPolicy { require_body_attestation, require_authorization }
+}
+
+pub struct BodyAttestation {
+    pub body_attestation: Option<str>,
+    pub authorization: Option<str>,
+}
+
+pub fn registration_body_attestation_new(
+    body_attestation: Option<str>,
+    authorization: Option<str>) -> BodyAttestation {
+    BodyAttestation {
+        body_attestation: body_attestation.clone(),
+        authorization: authorization.clone(),
+    }
+}
+
+pub struct RegistrationHttpRequestModel {
+    pub endpoint: RegistrationEndpointPath,
+    pub query: Option<str>,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
+}
+
+// The envelope value is opaque here; sealing it is the encryption
+// slice.
+pub fn registration_http_finish(
+    endpoint: RegistrationEndpointPath, plaintext: str,
+    mirror_query: bool, headers: Vec<(str, str)>,
+    envelope_encoded: str, policy: AttestationPolicy,
+    attestation: BodyAttestation) -> RegistrationHttpRequestModel
+    fails { RegistrationWireError } {
+    let body_missing = match attestation.body_attestation.clone() {
+        Option.Some(value) => value.is_empty(),
+        Option.None => true,
+    }
+    if policy.require_body_attestation && body_missing {
+        fail RegistrationWireError.MissingMaterial("body attestation")
+    }
+    let auth_missing = match attestation.authorization.clone() {
+        Option.Some(value) => value.is_empty(),
+        Option.None => true,
+    }
+    if policy.require_authorization && auth_missing {
+        fail RegistrationWireError.MissingMaterial("authorization")
+    }
+    let body = "ENC=${envelope_encoded}"
+    let body = match attestation.body_attestation.clone() {
+        Option.Some(suffix) => {
+            if suffix.is_empty() || suffix.len() > 65536
+                || suffix.contains("&") {
+                fail RegistrationWireError.InvalidField("body attestation")
+            }
+            let i: u64 = 0
+            while i < suffix.len() {
+                let c = suffix.byte(i)
+                if c < 32 || c == 127 {
+                    fail RegistrationWireError.InvalidField(
+                        "body attestation")
+                }
+                i = i + 1
+            }
+            "${body}&H=${suffix}"
+        },
+        Option.None => body,
+    }
+    let out_headers = headers.clone()
+    match attestation.authorization.clone() {
+        Option.Some(auth) => {
+            validate_header_value(auth.clone())?
+            out_headers.push(("Authorization", auth))
+        },
+        Option.None => {},
+    }
+    RegistrationHttpRequestModel {
+        endpoint,
+        query: if mirror_query {
+            Option.Some(plaintext.clone())
+        } else {
+            Option.None
+        },
+        headers: out_headers,
+        body,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationMaterialPersistence {
+    StableOnly,
+    IncludeOpaquePlatformFields,
+}
+
+pub fn RegistrationMaterialPersistence.code(
+    policy: RegistrationMaterialPersistence) -> str {
+    match policy {
+        RegistrationMaterialPersistence.StableOnly => "StableOnly",
+        RegistrationMaterialPersistence.IncludeOpaquePlatformFields => "IncludeOpaquePlatformFields",
+    }
+}
+
+pub fn registration_material_policy_validate(
+    policy: RegistrationMaterialPersistence, has_additional_headers: bool,
+    platform_fields_empty: bool) -> () fails { RegistrationWireError } {
+    if policy == RegistrationMaterialPersistence.StableOnly
+        && (has_additional_headers || !platform_fields_empty) {
+        fail RegistrationWireError.InvalidField(
+            "opaque material persistence policy")
+    }
+}
+
+pub fn flash_code_from_caller_id(input: str, length: u64,
+                                 filter: Option<str>) -> str
+    fails { RegistrationWireError } {
+    if input.len() > 512 {
+        fail RegistrationWireError.SizeLimit
+    }
+    if length == 0 || length > 32 {
+        fail RegistrationWireError.InvalidField("flash code length")
+    }
+    let digits = ""
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input.byte(i)
+        if c >= 48 && c <= 57 {
+            digits.push(input[i..i + 1])
+        }
+        i = i + 1
+    }
+    if digits.is_empty() {
+        fail RegistrationWireError.InvalidField("flash caller ID")
+    }
+    let base = match filter.clone() {
+        Option.None => digits.clone(),
+        Option.Some(value) => {
+            if value.len() > 128 {
+                fail RegistrationWireError.SizeLimit
+            }
+            if !value.starts_with("(.*)") || !value.ends_with("(.*)")
+                || value.len() <= 8 {
+                fail RegistrationWireError.InvalidField(
+                    "unsupported flash filter")
+            }
+            let prefix = value[4..value.len() - 4].clone()
+            if prefix.is_empty() || prefix.len() > 32
+                || !all_digits(prefix.clone()) {
+                fail RegistrationWireError.InvalidField(
+                    "unsupported flash filter")
+            }
+            let offset: Option<u64> = Option.None
+            let i: u64 = 0
+            while i + prefix.len() <= digits.len() {
+                if digits[i..i + prefix.len()] == prefix {
+                    offset = Option.Some(i)
+                }
+                i = i + 1
+            }
+            match offset {
+                Option.None => digits.clone(),
+                Option.Some(at) => {
+                    let tail = digits[at + prefix.len()..digits.len()].clone()
+                    if !tail.is_empty() {
+                        tail
+                    } else if at > 0 {
+                        digits[0..at].clone()
+                    } else {
+                        digits.clone()
+                    }
+                },
+            }
+        },
+    }
+    if base.len() <= length {
+        base
+    } else {
+        base[base.len() - length..base.len()].clone()
+    }
+}

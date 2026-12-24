@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a, 10b, 10c and 10d sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g sealed checks
 
-900 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+1883 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -902,3 +902,986 @@
 - P10-898 b_trim 3: sent message trim target
 - P10-899 invariant.b_expiration_forward_only None: expiration never extends
 - P10-900 invariant.b_command_idempotent_salt None: history salt does not resurrect
+- P10-901 10e.wrapper_tables None: classified and history wrapper tables
+- P10-902 10e.history_wrapper 0: history payload through ephemeral_message
+- P10-903 10e.history_wrapper 1: history payload through view_once_message
+- P10-904 10e.history_wrapper 2: history payload through view_once_message_v2
+- P10-905 10e.history_wrapper 3: history payload through view_once_message_v2_extension
+- P10-906 10e.history_wrapper 4: history payload through document_with_caption_message
+- P10-907 10e.history_wrapper 5: history payload through group_mentioned_message
+- P10-908 10e.history_wrapper 6: history payload through bot_invoke_message
+- P10-909 10e.history_wrapper 7: history payload through associated_child_message
+- P10-910 10e.history_wrapper 8: history payload through poll_creation_option_image_message
+- P10-911 10e.history_wrapper 9: history payload through event_cover_image
+- P10-912 10e.history_wrapper 10: history payload through group_status_message
+- P10-913 10e.history_wrapper 11: history payload through group_status_message_v2
+- P10-914 10e.history_wrapper 12: history payload through group_status_mention_message
+- P10-915 10e.history_wrapper 13: history payload through status_add_yours
+- P10-916 10e.history_wrapper 14: history payload through status_mention_message
+- P10-917 10e.history_wrapper 15: history payload through question_message
+- P10-918 10e.history_wrapper 16: history payload through question_reply_message
+- P10-919 10e.history_wrapper 17: history payload through spoiler_message
+- P10-920 10e.history_wrapper 18: history payload through lottie_sticker_message
+- P10-921 10e.history_wrapper 19: history payload through audio_sticker_message
+- P10-922 10e.history_wrapper 20: history payload through limit_sharing_message
+- P10-923 10e.history_wrapper 21: history payload through newsletter_admin_profile_message
+- P10-924 10e.history_wrapper 22: history payload through newsletter_admin_profile_message_v2
+- P10-925 10e.history_wrapper 23: history payload through poll_creation_message_v4
+- P10-926 10e.history_wrapper 24: history payload through bot_forwarded_message
+- P10-927 10e.history_wrapper 25: history payload through edited_message
+- P10-928 10e.history_wrapper 26: history payload through bot_task_message
+- P10-929 10e.history_wrapper 27: history payload through newsletter_admin_profile_status_message
+- P10-930 10e.history_wrapper 28: history payload through bot_platform_registration_success_message
+- P10-931 10e.history_wrapper 29: history payload through device_sent_message
+- P10-932 10e.history_wrapper 30: history payload through comment_message
+- P10-933 10e.history_direct None: history bundle and notice direct
+- P10-934 10e.unwrap_wrapper 0: unwrap ephemeral_message
+- P10-935 10e.unwrap_wrapper 1: unwrap view_once_message
+- P10-936 10e.unwrap_wrapper 2: unwrap view_once_message_v2
+- P10-937 10e.unwrap_wrapper 3: unwrap view_once_message_v2_extension
+- P10-938 10e.unwrap_wrapper 4: unwrap document_with_caption_message
+- P10-939 10e.unwrap_wrapper 5: unwrap group_mentioned_message
+- P10-940 10e.unwrap_wrapper 6: unwrap bot_invoke_message
+- P10-941 10e.unwrap_wrapper 7: unwrap associated_child_message
+- P10-942 10e.unwrap_wrapper 8: unwrap poll_creation_option_image_message
+- P10-943 10e.unwrap_wrapper 9: unwrap event_cover_image
+- P10-944 10e.unwrap_wrapper 10: unwrap group_status_message
+- P10-945 10e.unwrap_wrapper 11: unwrap group_status_message_v2
+- P10-946 10e.unwrap_wrapper 12: unwrap group_status_mention_message
+- P10-947 10e.unwrap_wrapper 13: unwrap status_add_yours
+- P10-948 10e.unwrap_wrapper 14: unwrap status_mention_message
+- P10-949 10e.unwrap_wrapper 15: unwrap question_message
+- P10-950 10e.unwrap_wrapper 16: unwrap question_reply_message
+- P10-951 10e.unwrap_wrapper 17: unwrap spoiler_message
+- P10-952 10e.unwrap_wrapper 18: unwrap lottie_sticker_message
+- P10-953 10e.unwrap_wrapper 19: unwrap audio_sticker_message
+- P10-954 10e.unwrap_wrapper 20: unwrap limit_sharing_message
+- P10-955 10e.unwrap_wrapper 21: unwrap newsletter_admin_profile_message
+- P10-956 10e.unwrap_wrapper 22: unwrap newsletter_admin_profile_message_v2
+- P10-957 10e.unwrap_wrapper 23: unwrap poll_creation_message_v4
+- P10-958 10e.unwrap_wrapper 24: unwrap bot_forwarded_message
+- P10-959 10e.unwrap_rules None: unwrap order empty and edited rules
+- P10-960 10e.stanza_type 0: stanza type from proto message
+- P10-961 10e.stanza_type 1: stanza type from proto message
+- P10-962 10e.stanza_type 2: stanza type from proto message
+- P10-963 10e.stanza_type 3: stanza type from proto message
+- P10-964 10e.stanza_type 4: stanza type from proto message
+- P10-965 10e.stanza_type 5: stanza type from proto message
+- P10-966 10e.stanza_type 6: stanza type from proto message
+- P10-967 10e.stanza_type 7: stanza type from proto message
+- P10-968 10e.stanza_type 8: stanza type from proto message
+- P10-969 10e.stanza_type 9: stanza type from proto message
+- P10-970 10e.stanza_type 10: stanza type from proto message
+- P10-971 10e.stanza_type 11: stanza type from proto message
+- P10-972 10e.stanza_type 12: stanza type from proto message
+- P10-973 10e.stanza_type 13: stanza type from proto message
+- P10-974 10e.stanza_type 14: stanza type from proto message
+- P10-975 10e.stanza_type 15: stanza type from proto message
+- P10-976 10e.stanza_type 16: stanza type from proto message
+- P10-977 10e.stanza_type 17: stanza type from proto message
+- P10-978 10e.stanza_type 18: stanza type from proto message
+- P10-979 10e.stanza_type 19: stanza type from proto message
+- P10-980 10e.stanza_type 20: stanza type from proto message
+- P10-981 10e.stanza_type 21: stanza type from proto message
+- P10-982 10e.stanza_type 22: stanza type from proto message
+- P10-983 10e.stanza_type 23: stanza type from proto message
+- P10-984 10e.stanza_type 24: stanza type from proto message
+- P10-985 10e.stanza_type 25: stanza type from proto message
+- P10-986 10e.stanza_type 26: stanza type from proto message
+- P10-987 10e.stanza_type 27: stanza type from proto message
+- P10-988 10e.stanza_type 28: stanza type from proto message
+- P10-989 10e.stanza_type 29: stanza type from proto message
+- P10-990 10e.stanza_type 30: stanza type from proto message
+- P10-991 10e.stanza_type 31: stanza type from proto message
+- P10-992 10e.stanza_type 32: stanza type from proto message
+- P10-993 10e.stanza_type 33: stanza type from proto message
+- P10-994 10e.stanza_type 34: stanza type from proto message
+- P10-995 10e.stanza_type 35: stanza type from proto message
+- P10-996 10e.stanza_type 36: stanza type from proto message
+- P10-997 10e.stanza_type 37: stanza type from proto message
+- P10-998 10e.stanza_type 38: stanza type from proto message
+- P10-999 10e.stanza_type 39: stanza type from proto message
+- P10-1000 10e.stanza_type 40: stanza type from proto message
+- P10-1001 10e.stanza_type 41: stanza type from proto message
+- P10-1002 10e.stanza_type 42: stanza type from proto message
+- P10-1003 10e.stanza_type 43: stanza type from proto message
+- P10-1004 10e.stanza_type 44: stanza type from proto message
+- P10-1005 10e.stanza_type 45: stanza type from proto message
+- P10-1006 10e.stanza_type 46: stanza type from proto message
+- P10-1007 10e.stanza_type 47: stanza type from proto message
+- P10-1008 10e.stanza_type 48: stanza type from proto message
+- P10-1009 10e.stanza_type 49: stanza type from proto message
+- P10-1010 10e.media_type 0: media type from proto message
+- P10-1011 10e.media_type 1: media type from proto message
+- P10-1012 10e.media_type 2: media type from proto message
+- P10-1013 10e.media_type 3: media type from proto message
+- P10-1014 10e.media_type 4: media type from proto message
+- P10-1015 10e.media_type 5: media type from proto message
+- P10-1016 10e.media_type 6: media type from proto message
+- P10-1017 10e.media_type 7: media type from proto message
+- P10-1018 10e.media_type 8: media type from proto message
+- P10-1019 10e.media_type 9: media type from proto message
+- P10-1020 10e.media_type 10: media type from proto message
+- P10-1021 10e.media_type 11: media type from proto message
+- P10-1022 10e.media_type 12: media type from proto message
+- P10-1023 10e.media_type 13: media type from proto message
+- P10-1024 10e.media_type 14: media type from proto message
+- P10-1025 10e.media_type 15: media type from proto message
+- P10-1026 10e.media_type 16: media type from proto message
+- P10-1027 10e.media_type 17: media type from proto message
+- P10-1028 10e.media_type 18: media type from proto message
+- P10-1029 10e.media_type 19: media type from proto message
+- P10-1030 10e.media_type 20: media type from proto message
+- P10-1031 10e.media_type 21: media type from proto message
+- P10-1032 10e.media_type 22: media type from proto message
+- P10-1033 10e.media_type 23: media type from proto message
+- P10-1034 10e.media_type 24: media type from proto message
+- P10-1035 10e.media_type 25: media type from proto message
+- P10-1036 10e.media_type 26: media type from proto message
+- P10-1037 10e.media_type 27: media type from proto message
+- P10-1038 10e.media_type 28: media type from proto message
+- P10-1039 10e.media_type 29: media type from proto message
+- P10-1040 10e.media_type 30: media type from proto message
+- P10-1041 10e.media_type 31: media type from proto message
+- P10-1042 10e.meta 0: message meta node
+- P10-1043 10e.meta 1: message meta node
+- P10-1044 10e.meta 2: message meta node
+- P10-1045 10e.meta 3: message meta node
+- P10-1046 10e.meta 4: message meta node
+- P10-1047 10e.meta 5: message meta node
+- P10-1048 10e.meta 6: message meta node
+- P10-1049 10e.meta 7: message meta node
+- P10-1050 10e.meta 8: message meta node
+- P10-1051 10e.meta 9: message meta node
+- P10-1052 10e.meta 10: message meta node
+- P10-1053 10e.meta 11: message meta node
+- P10-1054 10e.meta 12: message meta node
+- P10-1055 10e.meta 13: message meta node
+- P10-1056 10e.meta 14: message meta node
+- P10-1057 10e.meta 15: message meta node
+- P10-1058 10e.meta 16: message meta node
+- P10-1059 10e.meta 17: message meta node
+- P10-1060 10e.meta 18: message meta node
+- P10-1061 10e.meta 19: message meta node
+- P10-1062 10e.meta 20: message meta node
+- P10-1063 10e.meta 21: message meta node
+- P10-1064 10e.meta 22: message meta node
+- P10-1065 10e.meta 23: message meta node
+- P10-1066 10e.meta 24: message meta node
+- P10-1067 10e.meta_recursion None: meta recursion limit chain
+- P10-1068 10e.hide 0: decrypt fail hiding
+- P10-1069 10e.hide 1: decrypt fail hiding
+- P10-1070 10e.hide 2: decrypt fail hiding
+- P10-1071 10e.hide 3: decrypt fail hiding
+- P10-1072 10e.hide 4: decrypt fail hiding
+- P10-1073 10e.hide 5: decrypt fail hiding
+- P10-1074 10e.hide 6: decrypt fail hiding
+- P10-1075 10e.hide 7: decrypt fail hiding
+- P10-1076 10e.hide 8: decrypt fail hiding
+- P10-1077 10e.hide 9: decrypt fail hiding
+- P10-1078 10e.hide 10: decrypt fail hiding
+- P10-1079 10e.hide 11: decrypt fail hiding
+- P10-1080 10e.hide 12: decrypt fail hiding
+- P10-1081 10e.hide 13: decrypt fail hiding
+- P10-1082 10e.hide 14: decrypt fail hiding
+- P10-1083 10e.hide 15: decrypt fail hiding
+- P10-1084 10e.hide 16: decrypt fail hiding
+- P10-1085 10e.hide 17: decrypt fail hiding
+- P10-1086 10e.hide 18: decrypt fail hiding
+- P10-1087 10e.hide 19: decrypt fail hiding
+- P10-1088 10e.hide 20: decrypt fail hiding
+- P10-1089 10e.hide 21: decrypt fail hiding
+- P10-1090 10e.hide 22: decrypt fail hiding
+- P10-1091 10e.hide 23: decrypt fail hiding
+- P10-1092 10e.hide_edit None: decrypt fail hiding edit attribute
+- P10-1093 10e.peer_options 0: peer options from proto message
+- P10-1094 10e.peer_options 1: peer options from proto message
+- P10-1095 10e.peer_options 2: peer options from proto message
+- P10-1096 10e.peer_options 3: peer options from proto message
+- P10-1097 10e.peer_options 4: peer options from proto message
+- P10-1098 10e.peer_options 5: peer options from proto message
+- P10-1099 10e.edit_wire None: edit attribute wire table
+- P10-1100 10e.edit_infer 0: edit attribute inference
+- P10-1101 10e.edit_infer 1: edit attribute inference
+- P10-1102 10e.edit_infer 2: edit attribute inference
+- P10-1103 10e.edit_infer 3: edit attribute inference
+- P10-1104 10e.edit_infer 4: edit attribute inference
+- P10-1105 10e.edit_infer 5: edit attribute inference
+- P10-1106 10e.edit_infer 6: edit attribute inference
+- P10-1107 10e.edit_infer 7: edit attribute inference
+- P10-1108 10e.edit_infer 8: edit attribute inference
+- P10-1109 10e.edit_infer 9: edit attribute inference
+- P10-1110 10e.edit_infer 10: edit attribute inference
+- P10-1111 10e.edit_infer 11: edit attribute inference
+- P10-1112 10e.edit_infer 12: edit attribute inference
+- P10-1113 10e.edit_infer 13: edit attribute inference
+- P10-1114 10e.edit_infer 14: edit attribute inference
+- P10-1115 10e.edit_infer 15: edit attribute inference
+- P10-1116 10e.edit_infer 16: edit attribute inference
+- P10-1117 10e.envelope 0: envelope coherence
+- P10-1118 10e.envelope 1: envelope coherence
+- P10-1119 10e.envelope 2: envelope coherence
+- P10-1120 10e.envelope 3: envelope coherence
+- P10-1121 10e.envelope 4: envelope coherence
+- P10-1122 10e.envelope 5: envelope coherence
+- P10-1123 10e.envelope 6: envelope coherence
+- P10-1124 10e.envelope 7: envelope coherence
+- P10-1125 10e.envelope 8: envelope coherence
+- P10-1126 10e.envelope 9: envelope coherence
+- P10-1127 10e.envelope 10: envelope coherence
+- P10-1128 10e.envelope 11: envelope coherence
+- P10-1129 10e.envelope 12: envelope coherence
+- P10-1130 10e.bot_welcome None: bot request welcome forms
+- P10-1131 10e.status_meta None: status privacy meta and revoke target
+- P10-1132 10e.builders None: member label and chat theme builders
+- P10-1133 10e.node_render None: stanza node render and lookup
+- P10-1134 10e.encrypt_constants None: encrypt constants
+- P10-1135 10e.encrypt_errors None: encrypt error taxonomies
+- P10-1136 10e.identity_role None: sender identity role decision
+- P10-1137 10e.recorded_errors None: recorded error split
+- P10-1138 10e.encrypt_fold None: raw encrypt fan-out fold
+- P10-1139 10e.participant_node None: participant enc node shape
+- P10-1140 10e.fanout_summary None: encrypt fan-out summary
+- P10-1141 10e.fingerprint 0: device list fingerprint
+- P10-1142 10e.fingerprint 1: device list fingerprint
+- P10-1143 10e.fingerprint 2: device list fingerprint
+- P10-1144 10e.fingerprint 3: device list fingerprint
+- P10-1145 10e.fingerprint 4: device list fingerprint
+- P10-1146 10e.session_plan_model None: session plan overrides memo
+- P10-1147 10e.addressing_modes None: session addressing modes
+- P10-1148 10e.plan_lookup None: session planning lookup and lid first
+- P10-1149 10e.plan_pq None: session planning pq scope
+- P10-1150 10e.plan_frozen None: session planning frozen addresses
+- P10-1151 10e.plan_parallel None: session planning parallel addresses
+- P10-1152 10e.fetch_named None: prekey fetch named rejections
+- P10-1153 10e.fetch_batch None: prekey fetch batch refusal
+- P10-1154 10e.fetch_failed None: prekey fetch other failure
+- P10-1155 10e.chunks None: encrypt chunk bounds and inline
+- P10-1156 10e.resolved_group None: resolved group devices and phash
+- P10-1157 10e.resolved_dm None: resolved dm devices memo and phash
+- P10-1158 10e.dm_node None: dm stanza node assembly
+- P10-1159 10e.dm_decisions None: dm fan-out and memo decisions
+- P10-1160 10e.group_node None: group stanza node assembly
+- P10-1161 10e.group_decisions None: group distribution decisions
+- P10-1162 10e.group_required None: group required distribution gates
+- P10-1163 10e.peer_node None: peer stanza node and preflight
+- P10-1164 10e.status_participants None: status participants insertion
+- P10-1165 10e.ab_watched None: ab watched interest table
+- P10-1166 10e.ab_interest None: ab watch and interest set
+- P10-1167 10e.ab_apply None: ab apply full delta and generation
+- P10-1168 10e.ab_seed None: ab seed revision and pq interest
+- P10-1169 10e.ab_bool 0: ab snapshot and cache bool reads
+- P10-1170 10e.ab_bool 1: ab snapshot and cache bool reads
+- P10-1171 10e.ab_bool 2: ab snapshot and cache bool reads
+- P10-1172 10e.ab_bool 3: ab snapshot and cache bool reads
+- P10-1173 10e.ab_bool 4: ab snapshot and cache bool reads
+- P10-1174 10e.ab_bool 5: ab snapshot and cache bool reads
+- P10-1175 10e.ab_bool 6: ab snapshot and cache bool reads
+- P10-1176 10e.ab_bool 7: ab snapshot and cache bool reads
+- P10-1177 10e.ab_bool 8: ab snapshot and cache bool reads
+- P10-1178 10e.ab_bool 9: ab snapshot and cache bool reads
+- P10-1179 10e.ab_bool 10: ab snapshot and cache bool reads
+- P10-1180 10e.ab_int 0: ab snapshot and cache int reads
+- P10-1181 10e.ab_int 1: ab snapshot and cache int reads
+- P10-1182 10e.ab_int 2: ab snapshot and cache int reads
+- P10-1183 10e.ab_int 3: ab snapshot and cache int reads
+- P10-1184 10e.ab_int 4: ab snapshot and cache int reads
+- P10-1185 10e.ab_int 5: ab snapshot and cache int reads
+- P10-1186 10e.ab_int 6: ab snapshot and cache int reads
+- P10-1187 10e.ab_int 7: ab snapshot and cache int reads
+- P10-1188 10e.ab_int 8: ab snapshot and cache int reads
+- P10-1189 10e.ab_int 9: ab snapshot and cache int reads
+- P10-1190 10e.ab_int 10: ab snapshot and cache int reads
+- P10-1191 10e.ab_defaults None: ab default fallbacks
+- P10-1192 10e.ab_service None: ab props service effect memory layer
+- P10-1193 10e.payload_tables None: client payload enum tables
+- P10-1194 10e.profiles None: client profile constructors
+- P10-1195 10e.payload_base None: base client payload assembly
+- P10-1196 10e.payload_login None: login client payload assembly
+- P10-1197 10e.payload_registration None: registration client payload assembly
+- P10-1198 10e.payload_choice None: payload choice by registration
+- P10-1199 10e.md5 0: md5 digest vector
+- P10-1200 10e.md5 1: md5 digest vector
+- P10-1201 10e.md5 2: md5 digest vector
+- P10-1202 10e.md5 3: md5 digest vector
+- P10-1203 10e.md5 4: md5 digest vector
+- P10-1204 10e.md5 5: md5 digest vector
+- P10-1205 10e.md5 6: md5 digest vector
+- P10-1206 10e.props_encode None: device props protobuf encoding
+- P10-1207 10e.payload_encode None: client payload protobuf encoding
+- P10-1208 10e.username 0: login username u64 parse
+- P10-1209 10e.username 1: login username u64 parse
+- P10-1210 10e.username 2: login username u64 parse
+- P10-1211 10e.username 3: login username u64 parse
+- P10-1212 10e.username 4: login username u64 parse
+- P10-1213 10e.username 5: login username u64 parse
+- P10-1214 10e.username 6: login username u64 parse
+- P10-1215 10e.username 7: login username u64 parse
+- P10-1216 10e.username 8: login username u64 parse
+- P10-1217 invariant.10e.classify_wrapped None: wrapped classification follows inner message
+- P10-1218 invariant.10e.ab_delta_keeps None: ab delta never clears retained props
+- P10-1219 invariant.10e.payload_deterministic None: client payload assembly is deterministic
+- P10-1220 10f.sha1 0: sha1 digest vector
+- P10-1221 10f.sha1 1: sha1 digest vector
+- P10-1222 10f.sha1 2: sha1 digest vector
+- P10-1223 10f.sha1 3: sha1 digest vector
+- P10-1224 10f.md5 0: md5 digest vector
+- P10-1225 10f.md5 1: md5 digest vector
+- P10-1226 10f.md5 2: md5 digest vector
+- P10-1227 10f.md5 3: md5 digest vector
+- P10-1228 10f.hmac_sha1 0: hmac sha1 vector
+- P10-1229 10f.hmac_sha1 1: hmac sha1 vector
+- P10-1230 10f.hmac_sha1 2: hmac sha1 vector
+- P10-1231 10f.pbkdf2 0: pbkdf2 hmac sha1 vector
+- P10-1232 10f.pbkdf2 1: pbkdf2 hmac sha1 vector
+- P10-1233 10f.pbkdf2 2: pbkdf2 hmac sha1 vector
+- P10-1234 10f.derive_secret None: android derive secret vector
+- P10-1235 10f.derive_secret_invalid None: android derive secret validation
+- P10-1236 10f.token_material None: android token material and token forms
+- P10-1237 10f.token_material_invalid None: android token material validation
+- P10-1238 10f.token_order None: android token certificate order
+- P10-1239 10f.ios_token None: ios registration token vector
+- P10-1240 10f.ios_token_invalid None: ios registration token validation
+- P10-1241 10f.base64_encode 0: base64 encode variants
+- P10-1242 10f.base64_encode 1: base64 encode variants
+- P10-1243 10f.base64_encode 2: base64 encode variants
+- P10-1244 10f.base64_encode 3: base64 encode variants
+- P10-1245 10f.base64_encode 4: base64 encode variants
+- P10-1246 10f.base64_encode 5: base64 encode variants
+- P10-1247 10f.base64_decode 0: base64 decode any engine
+- P10-1248 10f.base64_decode 1: base64 decode any engine
+- P10-1249 10f.base64_decode 2: base64 decode any engine
+- P10-1250 10f.base64_decode 3: base64 decode any engine
+- P10-1251 10f.base64_decode 4: base64 decode any engine
+- P10-1252 10f.base64_decode 5: base64 decode any engine
+- P10-1253 10f.base64_decode 6: base64 decode any engine
+- P10-1254 10f.base64_decode 7: base64 decode any engine
+- P10-1255 10f.base64_decode 8: base64 decode any engine
+- P10-1256 10f.base64_decode 9: base64 decode any engine
+- P10-1257 10f.base64_decode 10: base64 decode any engine
+- P10-1258 10f.base64_decode 11: base64 decode any engine
+- P10-1259 10f.base64_decode 12: base64 decode any engine
+- P10-1260 10f.base64_decode 13: base64 decode any engine
+- P10-1261 10f.primary_error 0: primary link error taxonomy
+- P10-1262 10f.primary_error 1: primary link error taxonomy
+- P10-1263 10f.primary_error 2: primary link error taxonomy
+- P10-1264 10f.primary_error 3: primary link error taxonomy
+- P10-1265 10f.primary_error_payload None: primary link error payloads
+- P10-1266 10f.pairing_method 0: companion pairing method wire
+- P10-1267 10f.pairing_method 1: companion pairing method wire
+- P10-1268 10f.challenge_kind 0: pairing challenge kind wire and bit
+- P10-1269 10f.challenge_kind 1: pairing challenge kind wire and bit
+- P10-1270 10f.location 0: pairing location validation
+- P10-1271 10f.location 1: pairing location validation
+- P10-1272 10f.location 2: pairing location validation
+- P10-1273 10f.location 3: pairing location validation
+- P10-1274 10f.location 4: pairing location validation
+- P10-1275 10f.location 5: pairing location validation
+- P10-1276 10f.challenge_models None: pairing challenge and completion models
+- P10-1277 10f.challenge_support None: pairing challenge support and response
+- P10-1278 10f.continuation None: pair-device continuation validation
+- P10-1279 10f.pairing_timestamp 0: pairing timestamp validation
+- P10-1280 10f.pairing_timestamp 1: pairing timestamp validation
+- P10-1281 10f.pairing_timestamp 2: pairing timestamp validation
+- P10-1282 10f.pairing_timestamp 3: pairing timestamp validation
+- P10-1283 10f.pairing_timestamp 4: pairing timestamp validation
+- P10-1284 10f.qr_parse None: companion qr parse
+- P10-1285 10f.qr_prefix None: companion qr deep link prefix
+- P10-1286 10f.qr_bad 0: companion qr rejection
+- P10-1287 10f.qr_bad 1: companion qr rejection
+- P10-1288 10f.qr_bad 2: companion qr rejection
+- P10-1289 10f.qr_bad 3: companion qr rejection
+- P10-1290 10f.qr_from_parts None: companion qr from parts
+- P10-1291 10f.pairing_code 0: companion pairing code parse
+- P10-1292 10f.pairing_code 1: companion pairing code parse
+- P10-1293 10f.pairing_code 2: companion pairing code parse
+- P10-1294 10f.pairing_code 3: companion pairing code parse
+- P10-1295 10f.pairing_code 4: companion pairing code parse
+- P10-1296 10f.pairing_code 5: companion pairing code parse
+- P10-1297 10f.pairing_code 6: companion pairing code parse
+- P10-1298 10f.pairing_code 7: companion pairing code parse
+- P10-1299 10f.pairing_code 8: companion pairing code parse
+- P10-1300 10f.pairing_code 9: companion pairing code parse
+- P10-1301 10f.crockford 0: crockford code encoding
+- P10-1302 10f.crockford 1: crockford code encoding
+- P10-1303 10f.crockford 2: crockford code encoding
+- P10-1304 10f.pem None: pair device pem profile and key derivation
+- P10-1305 10f.identity_params None: primary identity parameter validation
+- P10-1306 10f.next_index 0: next companion key index
+- P10-1307 10f.next_index 1: next companion key index
+- P10-1308 10f.next_index 2: next companion key index
+- P10-1309 10f.next_index 3: next companion key index
+- P10-1310 10f.next_index 4: next companion key index
+- P10-1311 10f.accounts 0: primary account jid validation
+- P10-1312 10f.accounts 1: primary account jid validation
+- P10-1313 10f.accounts 2: primary account jid validation
+- P10-1314 10f.accounts 3: primary account jid validation
+- P10-1315 10f.accounts 4: primary account jid validation
+- P10-1316 10f.accounts 5: primary account jid validation
+- P10-1317 10f.accounts 6: primary account jid validation
+- P10-1318 10f.companion_jid 0: primary companion jid validation
+- P10-1319 10f.companion_jid 1: primary companion jid validation
+- P10-1320 10f.companion_jid 2: primary companion jid validation
+- P10-1321 10f.companion_jid 3: primary companion jid validation
+- P10-1322 10f.companion_jid 4: primary companion jid validation
+- P10-1323 10f.pending_companion None: pending and acknowledged companion
+- P10-1324 10f.remove_models None: primary remove companion models
+- P10-1325 10f.hello_model None: primary hello spec model
+- P10-1326 10f.code_notification_models None: companion code notification models
+- P10-1327 10f.endpoint_path 0: registration endpoint path wire
+- P10-1328 10f.endpoint_path 1: registration endpoint path wire
+- P10-1329 10f.endpoint_path 2: registration endpoint path wire
+- P10-1330 10f.endpoint_path 3: registration endpoint path wire
+- P10-1331 10f.endpoint_path 4: registration endpoint path wire
+- P10-1332 10f.endpoint_path 5: registration endpoint path wire
+- P10-1333 10f.wire_error 0: registration wire error taxonomy
+- P10-1334 10f.wire_error 1: registration wire error taxonomy
+- P10-1335 10f.wire_error 2: registration wire error taxonomy
+- P10-1336 10f.wire_error 3: registration wire error taxonomy
+- P10-1337 10f.wire_error 4: registration wire error taxonomy
+- P10-1338 10f.wire_error 5: registration wire error taxonomy
+- P10-1339 10f.wire_error_payload None: registration wire error payloads
+- P10-1340 10f.form_encodings None: registration form byte encodings
+- P10-1341 10f.form_order None: registration form order and padding
+- P10-1342 10f.form_invalid None: registration form invalid fields
+- P10-1343 10f.form_limits None: registration form limits
+- P10-1344 10f.birth_date 0: registration birth date validation
+- P10-1345 10f.birth_date 1: registration birth date validation
+- P10-1346 10f.birth_date 2: registration birth date validation
+- P10-1347 10f.birth_date 3: registration birth date validation
+- P10-1348 10f.birth_date 4: registration birth date validation
+- P10-1349 10f.birth_date 5: registration birth date validation
+- P10-1350 10f.birth_date 6: registration birth date validation
+- P10-1351 10f.birth_date 7: registration birth date validation
+- P10-1352 10f.birth_date 8: registration birth date validation
+- P10-1353 10f.birth_date 9: registration birth date validation
+- P10-1354 10f.birth_date 10: registration birth date validation
+- P10-1355 10f.birth_date_form None: registration birth date form
+- P10-1356 10f.age_status 0: app store age status wire
+- P10-1357 10f.age_status 1: app store age status wire
+- P10-1358 10f.age_status 2: app store age status wire
+- P10-1359 10f.age_status 3: app store age status wire
+- P10-1360 10f.age_status 4: app store age status wire
+- P10-1361 10f.age_status 5: app store age status wire
+- P10-1362 10f.age_signal None: app store age signal form
+- P10-1363 10f.consent_answer None: registration consent answer fields
+- P10-1364 10f.method 0: verification method wire
+- P10-1365 10f.method 1: verification method wire
+- P10-1366 10f.method 2: verification method wire
+- P10-1367 10f.method 3: verification method wire
+- P10-1368 10f.method 4: verification method wire
+- P10-1369 10f.platform 0: registration platform wire
+- P10-1370 10f.platform 1: registration platform wire
+- P10-1371 10f.platform 2: registration platform wire
+- P10-1372 10f.platform 3: registration platform wire
+- P10-1373 10f.app_version 0: registration app version
+- P10-1374 10f.app_version 1: registration app version
+- P10-1375 10f.app_version 2: registration app version
+- P10-1376 10f.app_version 3: registration app version
+- P10-1377 10f.app_version 4: registration app version
+- P10-1378 10f.header_profile None: registration header profile
+- P10-1379 10f.header_profile_invalid None: registration header profile rejection
+- P10-1380 10f.request_headers None: registration request headers
+- P10-1381 10f.builder_validation None: registration builder validation
+- P10-1382 10f.common_form None: registration common form assembly
+- P10-1383 10f.common_form_variants None: registration common form variants
+- P10-1384 10f.context_fingerprint None: registration context fingerprint
+- P10-1385 10f.request_operations None: registration request operations
+- P10-1386 10f.request_consent None: registration consent operation
+- P10-1387 10f.http_finish None: registration http finish model
+- P10-1388 10f.material_policy None: registration material persistence policy
+- P10-1389 10f.flash 0: flash code from caller id
+- P10-1390 10f.flash 1: flash code from caller id
+- P10-1391 10f.flash 2: flash code from caller id
+- P10-1392 10f.flash 3: flash code from caller id
+- P10-1393 10f.flash 4: flash code from caller id
+- P10-1394 10f.flash 5: flash code from caller id
+- P10-1395 10f.flash 6: flash code from caller id
+- P10-1396 10f.flash 7: flash code from caller id
+- P10-1397 10f.response_status 0: registration response status
+- P10-1398 10f.response_status 1: registration response status
+- P10-1399 10f.response_status 2: registration response status
+- P10-1400 10f.response_status 3: registration response status
+- P10-1401 10f.response_status 4: registration response status
+- P10-1402 10f.wait_hints None: registration wait hints
+- P10-1403 10f.wait_text 0: registration wait hint text parse
+- P10-1404 10f.wait_text 1: registration wait hint text parse
+- P10-1405 10f.wait_text 2: registration wait hint text parse
+- P10-1406 10f.wait_text 3: registration wait hint text parse
+- P10-1407 10f.wait_text 4: registration wait hint text parse
+- P10-1408 10f.wait_text 5: registration wait hint text parse
+- P10-1409 10f.wait_text 6: registration wait hint text parse
+- P10-1410 10f.wait_text 7: registration wait hint text parse
+- P10-1411 10f.delivery_hints None: registration delivery hints
+- P10-1412 10f.challenge_decode None: registration challenge decode
+- P10-1413 10f.wait_hint_seconds None: registration wait hint selection
+- P10-1414 10f.decision 0: registration response decision
+- P10-1415 10f.decision 1: registration response decision
+- P10-1416 10f.decision 2: registration response decision
+- P10-1417 10f.decision 3: registration response decision
+- P10-1418 10f.decision 4: registration response decision
+- P10-1419 10f.decision 5: registration response decision
+- P10-1420 10f.decision 6: registration response decision
+- P10-1421 10f.decision 7: registration response decision
+- P10-1422 10f.decision 8: registration response decision
+- P10-1423 10f.decision 9: registration response decision
+- P10-1424 10f.decision 10: registration response decision
+- P10-1425 10f.decision 11: registration response decision
+- P10-1426 10f.decision 12: registration response decision
+- P10-1427 10f.decision 13: registration response decision
+- P10-1428 10f.decision 14: registration response decision
+- P10-1429 10f.decision 15: registration response decision
+- P10-1430 10f.decision 16: registration response decision
+- P10-1431 10f.decision 17: registration response decision
+- P10-1432 10f.decision 18: registration response decision
+- P10-1433 10f.decision 19: registration response decision
+- P10-1434 10f.decision 20: registration response decision
+- P10-1435 10f.decision 21: registration response decision
+- P10-1436 10f.decision 22: registration response decision
+- P10-1437 10f.decision 23: registration response decision
+- P10-1438 10f.decision 24: registration response decision
+- P10-1439 10f.decision 25: registration response decision
+- P10-1440 10f.decision 26: registration response decision
+- P10-1441 10f.decision 27: registration response decision
+- P10-1442 10f.decision 28: registration response decision
+- P10-1443 10f.decision 29: registration response decision
+- P10-1444 10f.varint 0: history protobuf varint
+- P10-1445 10f.varint 1: history protobuf varint
+- P10-1446 10f.varint 2: history protobuf varint
+- P10-1447 10f.varint 3: history protobuf varint
+- P10-1448 10f.varint 4: history protobuf varint
+- P10-1449 10f.varint 5: history protobuf varint
+- P10-1450 10f.varint 6: history protobuf varint
+- P10-1451 10f.varint 7: history protobuf varint
+- P10-1452 10f.varint 8: history protobuf varint
+- P10-1453 10f.tag 0: history protobuf tag
+- P10-1454 10f.tag 1: history protobuf tag
+- P10-1455 10f.tag 2: history protobuf tag
+- P10-1456 10f.tag 3: history protobuf tag
+- P10-1457 10f.tag 4: history protobuf tag
+- P10-1458 10f.skip_field None: history protobuf field skipping
+- P10-1459 10f.inflate None: history zlib inflate
+- P10-1460 10f.inflate_errors None: history inflate errors and ceiling
+- P10-1461 10f.extract_pushname None: history own pushname extraction
+- P10-1462 10f.extract_lid None: history lid mapping extraction
+- P10-1463 10f.extract_conversation None: history conversation extraction
+- P10-1464 10f.process_blob None: history process compressed blob
+- P10-1465 10f.process_retain None: history process retain blob
+- P10-1466 10f.process_call_budget None: history call record budget
+- P10-1467 10f.process_malformed None: history process malformed blob
+- P10-1468 10f.invariant.token_form None: token form encoding roundtrip shape
+- P10-1469 10f.invariant.form_encode_order None: form encode keeps declared order
+- P10-1470 10f.invariant.history_dedupe None: history extraction dedupes lid mappings
+- P10-1471 10g.constants None: media flush session sync constants
+- P10-1472 10g.media_keys 0: hkdf media key expansion
+- P10-1473 10g.media_keys 1: hkdf media key expansion
+- P10-1474 10g.media_keys 2: hkdf media key expansion
+- P10-1475 10g.media_keys 3: hkdf media key expansion
+- P10-1476 10g.media_keys 4: hkdf media key expansion
+- P10-1477 10g.aes_block 0: aes256 block vector
+- P10-1478 10g.aes_block 1: aes256 block vector
+- P10-1479 10g.encrypt 0: buffered media encrypt
+- P10-1480 10g.encrypt 1: buffered media encrypt
+- P10-1481 10g.encrypt 2: buffered media encrypt
+- P10-1482 10g.encrypt 3: buffered media encrypt
+- P10-1483 10g.encrypt 4: buffered media encrypt
+- P10-1484 10g.encrypt 5: buffered media encrypt
+- P10-1485 10g.encrypt 6: buffered media encrypt
+- P10-1486 10g.encrypt 7: buffered media encrypt
+- P10-1487 10g.encrypt 8: buffered media encrypt
+- P10-1488 10g.encrypt_stream None: incremental encryptor emission
+- P10-1489 10g.encrypt_live None: live encryptor needs random
+- P10-1490 10g.decrypt_ok 0: verify and decrypt
+- P10-1491 10g.decrypt_ok 1: verify and decrypt
+- P10-1492 10g.decrypt_ok 2: verify and decrypt
+- P10-1493 10g.decrypt_err 0: decrypt error order
+- P10-1494 10g.decrypt_err 1: decrypt error order
+- P10-1495 10g.decrypt_err 2: decrypt error order
+- P10-1496 10g.decrypt_err 3: decrypt error order
+- P10-1497 10g.decrypt_err 4: decrypt error order
+- P10-1498 10g.decrypt_err 5: decrypt error order
+- P10-1499 10g.decrypt_err 6: decrypt error order
+- P10-1500 10g.decrypt_err 7: decrypt error order
+- P10-1501 10g.plaintext_hash 0: plaintext sha256 validation
+- P10-1502 10g.plaintext_hash 1: plaintext sha256 validation
+- P10-1503 10g.decrypt_stream None: incremental decryptor emission
+- P10-1504 10g.decrypt_stream_err 0: stream decrypt finish errors
+- P10-1505 10g.decrypt_stream_err 1: stream decrypt finish errors
+- P10-1506 10g.decrypt_stream_err 2: stream decrypt finish errors
+- P10-1507 10g.decrypt_stream_err 3: stream decrypt finish errors
+- P10-1508 10g.decrypt_stream_err 4: stream decrypt finish errors
+- P10-1509 10g.decrypt_stream_err 5: stream decrypt finish errors
+- P10-1510 10g.sidecar 0: streaming sidecar windows
+- P10-1511 10g.sidecar 1: streaming sidecar windows
+- P10-1512 10g.sidecar 2: streaming sidecar windows
+- P10-1513 10g.sidecar 3: streaming sidecar windows
+- P10-1514 10g.sidecar 4: streaming sidecar windows
+- P10-1515 invariant.10g.encrypt_decrypt_roundtrip None: encrypt decrypt roundtrip invariant
+- P10-1516 10g.http_models None: http request response error models
+- P10-1517 10g.http_client_effect None: http client memory layer
+- P10-1518 10g.metadata 0: download metadata validation
+- P10-1519 10g.metadata 1: download metadata validation
+- P10-1520 10g.metadata 2: download metadata validation
+- P10-1521 10g.metadata 3: download metadata validation
+- P10-1522 10g.metadata 4: download metadata validation
+- P10-1523 10g.metadata 5: download metadata validation
+- P10-1524 10g.metadata 6: download metadata validation
+- P10-1525 10g.metadata 7: download metadata validation
+- P10-1526 10g.metadata 8: download metadata validation
+- P10-1527 10g.metadata 9: download metadata validation
+- P10-1528 10g.metadata 10: download metadata validation
+- P10-1529 10g.metadata 11: download metadata validation
+- P10-1530 10g.metadata 12: download metadata validation
+- P10-1531 10g.metadata 13: download metadata validation
+- P10-1532 10g.prepare 0: download request preparation
+- P10-1533 10g.prepare 1: download request preparation
+- P10-1534 10g.prepare 2: download request preparation
+- P10-1535 10g.prepare 3: download request preparation
+- P10-1536 10g.prepare 4: download request preparation
+- P10-1537 10g.prepare 5: download request preparation
+- P10-1538 10g.prepare 6: download request preparation
+- P10-1539 10g.prepare 7: download request preparation
+- P10-1540 10g.prepare 8: download request preparation
+- P10-1541 10g.prepare 9: download request preparation
+- P10-1542 10g.prepare 10: download request preparation
+- P10-1543 10g.prepare 11: download request preparation
+- P10-1544 10g.prepare 12: download request preparation
+- P10-1545 10g.prepare 13: download request preparation
+- P10-1546 10g.prepare 14: download request preparation
+- P10-1547 10g.prepare 15: download request preparation
+- P10-1548 10g.prepare 16: download request preparation
+- P10-1549 10g.prepare 17: download request preparation
+- P10-1550 10g.prepare 18: download request preparation
+- P10-1551 10g.prepare 19: download request preparation
+- P10-1552 10g.prepare 20: download request preparation
+- P10-1553 10g.prepare 21: download request preparation
+- P10-1554 10g.prepare 22: download request preparation
+- P10-1555 10g.prepare 23: download request preparation
+- P10-1556 10g.prepare 24: download request preparation
+- P10-1557 10g.prepare 25: download request preparation
+- P10-1558 10g.prepare 26: download request preparation
+- P10-1559 10g.prepare 27: download request preparation
+- P10-1560 10g.same_host 0: media host comparison
+- P10-1561 10g.same_host 1: media host comparison
+- P10-1562 10g.same_host 2: media host comparison
+- P10-1563 10g.same_host 3: media host comparison
+- P10-1564 10g.same_host 4: media host comparison
+- P10-1565 10g.same_host 5: media host comparison
+- P10-1566 10g.profile 0: mobile media http profile validation
+- P10-1567 10g.profile 1: mobile media http profile validation
+- P10-1568 10g.profile 2: mobile media http profile validation
+- P10-1569 10g.profile 3: mobile media http profile validation
+- P10-1570 10g.profile 4: mobile media http profile validation
+- P10-1571 10g.profile 5: mobile media http profile validation
+- P10-1572 10g.profile 6: mobile media http profile validation
+- P10-1573 10g.profile 7: mobile media http profile validation
+- P10-1574 10g.profile 8: mobile media http profile validation
+- P10-1575 10g.profile 9: mobile media http profile validation
+- P10-1576 10g.profile 10: mobile media http profile validation
+- P10-1577 10g.profile 11: mobile media http profile validation
+- P10-1578 10g.profile 12: mobile media http profile validation
+- P10-1579 10g.profile 13: mobile media http profile validation
+- P10-1580 10g.profile 14: mobile media http profile validation
+- P10-1581 10g.profile 15: mobile media http profile validation
+- P10-1582 10g.profile 16: mobile media http profile validation
+- P10-1583 10g.profile 17: mobile media http profile validation
+- P10-1584 10g.profile 18: mobile media http profile validation
+- P10-1585 10g.profile 19: mobile media http profile validation
+- P10-1586 10g.profile 20: mobile media http profile validation
+- P10-1587 10g.profile 21: mobile media http profile validation
+- P10-1588 10g.profile_native_apply None: native profile routes and headers
+- P10-1589 10g.upload_requests None: upload and resume request building
+- P10-1590 10g.progress 0: upload progress parsing
+- P10-1591 10g.progress 1: upload progress parsing
+- P10-1592 10g.progress 2: upload progress parsing
+- P10-1593 10g.progress 3: upload progress parsing
+- P10-1594 10g.progress 4: upload progress parsing
+- P10-1595 10g.progress 5: upload progress parsing
+- P10-1596 10g.progress 6: upload progress parsing
+- P10-1597 10g.progress 7: upload progress parsing
+- P10-1598 10g.progress 8: upload progress parsing
+- P10-1599 10g.progress 9: upload progress parsing
+- P10-1600 10g.progress 10: upload progress parsing
+- P10-1601 10g.progress 11: upload progress parsing
+- P10-1602 10g.progress 12: upload progress parsing
+- P10-1603 10g.progress 13: upload progress parsing
+- P10-1604 10g.resume_plan 0: upload resume plan
+- P10-1605 10g.resume_plan 1: upload resume plan
+- P10-1606 10g.resume_plan 2: upload resume plan
+- P10-1607 10g.resume_plan 3: upload resume plan
+- P10-1608 10g.resume_plan 4: upload resume plan
+- P10-1609 10g.resume_plan 5: upload resume plan
+- P10-1610 10g.status 0: media status classification
+- P10-1611 10g.status 1: media status classification
+- P10-1612 10g.status 2: media status classification
+- P10-1613 10g.status 3: media status classification
+- P10-1614 10g.status 4: media status classification
+- P10-1615 10g.status 5: media status classification
+- P10-1616 10g.status 6: media status classification
+- P10-1617 10g.status 7: media status classification
+- P10-1618 10g.status 8: media status classification
+- P10-1619 10g.status 9: media status classification
+- P10-1620 10g.status 10: media status classification
+- P10-1621 10g.download_decision 0: download retry decision
+- P10-1622 10g.download_decision 1: download retry decision
+- P10-1623 10g.download_decision 2: download retry decision
+- P10-1624 10g.download_decision 3: download retry decision
+- P10-1625 10g.download_decision 4: download retry decision
+- P10-1626 10g.download_decision 5: download retry decision
+- P10-1627 10g.download_decision 6: download retry decision
+- P10-1628 10g.download_decision 7: download retry decision
+- P10-1629 10g.download_decision 8: download retry decision
+- P10-1630 10g.download_decision 9: download retry decision
+- P10-1631 10g.download_decision 10: download retry decision
+- P10-1632 10g.download_decision 11: download retry decision
+- P10-1633 10g.download_decision 12: download retry decision
+- P10-1634 10g.upload_decision 0: upload retry decision
+- P10-1635 10g.upload_decision 1: upload retry decision
+- P10-1636 10g.upload_decision 2: upload retry decision
+- P10-1637 10g.upload_decision 3: upload retry decision
+- P10-1638 10g.upload_decision 4: upload retry decision
+- P10-1639 10g.upload_decision 5: upload retry decision
+- P10-1640 10g.upload_decision 6: upload retry decision
+- P10-1641 10g.upload_decision 7: upload retry decision
+- P10-1642 10g.upload_decision 8: upload retry decision
+- P10-1643 10g.upload_decision 9: upload retry decision
+- P10-1644 10g.upload_source None: upload source offset model
+- P10-1645 10g.flush_order None: flush phase order
+- P10-1646 10g.flush_collect 0: flush collection per phase
+- P10-1647 10g.flush_collect 1: flush collection per phase
+- P10-1648 10g.flush_collect 2: flush collection per phase
+- P10-1649 10g.flush_apply 0: flush outcome application
+- P10-1650 10g.flush_apply 1: flush outcome application
+- P10-1651 10g.flush_apply 2: flush outcome application
+- P10-1652 10g.flush_apply 3: flush outcome application
+- P10-1653 10g.flush_apply 4: flush outcome application
+- P10-1654 10g.flush_apply 5: flush outcome application
+- P10-1655 10g.flush_apply 6: flush outcome application
+- P10-1656 10g.flush_apply 7: flush outcome application
+- P10-1657 10g.prekey_probe 0: consumed prekey probe
+- P10-1658 10g.prekey_probe 1: consumed prekey probe
+- P10-1659 10g.prekey_probe 2: consumed prekey probe
+- P10-1660 10g.prekey_probe 3: consumed prekey probe
+- P10-1661 10g.prekey_probe 4: consumed prekey probe
+- P10-1662 10g.prekey_probe 5: consumed prekey probe
+- P10-1663 10g.prekey_probe 6: consumed prekey probe
+- P10-1664 10g.prekey_probe_backend 0: prekey backend probe
+- P10-1665 10g.prekey_probe_backend 1: prekey backend probe
+- P10-1666 10g.prekey_probe_backend 2: prekey backend probe
+- P10-1667 10g.prekey_probe_backend 3: prekey backend probe
+- P10-1668 10g.prekey_probe_backend 4: prekey backend probe
+- P10-1669 10g.prekey_probe_backend 5: prekey backend probe
+- P10-1670 10g.prekey_retire 0: prekey retirement decision
+- P10-1671 10g.prekey_retire 1: prekey retirement decision
+- P10-1672 10g.prekey_retire 2: prekey retirement decision
+- P10-1673 10g.prekey_retire 3: prekey retirement decision
+- P10-1674 10g.prekey_retire 4: prekey retirement decision
+- P10-1675 10g.flush_engine 0: flush engine happy
+- P10-1676 10g.flush_engine 1: flush engine sessions_write_fails
+- P10-1677 10g.flush_engine 2: flush engine sender_write_fails_delete_runs
+- P10-1678 10g.flush_engine 3: flush engine sender_delete_fails_wrapped
+- P10-1679 10g.flush_engine 4: flush engine identities_delete_fails_stops_sender
+- P10-1680 10g.flush_engine 5: flush engine kyber_retires_with_batch
+- P10-1681 10g.flush_engine 6: flush engine probe_row_decodes
+- P10-1682 10g.flush_engine 7: flush engine probe_no_row_absent_acked
+- P10-1683 10g.flush_engine 8: flush engine deferred_restores_marker
+- P10-1684 10g.flush_engine 9: flush engine prekey_error_restores_marker
+- P10-1685 10g.flush_engine 10: flush engine empty_flush_no_calls
+- P10-1686 10g.flush_engine 11: flush engine stale_intent_defers
+- P10-1687 10g.flush_scheduler 0: coalesced flush schedule
+- P10-1688 10g.flush_scheduler 1: coalesced flush schedule
+- P10-1689 10g.flush_scheduler 2: coalesced flush schedule
+- P10-1690 10g.flush_scheduler 3: coalesced flush schedule
+- P10-1691 10g.flush_scheduler 4: coalesced flush schedule
+- P10-1692 10g.flush_scheduler 5: coalesced flush schedule
+- P10-1693 10g.flush_scheduler 6: coalesced flush schedule
+- P10-1694 10g.flush_scheduler 7: coalesced flush schedule
+- P10-1695 10g.flush_settle 0: coalesced flush settle
+- P10-1696 10g.flush_settle 1: coalesced flush settle
+- P10-1697 10g.flush_settle 2: coalesced flush settle
+- P10-1698 10g.flush_settle 3: coalesced flush settle
+- P10-1699 10g.flush_settle 4: coalesced flush settle
+- P10-1700 10g.flush_backoff 0: coalesced flush retry backoff
+- P10-1701 10g.flush_backoff 1: coalesced flush retry backoff
+- P10-1702 10g.flush_backoff 2: coalesced flush retry backoff
+- P10-1703 10g.flush_backoff 3: coalesced flush retry backoff
+- P10-1704 10g.flush_backoff 4: coalesced flush retry backoff
+- P10-1705 10g.flush_backoff 5: coalesced flush retry backoff
+- P10-1706 10g.flush_backoff 6: coalesced flush retry backoff
+- P10-1707 10g.flush_gate 0: pre-wire flush gate
+- P10-1708 10g.flush_gate 1: pre-wire flush gate
+- P10-1709 10g.flush_gate 2: pre-wire flush gate
+- P10-1710 10g.flush_gate 3: pre-wire flush gate
+- P10-1711 10g.fib 0: fibonacci backoff base
+- P10-1712 10g.fib 1: fibonacci backoff base
+- P10-1713 10g.fib 2: fibonacci backoff base
+- P10-1714 10g.fib 3: fibonacci backoff base
+- P10-1715 10g.fib 4: fibonacci backoff base
+- P10-1716 10g.fib 5: fibonacci backoff base
+- P10-1717 10g.fib 6: fibonacci backoff base
+- P10-1718 10g.fib 7: fibonacci backoff base
+- P10-1719 10g.fib 8: fibonacci backoff base
+- P10-1720 10g.fib 9: fibonacci backoff base
+- P10-1721 10g.fib 10: fibonacci backoff base
+- P10-1722 10g.fib 11: fibonacci backoff base
+- P10-1723 10g.backoff_delay 0: backoff delay sample
+- P10-1724 10g.backoff_delay 1: backoff delay sample
+- P10-1725 10g.backoff_delay 2: backoff delay sample
+- P10-1726 10g.backoff_delay 3: backoff delay sample
+- P10-1727 10g.backoff_delay 4: backoff delay sample
+- P10-1728 10g.backoff_delay 5: backoff delay sample
+- P10-1729 10g.backoff_delay 6: backoff delay sample
+- P10-1730 10g.backoff_delay 7: backoff delay sample
+- P10-1731 10g.backoff_reset 0: backoff stability reset
+- P10-1732 10g.backoff_reset 1: backoff stability reset
+- P10-1733 10g.backoff_reset 2: backoff stability reset
+- P10-1734 10g.backoff_reset 3: backoff stability reset
+- P10-1735 10g.backoff_reset 4: backoff stability reset
+- P10-1736 10g.next_attempt 0: backoff attempt saturation
+- P10-1737 10g.next_attempt 1: backoff attempt saturation
+- P10-1738 10g.next_attempt 2: backoff attempt saturation
+- P10-1739 10g.next_attempt 3: backoff attempt saturation
+- P10-1740 10g.next_attempt 4: backoff attempt saturation
+- P10-1741 10g.next_attempt 5: backoff attempt saturation
+- P10-1742 10g.reconnect_action 0: reconnect action
+- P10-1743 10g.reconnect_action 1: reconnect action
+- P10-1744 10g.reconnect_action 2: reconnect action
+- P10-1745 10g.reconnect_action 3: reconnect action
+- P10-1746 10g.generation 0: worker generation bound
+- P10-1747 10g.generation 1: worker generation bound
+- P10-1748 10g.generation 2: worker generation bound
+- P10-1749 10g.generation 3: worker generation bound
+- P10-1750 10g.lifecycle_error 0: lifecycle error message
+- P10-1751 10g.lifecycle_error 1: lifecycle error message
+- P10-1752 10g.lifecycle_error 2: lifecycle error message
+- P10-1753 10g.lifecycle_error 3: lifecycle error message
+- P10-1754 10g.lifecycle_error 4: lifecycle error message
+- P10-1755 10g.lifecycle_error 5: lifecycle error message
+- P10-1756 10g.lifecycle_error 6: lifecycle error message
+- P10-1757 10g.lifecycle_error 7: lifecycle error message
+- P10-1758 10g.lifecycle_error 8: lifecycle error message
+- P10-1759 10g.lifecycle_error 9: lifecycle error message
+- P10-1760 10g.lifecycle_error 10: lifecycle error message
+- P10-1761 10g.lifecycle 0: lifecycle default
+- P10-1762 10g.lifecycle 1: lifecycle connected_ready
+- P10-1763 10g.lifecycle 2: lifecycle second_driver_refused
+- P10-1764 10g.lifecycle 3: lifecycle attempt_twice_refused
+- P10-1765 10g.lifecycle 4: lifecycle pause_resume_stale_handshake
+- P10-1766 10g.lifecycle 5: lifecycle pause_connected_parks
+- P10-1767 10g.lifecycle 6: lifecycle pause_teardown_immediate_resume
+- P10-1768 10g.lifecycle 7: lifecycle shutdown_not_undone
+- P10-1769 10g.lifecycle 8: lifecycle forbidden_keeps_can_reach
+- P10-1770 10g.lifecycle 9: lifecycle released_lease_cannot_stop_new
+- P10-1771 10g.lifecycle 10: lifecycle cancelled_reader_cleanup
+- P10-1772 10g.lifecycle 11: lifecycle backoff_sample_bounded
+- P10-1773 10g.lifecycle 12: lifecycle backoff_grows_and_resets_after_stable
+- P10-1774 10g.lifecycle 13: lifecycle watchdog_forfeits_stability
+- P10-1775 10g.lifecycle 14: lifecycle rate_limit_pays_once_per_attempt
+- P10-1776 10g.lifecycle 15: lifecycle manual_reconnect_preserves_paid_penalty
+- P10-1777 10g.lifecycle 16: lifecycle manual_reconnect_attempt_four
+- P10-1778 10g.lifecycle 17: lifecycle expected_disconnect_connects
+- P10-1779 10g.lifecycle 18: lifecycle no_driver_stops_and_resets
+- P10-1780 10g.lifecycle 19: lifecycle disabled_policy_stops_without_reset
+- P10-1781 10g.lifecycle 20: lifecycle intent_composition
+- P10-1782 10g.lifecycle 21: lifecycle close_cause_consumed_once
+- P10-1783 10g.lifecycle 22: lifecycle stale_transport_ignored
+- P10-1784 10g.lifecycle 23: lifecycle cleanup_cancel_retry
+- P10-1785 10g.lifecycle 24: lifecycle claim_requires_established
+- P10-1786 10g.lifecycle 25: lifecycle abort_authentication
+- P10-1787 10g.lifecycle 26: lifecycle advance_generation
+- P10-1788 10g.lifecycle 27: lifecycle pause_refused_when_forbidden
+- P10-1789 10g.lifecycle 28: lifecycle direct_reader_cleanup_required
+- P10-1790 10g.exchange None: exchange typestate
+- P10-1791 10g.publication None: publication typestate
+- P10-1792 10g.retry_route 0: retry route stages
+- P10-1793 10g.retry_route 1: retry route stages
+- P10-1794 10g.retry_route 2: retry route stages
+- P10-1795 10g.retry_route 3: retry route stages
+- P10-1796 10g.retry_admission None: retry unknown device admission
+- P10-1797 10g.patch_name 0: sync collection name and rank
+- P10-1798 10g.patch_name 1: sync collection name and rank
+- P10-1799 10g.patch_name 2: sync collection name and rank
+- P10-1800 10g.patch_name 3: sync collection name and rank
+- P10-1801 10g.patch_name 4: sync collection name and rank
+- P10-1802 10g.patch_name 5: sync collection name and rank
+- P10-1803 10g.sync_scope 0: sync scope admission
+- P10-1804 10g.sync_scope 1: sync scope admission
+- P10-1805 10g.sync_scope 2: sync scope admission
+- P10-1806 10g.sync_scope 3: sync scope admission
+- P10-1807 10g.sync_scope 4: sync scope admission
+- P10-1808 10g.sync_scope_rebind None: sync scope rebind
+- P10-1809 10g.reservation 0: reservation wait
+- P10-1810 10g.reservation 1: reservation wait
+- P10-1811 10g.reservation 2: reservation wait
+- P10-1812 10g.reservation 3: reservation wait
+- P10-1813 10g.reservation 4: reservation wait
+- P10-1814 10g.reservation 5: reservation wait
+- P10-1815 10g.sync_outcome 0: batched sync outcome and plan
+- P10-1816 10g.sync_outcome 1: batched sync outcome and plan
+- P10-1817 10g.sync_outcome 2: batched sync outcome and plan
+- P10-1818 10g.sync_all_retryable None: all retryable outcome
+- P10-1819 10g.sync_backoff 0: sync retry backoff
+- P10-1820 10g.sync_backoff 1: sync retry backoff
+- P10-1821 10g.sync_backoff 2: sync retry backoff
+- P10-1822 10g.sync_backoff 3: sync retry backoff
+- P10-1823 10g.sync_backoff 4: sync retry backoff
+- P10-1824 10g.sync_backoff 5: sync retry backoff
+- P10-1825 10g.sync_backoff 6: sync retry backoff
+- P10-1826 10g.sync_budget 0: sync retry budget
+- P10-1827 10g.sync_budget 1: sync retry budget
+- P10-1828 10g.unaccounted 0: unaccounted collection
+- P10-1829 10g.unaccounted 1: unaccounted collection
+- P10-1830 10g.unaccounted 2: unaccounted collection
+- P10-1831 10g.unaccounted 3: unaccounted collection
+- P10-1832 10g.key_retry 0: initial key retry
+- P10-1833 10g.key_retry 1: initial key retry
+- P10-1834 10g.key_retry 2: initial key retry
+- P10-1835 10g.key_retry 3: initial key retry
+- P10-1836 10g.key_retry 4: initial key retry
+- P10-1837 10g.key_retry_next 0: next key retry
+- P10-1838 10g.key_retry_next 1: next key retry
+- P10-1839 10g.key_retry_next 2: next key retry
+- P10-1840 10g.key_retry_next 3: next key retry
+- P10-1841 10g.bootstrap 0: bootstrap state word
+- P10-1842 10g.bootstrap 1: bootstrap state word
+- P10-1843 10g.bootstrap 2: bootstrap state word
+- P10-1844 10g.bootstrap 3: bootstrap state word
+- P10-1845 10g.bootstrap_arm 0: bootstrap arm for pairing
+- P10-1846 10g.bootstrap_arm 1: bootstrap arm for pairing
+- P10-1847 10g.bootstrap_arm 2: bootstrap arm for pairing
+- P10-1848 10g.bootstrap_arm 3: bootstrap arm for pairing
+- P10-1849 10g.bootstrap_settle 0: bootstrap settle
+- P10-1850 10g.bootstrap_settle 1: bootstrap settle
+- P10-1851 10g.bootstrap_settle 2: bootstrap settle
+- P10-1852 10g.bootstrap_settle 3: bootstrap settle
+- P10-1853 10g.collection_retry None: collection retry state
+- P10-1854 10g.disposition 0: collection disposition
+- P10-1855 10g.disposition 1: collection disposition
+- P10-1856 10g.disposition 2: collection disposition
+- P10-1857 10g.disposition 3: collection disposition
+- P10-1858 10g.disposition 4: collection disposition
+- P10-1859 10g.disposition 5: collection disposition
+- P10-1860 10g.recovery_admit 0: snapshot recovery admission
+- P10-1861 10g.recovery_admit 1: snapshot recovery admission
+- P10-1862 10g.recovery_admit 2: snapshot recovery admission
+- P10-1863 10g.recovery_admit 3: snapshot recovery admission
+- P10-1864 10g.recovery_records 0: snapshot recovery record cap
+- P10-1865 10g.recovery_records 1: snapshot recovery record cap
+- P10-1866 10g.recovery_records 2: snapshot recovery record cap
+- P10-1867 10g.recovery_records 3: snapshot recovery record cap
+- P10-1868 10g.recovery_request 0: snapshot recovery request
+- P10-1869 10g.recovery_request 1: snapshot recovery request
+- P10-1870 10g.recovery_request 2: snapshot recovery request
+- P10-1871 10g.recovery_request 3: snapshot recovery request
+- P10-1872 10g.recovery_request 4: snapshot recovery request
+- P10-1873 10g.recovery_request 5: snapshot recovery request
+- P10-1874 10g.rollout 0: recovery rollout gate
+- P10-1875 10g.rollout 1: recovery rollout gate
+- P10-1876 10g.rollout 2: recovery rollout gate
+- P10-1877 10g.rollout 3: recovery rollout gate
+- P10-1878 10g.rollout 4: recovery rollout gate
+- P10-1879 10g.rollout 5: recovery rollout gate
+- P10-1880 10g.rollout 6: recovery rollout gate
+- P10-1881 10g.rollout 7: recovery rollout gate
+- P10-1882 10g.rollout 8: recovery rollout gate
+- P10-1883 10g.pagination None: sync pagination bound

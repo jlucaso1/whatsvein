@@ -1,0 +1,613 @@
+namespace parcel10_core
+
+// App-state sync engine state models: collection names, sync scope
+// and reservation, batched outcome and critical plan, retry budget
+// and backoff, bootstrap word, collection retry settlement,
+// disposition, snapshot recovery admission, and pagination.
+
+pub const SYNC_RETRY_BACKOFF_MIN_MS: u64 = 1000
+pub const SYNC_RETRY_BACKOFF_MAX_MS: u64 = 3600000
+pub const SYNC_RETRY_MAX_ATTEMPTS: u64 = 8
+pub const SYNC_RETRY_MAX_ROUNDS: u64 = 32
+pub const MAX_SYNC_PAGES: u64 = 500
+
+@derive(Copy, Eq)
+pub enum WAPatchName {
+    CriticalBlock,
+    CriticalUnblockLow,
+    Regular,
+    RegularHigh,
+    RegularLow,
+    Unknown,
+}
+
+pub fn WAPatchName.code(name: WAPatchName) -> str {
+    match name {
+        WAPatchName.CriticalBlock => "CriticalBlock",
+        WAPatchName.CriticalUnblockLow => "CriticalUnblockLow",
+        WAPatchName.Regular => "Regular",
+        WAPatchName.RegularHigh => "RegularHigh",
+        WAPatchName.RegularLow => "RegularLow",
+        WAPatchName.Unknown => "Unknown",
+    }
+}
+
+pub fn WAPatchName.as_str(name: WAPatchName) -> str {
+    match name {
+        WAPatchName.CriticalBlock => "critical_block",
+        WAPatchName.CriticalUnblockLow => "critical_unblock_low",
+        WAPatchName.Regular => "regular",
+        WAPatchName.RegularHigh => "regular_high",
+        WAPatchName.RegularLow => "regular_low",
+        WAPatchName.Unknown => "unknown",
+    }
+}
+
+pub fn WAPatchName.reservation_rank(name: WAPatchName) -> u64 {
+    match name {
+        WAPatchName.CriticalBlock => 0,
+        WAPatchName.CriticalUnblockLow => 1,
+        WAPatchName.Regular => 2,
+        WAPatchName.RegularHigh => 3,
+        WAPatchName.RegularLow => 4,
+        WAPatchName.Unknown => 5,
+    }
+}
+
+pub fn wa_patch_name_parse(wire: str) -> WAPatchName {
+    if wire == "critical_block" {
+        WAPatchName.CriticalBlock
+    } else if wire == "critical_unblock_low" {
+        WAPatchName.CriticalUnblockLow
+    } else if wire == "regular" {
+        WAPatchName.Regular
+    } else if wire == "regular_high" {
+        WAPatchName.RegularHigh
+    } else if wire == "regular_low" {
+        WAPatchName.RegularLow
+    } else {
+        WAPatchName.Unknown
+    }
+}
+
+pub fn patch_name_codes(names: Vec<WAPatchName>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        out.push(name.code())
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum SyncOutcome {
+    Completed,
+    Deferred,
+}
+
+pub fn SyncOutcome.code(outcome: SyncOutcome) -> str {
+    match outcome {
+        SyncOutcome.Completed => "Completed",
+        SyncOutcome.Deferred => "Deferred",
+    }
+}
+
+pub struct SyncScope {
+    pub generation: u64,
+    pub deadline_ms: Option<u64>,
+}
+
+@derive(Copy, Eq)
+pub enum ScopeLost {
+    Retired,
+    Expired,
+}
+
+pub fn ScopeLost.code(lost: ScopeLost) -> str {
+    match lost {
+        ScopeLost.Retired => "Retired",
+        ScopeLost.Expired => "Expired",
+    }
+}
+
+pub fn sync_scope_admits(scope: SyncScope, generation: u64, now_ms: u64) -> bool fails { ScopeLost } {
+    if scope.generation != generation {
+        fail ScopeLost.Retired
+    }
+    match scope.deadline_ms {
+        Option.Some(deadline) => {
+            if now_ms >= deadline {
+                fail ScopeLost.Expired
+            }
+        },
+        Option.None => {},
+    }
+    true
+}
+
+pub fn sync_scope_remaining_ms(scope: SyncScope, now_ms: u64) -> Option<u64> {
+    match scope.deadline_ms {
+        Option.Some(deadline) => Option.Some(
+            if deadline > now_ms { deadline - now_ms } else { 0 }),
+        Option.None => Option.None,
+    }
+}
+
+pub fn sync_scope_is_bootstrap(scope: SyncScope) -> bool {
+    scope.deadline_ms.is_some()
+}
+
+pub fn sync_scope_rebind(scope: SyncScope, generation: u64) -> (SyncScope, bool) {
+    if scope.generation == generation {
+        (scope.clone(), false)
+    } else {
+        (SyncScope { generation, deadline_ms: scope.deadline_ms }, true)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SyncHolder {
+    Sync,
+    PatchSend,
+}
+
+@derive(Copy, Eq)
+pub enum ReservationSkip {
+    EquivalentSyncInFlight,
+    WaitTimedOut,
+}
+
+pub fn ReservationSkip.code(skip: ReservationSkip) -> str {
+    match skip {
+        ReservationSkip.EquivalentSyncInFlight => "EquivalentSyncInFlight",
+        ReservationSkip.WaitTimedOut => "WaitTimedOut",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ReservationWait {
+    SkipBehindSync,
+    Always,
+    TryOnce,
+}
+
+pub fn reservation_wait_blocked_by(wait: ReservationWait, holder: SyncHolder) -> Option<ReservationSkip> {
+    match wait {
+        ReservationWait.SkipBehindSync => {
+            if holder == SyncHolder.Sync {
+                Option.Some(ReservationSkip.EquivalentSyncInFlight)
+            } else {
+                Option.None
+            }
+        },
+        ReservationWait.Always => Option.None,
+        ReservationWait.TryOnce => Option.Some(ReservationSkip.WaitTimedOut),
+    }
+}
+
+pub struct BatchedSyncRequest {
+    pub rebuild: bool,
+    pub wait_for_holder: bool,
+}
+
+pub fn batched_sync_request_default() -> BatchedSyncRequest {
+    BatchedSyncRequest { rebuild: false, wait_for_holder: false }
+}
+
+pub enum StandDown {
+    Done,
+    Declined(ScopeLost),
+}
+
+pub fn StandDown.code(stand_down: StandDown) -> str {
+    match stand_down {
+        StandDown.Done => "Done",
+        StandDown.Declined(_) => "Declined",
+    }
+}
+
+pub struct BatchedSyncOutcome {
+    pub synced: Vec<WAPatchName>,
+    pub fatal: Vec<WAPatchName>,
+    pub retryable: Vec<WAPatchName>,
+    pub skipped: Vec<WAPatchName>,
+    pub reached_server: bool,
+}
+
+pub fn batched_sync_outcome_default() -> BatchedSyncOutcome {
+    BatchedSyncOutcome {
+        synced: [],
+        fatal: [],
+        retryable: [],
+        skipped: [],
+        reached_server: false,
+    }
+}
+
+pub fn batched_sync_outcome_reached_server(outcome: BatchedSyncOutcome) -> bool {
+    outcome.reached_server
+}
+
+pub fn batched_sync_outcome_note_reached_server(outcome: BatchedSyncOutcome) -> BatchedSyncOutcome {
+    let out = outcome.clone()
+    out.reached_server = true
+    out
+}
+
+pub fn batched_sync_outcome_unsynced(outcome: BatchedSyncOutcome) -> Vec<WAPatchName> {
+    let out: Vec<WAPatchName> = []
+    for name in outcome.fatal {
+        out.push(name)
+    }
+    for name in outcome.retryable {
+        out.push(name)
+    }
+    for name in outcome.skipped {
+        out.push(name)
+    }
+    out
+}
+
+pub fn batched_sync_outcome_all_synced(outcome: BatchedSyncOutcome) -> bool {
+    batched_sync_outcome_unsynced(outcome).is_empty()
+}
+
+pub fn batched_sync_outcome_all_retryable(requested: Vec<WAPatchName>) -> BatchedSyncOutcome {
+    BatchedSyncOutcome {
+        synced: [],
+        fatal: [],
+        retryable: requested.clone(),
+        skipped: [],
+        reached_server: false,
+    }
+}
+
+pub struct CriticalSyncPlan {
+    pub retry: Vec<WAPatchName>,
+    pub stranded: bool,
+}
+
+pub fn critical_sync_plan_from_outcome(outcome: BatchedSyncOutcome) -> CriticalSyncPlan {
+    let retry: Vec<WAPatchName> = []
+    for name in outcome.retryable {
+        retry.push(name)
+    }
+    for name in outcome.skipped {
+        retry.push(name)
+    }
+    CriticalSyncPlan { retry, stranded: !outcome.fatal.is_empty() }
+}
+
+pub fn critical_sync_plan_outstanding(plan: CriticalSyncPlan) -> bool {
+    plan.stranded || !plan.retry.is_empty()
+}
+
+pub fn sync_retry_backoff_ms(attempts: u64) -> u64 {
+    let delay = SYNC_RETRY_BACKOFF_MIN_MS
+    let i: u64 = 0
+    while i < attempts {
+        if delay >= SYNC_RETRY_BACKOFF_MAX_MS {
+            return SYNC_RETRY_BACKOFF_MAX_MS
+        }
+        delay *= 2
+        i += 1
+    }
+    if delay > SYNC_RETRY_BACKOFF_MAX_MS {
+        SYNC_RETRY_BACKOFF_MAX_MS
+    } else {
+        delay
+    }
+}
+
+pub struct RetryBudget {
+    pub attempts: u64,
+    pub rounds_remaining: u64,
+}
+
+pub fn retry_budget_default() -> RetryBudget {
+    RetryBudget { attempts: 0, rounds_remaining: SYNC_RETRY_MAX_ROUNDS }
+}
+
+pub fn retry_budget_next_delay_ms(budget: RetryBudget) -> (RetryBudget, Option<u64>) {
+    if budget.attempts >= SYNC_RETRY_MAX_ATTEMPTS || budget.rounds_remaining == 0 {
+        return (budget.clone(), Option.None)
+    }
+    let out = budget.clone()
+    out.rounds_remaining -= 1
+    (out, Option.Some(sync_retry_backoff_ms(budget.attempts)))
+}
+
+pub fn retry_budget_record_attempt(budget: RetryBudget) -> RetryBudget {
+    let out = budget.clone()
+    if out.attempts < 18446744073709551615 {
+        out.attempts += 1
+    }
+    out
+}
+
+pub fn retry_budget_attempts(budget: RetryBudget) -> u64 {
+    budget.attempts
+}
+
+@derive(Copy, Eq)
+pub enum Unaccounted {
+    Omitted,
+    NotApplied,
+}
+
+pub fn Unaccounted.code(unaccounted: Unaccounted) -> str {
+    match unaccounted {
+        Unaccounted.Omitted => "Omitted",
+        Unaccounted.NotApplied => "NotApplied",
+    }
+}
+
+pub fn unaccounted_for(responded: bool, answered: bool) -> Option<Unaccounted> {
+    if answered {
+        Option.None
+    } else if responded {
+        Option.Some(Unaccounted.NotApplied)
+    } else {
+        Option.Some(Unaccounted.Omitted)
+    }
+}
+
+pub fn initial_key_retry_ms(timeout_ms: u64) -> u64 {
+    let half = timeout_ms / 2
+    if half < 1 {
+        1
+    } else if half > 10000 {
+        10000
+    } else {
+        half
+    }
+}
+
+pub fn next_key_retry_ms(previous: u64) -> u64 {
+    let doubled = previous * 2
+    if doubled < previous || doubled > 60000 {
+        60000
+    } else {
+        doubled
+    }
+}
+
+pub struct BootstrapState {
+    pub word: u64,
+}
+
+pub fn bootstrap_state_from_word(word: u64) -> BootstrapState {
+    BootstrapState { word }
+}
+
+pub fn bootstrap_state_new(outstanding: bool) -> BootstrapState {
+    BootstrapState { word: if outstanding { 1 } else { 0 } }
+}
+
+pub fn bootstrap_state_word(state: BootstrapState) -> u64 {
+    state.word
+}
+
+pub fn bootstrap_state_is_armed(state: BootstrapState) -> bool {
+    state.word & 1 == 1
+}
+
+pub fn bootstrap_state_arm_for_pairing(state: BootstrapState, current_generation: u64) -> BootstrapState {
+    let stored = state.word >> 1
+    let base = if stored > current_generation { stored } else { current_generation }
+    let generation = if base < 9223372036854775807 { base + 1 } else { base }
+    BootstrapState { word: (generation << 1) | 1 }
+}
+
+pub fn bootstrap_state_settle(state: BootstrapState, generation: u64, outstanding: bool) -> Option<BootstrapState> {
+    if state.word >> 1 > generation {
+        Option.None
+    } else {
+        Option.Some(BootstrapState {
+            word: (generation << 1) | if outstanding { 1 } else { 0 },
+        })
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SyncSettles {
+    JustTheCollections,
+    InitialSync,
+}
+
+pub struct CollectionRetryState {
+    pub settles: SyncSettles,
+    pub stranded: bool,
+}
+
+pub fn collection_retry_state_new(settles: SyncSettles, stranded: bool) -> CollectionRetryState {
+    CollectionRetryState { settles, stranded }
+}
+
+pub fn collection_retry_state_rebind(state: CollectionRetryState, scope: SyncScope, generation: u64) -> (CollectionRetryState, SyncScope, bool) {
+    let rebound = sync_scope_rebind(scope, generation)
+    if rebound.1 {
+        let out = state.clone()
+        out.settles = SyncSettles.JustTheCollections
+        (out, rebound.0, true)
+    } else {
+        (state.clone(), rebound.0, false)
+    }
+}
+
+pub fn collection_retry_state_absorb(state: CollectionRetryState, settles: SyncSettles, stranded: bool) -> CollectionRetryState {
+    let out = state.clone()
+    if settles == SyncSettles.InitialSync {
+        out.settles = SyncSettles.InitialSync
+    }
+    out.stranded = out.stranded || stranded
+    out
+}
+
+pub fn collection_retry_state_stranded(state: CollectionRetryState) -> bool {
+    state.stranded
+}
+
+pub enum RetryProgress {
+    Pending,
+    Complete(Option<bool>),
+}
+
+pub fn RetryProgress.code(progress: RetryProgress) -> str {
+    match progress {
+        RetryProgress.Pending => "Pending",
+        RetryProgress.Complete(_) => "Complete",
+    }
+}
+
+pub fn retry_progress_bootstrap_outstanding(progress: RetryProgress) -> Option<bool> {
+    match progress {
+        RetryProgress.Pending => Option.None,
+        RetryProgress.Complete(outstanding) => outstanding.clone(),
+    }
+}
+
+pub fn collection_retry_state_observe(state: CollectionRetryState, outcome: BatchedSyncOutcome) -> (CollectionRetryState, RetryProgress) {
+    let out = state.clone()
+    out.stranded = out.stranded || !outcome.fatal.is_empty() || !outcome.skipped.is_empty()
+    if !outcome.retryable.is_empty() {
+        return (out, RetryProgress.Pending)
+    }
+    let progress = if out.settles == SyncSettles.InitialSync {
+        RetryProgress.Complete(Option.Some(out.stranded))
+    } else {
+        RetryProgress.Complete(Option.None)
+    }
+    (out, progress)
+}
+
+pub enum CollectionSyncErrorKind {
+    Conflict(bool),
+    Fatal,
+    Retry,
+}
+
+@derive(Copy, Eq)
+pub enum CollectionDisposition {
+    Synced,
+    Refetch,
+    Retryable,
+    Fatal,
+}
+
+pub fn CollectionDisposition.code(disposition: CollectionDisposition) -> str {
+    match disposition {
+        CollectionDisposition.Synced => "Synced",
+        CollectionDisposition.Refetch => "Refetch",
+        CollectionDisposition.Retryable => "Retryable",
+        CollectionDisposition.Fatal => "Fatal",
+    }
+}
+
+pub fn collection_disposition_from_error(kind: CollectionSyncErrorKind, has_baseline: bool) -> CollectionDisposition {
+    match kind {
+        CollectionSyncErrorKind.Conflict(true) => CollectionDisposition.Refetch,
+        CollectionSyncErrorKind.Conflict(false) => {
+            if has_baseline {
+                CollectionDisposition.Synced
+            } else {
+                CollectionDisposition.Retryable
+            }
+        },
+        CollectionSyncErrorKind.Fatal => CollectionDisposition.Fatal,
+        CollectionSyncErrorKind.Retry => CollectionDisposition.Retryable,
+    }
+}
+
+pub enum SnapshotRecoveryRefusal {
+    UnknownCollection,
+    BlockList,
+    TooManyRecords,
+}
+
+pub fn SnapshotRecoveryRefusal.code(refusal: SnapshotRecoveryRefusal) -> str {
+    match refusal {
+        SnapshotRecoveryRefusal.UnknownCollection => "UnknownCollection",
+        SnapshotRecoveryRefusal.BlockList => "BlockList",
+        SnapshotRecoveryRefusal.TooManyRecords => "TooManyRecords",
+    }
+}
+
+pub struct RecoveryCollection {
+    pub name: WAPatchName,
+}
+
+pub fn recovery_collection_admit(name: WAPatchName) -> RecoveryCollection fails { SnapshotRecoveryRefusal } {
+    match name {
+        WAPatchName.Unknown => fail SnapshotRecoveryRefusal.UnknownCollection,
+        WAPatchName.CriticalBlock => fail SnapshotRecoveryRefusal.BlockList,
+        _ => RecoveryCollection { name },
+    }
+}
+
+pub fn recovery_collection_admit_records(collection: RecoveryCollection, count: u64, allowed: i64) -> RecoveryCollection fails { SnapshotRecoveryRefusal } {
+    if allowed > 0 && count > allowed.to_u64() {
+        fail SnapshotRecoveryRefusal.TooManyRecords
+    }
+    collection.clone()
+}
+
+@derive(Copy, Eq)
+pub enum SyncSnapshotError {
+    SnapshotMacMismatch,
+    SnapshotMacMissing,
+    Other,
+}
+
+@derive(Copy, Eq)
+pub enum RecoveryRequest {
+    NotNeeded,
+    BlockList,
+    Eligible,
+}
+
+pub fn RecoveryRequest.code(request: RecoveryRequest) -> str {
+    match request {
+        RecoveryRequest.NotNeeded => "NotNeeded",
+        RecoveryRequest.BlockList => "BlockList",
+        RecoveryRequest.Eligible => "Eligible",
+    }
+}
+
+pub fn recovery_request_for_error(name: WAPatchName, error: Option<SyncSnapshotError>) -> RecoveryRequest {
+    match error {
+        Option.Some(kind) => {
+            if kind == SyncSnapshotError.Other {
+                RecoveryRequest.NotNeeded
+            } else if name == WAPatchName.CriticalBlock {
+                RecoveryRequest.BlockList
+            } else {
+                RecoveryRequest.Eligible
+            }
+        },
+        Option.None => RecoveryRequest.NotNeeded,
+    }
+}
+
+pub fn recovery_request_allowed_by_rollout(value: Option<str>) -> bool {
+    match value {
+        Option.Some(text) => text != "0" && http_ascii_lower(text) != "false",
+        Option.None => true,
+    }
+}
+
+pub struct Pagination {
+    pub pages: u64,
+}
+
+pub fn pagination_default() -> Pagination {
+    Pagination { pages: 0 }
+}
+
+pub fn pagination_next_page(pagination: Pagination) -> (Pagination, Option<u64>) {
+    if pagination.pages >= MAX_SYNC_PAGES {
+        return (pagination.clone(), Option.None)
+    }
+    let out = pagination.clone()
+    out.pages += 1
+    (out, Option.Some(out.pages))
+}

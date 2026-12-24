@@ -1,0 +1,120 @@
+namespace parcel10_core
+
+pub struct StanzaAttr {
+    pub key: str,
+    pub value: str,
+}
+
+pub enum StanzaContent {
+    Bytes(Vec<u8>),
+    Nodes(Vec<StanzaNode>),
+    Empty,
+}
+
+pub struct StanzaNode {
+    pub tag: str,
+    pub attrs: Vec<StanzaAttr>,
+    pub content: StanzaContent,
+}
+
+pub fn stanza_node(tag: str, attrs: Vec<StanzaAttr>, children: Vec<StanzaNode>) -> StanzaNode {
+    StanzaNode { tag: tag.clone(), attrs: attrs.clone(), content: StanzaContent.Nodes(children.clone()) }
+}
+
+pub fn stanza_bytes_node(tag: str, attrs: Vec<StanzaAttr>, bytes: Vec<u8>) -> StanzaNode {
+    StanzaNode { tag: tag.clone(), attrs: attrs.clone(), content: StanzaContent.Bytes(bytes.clone()) }
+}
+
+pub fn stanza_empty_node(tag: str, attrs: Vec<StanzaAttr>) -> StanzaNode {
+    StanzaNode { tag: tag.clone(), attrs: attrs.clone(), content: StanzaContent.Empty }
+}
+
+pub fn stanza_attr(node: StanzaNode, key: str) -> Option<str> {
+    for attr in node.attrs {
+        if attr.key == key {
+            return Option.Some(attr.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn stanza_children(node: StanzaNode) -> Vec<StanzaNode> {
+    match node.content {
+        StanzaContent.Nodes(children) => children.clone(),
+        _ => {
+            let empty: Vec<StanzaNode> = []
+            empty
+        },
+    }
+}
+
+priv fn stanza_escape(value: str) -> str {
+    let out = ""
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == 38 {
+            out.push("&amp;")
+        } else if c == 60 {
+            out.push("&lt;")
+        } else if c == 62 {
+            out.push("&gt;")
+        } else if c == 34 {
+            out.push("&quot;")
+        } else {
+            out.push(value[i..i + 1])
+        }
+    }
+    out
+}
+
+priv fn stanza_hex(bytes: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..bytes.len() {
+        let hi = (bytes[i] >> 4).to_u64()
+        let lo = (bytes[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+pub fn stanza_render(node: StanzaNode) -> str {
+    let out = "<${node.tag}"
+    for attr in node.attrs {
+        out.push(" ${attr.key}=\"${stanza_escape(attr.value.clone())}\"")
+    }
+    match node.content {
+        StanzaContent.Empty => {
+            out.push("/>")
+            out
+        },
+        StanzaContent.Bytes(bytes) => {
+            out.push(">${stanza_hex(bytes.clone())}</${node.tag}>")
+            out
+        },
+        StanzaContent.Nodes(children) => {
+            out.push(">")
+            for child in children {
+                out.push(stanza_render(child.clone()))
+            }
+            out.push("</${node.tag}>")
+            out
+        },
+    }
+}
+
+pub fn jid_renders(jid: Jid) -> str {
+    jid.render()
+}
+
+pub fn jid_list_renders(list: Vec<Jid>) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(list[i].render())
+    }
+    out
+}

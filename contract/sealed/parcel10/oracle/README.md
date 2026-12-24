@@ -33,3 +33,27 @@ Slice 10d tables live in `seal_10d.py` (mobile environment,
 registration, session and binding models, history-sync models,
 media models), transcribed from the same pin; `seal.py` imports it
 so one command regenerates every slice.
+
+Slice 10e tables live in `seal_10e.py`, transcribed from
+`send/classify.rs`, `send/encrypt.rs`, `send/resolved_devices.rs`,
+stanza assembly in `send/{dm,group,peer,status}.rs`,
+`store/ab_props.rs`, `client_profile.rs`, client-payload assembly in
+`store/device.rs`, and `types/message.rs` edit/envelope models at the
+same pin; expected protobuf and MD5 values computed in Python.
+`seal_10e.py` runs after `seal.py` and `seal10b.py` and appends only
+`10e.` / `invariant.10e.` checks, preserving earlier checks exactly.
+
+Slice 10f: `seal_10f.py` appends the mobile token, primary,
+registration-wire and history inflate/extraction fixtures and
+checks after slice 10e and reseals the manifest. Run
+`seal.py`, then `seal10b.py`, then `seal_10e.py`, then
+`seal_10f.py`. Tables
+transcribed from `mobile/token.rs`, `mobile/primary/*`,
+`mobile/registration_wire/*` and `history_sync.rs` at the same
+pin; the oracle was read, not executed.
+
+Slice 10g tables live in `seal_10g.py` (media HTTP/crypto pure
+models, signal-cache flush engine, session and sync engine state
+models), transcribed from the same pin; run it last, after
+`seal.py`, `seal10b.py`, `seal_10e.py` and `seal_10f.py`. It
+appends the 10g checks and reseals the manifest.

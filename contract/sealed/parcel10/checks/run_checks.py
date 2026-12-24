@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a, 10b, 10c and 10d.
+"""Sealed-check runner for parcel 10 slices 10a through 10g.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -19,6 +19,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_10d import gen_10d  # noqa: E402
+from gen_10e import gen_10e  # noqa: E402
+from gen_10f import gen_10f  # noqa: E402
+from gen_10g import gen_10g  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -167,6 +170,9 @@ class Fixtures:
         self.store10b = json.loads((contract / "fixtures/store10b.json").read_text())
         self.send = json.loads((contract / "fixtures/send.json").read_text())
         self.mhm = json.loads((contract / "fixtures/mobile_history_media.json").read_text())
+        self.e10 = json.loads((contract / "fixtures/encrypt_stanza_ab_payload.json").read_text())
+        self.mtpwh = json.loads((contract / "fixtures/mobile_token_primary_wire_history.json").read_text())
+        self.mfe = json.loads((contract / "fixtures/media_flush_engines.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -192,6 +198,12 @@ def gen(fx: Fixtures, check) -> list[str]:
     kind, case = check["kind"], check["case"]
     if kind.startswith("10d."):
         return gen_10d(fx.mhm, check)
+    if kind.startswith("10e.") or kind.startswith("invariant.10e."):
+        return gen_10e(fx.e10, check)
+    if kind.startswith("10f."):
+        return gen_10f(fx.mtpwh, check)
+    if kind.startswith(("10g.", "invariant.10g.")):
+        return gen_10g(fx.mfe, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

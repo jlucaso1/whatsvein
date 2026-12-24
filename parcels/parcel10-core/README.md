@@ -2,8 +2,11 @@
 
 Core types, store pure models, store effects, device, commands,
 persistence, pure backends, the send path pure core, and mobile,
-history-sync and media pure models, slices 10a, 10b, 10c and 10d
-of the core parcel:
+history-sync and media pure models, encryption and stanza
+preparation, AB props and client-payload assembly, mobile token,
+primary and registration-wire, history extraction, media HTTP and
+crypto, and the signal-flush, session and sync engines, slices 10a
+through 10g of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -64,3 +67,54 @@ and activity), and `media_models.blood` (media type table, error
 taxonomies, route, encrypted length, media retry mapping). HTTP,
 inflate, protobuf walks, cipher streams, token derivation and
 handshakes stay out.
+
+Slice 10e adds encryption and stanza preparation over proto
+messages, AB props, and client-payload assembly:
+`stanza_node.blood` (explicit stanza node model and canonical
+render), `proto_message.blood` (field-presence proto model,
+classification, meta, hide rule, edit inference, envelope
+coherence), `encrypt_prepare.blood` (sender identity, recorded
+errors, fan-out fold, session planning, prekey fetch decision,
+chunk bounds), `stanza_prepare.blood` (resolved device sets,
+DM/group/peer stanza assembly and policy decisions, status
+participants), `ab_props.blood` (watched table, cache and
+snapshot state, service effect with memory layer), and
+`client_payload.blood` (profiles, base/login/registration
+payloads, MD5 build hash, protobuf encoding). Cipher
+operations, prekey bundle processing, reporting tokens,
+plaintext padding, device resolution, transport and handshake
+stay out.
+
+Slice 10f adds mobile token, mobile primary, registration-wire and
+history inflate/extraction pure models: `mobile_token.blood`
+(pure SHA-1/MD5/HMAC-SHA1/PBKDF2, Android token, iOS registration
+token), `mobile_primary.blood` and `mobile_primary_specs.blood`
+(pairing vocabularies, QR and pairing-code parsing, identity
+parameters, PEM profile, pending/acknowledged companion and
+remove/hello/publish models), `registration_wire.blood`,
+`registration_request.blood`, `registration_finish.blood` and
+`registration_response.blood` (form encodings, consent, request
+assembly, flash code, wait/delivery hints, response decision), and
+`history_extract.blood` (bounded zlib inflate, protobuf field walk,
+pushname, LID mapping, call-record budget and conversation metadata
+extraction). ADV signing, DH/AEAD exchange, envelope encryption,
+HTTP transport, typed protobuf decode and engines stay out.
+
+Slice 10g adds media HTTP/crypto pure models, the signal-cache flush
+engine, and session/sync engine state models: `media_crypto.blood`
+(HKDF media keys, local AES-256-CBC, truncated HMAC, streaming
+sidecar, incremental encryptor/decryptor), `media_http.blood`
+(request/response/error records, HttpClient service effect with a
+memory layer), `media_download.blood` (metadata validation, origin
+pinned request preparation, static URL allowlist),
+`media_upload.blood` (mobile media HTTP profile, upload/resume
+requests and progress, status classification and retry decisions),
+`signal_flush.blood` (ordered flush phases over explicit record
+states, consumed-prekey probing and retirement, scheduler word),
+`session_engine.blood` and `lifecycle.blood` (reconnect backoff and
+the connection lifecycle state machine), `exchange_retry.blood`
+(exchange, signal-publication and retransmission typestates), and
+`sync_engine.blood` (app-state sync scope, reservation, outcome,
+retry budget, bootstrap word, disposition, recovery, pagination).
+Real HTTP transport, sockets, timers, and client orchestration stay
+host-side.

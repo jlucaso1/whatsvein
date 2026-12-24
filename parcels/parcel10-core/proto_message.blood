@@ -1,0 +1,755 @@
+namespace parcel10_core
+
+pub const PROTO_RECURSION_LIMIT: u64 = 100
+
+pub struct ProtoWrapper {
+    pub field: str,
+    pub inner: Option<ProtoMessage>,
+}
+
+pub struct ProtoMessage {
+    pub fields: Vec<str>,
+    pub wrappers: Vec<ProtoWrapper>,
+    pub protocol_type: Option<str>,
+    pub secret_enc_type: Option<str>,
+    pub matched_text: Option<str>,
+    pub reaction_text: Option<str>,
+    pub peer_request_type: Option<str>,
+    pub member_label: Option<str>,
+    pub protocol_key_id: Option<str>,
+    pub member_label_set: bool,
+    pub protocol_edited_message: bool,
+    pub keep_undo: bool,
+    pub poll_update_vote: bool,
+    pub protocol_key_from_me: Option<bool>,
+    pub keep_key_from_me: Option<bool>,
+    pub video_gif_playback: Option<bool>,
+    pub audio_ptt: Option<bool>,
+    pub location_is_live: Option<bool>,
+    pub image_view_once: Option<bool>,
+    pub video_view_once: Option<bool>,
+    pub audio_view_once: Option<bool>,
+    pub ptv_view_once: Option<bool>,
+    pub member_label_timestamp: Option<i64>,
+    pub chat_theme_color_scheme: Option<str>,
+    pub chat_theme_clear: Option<bool>,
+    pub chat_theme_timestamp_ms: Option<i64>,
+}
+
+pub fn proto_empty() -> ProtoMessage {
+    ProtoMessage {
+        fields: [],
+        wrappers: [],
+        protocol_type: Option.None,
+        secret_enc_type: Option.None,
+        matched_text: Option.None,
+        reaction_text: Option.None,
+        peer_request_type: Option.None,
+        member_label: Option.None,
+        protocol_key_id: Option.None,
+        member_label_set: false,
+        protocol_edited_message: false,
+        keep_undo: false,
+        poll_update_vote: false,
+        protocol_key_from_me: Option.None,
+        keep_key_from_me: Option.None,
+        video_gif_playback: Option.None,
+        audio_ptt: Option.None,
+        location_is_live: Option.None,
+        image_view_once: Option.None,
+        video_view_once: Option.None,
+        audio_view_once: Option.None,
+        ptv_view_once: Option.None,
+        member_label_timestamp: Option.None,
+        chat_theme_color_scheme: Option.None,
+        chat_theme_clear: Option.None,
+        chat_theme_timestamp_ms: Option.None,
+    }
+}
+
+pub fn proto_with_fields(fields: Vec<str>) -> ProtoMessage {
+    let msg = proto_empty()
+    msg.fields = fields.clone()
+    msg
+}
+
+pub fn proto_wrap(field: str, inner: ProtoMessage) -> ProtoMessage {
+    let msg = proto_empty()
+    msg.wrappers.push(ProtoWrapper { field: field.clone(), inner: Option.Some(inner.clone()) })
+    msg
+}
+
+pub fn proto_wrap_empty(field: str) -> ProtoMessage {
+    let msg = proto_empty()
+    msg.wrappers.push(ProtoWrapper { field: field.clone(), inner: Option.None })
+    msg
+}
+
+pub fn proto_has_field(msg: ProtoMessage, field: str) -> bool {
+    if msg.fields.contains(field.clone()) {
+        return true
+    }
+    for wrapper in msg.wrappers {
+        if wrapper.field == field {
+            return true
+        }
+    }
+    false
+}
+
+pub fn proto_wrapper_inner(msg: ProtoMessage, field: str) -> Option<ProtoMessage> {
+    for wrapper in msg.wrappers {
+        if wrapper.field == field {
+            return wrapper.inner.clone()
+        }
+    }
+    Option.None
+}
+
+pub fn classified_wrapper_fields() -> Vec<str> {
+    [
+        "ephemeral_message", "view_once_message", "view_once_message_v2",
+        "view_once_message_v2_extension", "document_with_caption_message",
+        "group_mentioned_message", "bot_invoke_message",
+        "associated_child_message", "poll_creation_option_image_message",
+        "event_cover_image", "group_status_message",
+        "group_status_message_v2", "group_status_mention_message",
+        "status_add_yours", "status_mention_message", "question_message",
+        "question_reply_message", "spoiler_message",
+        "lottie_sticker_message", "audio_sticker_message",
+        "limit_sharing_message", "newsletter_admin_profile_message",
+        "newsletter_admin_profile_message_v2", "poll_creation_message_v4",
+        "bot_forwarded_message",
+    ]
+}
+
+pub fn history_wrapper_fields() -> Vec<str> {
+    let fields = classified_wrapper_fields()
+    fields.push("edited_message")
+    fields.push("bot_task_message")
+    fields.push("newsletter_admin_profile_status_message")
+    fields.push("bot_platform_registration_success_message")
+    fields.push("device_sent_message")
+    fields.push("comment_message")
+    fields
+}
+
+pub fn contains_group_history_payload(msg: ProtoMessage) -> bool {
+    if proto_has_field(msg.clone(), "message_history_bundle")
+        || proto_has_field(msg.clone(), "message_history_notice") {
+        return true
+    }
+    for field in history_wrapper_fields() {
+        match proto_wrapper_inner(msg.clone(), field.clone()) {
+            Option.Some(inner) => {
+                if contains_group_history_payload(inner.clone()) {
+                    return true
+                }
+            },
+            Option.None => {},
+        }
+    }
+    false
+}
+
+pub fn unwrap_message(msg: ProtoMessage) -> ProtoMessage {
+    let current = msg.clone()
+    while true {
+        let descended = false
+        for field in classified_wrapper_fields() {
+            match proto_wrapper_inner(current.clone(), field.clone()) {
+                Option.Some(inner) => {
+                    current = inner.clone()
+                    descended = true
+                    break
+                },
+                Option.None => {},
+            }
+        }
+        if descended {
+            continue
+        }
+        match proto_wrapper_inner(current.clone(), "device_sent_message") {
+            Option.Some(inner) => {
+                current = inner.clone()
+                continue
+            },
+            Option.None => return current,
+        }
+    }
+    current
+}
+
+priv fn proto_is_chat_theme(msg: ProtoMessage) -> bool {
+    proto_has_field(msg.clone(), "protocol_message")
+        && msg.protocol_type == Option.Some("ChatThemeSetting")
+}
+
+priv fn proto_text_trimmed_nonempty(text: Option<str>) -> bool {
+    match text {
+        Option.Some(value) => {
+            for i in 0..value.len() {
+                let c = value.byte(i)
+                if c != 32 && c != 9 && c != 10 && c != 13 {
+                    return true
+                }
+            }
+            false
+        },
+        Option.None => false,
+    }
+}
+
+pub fn stanza_type_from_message(msg: ProtoMessage) -> str {
+    let msg = unwrap_message(msg.clone())
+    if proto_has_field(msg.clone(), "reaction_message")
+        || proto_has_field(msg.clone(), "enc_reaction_message") {
+        return "reaction"
+    }
+    if proto_has_field(msg.clone(), "event_message")
+        || proto_has_field(msg.clone(), "enc_event_response_message") {
+        return "event"
+    }
+    if proto_has_field(msg.clone(), "secret_encrypted_message") {
+        match msg.secret_enc_type {
+            Option.Some(kind) => {
+                if kind == "EventEdit" {
+                    return "event"
+                }
+                if kind == "MessageEdit" {
+                    return "text"
+                }
+                if kind == "PollEdit" || kind == "PollAddOption" {
+                    return "poll"
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if proto_has_field(msg.clone(), "poll_creation_message")
+        || proto_has_field(msg.clone(), "poll_creation_message_v2")
+        || proto_has_field(msg.clone(), "poll_creation_message_v3")
+        || proto_has_field(msg.clone(), "poll_creation_message_v5")
+        || proto_has_field(msg.clone(), "poll_update_message") {
+        return "poll"
+    }
+    if proto_is_chat_theme(msg.clone()) {
+        return "media"
+    }
+    let text_fields = [
+        "conversation", "protocol_message", "keep_in_chat_message",
+        "edited_message", "pin_in_chat_message", "interactive_message",
+        "template_button_reply_message", "request_phone_number_message",
+        "enc_comment_message", "newsletter_admin_invite_message",
+        "newsletter_follower_invite_message_v2", "message_history_notice",
+        "album_message", "rich_response_message", "bot_forwarded_message",
+        "request_payment_message", "send_payment_message",
+        "payment_invite_message", "decline_payment_request_message",
+        "cancel_payment_request_message", "poll_result_snapshot_message",
+        "poll_result_snapshot_message_v3",
+    ]
+    for field in text_fields {
+        if proto_has_field(msg.clone(), field.clone()) {
+            return "text"
+        }
+    }
+    if proto_has_field(msg.clone(), "extended_text_message") {
+        if proto_text_trimmed_nonempty(msg.matched_text.clone()) {
+            return "media"
+        }
+        return "text"
+    }
+    "media"
+}
+
+pub fn media_type_from_message(msg: ProtoMessage) -> Option<str> {
+    if proto_has_field(msg.clone(), "lottie_sticker_message") {
+        return Option.Some("sticker")
+    }
+    match proto_wrapper_inner(msg.clone(), "bot_forwarded_message") {
+        Option.Some(inner) => {
+            if proto_has_field(inner.clone(), "lottie_sticker_message") {
+                return Option.Some("sticker")
+            }
+        },
+        Option.None => {},
+    }
+    let msg = unwrap_message(msg.clone())
+    if proto_is_chat_theme(msg.clone()) {
+        return Option.Some("chat_theme")
+    }
+    if proto_has_field(msg.clone(), "image_message") {
+        return Option.Some("image")
+    }
+    if proto_has_field(msg.clone(), "video_message") {
+        if msg.video_gif_playback == Option.Some(true) {
+            return Option.Some("gif")
+        }
+        return Option.Some("video")
+    }
+    if proto_has_field(msg.clone(), "ptv_message") {
+        return Option.Some("ptv")
+    }
+    if proto_has_field(msg.clone(), "audio_message") {
+        if msg.audio_ptt == Option.Some(true) {
+            return Option.Some("ptt")
+        }
+        return Option.Some("audio")
+    }
+    if proto_has_field(msg.clone(), "document_message") {
+        return Option.Some("document")
+    }
+    if proto_has_field(msg.clone(), "sticker_message") {
+        return Option.Some("sticker")
+    }
+    if proto_has_field(msg.clone(), "sticker_pack_message") {
+        return Option.Some("sticker_pack")
+    }
+    if proto_has_field(msg.clone(), "location_message") {
+        if msg.location_is_live == Option.Some(true) {
+            return Option.Some("livelocation")
+        }
+        return Option.Some("location")
+    }
+    if proto_has_field(msg.clone(), "live_location_message") {
+        return Option.Some("livelocation")
+    }
+    if proto_has_field(msg.clone(), "contact_message") {
+        return Option.Some("vcard")
+    }
+    if proto_has_field(msg.clone(), "contacts_array_message") {
+        return Option.Some("contact_array")
+    }
+    if proto_has_field(msg.clone(), "extended_text_message")
+        && proto_text_trimmed_nonempty(msg.matched_text.clone()) {
+        return Option.Some("url")
+    }
+    if proto_has_field(msg.clone(), "group_invite_message") {
+        return Option.Some("url")
+    }
+    if proto_has_field(msg.clone(), "list_message") {
+        return Option.Some("list")
+    }
+    if proto_has_field(msg.clone(), "list_response_message") {
+        return Option.Some("list_response")
+    }
+    if proto_has_field(msg.clone(), "buttons_response_message") {
+        return Option.Some("buttons_response")
+    }
+    if proto_has_field(msg.clone(), "order_message") {
+        return Option.Some("order")
+    }
+    if proto_has_field(msg.clone(), "product_message") {
+        return Option.Some("product")
+    }
+    if proto_has_field(msg.clone(), "interactive_response_message") {
+        return Option.Some("native_flow_response")
+    }
+    if proto_has_field(msg.clone(), "message_history_bundle") {
+        return Option.Some("group_history")
+    }
+    Option.None
+}
+
+priv struct ProtoMetaContent {
+    first: ProtoMessage,
+    leaf: ProtoMessage,
+    view_once: bool,
+}
+
+priv fn proto_metadata_content(msg: ProtoMessage) -> Option<ProtoMetaContent> {
+    let current = msg.clone()
+    let first: Option<ProtoMessage> = Option.None
+    let view_once = false
+    let step: u64 = 0
+    while step < PROTO_RECURSION_LIMIT {
+        step += 1
+        if proto_has_field(current.clone(), "view_once_message")
+            || proto_has_field(current.clone(), "view_once_message_v2")
+            || proto_has_field(current.clone(), "view_once_message_v2_extension") {
+            view_once = true
+        }
+        if proto_has_field(current.clone(), "device_sent_message") {
+            match proto_wrapper_inner(current.clone(), "device_sent_message") {
+                Option.Some(inner) => {
+                    current = inner.clone()
+                    if first.is_none() {
+                        first = Option.Some(current.clone())
+                    }
+                    continue
+                },
+                Option.None => return Option.None,
+            }
+        }
+        let descended = false
+        let blocked = false
+        for field in classified_wrapper_fields() {
+            if proto_has_field(current.clone(), field.clone()) {
+                match proto_wrapper_inner(current.clone(), field.clone()) {
+                    Option.Some(inner) => {
+                        current = inner.clone()
+                        if first.is_none() {
+                            first = Option.Some(current.clone())
+                        }
+                        descended = true
+                    },
+                    Option.None => blocked = true,
+                }
+                break
+            }
+        }
+        if blocked {
+            return Option.None
+        }
+        if descended {
+            continue
+        }
+        let first_msg = match first {
+            Option.Some(value) => value.clone(),
+            Option.None => current.clone(),
+        }
+        return Option.Some(ProtoMetaContent {
+            first: first_msg,
+            leaf: current.clone(),
+            view_once: view_once,
+        })
+    }
+    Option.None
+}
+
+pub fn message_meta_from_message(msg: ProtoMessage) -> Option<StanzaNode> {
+    let content = match proto_metadata_content(msg.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    let first = content.first.clone()
+    let primary: Option<(str, str)> = Option.None
+    let tag_reason: Option<str> = Option.None
+    if proto_has_field(first.clone(), "poll_creation_message")
+        || proto_has_field(first.clone(), "poll_creation_message_v2")
+        || proto_has_field(first.clone(), "poll_creation_message_v3") {
+        primary = Option.Some(("polltype", "creation"))
+    } else if proto_has_field(first.clone(), "poll_update_message")
+        && first.poll_update_vote {
+        primary = Option.Some(("polltype", "vote"))
+    } else if proto_has_field(first.clone(), "event_message") {
+        primary = Option.Some(("event_type", "creation"))
+    } else if proto_has_field(first.clone(), "enc_event_response_message") {
+        primary = Option.Some(("event_type", "response"))
+    } else if proto_has_field(first.clone(), "secret_encrypted_message")
+        && first.secret_enc_type == Option.Some("EventEdit") {
+        primary = Option.Some(("event_type", "edit"))
+    } else if proto_has_field(first.clone(), "protocol_message")
+        && first.member_label_set {
+        let label_empty = match first.member_label {
+            Option.Some(label) => label.is_empty(),
+            Option.None => true,
+        }
+        tag_reason = Option.Some(if label_empty { "user_delete" } else { "user_update" })
+        primary = Option.Some(("appdata", "member_tag"))
+    }
+    let leaf = content.leaf.clone()
+    let inline: Option<bool> = Option.None
+    if proto_has_field(leaf.clone(), "image_message") {
+        inline = leaf.image_view_once
+    } else if proto_has_field(leaf.clone(), "video_message") {
+        inline = leaf.video_view_once
+    } else if proto_has_field(leaf.clone(), "audio_message") {
+        inline = leaf.audio_view_once
+    } else if proto_has_field(leaf.clone(), "ptv_message") {
+        inline = leaf.ptv_view_once
+    }
+    let has_media = proto_has_field(leaf.clone(), "image_message")
+        || proto_has_field(leaf.clone(), "video_message")
+        || proto_has_field(leaf.clone(), "audio_message")
+        || proto_has_field(leaf.clone(), "ptv_message")
+    let view_once = has_media && (content.view_once || inline == Option.Some(true))
+    if primary.is_none() && !view_once {
+        return Option.None
+    }
+    let attrs: Vec<StanzaAttr> = []
+    match primary {
+        Option.Some(pair) => attrs.push(StanzaAttr { key: pair.0.clone(), value: pair.1.clone() }),
+        Option.None => {},
+    }
+    match tag_reason {
+        Option.Some(reason) => attrs.push(StanzaAttr { key: "tag_reason", value: reason.clone() }),
+        Option.None => {},
+    }
+    if view_once {
+        attrs.push(StanzaAttr { key: "view_once", value: "true" })
+    }
+    Option.Some(stanza_empty_node("meta", attrs))
+}
+
+@derive(Copy, Eq)
+pub enum PushPriority {
+    High,
+    HighForce,
+}
+
+pub fn PushPriority.wire(v: PushPriority) -> str {
+    match v {
+        PushPriority.High => "high",
+        PushPriority.HighForce => "high_force",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PrivacySensitiveType {
+    OnDemand,
+}
+
+pub fn PrivacySensitiveType.wire(v: PrivacySensitiveType) -> str {
+    match v {
+        PrivacySensitiveType.OnDemand => "1",
+    }
+}
+
+pub struct PeerMessageOptions {
+    pub push_priority: PushPriority,
+    pub privacy_sensitive: Option<PrivacySensitiveType>,
+}
+
+pub fn peer_options_default() -> PeerMessageOptions {
+    PeerMessageOptions { push_priority: PushPriority.High, privacy_sensitive: Option.None }
+}
+
+pub fn peer_options_high() -> PeerMessageOptions {
+    peer_options_default()
+}
+
+pub fn peer_options_high_force() -> PeerMessageOptions {
+    PeerMessageOptions { push_priority: PushPriority.HighForce, privacy_sensitive: Option.None }
+}
+
+pub fn peer_options_high_force_on_demand() -> PeerMessageOptions {
+    PeerMessageOptions {
+        push_priority: PushPriority.HighForce,
+        privacy_sensitive: Option.Some(PrivacySensitiveType.OnDemand),
+    }
+}
+
+pub fn peer_message_options_from_message(msg: ProtoMessage) -> PeerMessageOptions {
+    let msg = unwrap_message(msg.clone())
+    if !proto_has_field(msg.clone(), "protocol_message") {
+        return peer_options_default()
+    }
+    match msg.peer_request_type {
+        Option.Some(kind) => {
+            if kind == "HistorySyncOnDemand" {
+                return peer_options_high_force_on_demand()
+            }
+            if kind == "GenerateLinkPreview"
+                || kind == "PlaceholderMessageResend"
+                || kind == "CompanionCanonicalUserNonceFetch" {
+                return peer_options_high_force()
+            }
+            peer_options_default()
+        },
+        Option.None => peer_options_default(),
+    }
+}
+
+@derive(Eq)
+pub enum EditAttribute {
+    Empty,
+    MessageEdit,
+    PinInChat,
+    AdminEdit,
+    SenderRevoke,
+    AdminRevoke,
+    Unknown(str),
+}
+
+pub fn EditAttribute.wire(v: EditAttribute) -> str {
+    match v {
+        EditAttribute.Empty => "",
+        EditAttribute.MessageEdit => "1",
+        EditAttribute.PinInChat => "2",
+        EditAttribute.AdminEdit => "3",
+        EditAttribute.SenderRevoke => "7",
+        EditAttribute.AdminRevoke => "8",
+        EditAttribute.Unknown(value) => value.clone(),
+    }
+}
+
+pub fn edit_attribute_parse(wire: str) -> EditAttribute {
+    match wire {
+        "" => EditAttribute.Empty,
+        "1" => EditAttribute.MessageEdit,
+        "2" => EditAttribute.PinInChat,
+        "3" => EditAttribute.AdminEdit,
+        "7" => EditAttribute.SenderRevoke,
+        "8" => EditAttribute.AdminRevoke,
+        _ => EditAttribute.Unknown(wire.clone()),
+    }
+}
+
+pub fn edit_attribute_infer(msg: ProtoMessage) -> Option<EditAttribute> {
+    let msg = unwrap_message(msg.clone())
+    if proto_has_field(msg.clone(), "pin_in_chat_message") {
+        return Option.Some(EditAttribute.PinInChat)
+    }
+    if proto_has_field(msg.clone(), "edited_message") {
+        return Option.Some(EditAttribute.MessageEdit)
+    }
+    if proto_has_field(msg.clone(), "protocol_message") {
+        if msg.protocol_type == Option.Some("MessageUnschedule") {
+            return Option.Some(EditAttribute.SenderRevoke)
+        }
+        if msg.protocol_type == Option.Some("Revoke") {
+            if msg.protocol_key_from_me == Option.Some(true) {
+                return Option.Some(EditAttribute.SenderRevoke)
+            }
+            return Option.Some(EditAttribute.AdminRevoke)
+        }
+        if msg.protocol_type == Option.Some("MessageEdit")
+            || msg.protocol_edited_message {
+            return Option.Some(EditAttribute.MessageEdit)
+        }
+    }
+    if proto_has_field(msg.clone(), "secret_encrypted_message")
+        && (msg.secret_enc_type == Option.Some("MessageEdit")
+            || msg.secret_enc_type == Option.Some("EventEdit")) {
+        return Option.Some(EditAttribute.MessageEdit)
+    }
+    if proto_has_field(msg.clone(), "reaction_message")
+        && msg.reaction_text == Option.Some("") {
+        return Option.Some(EditAttribute.SenderRevoke)
+    }
+    if proto_has_field(msg.clone(), "keep_in_chat_message")
+        && msg.keep_key_from_me == Option.Some(true) && msg.keep_undo {
+        return Option.Some(EditAttribute.SenderRevoke)
+    }
+    Option.None
+}
+
+pub fn is_bot_request_welcome_message(msg: ProtoMessage) -> bool {
+    let msg = unwrap_message(msg.clone())
+    match proto_wrapper_inner(msg.clone(), "bot_invoke_message") {
+        Option.Some(inner) => {
+            if proto_has_field(inner.clone(), "protocol_message")
+                && inner.protocol_type == Option.Some("RequestWelcomeMessage") {
+                return true
+            }
+        },
+        Option.None => {},
+    }
+    proto_has_field(msg.clone(), "protocol_message")
+        && msg.protocol_type == Option.Some("RequestWelcomeMessage")
+}
+
+pub fn should_hide_decrypt_fail(msg: ProtoMessage) -> bool {
+    let msg = unwrap_message(msg.clone())
+    if proto_has_field(msg.clone(), "reaction_message")
+        || proto_has_field(msg.clone(), "enc_reaction_message")
+        || proto_has_field(msg.clone(), "pin_in_chat_message")
+        || proto_has_field(msg.clone(), "edited_message")
+        || proto_has_field(msg.clone(), "keep_in_chat_message")
+        || proto_has_field(msg.clone(), "enc_event_response_message")
+        || proto_has_field(msg.clone(), "message_history_notice")
+        || proto_has_field(msg.clone(), "conditional_reveal_message") {
+        return true
+    }
+    if proto_has_field(msg.clone(), "poll_update_message") && msg.poll_update_vote {
+        return true
+    }
+    if proto_has_field(msg.clone(), "secret_encrypted_message") {
+        match msg.secret_enc_type {
+            Option.Some(kind) => {
+                if kind == "EventEdit" || kind == "PollEdit" || kind == "PollAddOption" {
+                    return true
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if is_bot_request_welcome_message(msg.clone()) {
+        return true
+    }
+    if proto_has_field(msg.clone(), "protocol_message") {
+        if msg.protocol_edited_message {
+            return true
+        }
+        match msg.protocol_type {
+            Option.Some(kind) => {
+                return kind == "EphemeralSyncResponse"
+                    || kind == "GroupMemberLabelChange"
+                    || kind == "ChatThemeSetting"
+                    || kind == "MessageUnschedule"
+            },
+            Option.None => return false,
+        }
+    }
+    false
+}
+
+pub fn should_hide_decrypt_fail_for_send(edit: Option<EditAttribute>, msg: ProtoMessage) -> bool {
+    let edit_hides = match edit {
+        Option.Some(value) => value != EditAttribute.Empty
+            && value != EditAttribute.AdminRevoke
+            && value != EditAttribute.SenderRevoke,
+        Option.None => false,
+    }
+    edit_hides || should_hide_decrypt_fail(msg.clone())
+}
+
+pub fn status_carries_privacy_meta(msg: ProtoMessage) -> bool {
+    let msg = unwrap_message(msg.clone())
+    let is_revoke = proto_has_field(msg.clone(), "protocol_message")
+        && msg.protocol_type == Option.Some("Revoke")
+    let is_reaction = proto_has_field(msg.clone(), "reaction_message")
+        || proto_has_field(msg.clone(), "enc_reaction_message")
+    !is_revoke && !is_reaction
+}
+
+pub fn status_revoke_target_id(msg: ProtoMessage) -> Option<str> {
+    let msg = unwrap_message(msg.clone())
+    if !proto_has_field(msg.clone(), "protocol_message")
+        || msg.protocol_type != Option.Some("Revoke") {
+        return Option.None
+    }
+    msg.protocol_key_id.clone()
+}
+
+pub fn envelope_is_coherent(stanza_type: Option<StanzaMessageType>, poll_type: Option<PollType>, mode: DecryptFailMode) -> bool {
+    let kind = match stanza_type {
+        Option.Some(value) => value.clone(),
+        Option.None => return false,
+    }
+    match mode {
+        DecryptFailMode.Hide => {
+            if kind == StanzaMessageType.Reaction {
+                return true
+            }
+            kind == StanzaMessageType.Poll && poll_type == Option.Some(PollType.Vote)
+        },
+        DecryptFailMode.Show => kind == StanzaMessageType.Text
+            || kind == StanzaMessageType.Media
+            || kind == StanzaMessageType.MediaNotify
+            || kind == StanzaMessageType.Poll,
+    }
+}
+
+pub fn build_member_label_message(label: str, ts_secs: i64) -> ProtoMessage {
+    let msg = proto_with_fields(["protocol_message"])
+    msg.protocol_type = Option.Some("GroupMemberLabelChange")
+    msg.member_label_set = true
+    msg.member_label = Option.Some(label.clone())
+    msg.member_label_timestamp = Option.Some(ts_secs)
+    msg
+}
+
+pub fn build_chat_theme_setting_message(color_scheme: Option<str>, clear: Option<bool>, ts_ms: i64) -> ProtoMessage {
+    let msg = proto_with_fields(["protocol_message"])
+    msg.protocol_type = Option.Some("ChatThemeSetting")
+    msg.chat_theme_color_scheme = color_scheme.clone()
+    msg.chat_theme_clear = clear
+    msg.chat_theme_timestamp_ms = Option.Some(ts_ms)
+    msg
+}
+
+pub fn build_clear_chat_theme_message(ts_ms: i64) -> ProtoMessage {
+    build_chat_theme_setting_message(Option.None, Option.Some(true), ts_ms)
+}

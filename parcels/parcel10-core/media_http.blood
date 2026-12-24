@@ -1,0 +1,260 @@
+namespace parcel10_core
+
+// Media HTTP pure models: request/response/error records, the
+// HttpClient service effect with a memory layer, download metadata
+// validation and request preparation, the mobile media HTTP profile,
+// upload/resume request building and progress parsing, and status
+// classification with retry decisions. Transport stays host-side.
+
+pub const HTTP_STATUS_OK: u64 = 200
+pub const HTTP_STATUS_REDIRECTION_START: u64 = 300
+pub const HTTP_STATUS_UNAUTHORIZED: u64 = 401
+pub const HTTP_STATUS_FORBIDDEN: u64 = 403
+pub const HTTP_STATUS_NOT_FOUND: u64 = 404
+pub const HTTP_STATUS_GONE: u64 = 410
+pub const HTTP_STATUS_TOO_MANY_REQUESTS: u64 = 429
+pub const HTTP_STATUS_INSUFFICIENT_STORAGE: u64 = 507
+pub const MEDIA_AUTH_REFRESH_RETRY_ATTEMPTS: u64 = 1
+pub const RESUMABLE_UPLOAD_THRESHOLD: u64 = 5242880
+pub const WHATSAPP_WEB_ORIGIN: str = "https://web.whatsapp.com"
+
+pub fn str_list_join(values: Vec<str>, separator: str) -> str {
+    let out = ""
+    for i in 0..values.len() {
+        if i != 0 {
+            out.push(separator.clone())
+        }
+        out.push(values[i].clone())
+    }
+    out
+}
+
+pub fn u64_list_join(values: Vec<u64>, separator: str) -> str {
+    let out = ""
+    for i in 0..values.len() {
+        if i != 0 {
+            out.push(separator.clone())
+        }
+        out.push("${values[i]}")
+    }
+    out
+}
+
+pub fn http_ascii_lower(s: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 {
+            bytes.push(c + 32)
+        } else {
+            bytes.push(c)
+        }
+    }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+pub fn http_eq_ignore_case(a: str, b: str) -> bool {
+    http_ascii_lower(a) == http_ascii_lower(b)
+}
+
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct HttpRequest {
+    pub url: str,
+    pub method: str,
+    pub headers: Vec<HttpHeader>,
+    pub body: Option<Vec<u8>>,
+}
+
+pub fn http_request_get(url: str) -> HttpRequest {
+    HttpRequest { url: url.clone(), method: "GET", headers: [], body: Option.None }
+}
+
+pub fn http_request_post(url: str) -> HttpRequest {
+    HttpRequest { url: url.clone(), method: "POST", headers: [], body: Option.None }
+}
+
+pub fn http_request_with_header(request: HttpRequest, name: str, value: str) -> HttpRequest {
+    let headers: Vec<HttpHeader> = []
+    let replaced = false
+    for header in request.headers {
+        if header.name == name {
+            headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+            replaced = true
+        } else {
+            headers.push(header.clone())
+        }
+    }
+    if !replaced {
+        headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    }
+    HttpRequest {
+        url: request.url.clone(),
+        method: request.method.clone(),
+        headers,
+        body: request.body.clone(),
+    }
+}
+
+pub fn http_request_with_body(request: HttpRequest, body: Vec<u8>) -> HttpRequest {
+    HttpRequest {
+        url: request.url.clone(),
+        method: request.method.clone(),
+        headers: request.headers.clone(),
+        body: Option.Some(body.clone()),
+    }
+}
+
+pub fn http_request_header(request: HttpRequest, name: str) -> Option<str> {
+    for header in request.headers {
+        if header.name == name {
+            return Option.Some(header.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct HttpResponse {
+    pub status_code: u64,
+    pub body: Vec<u8>,
+}
+
+pub fn http_response_new(status_code: u64, body: Vec<u8>) -> HttpResponse {
+    HttpResponse { status_code, body: body.clone() }
+}
+
+pub enum HttpError {
+    StreamingUnsupported,
+    UploadStreamingUnsupported,
+    Timeout(str),
+    Adapter(str),
+}
+
+pub fn HttpError.code(e: HttpError) -> str {
+    match e {
+        HttpError.StreamingUnsupported => "StreamingUnsupported",
+        HttpError.UploadStreamingUnsupported => "UploadStreamingUnsupported",
+        HttpError.Timeout(_) => "Timeout",
+        HttpError.Adapter(_) => "Adapter",
+    }
+}
+
+pub fn HttpError.message(e: HttpError) -> str {
+    match e {
+        HttpError.StreamingUnsupported => "Streaming not supported by this HTTP client",
+        HttpError.UploadStreamingUnsupported => "Upload streaming not supported by this HTTP client",
+        HttpError.Timeout(detail) => "HTTP request timed out: ${detail}",
+        HttpError.Adapter(detail) => detail.clone(),
+    }
+}
+
+pub fn http_error_is_timeout(e: HttpError) -> bool {
+    match e {
+        HttpError.Timeout(_) => true,
+        _ => false,
+    }
+}
+
+pub fn http_error_from_io_kind(kind: str, detail: str) -> HttpError {
+    if kind == "TimedOut" {
+        HttpError.Timeout(detail.clone())
+    } else {
+        HttpError.Adapter(detail.clone())
+    }
+}
+
+pub fn http_status_error_message(status: u64) -> str {
+    "HTTP status ${status}"
+}
+
+pub fn http_response_body_string(response: HttpResponse) -> str fails { HttpError } {
+    try {
+        std.text.from_utf8_slice(response.body)?
+    } catch {
+        _ => fail HttpError.Adapter("invalid utf-8 in response body")
+    }
+}
+
+pub service HttpClient {
+    fn execute(request: HttpRequest) -> HttpResponse fails { HttpError };
+    fn supports_streaming() -> bool;
+    fn supports_async_streaming() -> bool;
+    fn supports_upload_streaming() -> bool;
+    fn execute_upload(request: HttpRequest, body: Vec<u8>, content_length: u64) -> HttpResponse fails { HttpError };
+}
+
+pub struct HttpMemoryState {
+    pub responses: Vec<HttpResponse>,
+    pub calls: Vec<str>,
+}
+
+pub fn http_memory_client(responses: Vec<HttpResponse>) -> std.sync.Shared<std.sync.Mutex<HttpMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(HttpMemoryState {
+        responses: responses.clone(),
+        calls: [],
+    }))
+}
+
+pub fn http_memory_calls(cell: std.sync.Shared<std.sync.Mutex<HttpMemoryState>>) -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+pub layer HttpClient.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<HttpMemoryState>>,
+): HttpClient {
+    fn execute(request: HttpRequest) -> HttpResponse fails { HttpError } {
+        let outcome = cell.with_mutex { mut state =>
+            state.calls.push("${request.method} ${request.url}")
+            if state.responses.is_empty() {
+                Option.None
+            } else {
+                let first = state.responses[0].clone()
+                state.responses = state.responses.slice(1, state.responses.len())
+                Option.Some(first)
+            }
+        }
+        match outcome {
+            Option.Some(response) => response,
+            Option.None => fail HttpError.Adapter("no queued response"),
+        }
+    }
+    fn supports_streaming() -> bool {
+        false
+    }
+    fn supports_async_streaming() -> bool {
+        false
+    }
+    fn supports_upload_streaming() -> bool {
+        false
+    }
+    fn execute_upload(request: HttpRequest, body: Vec<u8>, content_length: u64) -> HttpResponse fails { HttpError } {
+        cell.with_mutex { mut state =>
+            state.calls.push("${request.method} ${request.url}")
+        }
+        fail HttpError.UploadStreamingUnsupported
+    }
+}
+
+pub fn http_execute(request: HttpRequest) -> HttpResponse needs { HttpClient } fails { HttpError } {
+    HttpClient.execute(request)?
+}
+
+pub fn http_supports_streaming() -> bool needs { HttpClient } {
+    HttpClient.supports_streaming()
+}
+
+pub fn http_supports_async_streaming() -> bool needs { HttpClient } {
+    HttpClient.supports_async_streaming()
+}
+
+pub fn http_supports_upload_streaming() -> bool needs { HttpClient } {
+    HttpClient.supports_upload_streaming()
+}
+
+pub fn http_execute_upload(request: HttpRequest, body: Vec<u8>, content_length: u64) -> HttpResponse needs { HttpClient } fails { HttpError } {
+    HttpClient.execute_upload(request, body, content_length)?
+}
+

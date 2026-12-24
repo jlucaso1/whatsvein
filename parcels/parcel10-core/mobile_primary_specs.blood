@@ -1,0 +1,365 @@
+namespace parcel10_core
+
+// Primary identity parameters, PEM profile, pending companion and
+// spec models. See mobile_primary.blood for the error taxonomy and
+// pairing vocabularies.
+
+@derive(Copy, Eq)
+pub enum AdvDefaultEncoding {
+    Omit,
+    Explicit,
+}
+
+pub fn AdvDefaultEncoding.code(encoding: AdvDefaultEncoding) -> str {
+    match encoding {
+        AdvDefaultEncoding.Omit => "Omit",
+        AdvDefaultEncoding.Explicit => "Explicit",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PrimarySelfIdentityProfile {
+    RequireDeviceSignature,
+    AccountSignatureOnly,
+}
+
+pub fn PrimarySelfIdentityProfile.code(
+    profile: PrimarySelfIdentityProfile) -> str {
+    match profile {
+        PrimarySelfIdentityProfile.RequireDeviceSignature => "RequireDeviceSignature",
+        PrimarySelfIdentityProfile.AccountSignatureOnly => "AccountSignatureOnly",
+    }
+}
+
+pub struct PrimaryIdentityParameters {
+    pub raw_id: u32,
+    pub timestamp_seconds: u64,
+    pub key_index: u32,
+    pub valid_indexes: Vec<u32>,
+    pub default_encoding: AdvDefaultEncoding,
+}
+
+pub fn primary_identity_parameters_new(
+    raw_id: u32, timestamp_seconds: u64, key_index: u32,
+    valid_indexes: Vec<u32>,
+    default_encoding: AdvDefaultEncoding) -> PrimaryIdentityParameters {
+    PrimaryIdentityParameters {
+        raw_id,
+        timestamp_seconds,
+        key_index,
+        valid_indexes: valid_indexes.clone(),
+        default_encoding,
+    }
+}
+
+pub fn primary_identity_parameters_validate(
+    params: PrimaryIdentityParameters) -> () fails { PrimaryLinkError } {
+    if params.valid_indexes.is_empty() || params.valid_indexes.len() > 4096 {
+        fail PrimaryLinkError.InvalidInput("key-index set")
+    }
+    let has_zero = false
+    let i: u64 = 0
+    while i < params.valid_indexes.len() {
+        if params.valid_indexes[i] == 0 {
+            has_zero = true
+        }
+        let j = i + 1
+        while j < params.valid_indexes.len() {
+            if params.valid_indexes[i] == params.valid_indexes[j] {
+                fail PrimaryLinkError.InvalidInput("duplicate key index")
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if !has_zero {
+        fail PrimaryLinkError.InvalidInput("key-index set")
+    }
+}
+
+pub fn primary_identity_parameters_encryption_type_present(
+    params: PrimaryIdentityParameters) -> bool {
+    params.default_encoding == AdvDefaultEncoding.Explicit
+}
+
+// Allocate beyond the journal high-water mark and every live index.
+// Revoked indexes remain spent.
+pub fn next_companion_key_index(high_water: u32,
+                                live_indexes: Vec<u32>) -> u32
+    fails { PrimaryLinkError } {
+    if live_indexes.len() > 4096 {
+        fail PrimaryLinkError.InvalidInput("key-index set")
+    }
+    let highest = high_water
+    let i: u64 = 0
+    while i < live_indexes.len() {
+        if live_indexes[i] > highest {
+            highest = live_indexes[i]
+        }
+        i = i + 1
+    }
+    if highest == 4294967295 {
+        fail PrimaryLinkError.InvalidInput("key-index exhaustion")
+    }
+    highest + 1
+}
+
+pub struct PairDevicePem {
+    pub key: [u8; 32],
+    pub ttl_seconds: u64,
+    pub key_id: Vec<u8>,
+    pub algorithm: str,
+    pub version: str,
+}
+
+pub fn pair_device_pem_debug(pem: PairDevicePem) -> str {
+    let _ = pem
+    "PairDevicePem([REDACTED])"
+}
+
+pub fn pair_device_pem_new(key: [u8; 32], ttl_seconds: u64,
+                           key_id: Vec<u8>, algorithm: str,
+                           version: str) -> PairDevicePem
+    fails { PrimaryLinkError } {
+    if is_zero_key(key) || ttl_seconds == 0 || key_id.is_empty()
+        || key_id.len() > 128
+        || !primary_bounded_text(algorithm.clone(), 32)
+        || !primary_bounded_text(version.clone(), 16) {
+        fail PrimaryLinkError.InvalidInput("PEM profile")
+    }
+    PairDevicePem {
+        key,
+        ttl_seconds,
+        key_id: key_id.clone(),
+        algorithm: algorithm.clone(),
+        version: version.clone(),
+    }
+}
+
+pub fn derive_companion_pem_key(adv_secret: [u8; 32],
+                                noise_public: [u8; 32]) -> [u8; 32]
+    fails { PrimaryLinkError } {
+    let prk = std.crypto.hkdf_sha256_extract(noise_public, adv_secret)
+    let out = std.bytes.Bytes.zeroed(32)
+    let view = out.slice_mut(0, 32)
+    try {
+        std.crypto.hkdf_sha256_expand_into(
+            prk, b"Canonical Ent Companion Nonce Encrypt", mut view)?
+    } catch {
+        _ => fail PrimaryLinkError.KeyDerivation
+    }
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let key: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        key[i] = bytes[i]
+        i = i + 1
+    }
+    key
+}
+
+priv fn validate_pairing_reference(reference: Vec<u8>) -> ()
+    fails { PrimaryLinkError } {
+    if reference.is_empty() || reference.len() > 4096 {
+        fail PrimaryLinkError.InvalidInput("pairing reference")
+    }
+}
+
+// Account- and reference-bound pending approval. Dropping it
+// cancels local approval rather than marking a device linked.
+pub struct PendingCompanion {
+    pub reference: Vec<u8>,
+    pub own_accounts: Vec<Jid>,
+    pub peer_identity: [u8; 32],
+    pub device_identity: Vec<u8>,
+    pub key_index_list: Vec<u8>,
+}
+
+pub fn pending_companion_new(reference: Vec<u8>, own_accounts: Vec<Jid>,
+                             peer_identity: [u8; 32],
+                             device_identity: Vec<u8>,
+                             key_index_list: Vec<u8>) -> PendingCompanion
+    fails { PrimaryLinkError } {
+    validate_primary_accounts(own_accounts.clone())?
+    if device_identity.is_empty() || device_identity.len() > 16384
+        || key_index_list.is_empty() || key_index_list.len() > 16384 {
+        fail PrimaryLinkError.InvalidInput("signed companion identity")
+    }
+    validate_pairing_reference(reference.clone())?
+    PendingCompanion {
+        reference: reference.clone(),
+        own_accounts: own_accounts.clone(),
+        peer_identity,
+        device_identity: device_identity.clone(),
+        key_index_list: key_index_list.clone(),
+    }
+}
+
+// Server acknowledgement alone cannot produce a proof-verified
+// device.
+pub struct AcknowledgedCompanion {
+    pub pending: PendingCompanion,
+    pub device_jid: Jid,
+}
+
+pub fn pending_companion_acknowledge(pending: PendingCompanion,
+                                     device_jid: Jid)
+    -> AcknowledgedCompanion fails { PrimaryLinkError } {
+    validate_primary_companion(device_jid.clone(),
+                               pending.own_accounts.clone())?
+    AcknowledgedCompanion { pending: pending.clone(), device_jid: device_jid.clone() }
+}
+
+// Bind the independently received notification to this exchange
+// before checking signatures; proof verification stays out.
+pub fn acknowledged_companion_verify_binding(
+    acknowledged: AcknowledgedCompanion, reference: Vec<u8>,
+    device_jid: Jid) -> () fails { PrimaryLinkError } {
+    if acknowledged.pending.reference != reference
+        || !jid_eq(device_jid, acknowledged.device_jid.clone()) {
+        fail PrimaryLinkError.Authentication
+    }
+}
+
+pub struct RemovePrimaryCompanionSpec {
+    pub server: Jid,
+    pub device: Jid,
+    pub reason: str,
+}
+
+pub fn remove_primary_companion_new(server: Jid, own_accounts: Vec<Jid>,
+                                    device: Jid, reason: str)
+    -> RemovePrimaryCompanionSpec fails { PrimaryLinkError } {
+    validate_primary_companion(device.clone(), own_accounts)?
+    if !primary_bounded_text(reason.clone(), 128) {
+        fail PrimaryLinkError.InvalidInput("revocation reason")
+    }
+    RemovePrimaryCompanionSpec {
+        server: server.clone(),
+        device: device.clone(),
+        reason: reason.clone(),
+    }
+}
+
+pub struct RemoveAllCompanionsSpec {
+    pub server: Jid,
+    pub reason: str,
+    pub exclude_hosted: bool,
+}
+
+pub fn remove_all_companions_new(server: Jid, reason: str,
+                                 exclude_hosted: bool)
+    -> RemoveAllCompanionsSpec fails { PrimaryLinkError } {
+    if !primary_bounded_text(reason.clone(), 128) {
+        fail PrimaryLinkError.InvalidInput("revocation reason")
+    }
+    RemoveAllCompanionsSpec {
+        server: server.clone(),
+        reason: reason.clone(),
+        exclude_hosted,
+    }
+}
+
+pub struct PrimaryHelloSpec {
+    pub server: Jid,
+    pub reference: Vec<u8>,
+    pub wrapped: [u8; 80],
+    pub identity: [u8; 32],
+}
+
+pub fn primary_hello_spec_new(server: Jid, reference: Vec<u8>,
+                              wrapped: [u8; 80], identity: [u8; 32])
+    -> PrimaryHelloSpec fails { PrimaryLinkError } {
+    validate_pairing_reference(reference.clone())?
+    PrimaryHelloSpec {
+        server: server.clone(),
+        reference: reference.clone(),
+        wrapped,
+        identity,
+    }
+}
+
+pub struct PublishKeyIndexListSpec {
+    pub server: Jid,
+    pub signed: Vec<u8>,
+    pub timestamp_seconds: u64,
+}
+
+pub fn publish_key_index_list_new(server: Jid, signed: Vec<u8>,
+                                  timestamp_seconds: u64)
+    -> PublishKeyIndexListSpec fails { PrimaryLinkError } {
+    if signed.is_empty() || signed.len() > 16384 {
+        fail PrimaryLinkError.InvalidInput("signed key-index list")
+    }
+    PublishKeyIndexListSpec {
+        server: server.clone(),
+        signed: signed.clone(),
+        timestamp_seconds,
+    }
+}
+
+pub struct CompanionCodeHello {
+    pub reference: str,
+    pub wrapped_ephemeral: [u8; 80],
+    pub noise_public_key: [u8; 32],
+    pub platform: Option<str>,
+    pub display: Option<str>,
+}
+
+pub fn companion_code_hello_new(reference: str,
+                                wrapped_ephemeral: [u8; 80],
+                                noise_public_key: [u8; 32],
+                                platform: Option<str>,
+                                display: Option<str>)
+    -> CompanionCodeHello fails { PrimaryLinkError } {
+    if !primary_bounded_text(reference.clone(), 4096) {
+        fail PrimaryLinkError.InvalidResponse("code notification text")
+    }
+    if is_zero_key(noise_public_key) {
+        fail PrimaryLinkError.InvalidResponse("zero companion noise key")
+    }
+    CompanionCodeHello {
+        reference: reference.clone(),
+        wrapped_ephemeral,
+        noise_public_key,
+        platform: platform.clone(),
+        display: display.clone(),
+    }
+}
+
+pub struct CompanionCodeFinish {
+    pub reference: str,
+    pub wrapped_bundle: [u8; 156],
+    pub identity_public_key: [u8; 32],
+}
+
+pub fn companion_code_finish_new(reference: str,
+                                 wrapped_bundle: [u8; 156],
+                                 identity_public_key: [u8; 32])
+    -> CompanionCodeFinish fails { PrimaryLinkError } {
+    if !primary_bounded_text(reference.clone(), 4096) {
+        fail PrimaryLinkError.InvalidResponse("code notification text")
+    }
+    if is_zero_key(identity_public_key) {
+        fail PrimaryLinkError.InvalidResponse("zero companion identity")
+    }
+    CompanionCodeFinish {
+        reference: reference.clone(),
+        wrapped_bundle,
+        identity_public_key,
+    }
+}
+
+pub enum PrimaryCodeNotification {
+    Hello(CompanionCodeHello),
+    Finish(CompanionCodeFinish),
+}
+
+pub fn PrimaryCodeNotification.code(
+    notification: PrimaryCodeNotification) -> str {
+    match notification {
+        PrimaryCodeNotification.Hello(_) => "Hello",
+        PrimaryCodeNotification.Finish(_) => "Finish",
+    }
+}

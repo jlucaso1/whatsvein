@@ -1,0 +1,608 @@
+namespace parcel10_core
+
+// Primary-side companion approval pure models. ADV signing and
+// verification, DH/AEAD exchange, notification node parsing and IQ
+// stanza building stay with their slices; hosts own entropy, time,
+// request delivery and durable publication.
+
+pub enum PrimaryLinkError {
+    ApprovalContinuationRequired,
+    UnsupportedPairingChallenge,
+    InvalidQr(str),
+    InvalidInput(str),
+    Authentication,
+    InvalidResponse(str),
+    CompanionKeyUnavailable(Option<u64>),
+    Curve(str),
+    Protobuf(str),
+    Aead(str),
+    KeyDerivation,
+}
+
+pub fn PrimaryLinkError.code(e: PrimaryLinkError) -> str {
+    match e {
+        PrimaryLinkError.ApprovalContinuationRequired => "ApprovalContinuationRequired",
+        PrimaryLinkError.UnsupportedPairingChallenge => "UnsupportedPairingChallenge",
+        PrimaryLinkError.InvalidQr(_) => "InvalidQr",
+        PrimaryLinkError.InvalidInput(_) => "InvalidInput",
+        PrimaryLinkError.Authentication => "Authentication",
+        PrimaryLinkError.InvalidResponse(_) => "InvalidResponse",
+        PrimaryLinkError.CompanionKeyUnavailable(_) => "CompanionKeyUnavailable",
+        PrimaryLinkError.Curve(_) => "Curve",
+        PrimaryLinkError.Protobuf(_) => "Protobuf",
+        PrimaryLinkError.Aead(_) => "Aead",
+        PrimaryLinkError.KeyDerivation => "KeyDerivation",
+    }
+}
+
+pub fn PrimaryLinkError.message(e: PrimaryLinkError) -> str {
+    match e {
+        PrimaryLinkError.ApprovalContinuationRequired => "pair-device approval requires a continuation",
+        PrimaryLinkError.UnsupportedPairingChallenge => "unsupported pairing challenge",
+        PrimaryLinkError.InvalidQr(detail) => "invalid companion QR: ${detail}",
+        PrimaryLinkError.InvalidInput(detail) => "invalid primary linking input: ${detail}",
+        PrimaryLinkError.Authentication => "primary linking cryptographic authentication failed",
+        PrimaryLinkError.InvalidResponse(detail) => "invalid primary linking response: ${detail}",
+        PrimaryLinkError.CompanionKeyUnavailable(code) => match code {
+            Option.Some(value) => "companion key bundle is unavailable (Some(${value}))",
+            Option.None => "companion key bundle is unavailable (None)",
+        },
+        PrimaryLinkError.Curve(_) => "invalid Curve25519 key or signature",
+        PrimaryLinkError.Protobuf(_) => "invalid primary linking protobuf",
+        PrimaryLinkError.Aead(_) => "primary linking AEAD failed",
+        PrimaryLinkError.KeyDerivation => "primary linking key derivation failed",
+    }
+}
+
+pub fn primary_bounded_text(value: str, limit: u64) -> bool {
+    if value.is_empty() || value.len() > limit {
+        return false
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let c = value.byte(i)
+        if c < 32 || c == 127 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub enum CompanionPairingMethod {
+    QrCode,
+    ShortcakeWithPasskeys,
+}
+
+pub fn CompanionPairingMethod.wire(method: CompanionPairingMethod) -> str {
+    match method {
+        CompanionPairingMethod.QrCode => "qr-code",
+        CompanionPairingMethod.ShortcakeWithPasskeys => "shortcake-with-passkeys",
+    }
+}
+
+pub fn companion_pairing_method_parse(
+    wire: str) -> Option<CompanionPairingMethod> {
+    match wire {
+        "qr-code" => Option.Some(CompanionPairingMethod.QrCode),
+        "shortcake-with-passkeys" => Option.Some(
+            CompanionPairingMethod.ShortcakeWithPasskeys),
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PairingChallengeKind {
+    PasskeyCreate,
+    Friction,
+}
+
+pub fn PairingChallengeKind.wire(kind: PairingChallengeKind) -> str {
+    match kind {
+        PairingChallengeKind.PasskeyCreate => "passkey-create",
+        PairingChallengeKind.Friction => "friction",
+    }
+}
+
+pub fn pairing_challenge_kind_parse(
+    wire: str) -> Option<PairingChallengeKind> {
+    match wire {
+        "passkey-create" => Option.Some(PairingChallengeKind.PasskeyCreate),
+        "friction" => Option.Some(PairingChallengeKind.Friction),
+        _ => Option.None,
+    }
+}
+
+pub fn pairing_challenge_kind_bit(kind: PairingChallengeKind) -> u64 {
+    match kind {
+        PairingChallengeKind.PasskeyCreate => 1,
+        PairingChallengeKind.Friction => 2,
+    }
+}
+
+pub struct PairingLocation {
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+pub fn pairing_location_new(latitude: f64, longitude: f64)
+    -> PairingLocation fails { PrimaryLinkError } {
+    // NaN fails every comparison, so the range checks also reject
+    // non-finite values.
+    if latitude < -90.0 || latitude > 90.0 || longitude < -180.0
+        || longitude > 180.0 || latitude != latitude
+        || longitude != longitude {
+        fail PrimaryLinkError.InvalidInput("pairing location")
+    }
+    PairingLocation { latitude, longitude }
+}
+
+pub fn pairing_location_debug(location: PairingLocation) -> str {
+    let _ = location
+    "PairingLocation { .. }"
+}
+
+pub enum PairingChallenge {
+    PasskeyCreate(bool),
+    Friction(Option<PairingLocation>),
+}
+
+pub fn pairing_challenge_kind(
+    challenge: PairingChallenge) -> PairingChallengeKind {
+    match challenge {
+        PairingChallenge.PasskeyCreate(_) => PairingChallengeKind.PasskeyCreate,
+        PairingChallenge.Friction(_) => PairingChallengeKind.Friction,
+    }
+}
+
+pub fn PairingChallenge.code(challenge: PairingChallenge) -> str {
+    match challenge {
+        PairingChallenge.PasskeyCreate(_) => "passkey_create",
+        PairingChallenge.Friction(_) => "friction",
+    }
+}
+
+pub enum PairingChallengeCompletion {
+    PasskeyCreate(bool),
+    Friction,
+}
+
+pub fn pairing_completion_kind(
+    completion: PairingChallengeCompletion) -> PairingChallengeKind {
+    match completion {
+        PairingChallengeCompletion.PasskeyCreate(_) => PairingChallengeKind.PasskeyCreate,
+        PairingChallengeCompletion.Friction => PairingChallengeKind.Friction,
+    }
+}
+
+pub fn pairing_completion_node_name(
+    completion: PairingChallengeCompletion) -> str {
+    pairing_completion_kind(completion).wire()
+}
+
+pub fn pairing_completion_attr(
+    completion: PairingChallengeCompletion) -> (str, str) {
+    match completion {
+        PairingChallengeCompletion.PasskeyCreate(created) => (
+            "created", if created { "1" } else { "0" }),
+        PairingChallengeCompletion.Friction => ("variant", "1"),
+    }
+}
+
+// Only capabilities backed by the host's real passkey or
+// confirmation UI may be advertised. No challenge is supported by
+// default.
+pub struct PairingChallengeSupport {
+    pub bits: u64,
+}
+
+pub fn pairing_challenge_support_new() -> PairingChallengeSupport {
+    PairingChallengeSupport { bits: 0 }
+}
+
+pub fn pairing_challenge_support_with(
+    support: PairingChallengeSupport,
+    kind: PairingChallengeKind) -> PairingChallengeSupport {
+    PairingChallengeSupport {
+        bits: support.bits | pairing_challenge_kind_bit(kind),
+    }
+}
+
+pub fn pairing_challenge_support_contains(
+    support: PairingChallengeSupport, kind: PairingChallengeKind) -> bool {
+    support.bits & pairing_challenge_kind_bit(kind) != 0
+}
+
+pub struct PairingChallengeResponse {
+    pub support: PairingChallengeSupport,
+    pub completed: Vec<PairingChallengeCompletion>,
+}
+
+pub fn pairing_challenge_response_new(
+    support: PairingChallengeSupport,
+    completed: Vec<PairingChallengeCompletion>)
+    -> PairingChallengeResponse fails { PrimaryLinkError } {
+    if completed.len() > 2 {
+        fail PrimaryLinkError.InvalidInput("challenge completions")
+    }
+    let seen: u64 = 0
+    let i: u64 = 0
+    while i < completed.len() {
+        let kind = pairing_completion_kind(completed[i].clone())
+        if !pairing_challenge_support_contains(support, kind)
+            || seen & pairing_challenge_kind_bit(kind) != 0 {
+            fail PrimaryLinkError.InvalidInput(
+                "unsupported or duplicate completion")
+        }
+        seen = seen | pairing_challenge_kind_bit(kind)
+        i = i + 1
+    }
+    PairingChallengeResponse { support: support.clone(), completed: completed.clone() }
+}
+
+pub fn pairing_challenge_response_supported(
+    response: PairingChallengeResponse) -> Vec<PairingChallengeKind> {
+    let out: Vec<PairingChallengeKind> = []
+    if pairing_challenge_support_contains(
+        response.support, PairingChallengeKind.PasskeyCreate) {
+        out.push(PairingChallengeKind.PasskeyCreate)
+    }
+    if pairing_challenge_support_contains(
+        response.support, PairingChallengeKind.Friction) {
+        out.push(PairingChallengeKind.Friction)
+    }
+    out
+}
+
+pub fn pairing_challenge_response_has_node(
+    response: PairingChallengeResponse) -> bool {
+    pairing_challenge_response_supported(response).len() > 0
+}
+
+// A service reply that has not assigned a companion address. These
+// states never authorize proof publication or bootstrap.
+pub enum PairDeviceContinuation {
+    CorrectTimestamp(u64),
+    ChangeMethod(Vec<CompanionPairingMethod>),
+    CompleteChallenges(Vec<PairingChallenge>),
+}
+
+pub fn PairDeviceContinuation.code(
+    continuation: PairDeviceContinuation) -> str {
+    match continuation {
+        PairDeviceContinuation.CorrectTimestamp(_) => "CorrectTimestamp",
+        PairDeviceContinuation.ChangeMethod(_) => "ChangeMethod",
+        PairDeviceContinuation.CompleteChallenges(_) => "CompleteChallenges",
+    }
+}
+
+pub fn pair_device_continuation_tag(
+    continuation: PairDeviceContinuation) -> str {
+    match continuation {
+        PairDeviceContinuation.CorrectTimestamp(_) => "retry-ts",
+        PairDeviceContinuation.ChangeMethod(_) => "retry-with-method",
+        PairDeviceContinuation.CompleteChallenges(_) => "retry-after-challenges",
+    }
+}
+
+pub fn pair_device_continuation_validate(
+    continuation: PairDeviceContinuation) -> ()
+    fails { PrimaryLinkError } {
+    match continuation {
+        PairDeviceContinuation.CorrectTimestamp(timestamp) => {
+            if timestamp == 0 || timestamp > 9223372036854775807 {
+                fail PrimaryLinkError.InvalidInput(
+                    "pair-device continuation")
+            }
+        },
+        PairDeviceContinuation.ChangeMethod(methods) => {
+            if methods.is_empty() || methods.len() > 2
+                || (methods.len() == 2 && methods[0] == methods[1]) {
+                fail PrimaryLinkError.InvalidInput(
+                    "pair-device continuation")
+            }
+        },
+        PairDeviceContinuation.CompleteChallenges(challenges) => {
+            if challenges.is_empty() || challenges.len() > 2
+                || (challenges.len() == 2
+                    && pairing_challenge_kind(challenges[0].clone())
+                        == pairing_challenge_kind(challenges[1].clone())) {
+                fail PrimaryLinkError.InvalidInput(
+                    "pair-device continuation")
+            }
+        },
+    }
+}
+
+pub struct PairDeviceAcknowledgement {
+    pub device_jid: Jid,
+}
+
+pub enum PairDeviceOutcome {
+    Acknowledged(PairDeviceAcknowledgement),
+    Continue(PairDeviceContinuation),
+}
+
+pub fn PairDeviceOutcome.code(outcome: PairDeviceOutcome) -> str {
+    match outcome {
+        PairDeviceOutcome.Acknowledged(_) => "Acknowledged",
+        PairDeviceOutcome.Continue(_) => "Continue",
+    }
+}
+
+// A positive correction no more than a day beyond the selected
+// clock. The correction is for signatures and does not change the
+// host clock.
+pub fn validate_pairing_timestamp(timestamp_seconds: u64,
+                                  now_seconds: u64) -> ()
+    fails { PrimaryLinkError } {
+    let limit = if now_seconds > 18446744073709551615 - 86400 {
+        18446744073709551615
+    } else {
+        now_seconds + 86400
+    }
+    if timestamp_seconds == 0 || timestamp_seconds > limit
+        || timestamp_seconds > 9223372036854775807 {
+        fail PrimaryLinkError.InvalidInput("pairing timestamp correction")
+    }
+}
+
+pub fn validate_primary_accounts(accounts: Vec<Jid>) -> ()
+    fails { PrimaryLinkError } {
+    if accounts.is_empty() || accounts.len() > 2 {
+        fail PrimaryLinkError.InvalidInput("primary account JIDs")
+    }
+    let i: u64 = 0
+    while i < accounts.len() {
+        let jid = accounts[i].clone()
+        if jid.user.is_empty() || jid.device != 0 || jid.agent != 0
+            || jid.integrator != 0
+            || (jid.server != Server.Pn && jid.server != Server.Lid) {
+            fail PrimaryLinkError.InvalidInput("primary account JIDs")
+        }
+        i = i + 1
+    }
+    if accounts.len() == 2 && accounts[0].server == accounts[1].server {
+        fail PrimaryLinkError.InvalidInput("primary account JIDs")
+    }
+}
+
+pub fn validate_primary_companion(jid: Jid, accounts: Vec<Jid>) -> ()
+    fails { PrimaryLinkError } {
+    validate_primary_accounts(accounts.clone())?
+    if jid.device == 0 || jid.agent != 0 || jid.integrator != 0
+        || jid.is_hosted()
+        || (jid.server != Server.Pn && jid.server != Server.Lid) {
+        fail PrimaryLinkError.Authentication
+    }
+    let i: u64 = 0
+    let matched = false
+    while i < accounts.len() {
+        if accounts[i].user == jid.user
+            && accounts[i].server == jid.server {
+            matched = true
+        }
+        i = i + 1
+    }
+    if !matched {
+        fail PrimaryLinkError.Authentication
+    }
+}
+
+pub const PRIMARY_QR_DEEP_LINK_PREFIX: str =
+    "https://wa.me/settings/linked_devices#"
+
+// A companion-generated QR carries a one-time ADV secret. It is
+// deliberately not printable or serializable.
+pub struct CompanionQr {
+    pub reference: str,
+    pub noise_public_key: [u8; 32],
+    pub identity_public_key: [u8; 32],
+    pub adv_secret_key: [u8; 32],
+    pub platform: str,
+}
+
+pub fn companion_qr_debug(qr: CompanionQr) -> str {
+    let _ = qr
+    "CompanionQr([REDACTED])"
+}
+
+priv fn is_zero_key(key: [u8; 32]) -> bool {
+    let i: u64 = 0
+    while i < 32 {
+        if key[i] != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn decode_qr_key(value: str) -> [u8; 32] fails { PrimaryLinkError } {
+    if value.len() < 43 || value.len() > 44 {
+        fail PrimaryLinkError.InvalidQr("key length")
+    }
+    let decoded = match base64_decode_any(value.clone()) {
+        Option.Some(bytes) => bytes,
+        Option.None => fail PrimaryLinkError.InvalidQr("base64 key"),
+    }
+    if decoded.len() != 32 {
+        fail PrimaryLinkError.InvalidQr("base64 key")
+    }
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = decoded[i]
+        i = i + 1
+    }
+    out
+}
+
+// The four trailing fields are fixed; a reference can contain
+// commas, so split from the right.
+pub fn companion_qr_parse(input: str) -> CompanionQr
+    fails { PrimaryLinkError } {
+    if input.len() > 8192 {
+        fail PrimaryLinkError.InvalidQr("size limit")
+    }
+    let body = if input.starts_with(PRIMARY_QR_DEEP_LINK_PREFIX) {
+        input[PRIMARY_QR_DEEP_LINK_PREFIX.len()..input.len()].clone()
+    } else {
+        input.clone()
+    }
+    let commas: Vec<u64> = []
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) == 44 {
+            commas.push(i)
+        }
+        i = i + 1
+    }
+    if commas.len() < 4 {
+        fail PrimaryLinkError.InvalidQr("platform")
+    }
+    let n = commas.len()
+    let reference = body[0..commas[n - 4]].clone()
+    let noise = body[commas[n - 4] + 1..commas[n - 3]].clone()
+    let identity = body[commas[n - 3] + 1..commas[n - 2]].clone()
+    let secret = body[commas[n - 2] + 1..commas[n - 1]].clone()
+    let platform = body[commas[n - 1] + 1..body.len()].clone()
+    if !primary_bounded_text(reference.clone(), 4096)
+        || !primary_bounded_text(platform.clone(), 64) {
+        fail PrimaryLinkError.InvalidQr("reference or platform")
+    }
+    let noise_public_key = decode_qr_key(noise)?
+    let identity_public_key = decode_qr_key(identity)?
+    if is_zero_key(noise_public_key) || is_zero_key(identity_public_key) {
+        fail PrimaryLinkError.InvalidQr("zero public key")
+    }
+    CompanionQr {
+        reference,
+        noise_public_key,
+        identity_public_key,
+        adv_secret_key: decode_qr_key(secret)?,
+        platform,
+    }
+}
+
+pub fn companion_qr_from_parts(reference: str,
+                               noise_public_key: [u8; 32],
+                               identity_public_key: [u8; 32],
+                               adv_secret_key: [u8; 32],
+                               platform: str) -> CompanionQr
+    fails { PrimaryLinkError } {
+    if !primary_bounded_text(reference.clone(), 4096)
+        || !primary_bounded_text(platform.clone(), 64)
+        || is_zero_key(noise_public_key)
+        || is_zero_key(identity_public_key) {
+        fail PrimaryLinkError.InvalidQr("reference, platform or public key")
+    }
+    CompanionQr {
+        reference: reference.clone(),
+        noise_public_key,
+        identity_public_key,
+        adv_secret_key,
+        platform: platform.clone(),
+    }
+}
+
+pub const CROCKFORD_ALPHABET: str = "123456789ABCDEFGHJKLMNPQRSTVWXYZ"
+
+pub fn crockford_validate_code(code: str) -> bool {
+    if code.len() != 8 {
+        return false
+    }
+    let i: u64 = 0
+    while i < 8 {
+        let c = code.byte(i)
+        let upper: u8 = if c >= 97 && c <= 122 { c - 32 } else { c }
+        let found = false
+        let j: u64 = 0
+        while j < CROCKFORD_ALPHABET.len() {
+            if CROCKFORD_ALPHABET.byte(j) == upper {
+                found = true
+            }
+            j = j + 1
+        }
+        if !found {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn crockford_encode_code(bytes: Vec<u8>) -> str {
+    let accumulator: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() && i < 5 {
+        accumulator = (accumulator << 8) | bytes[i].to_u64()
+        i = i + 1
+    }
+    let out = ""
+    let shift: u64 = 35
+    while true {
+        let index = (accumulator >> shift) & 31
+        out.push(CROCKFORD_ALPHABET[index..index + 1])
+        if shift == 0 {
+            break
+        }
+        shift = shift - 5
+    }
+    out
+}
+
+// Validated eight-character code; normalized text cannot be
+// formatted or serialized through this type.
+pub struct CompanionPairingCode {
+    pub normalized_len: u64,
+    priv_code: str,
+}
+
+pub fn companion_pairing_code_parse(input: str) -> CompanionPairingCode
+    fails { PrimaryLinkError } {
+    if input.len() > 16 {
+        fail PrimaryLinkError.InvalidInput("pairing code")
+    }
+    let code = ""
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input.byte(i)
+        if c != 45 {
+            if c >= 97 && c <= 122 {
+                code.push(input[i..i + 1].clone())
+                // Uppercase the byte just pushed by rebuilding.
+                let upper = ""
+                let j: u64 = 0
+                while j < code.len() - 1 {
+                    upper.push(code[j..j + 1])
+                    j = j + 1
+                }
+                let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                let index = (c - 97).to_u64()
+                upper.push(letter[index..index + 1])
+                code = upper
+            } else {
+                code.push(input[i..i + 1])
+            }
+        }
+        i = i + 1
+    }
+    if !crockford_validate_code(code.clone()) {
+        fail PrimaryLinkError.InvalidInput("pairing code")
+    }
+    CompanionPairingCode { normalized_len: code.len(), priv_code: code }
+}
+
+pub fn companion_pairing_code_eq(code: CompanionPairingCode,
+                                 normalized: str) -> bool {
+    code.priv_code == normalized
+}
+
+pub fn companion_pairing_code_debug(code: CompanionPairingCode) -> str {
+    let _ = code
+    "CompanionPairingCode([REDACTED])"
+}
+

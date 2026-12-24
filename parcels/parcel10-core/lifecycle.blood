@@ -1,0 +1,741 @@
+namespace parcel10_core
+
+// Connection lifecycle state machine over explicit monotonic
+// milliseconds; transitions return the next state.
+
+pub struct Lifecycle {
+    priv transport: TransportPhase,
+    priv authentication: AuthenticationPhase,
+    priv drive: DriveState,
+    priv desired: DesiredConnection,
+    priv policy: ReconnectPolicy,
+    priv intent: DisconnectIntent,
+    priv generation: u64,
+    priv pause_generation: u64,
+    priv attempt_active: bool,
+    priv pause_exit_pending: bool,
+    priv backoff_attempt: u64,
+    priv penalty: BackoffPenalty,
+    priv ready_reached: bool,
+    priv orphaned: bool,
+    priv close_cause: CloseCause,
+    priv next_operation: u64,
+    priv attempt: Option<AttemptTicket>,
+    priv transport_id: Option<u64>,
+    priv connected_at_ms: Option<u64>,
+    priv pending_backoff: Option<BackoffRequest>,
+    priv cleanup: Option<CleanupTicket>,
+}
+
+pub struct LifecycleSnapshot {
+    pub transport: TransportPhase,
+    pub authentication: AuthenticationPhase,
+    pub drive: DriveState,
+    pub desired: DesiredConnection,
+    pub policy: ReconnectPolicy,
+    pub intent: DisconnectIntent,
+    pub generation: u64,
+    pub pause_generation: u64,
+    pub attempt_active: bool,
+    pub pause_exit_pending: bool,
+    pub backoff_attempt: u64,
+    pub penalty: BackoffPenalty,
+    pub ready_reached: bool,
+    pub orphaned: bool,
+    pub close_cause: CloseCause,
+}
+
+pub fn lifecycle_new(policy: ReconnectPolicy) -> Lifecycle {
+    Lifecycle {
+        transport: TransportPhase.Absent,
+        authentication: AuthenticationPhase.LoggedOut,
+        drive: DriveState.Idle,
+        desired: DesiredConnection.Active,
+        policy,
+        intent: DisconnectIntent.Unexpected,
+        generation: 0,
+        pause_generation: 0,
+        attempt_active: false,
+        pause_exit_pending: false,
+        backoff_attempt: 0,
+        penalty: BackoffPenalty.None,
+        ready_reached: false,
+        orphaned: false,
+        close_cause: CloseCause.Unmarked,
+        next_operation: 1,
+        attempt: Option.None,
+        transport_id: Option.None,
+        connected_at_ms: Option.None,
+        pending_backoff: Option.None,
+        cleanup: Option.None,
+    }
+}
+
+pub fn lifecycle_default() -> Lifecycle {
+    lifecycle_new(ReconnectPolicy.Enabled)
+}
+
+pub fn lifecycle_snapshot(state: Lifecycle) -> LifecycleSnapshot {
+    LifecycleSnapshot {
+        transport: state.transport,
+        authentication: state.authentication,
+        drive: state.drive,
+        desired: state.desired,
+        policy: state.policy,
+        intent: state.intent,
+        generation: state.generation,
+        pause_generation: state.pause_generation,
+        attempt_active: state.attempt_active,
+        pause_exit_pending: state.pause_exit_pending,
+        backoff_attempt: state.backoff_attempt,
+        penalty: state.penalty,
+        ready_reached: state.ready_reached,
+        orphaned: state.orphaned,
+        close_cause: state.close_cause,
+    }
+}
+
+pub fn lifecycle_connected(state: Lifecycle) -> bool {
+    state.transport == TransportPhase.Established
+        || state.transport == TransportPhase.Retiring
+}
+
+pub fn lifecycle_driving(state: Lifecycle) -> bool {
+    state.drive != DriveState.Idle
+}
+
+pub fn lifecycle_paused(state: Lifecycle) -> bool {
+    match state.desired {
+        DesiredConnection.Paused => true,
+        DesiredConnection.Shutdown(was_paused) => was_paused,
+        DesiredConnection.Active => false,
+    }
+}
+
+pub fn lifecycle_is_shutdown(state: Lifecycle) -> bool {
+    match state.desired {
+        DesiredConnection.Shutdown(_) => true,
+        _ => false,
+    }
+}
+
+pub fn lifecycle_penalty_pending(state: Lifecycle) -> bool {
+    state.penalty != BackoffPenalty.None
+}
+
+pub fn lifecycle_can_reach(state: Lifecycle) -> bool {
+    if state.orphaned || !lifecycle_connected(state) || !lifecycle_driving(state)
+        || lifecycle_paused(state) || lifecycle_is_shutdown(state) {
+        return false
+    }
+    if state.intent == DisconnectIntent.Expected
+        || state.intent == DisconnectIntent.ExpectedAndIntentional {
+        return false
+    }
+    match state.authentication {
+        AuthenticationPhase.Admitted(generation) => generation == state.generation,
+        AuthenticationPhase.Ready(generation) => generation == state.generation,
+        _ => false,
+    }
+}
+
+pub fn lifecycle_snapshot_summary(snapshot: LifecycleSnapshot) -> str {
+    let state = Lifecycle {
+        transport: snapshot.transport,
+        authentication: snapshot.authentication,
+        drive: snapshot.drive,
+        desired: snapshot.desired,
+        policy: snapshot.policy,
+        intent: snapshot.intent,
+        generation: snapshot.generation,
+        pause_generation: snapshot.pause_generation,
+        attempt_active: snapshot.attempt_active,
+        pause_exit_pending: snapshot.pause_exit_pending,
+        backoff_attempt: snapshot.backoff_attempt,
+        penalty: snapshot.penalty,
+        ready_reached: snapshot.ready_reached,
+        orphaned: snapshot.orphaned,
+        close_cause: snapshot.close_cause,
+        next_operation: 1,
+        attempt: Option.None,
+        transport_id: Option.None,
+        connected_at_ms: Option.None,
+        pending_backoff: Option.None,
+        cleanup: Option.None,
+    }
+    let auth = match snapshot.authentication {
+        AuthenticationPhase.LoggedOut => "LoggedOut",
+        AuthenticationPhase.Claimed(generation) => "Claimed(${generation})",
+        AuthenticationPhase.Admitted(generation) => "Admitted(${generation})",
+        AuthenticationPhase.Ready(generation) => "Ready(${generation})",
+    }
+    let drive = match snapshot.drive {
+        DriveState.Idle => "Idle",
+        DriveState.Supervisor(lease, phase) => "Supervisor(${lease},${phase.code()})",
+        DriveState.DirectReader(lease) => "DirectReader(${lease})",
+    }
+    let desired = match snapshot.desired {
+        DesiredConnection.Active => "Active",
+        DesiredConnection.Paused => "Paused",
+        DesiredConnection.Shutdown(was_paused) => "Shutdown(${was_paused})",
+    }
+    "transport=${snapshot.transport.code()} auth=${auth} drive=${drive} desired=${desired} policy=${snapshot.policy.code()} intent=${snapshot.intent.code()} gen=${snapshot.generation} pause_gen=${snapshot.pause_generation} attempt=${snapshot.attempt_active} pause_exit=${snapshot.pause_exit_pending} backoff=${snapshot.backoff_attempt} penalty=${lifecycle_penalty_pending(state)} ready=${snapshot.ready_reached} cleanup=${snapshot.orphaned} close=${snapshot.close_cause.code()} connected=${lifecycle_connected(state)} logged_in=${snapshot.authentication != AuthenticationPhase.LoggedOut} paused=${lifecycle_paused(state)} shutdown=${lifecycle_is_shutdown(state)} can_reach=${lifecycle_can_reach(state)}"
+}
+
+pub fn lifecycle_allocate(mut state: Lifecycle) -> u64 fails { LifecycleError } {
+    if state.next_operation == 18446744073709551615 {
+        fail LifecycleError.GenerationExhausted
+    }
+    let id = state.next_operation
+    state.next_operation += 1
+    id
+}
+
+priv fn lifecycle_expect(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.intent = match out.intent {
+        DisconnectIntent.Intentional => DisconnectIntent.ExpectedAndIntentional,
+        DisconnectIntent.ExpectedAndIntentional => DisconnectIntent.ExpectedAndIntentional,
+        _ => DisconnectIntent.Expected,
+    }
+    out
+}
+
+priv fn lifecycle_intentional(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.intent = match out.intent {
+        DisconnectIntent.Expected => DisconnectIntent.ExpectedAndIntentional,
+        DisconnectIntent.ExpectedAndIntentional => DisconnectIntent.ExpectedAndIntentional,
+        _ => DisconnectIntent.Intentional,
+    }
+    out
+}
+
+pub fn lifecycle_connect_refusal(state: Lifecycle) -> bool fails { LifecycleError } {
+    if lifecycle_is_shutdown(state) || state.policy == ReconnectPolicy.Forbidden {
+        fail LifecycleError.Shutdown
+    }
+    if lifecycle_paused(state) {
+        fail LifecycleError.Paused
+    }
+    true
+}
+
+pub fn lifecycle_supervisor_phase(state: Lifecycle, phase: SupervisorPhase) -> Lifecycle {
+    let out = state.clone()
+    match out.drive {
+        DriveState.Supervisor(lease, _) => {
+            out.drive = DriveState.Supervisor(lease, phase)
+        },
+        _ => {},
+    }
+    out
+}
+
+pub fn lifecycle_start_drive(state: Lifecycle, kind: DriveKind) -> (Lifecycle, u64) fails { LifecycleError } {
+    if lifecycle_is_shutdown(state) {
+        fail LifecycleError.Shutdown
+    }
+    if lifecycle_driving(state) {
+        fail LifecycleError.AlreadyDriving
+    }
+    if kind == DriveKind.DirectReader && state.orphaned {
+        fail LifecycleError.CleanupRequired
+    }
+    let out = state.clone()
+    let lease = lifecycle_allocate(mut out)?
+    out.drive = match kind {
+        DriveKind.Supervisor => DriveState.Supervisor(lease, SupervisorPhase.Connecting),
+        DriveKind.DirectReader => DriveState.DirectReader(lease),
+    }
+    if kind == DriveKind.Supervisor && lifecycle_connected(out) {
+        out.orphaned = true
+        out = lifecycle_expect(out)
+    }
+    (out, lease)
+}
+
+pub fn lifecycle_stop_driving(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.drive = DriveState.Idle
+    out
+}
+
+priv fn lifecycle_drive_lease(state: Lifecycle) -> Option<u64> {
+    match state.drive {
+        DriveState.Idle => Option.None,
+        DriveState.Supervisor(lease, _) => Option.Some(lease),
+        DriveState.DirectReader(lease) => Option.Some(lease),
+    }
+}
+
+pub fn lifecycle_release_drive(state: Lifecycle, lease: u64) -> (Lifecycle, bool) {
+    match lifecycle_drive_lease(state) {
+        Option.Some(current) => {
+            if current == lease {
+                (lifecycle_stop_driving(state), true)
+            } else {
+                (state.clone(), false)
+            }
+        },
+        Option.None => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_cancel_drive(state: Lifecycle, lease: u64) -> (Lifecycle, bool) {
+    let needs_cleanup = lifecycle_connected(state)
+        || match state.drive {
+            DriveState.DirectReader(_) => true,
+            DriveState.Supervisor(_, phase) => phase == SupervisorPhase.Reading,
+            DriveState.Idle => false,
+        }
+    let released = lifecycle_release_drive(state, lease)
+    if !released.1 {
+        return released
+    }
+    let out = released.0
+    if needs_cleanup {
+        out.orphaned = true
+        out = lifecycle_expect(out)
+    }
+    (out, true)
+}
+
+pub fn lifecycle_connection_owner(state: Lifecycle) -> Option<u64> {
+    match state.transport_id {
+        Option.Some(id) => Option.Some(id),
+        Option.None => match state.attempt {
+            Option.Some(ticket) => Option.Some(ticket.id),
+            Option.None => Option.None,
+        },
+    }
+}
+
+pub fn lifecycle_begin_cleanup(state: Lifecycle, owner: Option<u64>) -> (Lifecycle, CleanupTicket) fails { LifecycleError } {
+    if state.cleanup.is_some() {
+        fail LifecycleError.AlreadyCleaning
+    }
+    if owner != lifecycle_connection_owner(state) {
+        fail LifecycleError.StaleCompletion
+    }
+    let out = state.clone()
+    let operation = lifecycle_allocate(mut out)?
+    let ticket = CleanupTicket { operation, owner: owner.clone() }
+    out.cleanup = Option.Some(ticket.clone())
+    (out, ticket)
+}
+
+pub fn lifecycle_complete_cleanup(state: Lifecycle, ticket: CleanupTicket) -> (Lifecycle, bool) {
+    match state.cleanup {
+        Option.Some(current) => {
+            if current.operation != ticket.operation {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.cleanup = Option.None
+            if lifecycle_connection_owner(out).is_none() {
+                out.orphaned = false
+            }
+            (out, true)
+        },
+        Option.None => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_cancel_cleanup(state: Lifecycle, ticket: CleanupTicket) -> (Lifecycle, bool) {
+    match state.cleanup {
+        Option.Some(current) => {
+            if current.operation != ticket.operation {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.cleanup = Option.None
+            let owner = lifecycle_connection_owner(out)
+            if owner.is_none() || owner == ticket.owner {
+                out.orphaned = true
+                out = lifecycle_expect(out)
+            }
+            (out, true)
+        },
+        Option.None => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_begin_attempt(state: Lifecycle) -> (Lifecycle, AttemptTicket) fails { LifecycleError } {
+    lifecycle_connect_refusal(state)?
+    if state.orphaned {
+        fail LifecycleError.CleanupRequired
+    }
+    if state.attempt_active {
+        fail LifecycleError.AlreadyConnecting
+    }
+    if lifecycle_connected(state) {
+        fail LifecycleError.AlreadyConnected
+    }
+    let out = state.clone()
+    let id = lifecycle_allocate(mut out)?
+    let ticket = AttemptTicket { id, pause_generation: out.pause_generation }
+    out.attempt = Option.Some(ticket.clone())
+    out.attempt_active = true
+    out.pending_backoff = Option.None
+    if out.penalty == BackoffPenalty.RateLimited {
+        out.penalty = BackoffPenalty.Preserved
+    }
+    out.transport = TransportPhase.Opening
+    out.authentication = AuthenticationPhase.LoggedOut
+    out.ready_reached = false
+    out.intent = DisconnectIntent.Unexpected
+    out = lifecycle_supervisor_phase(out, SupervisorPhase.Connecting)
+    (out, ticket)
+}
+
+pub fn lifecycle_check_attempt(state: Lifecycle, ticket: AttemptTicket) -> bool fails { LifecycleError } {
+    lifecycle_connect_refusal(state)?
+    match state.attempt {
+        Option.Some(current) => {
+            if current.id != ticket.id
+                || current.pause_generation != ticket.pause_generation
+                || ticket.pause_generation != state.pause_generation {
+                fail LifecycleError.StaleCompletion
+            }
+        },
+        Option.None => fail LifecycleError.StaleCompletion,
+    }
+    true
+}
+
+pub fn lifecycle_transport_opened(state: Lifecycle, ticket: AttemptTicket) -> Lifecycle fails { LifecycleError } {
+    lifecycle_check_attempt(state, ticket)?
+    let out = state.clone()
+    out.transport = TransportPhase.Handshaking
+    out
+}
+
+pub fn lifecycle_handshake_ready(state: Lifecycle, ticket: AttemptTicket) -> (Lifecycle, u64) fails { LifecycleError } {
+    lifecycle_check_attempt(state, ticket)?
+    if state.transport != TransportPhase.Opening
+        && state.transport != TransportPhase.Handshaking {
+        fail LifecycleError.InvalidTransition
+    }
+    let out = state.clone()
+    out.transport = TransportPhase.Established
+    out.transport_id = Option.Some(ticket.id)
+    out = lifecycle_supervisor_phase(out, SupervisorPhase.Reading)
+    let generation = out.generation
+    (out, generation)
+}
+
+pub fn lifecycle_finish_attempt(state: Lifecycle, ticket: AttemptTicket) -> (Lifecycle, bool) {
+    match state.attempt {
+        Option.Some(current) => {
+            if current.id != ticket.id {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.attempt = Option.None
+            out.attempt_active = false
+            if out.transport == TransportPhase.Opening
+                || out.transport == TransportPhase.Handshaking {
+                out.transport = TransportPhase.Absent
+            }
+            (out, true)
+        },
+        Option.None => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_claim_authentication(state: Lifecycle) -> (Lifecycle, u64) fails { LifecycleError } {
+    if lifecycle_is_shutdown(state) {
+        fail LifecycleError.Shutdown
+    }
+    if lifecycle_paused(state) {
+        fail LifecycleError.Paused
+    }
+    if state.intent == DisconnectIntent.Expected
+        || state.intent == DisconnectIntent.ExpectedAndIntentional
+        || state.transport != TransportPhase.Established
+        || state.authentication != AuthenticationPhase.LoggedOut {
+        fail LifecycleError.InvalidTransition
+    }
+    let out = state.clone()
+    out.generation = worker_generation_next(out.generation)?
+    out.authentication = AuthenticationPhase.Claimed(out.generation)
+    let generation = out.generation
+    (out, generation)
+}
+
+pub fn lifecycle_admit_authentication(state: Lifecycle, generation: u64, now_ms: u64) -> (Lifecycle, bool) {
+    if lifecycle_is_shutdown(state) || lifecycle_paused(state)
+        || state.intent == DisconnectIntent.Expected
+        || state.intent == DisconnectIntent.ExpectedAndIntentional {
+        return (state.clone(), false)
+    }
+    match state.authentication {
+        AuthenticationPhase.Claimed(current) => {
+            if current != generation {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.authentication = AuthenticationPhase.Admitted(generation)
+            out.close_cause = CloseCause.Unmarked
+            out.connected_at_ms = Option.Some(now_ms)
+            out.penalty = BackoffPenalty.None
+            (out, true)
+        },
+        _ => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_ready(state: Lifecycle, generation: u64) -> (Lifecycle, bool) {
+    if lifecycle_is_shutdown(state) || lifecycle_paused(state)
+        || state.intent == DisconnectIntent.Expected
+        || state.intent == DisconnectIntent.ExpectedAndIntentional {
+        return (state.clone(), false)
+    }
+    match state.authentication {
+        AuthenticationPhase.Admitted(current) => {
+            if current != generation {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.authentication = AuthenticationPhase.Ready(generation)
+            out.ready_reached = true
+            (out, true)
+        },
+        _ => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_mark_ready(state: Lifecycle) -> (Lifecycle, bool) {
+    match state.authentication {
+        AuthenticationPhase.Admitted(generation) => lifecycle_ready(state, generation),
+        AuthenticationPhase.Ready(generation) => lifecycle_ready(state, generation),
+        _ => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_abort_authentication(state: Lifecycle, generation: u64) -> (Lifecycle, bool) {
+    match state.authentication {
+        AuthenticationPhase.Claimed(current) => {
+            if current != generation {
+                return (state.clone(), false)
+            }
+            let out = state.clone()
+            out.authentication = AuthenticationPhase.LoggedOut
+            (out, true)
+        },
+        _ => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_invalidate_authentication(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.authentication = AuthenticationPhase.LoggedOut
+    out
+}
+
+pub fn lifecycle_clear_readiness(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.ready_reached = false
+    out
+}
+
+pub fn lifecycle_advance_worker_generation(state: Lifecycle) -> (Lifecycle, u64) fails { LifecycleError } {
+    let out = state.clone()
+    let previous = out.generation
+    out.generation = worker_generation_next(previous)?
+    (out, previous)
+}
+
+pub fn lifecycle_retire_transport(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.transport_id = Option.None
+    out.transport = TransportPhase.Absent
+    out.authentication = AuthenticationPhase.LoggedOut
+    out.ready_reached = false
+    out
+}
+
+pub fn lifecycle_transport_lost(state: Lifecycle, transport_id: u64) -> (Lifecycle, bool) {
+    match state.transport_id {
+        Option.Some(current) => {
+            if current != transport_id {
+                return (state.clone(), false)
+            }
+            (lifecycle_retire_transport(state), true)
+        },
+        Option.None => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_pause(state: Lifecycle) -> (Lifecycle, bool) fails { LifecycleError } {
+    if lifecycle_is_shutdown(state) || state.policy == ReconnectPolicy.Forbidden {
+        return (state.clone(), false)
+    }
+    let out = state.clone()
+    if out.pause_generation == 18446744073709551615 {
+        fail LifecycleError.GenerationExhausted
+    }
+    out.pause_generation += 1
+    out.desired = DesiredConnection.Paused
+    out.pending_backoff = Option.None
+    out.pause_exit_pending = true
+    if lifecycle_connected(out) {
+        out = lifecycle_intentional(out)
+        out.transport = TransportPhase.Retiring
+    }
+    (out, true)
+}
+
+pub fn lifecycle_resume(state: Lifecycle) -> (Lifecycle, bool) {
+    match state.desired {
+        DesiredConnection.Paused => {
+            let out = state.clone()
+            out.desired = DesiredConnection.Active
+            (out, true)
+        },
+        DesiredConnection.Shutdown(true) => {
+            let out = state.clone()
+            out.desired = DesiredConnection.Shutdown(false)
+            (out, true)
+        },
+        _ => (state.clone(), false),
+    }
+}
+
+pub fn lifecycle_set_reconnect(state: Lifecycle, enabled: bool) -> (Lifecycle, bool) {
+    let previous = state.policy == ReconnectPolicy.Enabled
+    let out = state.clone()
+    if out.policy != ReconnectPolicy.Forbidden {
+        out.policy = if enabled { ReconnectPolicy.Enabled } else { ReconnectPolicy.Disabled }
+    }
+    (out, previous)
+}
+
+pub fn lifecycle_forbid_reconnect(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.policy = ReconnectPolicy.Forbidden
+    out
+}
+
+pub fn lifecycle_expect_disconnect(state: Lifecycle) -> Lifecycle {
+    lifecycle_expect(state)
+}
+
+pub fn lifecycle_clear_expected_disconnect(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.intent = match out.intent {
+        DisconnectIntent.ExpectedAndIntentional => DisconnectIntent.Intentional,
+        DisconnectIntent.Expected => DisconnectIntent.Unexpected,
+        _ => out.intent,
+    }
+    out
+}
+
+pub fn lifecycle_request_intentional_disconnect(state: Lifecycle) -> Lifecycle {
+    lifecycle_intentional(state)
+}
+
+pub fn lifecycle_consume_intentional_disconnect(state: Lifecycle) -> (Lifecycle, bool) {
+    let out = state.clone()
+    let had = match out.intent {
+        DisconnectIntent.ExpectedAndIntentional => {
+            out.intent = DisconnectIntent.Expected
+            true
+        },
+        DisconnectIntent.Intentional => {
+            out.intent = DisconnectIntent.Unexpected
+            true
+        },
+        _ => false,
+    }
+    (out, had)
+}
+
+pub fn lifecycle_mark_pause_exit_pending(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.pause_exit_pending = true
+    out
+}
+
+pub fn lifecycle_consume_pause_exit_pending(state: Lifecycle) -> (Lifecycle, bool) {
+    let out = state.clone()
+    let had = out.pause_exit_pending
+    out.pause_exit_pending = false
+    (out, had)
+}
+
+pub fn lifecycle_request_reconnect(state: Lifecycle, immediate: bool) -> Lifecycle {
+    let out = state.clone()
+    out.pending_backoff = Option.None
+    if immediate {
+        out = lifecycle_expect(out)
+    } else {
+        out = lifecycle_intentional(out)
+        if out.penalty == BackoffPenalty.None {
+            out.penalty = BackoffPenalty.Preserved
+        }
+        out.backoff_attempt = MANUAL_RECONNECT_ATTEMPT
+    }
+    if lifecycle_connected(out) {
+        out.transport = TransportPhase.Retiring
+    }
+    out
+}
+
+pub fn lifecycle_apply_backoff_penalty(state: Lifecycle, steps: u64) -> Lifecycle {
+    if state.penalty == BackoffPenalty.RateLimited {
+        return state.clone()
+    }
+    let out = state.clone()
+    out.pending_backoff = Option.None
+    let total = out.backoff_attempt + steps
+    out.backoff_attempt = if total < out.backoff_attempt {
+        18446744073709551615
+    } else {
+        total
+    }
+    out.penalty = BackoffPenalty.RateLimited
+    out
+}
+
+pub fn lifecycle_shutdown(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.desired = DesiredConnection.Shutdown(lifecycle_paused(out))
+    out.intent = DisconnectIntent.Expected
+    out.drive = DriveState.Idle
+    out.pending_backoff = Option.None
+    if lifecycle_connected(out) {
+        out.transport = TransportPhase.Retiring
+    }
+    out
+}
+
+pub fn lifecycle_reset_backoff(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.close_cause = CloseCause.Unmarked
+    out.backoff_attempt = 0
+    out.connected_at_ms = Option.None
+    out.pending_backoff = Option.None
+    out
+}
+
+pub fn lifecycle_mark_unexpected_close(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.close_cause = CloseCause.Unexpected
+    out
+}
+
+pub fn lifecycle_take_close_cause(state: Lifecycle) -> (Lifecycle, CloseCause) {
+    let out = state.clone()
+    let cause = out.close_cause
+    out.close_cause = CloseCause.Unmarked
+    (out, cause)
+}
+
+pub fn lifecycle_forfeit_stability_anchor(state: Lifecycle) -> Lifecycle {
+    let out = state.clone()
+    out.connected_at_ms = Option.None
+    out
+}
+

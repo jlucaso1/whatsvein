@@ -1,0 +1,502 @@
+namespace parcel10_core
+
+// Registration response pure models: status, wait and delivery
+// hints, challenge decoding and the endpoint-scoped decision.
+// JSON parsing stays with the transport slice; the model holds the
+// extracted fields.
+
+pub enum RegistrationResponseStatus {
+    Ok,
+    Sent,
+    Verified,
+    Fail,
+    Unknown(str),
+}
+
+pub fn RegistrationResponseStatus.code(
+    status: RegistrationResponseStatus) -> str {
+    match status {
+        RegistrationResponseStatus.Ok => "Ok",
+        RegistrationResponseStatus.Sent => "Sent",
+        RegistrationResponseStatus.Verified => "Verified",
+        RegistrationResponseStatus.Fail => "Fail",
+        RegistrationResponseStatus.Unknown(_) => "Unknown",
+    }
+}
+
+pub fn RegistrationResponseStatus.wire(
+    status: RegistrationResponseStatus) -> str {
+    match status {
+        RegistrationResponseStatus.Ok => "ok",
+        RegistrationResponseStatus.Sent => "sent",
+        RegistrationResponseStatus.Verified => "verified",
+        RegistrationResponseStatus.Fail => "fail",
+        RegistrationResponseStatus.Unknown(value) => value.clone(),
+    }
+}
+
+pub fn registration_response_status_from(
+    wire: str) -> RegistrationResponseStatus {
+    match wire {
+        "ok" => RegistrationResponseStatus.Ok,
+        "sent" => RegistrationResponseStatus.Sent,
+        "verified" => RegistrationResponseStatus.Verified,
+        "fail" => RegistrationResponseStatus.Fail,
+        _ => RegistrationResponseStatus.Unknown(wire.clone()),
+    }
+}
+
+pub fn registration_response_status_debug(
+    status: RegistrationResponseStatus) -> str {
+    match status {
+        RegistrationResponseStatus.Unknown(_) => "Unknown([redacted])",
+        _ => status.wire(),
+    }
+}
+
+pub struct RegistrationWaitHints {
+    pub entries: Vec<(str, i64)>,
+}
+
+pub fn registration_wait_hints_new(
+    entries: Vec<(str, i64)>) -> RegistrationWaitHints {
+    RegistrationWaitHints { entries: entries.clone() }
+}
+
+pub fn registration_wait_hints_count(
+    waits: RegistrationWaitHints) -> u64 {
+    waits.entries.len()
+}
+
+pub fn registration_wait_hints_debug(
+    waits: RegistrationWaitHints) -> str {
+    "RegistrationWaitHints { count: ${waits.entries.len()}, .. }"
+}
+
+priv fn wait_hints_get(waits: RegistrationWaitHints,
+                       key: str) -> Option<i64> {
+    let i: u64 = 0
+    while i < waits.entries.len() {
+        if waits.entries[i].0 == key {
+            return Option.Some(waits.entries[i].1)
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+pub fn registration_wait_hints_seconds_for(
+    waits: RegistrationWaitHints,
+    method: VerificationMethod) -> Option<i64> {
+    match wait_hints_get(waits, "${method.wire()}_wait") {
+        Option.Some(value) => if value >= 0 {
+            Option.Some(value)
+        } else {
+            Option.None
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn registration_wait_hints_maximum_seconds(
+    waits: RegistrationWaitHints) -> Option<i64> {
+    let best: Option<i64> = Option.None
+    let i: u64 = 0
+    while i < waits.entries.len() {
+        let value = waits.entries[i].1
+        if value >= 0 {
+            best = match best {
+                Option.Some(current) => Option.Some(
+                    if value > current { value } else { current }),
+                Option.None => Option.Some(value),
+            }
+        }
+        i = i + 1
+    }
+    best
+}
+
+// Signed decimal text only; negative sentinels are retained, never
+// clamped to zero.
+pub fn registration_parse_wait_seconds(text: str) -> i64
+    fails { RegistrationWireError } {
+    if text.is_empty() {
+        fail RegistrationWireError.InvalidResponseField("wait hint")
+    }
+    let negative = text.starts_with("-")
+    let digits = if negative {
+        text[1..text.len()].clone()
+    } else {
+        text.clone()
+    }
+    if digits.is_empty() {
+        fail RegistrationWireError.InvalidResponseField("wait hint")
+    }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < digits.len() {
+        let c = digits.byte(i)
+        if c < 48 || c > 57 {
+            fail RegistrationWireError.InvalidResponseField("wait hint")
+        }
+        let digit = (c - 48).to_u64()
+        if value > (9223372036854775807 - digit) / 10 {
+            fail RegistrationWireError.InvalidResponseField("wait hint")
+        }
+        value = value * 10 + digit
+        i = i + 1
+    }
+    if negative {
+        -value.to_i64()
+    } else {
+        value.to_i64()
+    }
+}
+
+// Known verification-route hints. Strings may include telephone
+// prefixes and have no debug output.
+pub struct RegistrationDeliveryHints {
+    pub code_length: Option<u64>,
+    pub flash_filter: Option<str>,
+    pub flash_prefix: Option<str>,
+    pub flash_country_code: Option<str>,
+    pub flash_timeout_seconds: Option<u64>,
+}
+
+priv fn delivery_hint_text(value: Option<str>, limit: u64) -> bool {
+    match value {
+        Option.None => true,
+        Option.Some(text) => {
+            if text.is_empty() || text.len() > limit {
+                return false
+            }
+            let i: u64 = 0
+            while i < text.len() {
+                let c = text.byte(i)
+                if c < 32 || c == 127 {
+                    return false
+                }
+                i = i + 1
+            }
+            true
+        },
+    }
+}
+
+pub fn registration_delivery_hints_new(
+    code_length: Option<u64>, flash_filter: Option<str>,
+    flash_prefix: Option<str>, flash_country_code: Option<str>,
+    flash_timeout_seconds: Option<u64>) -> RegistrationDeliveryHints
+    fails { RegistrationWireError } {
+    let bad_length = match code_length {
+        Option.Some(value) => value == 0 || value > 32,
+        Option.None => false,
+    }
+    let bad_timeout = match flash_timeout_seconds {
+        Option.Some(value) => value == 0,
+        Option.None => false,
+    }
+    if bad_length || bad_timeout
+        || !delivery_hint_text(flash_filter.clone(), 128)
+        || !delivery_hint_text(flash_prefix.clone(), 64)
+        || !delivery_hint_text(flash_country_code.clone(), 64) {
+        fail RegistrationWireError.InvalidResponseField("delivery hint")
+    }
+    RegistrationDeliveryHints {
+        code_length,
+        flash_filter: flash_filter.clone(),
+        flash_prefix: flash_prefix.clone(),
+        flash_country_code: flash_country_code.clone(),
+        flash_timeout_seconds,
+    }
+}
+
+// Decoded caller-visible challenge inputs, never an automatically
+// solved CAPTCHA. Empty means absent.
+pub fn registration_challenge_decode(value: Option<str>)
+    -> Option<Vec<u8>> fails { RegistrationWireError } {
+    let text = match value.clone() {
+        Option.Some(text) => text,
+        Option.None => return Option.None,
+    }
+    if text.is_empty() {
+        return Option.None
+    }
+    if text.len() > REGISTRATION_RESPONSE_LIMIT {
+        fail RegistrationWireError.SizeLimit
+    }
+    match base64_decode_any(text) {
+        Option.Some(bytes) => Option.Some(bytes),
+        Option.None => fail RegistrationWireError.InvalidChallenge,
+    }
+}
+
+pub fn RegistrationConsentRequirement.code(
+    requirement: RegistrationConsentRequirement) -> str {
+    match requirement {
+        RegistrationConsentRequirement.DateOfBirth => "DateOfBirth",
+        RegistrationConsentRequirement.AppStoreAge => "AppStoreAge",
+        RegistrationConsentRequirement.ParentOrGuardian => "ParentOrGuardian",
+        RegistrationConsentRequirement.Unspecified => "Unspecified",
+        RegistrationConsentRequirement.Unrecognized => "Unrecognized",
+    }
+}
+
+pub enum RegistrationResponseDecision {
+    AccountKeysDiffer,
+    AccountRecognized,
+    CodeSent,
+    Registered,
+    ChallengeRequired,
+    PinRequired,
+    RateLimited,
+    NoRoute,
+    RequiredInput,
+    ConsentRequired(RegistrationConsentRequirement),
+    Blocked,
+    Rejected,
+    Unknown,
+}
+
+pub fn RegistrationResponseDecision.code(
+    decision: RegistrationResponseDecision) -> str {
+    match decision {
+        RegistrationResponseDecision.AccountKeysDiffer => "AccountKeysDiffer",
+        RegistrationResponseDecision.AccountRecognized => "AccountRecognized",
+        RegistrationResponseDecision.CodeSent => "CodeSent",
+        RegistrationResponseDecision.Registered => "Registered",
+        RegistrationResponseDecision.ChallengeRequired => "ChallengeRequired",
+        RegistrationResponseDecision.PinRequired => "PinRequired",
+        RegistrationResponseDecision.RateLimited => "RateLimited",
+        RegistrationResponseDecision.NoRoute => "NoRoute",
+        RegistrationResponseDecision.RequiredInput => "RequiredInput",
+        RegistrationResponseDecision.ConsentRequired(requirement) => "ConsentRequired:${requirement.code()}",
+        RegistrationResponseDecision.Blocked => "Blocked",
+        RegistrationResponseDecision.Rejected => "Rejected",
+        RegistrationResponseDecision.Unknown => "Unknown",
+    }
+}
+
+pub struct RegistrationResponseModel {
+    pub status: Option<RegistrationResponseStatus>,
+    pub reason: Option<str>,
+    pub login: Option<str>,
+    pub challenge_present: bool,
+    pub waits: RegistrationWaitHints,
+    pub retry_after: Option<i64>,
+    pub delivery_hints: Option<RegistrationDeliveryHints>,
+    pub pending: Option<str>,
+    pub blocked: bool,
+    pub paa_pending: Option<str>,
+    pub unknown_count: u64,
+}
+
+pub fn registration_response_model_new(
+    status: Option<RegistrationResponseStatus>, reason: Option<str>,
+    login: Option<str>, challenge_present: bool,
+    waits: RegistrationWaitHints, retry_after: Option<i64>,
+    delivery_hints: Option<RegistrationDeliveryHints>,
+    pending: Option<str>, blocked: bool, paa_pending: Option<str>,
+    unknown_count: u64) -> RegistrationResponseModel {
+    RegistrationResponseModel {
+        status: status.clone(),
+        reason: reason.clone(),
+        login: login.clone(),
+        challenge_present,
+        waits: waits.clone(),
+        retry_after,
+        delivery_hints: delivery_hints.clone(),
+        pending: pending.clone(),
+        blocked,
+        paa_pending: paa_pending.clone(),
+        unknown_count,
+    }
+}
+
+pub fn registration_response_debug(
+    response: RegistrationResponseModel) -> str {
+    "RegistrationResponse { status_present: ${response.status.is_some()}, reason_present: ${response.reason.is_some()}, challenge_present: ${response.challenge_present}, wait_hint_count: ${response.waits.entries.len()}, unknown_field_count: ${response.unknown_count}, .. }"
+}
+
+// Positive preferred-method wait, maximum positive known method
+// wait, then positive retry_after. Inspecting this never schedules
+// a retry.
+pub fn registration_response_wait_hint_seconds(
+    response: RegistrationResponseModel,
+    preferred: Option<VerificationMethod>) -> Option<i64> {
+    match preferred {
+        Option.Some(method) => {
+            match registration_wait_hints_seconds_for(
+                response.waits.clone(), method) {
+                Option.Some(value) => if value > 0 {
+                    return Option.Some(value)
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    let known: Vec<str> = [
+        "sms_wait", "voice_wait", "wa_old_wait", "flash_wait",
+        "email_otp_wait", "send_sms_wait", "silent_auth_wait",
+    ]
+    let best: Option<i64> = Option.None
+    let i: u64 = 0
+    while i < known.len() {
+        match wait_hints_get(response.waits.clone(), known[i].clone()) {
+            Option.Some(value) => if value > 0 {
+                best = match best {
+                    Option.Some(current) => Option.Some(
+                        if value > current { value } else { current }),
+                    Option.None => Option.Some(value),
+                }
+            },
+            Option.None => {},
+        }
+        i = i + 1
+    }
+    match best {
+        Option.Some(value) => Option.Some(value),
+        Option.None => match response.retry_after {
+            Option.Some(value) => if value > 0 {
+                Option.Some(value)
+            } else {
+                Option.None
+            },
+            Option.None => Option.None,
+        },
+    }
+}
+
+priv fn eq_ignore_case(a: str, b: str) -> bool {
+    wire_ascii_lower(a) == wire_ascii_lower(b)
+}
+
+priv fn reason_is_any(reason: str, options: Vec<str>) -> bool {
+    let i: u64 = 0
+    while i < options.len() {
+        if eq_ignore_case(reason.clone(), options[i].clone()) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Endpoint-aware semantic decision. Unknown status and reasons
+// remain unknown rather than success-shaped defaults.
+pub fn registration_response_decision(
+    response: RegistrationResponseModel,
+    endpoint: RegistrationEndpointPath) -> RegistrationResponseDecision {
+    let reason = match response.reason.clone() {
+        Option.Some(value) => value,
+        Option.None => "",
+    }
+    if response.blocked
+        || (endpoint == RegistrationEndpointPath.Consent
+            && reason == "blocked")
+        || reason == "underage_blocked" || reason == "impossible_blocked"
+        || reason == "parent_blocked" {
+        return RegistrationResponseDecision.Blocked
+    }
+    let pending = response.pending.clone()
+    let consent: Option<RegistrationConsentRequirement> =
+        if reason == "consent_minor"
+            || reason == "consent_parent_linking_ineligible"
+            || reason == "consent_parent_linking_already_registered" {
+            Option.Some(RegistrationConsentRequirement.ParentOrGuardian)
+        } else {
+            match pending.clone() {
+                Option.Some(value) => if value == "youth_consent"
+                    || value == "parent_verification" {
+                    Option.Some(
+                        RegistrationConsentRequirement.ParentOrGuardian)
+                } else if value == "dob" {
+                    Option.Some(RegistrationConsentRequirement.DateOfBirth)
+                } else if value == "app_store_age" {
+                    Option.Some(RegistrationConsentRequirement.AppStoreAge)
+                } else if reason == "consent" {
+                    Option.Some(RegistrationConsentRequirement.Unrecognized)
+                } else {
+                    Option.None
+                },
+                Option.None => if reason == "consent" {
+                    Option.Some(RegistrationConsentRequirement.Unspecified)
+                } else {
+                    Option.None
+                },
+            }
+        }
+    match consent {
+        Option.Some(requirement) => return RegistrationResponseDecision.ConsentRequired(requirement),
+        Option.None => {},
+    }
+    let paa = match response.paa_pending.clone() {
+        Option.Some(value) => !value.is_empty(),
+        Option.None => false,
+    }
+    if pending.is_some()
+        || (endpoint == RegistrationEndpointPath.Consent && paa) {
+        return RegistrationResponseDecision.RequiredInput
+    }
+    if response.challenge_present {
+        return RegistrationResponseDecision.ChallengeRequired
+    }
+    if reason_is_any(reason.clone(),
+                     ["2fa_required", "security_code",
+                      "two_factor_required"]) {
+        return RegistrationResponseDecision.PinRequired
+    }
+    let status_wire = match response.status.clone() {
+        Option.Some(status) => status.wire(),
+        Option.None => "",
+    }
+    let rate_options: Vec<str> = [
+        "too_recent", "too_many", "too_many_guesses",
+        "too_many_all_methods",
+    ]
+    if reason_is_any(reason.clone(), rate_options.clone())
+        || reason_is_any(status_wire.clone(), rate_options) {
+        return RegistrationResponseDecision.RateLimited
+    }
+    if eq_ignore_case(reason.clone(), "no_routes")
+        || eq_ignore_case(status_wire.clone(), "no_routes") {
+        return RegistrationResponseDecision.NoRoute
+    }
+    let success = match response.status.clone() {
+        Option.Some(RegistrationResponseStatus.Ok) => true,
+        Option.Some(RegistrationResponseStatus.Sent) => true,
+        Option.Some(RegistrationResponseStatus.Verified) => true,
+        _ => false,
+    }
+    if success && !reason.is_empty() {
+        return RegistrationResponseDecision.Unknown
+    }
+    if success {
+        return match endpoint {
+            RegistrationEndpointPath.Code => RegistrationResponseDecision.CodeSent,
+            RegistrationEndpointPath.Register => RegistrationResponseDecision.Registered,
+            RegistrationEndpointPath.Challenge => RegistrationResponseDecision.Registered,
+            RegistrationEndpointPath.Security => RegistrationResponseDecision.Registered,
+            RegistrationEndpointPath.Exist => match response.status.clone() {
+                Option.Some(RegistrationResponseStatus.Ok) => RegistrationResponseDecision.AccountRecognized,
+                _ => RegistrationResponseDecision.Unknown,
+            },
+            RegistrationEndpointPath.Consent => match response.status.clone() {
+                Option.Some(RegistrationResponseStatus.Ok) => if response.login.is_some() {
+                    RegistrationResponseDecision.Registered
+                } else {
+                    RegistrationResponseDecision.Unknown
+                },
+                _ => RegistrationResponseDecision.Unknown,
+            },
+        }
+    }
+    if endpoint == RegistrationEndpointPath.Exist && reason == "incorrect" {
+        return RegistrationResponseDecision.AccountKeysDiffer
+    }
+    match response.status.clone() {
+        Option.Some(RegistrationResponseStatus.Fail) => RegistrationResponseDecision.Rejected,
+        _ => RegistrationResponseDecision.Unknown,
+    }
+}

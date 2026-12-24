@@ -1,0 +1,746 @@
+namespace parcel10_core
+
+// Signal-cache flush engine: ordered sessions, identities, and
+// sender-keys phases over explicit record states and a backend
+// service effect, consumed-prekey probing and retirement, deletion
+// marker restore, the pre-wire gate, and the coalesced scheduler
+// word. Checkout and journal internals stay with the cache model.
+
+pub const SIGNAL_FLUSH_WINDOW_MS: u64 = 25
+pub const SIGNAL_FLUSH_RETRY_CEILING_MS: u64 = 5000
+pub const FLUSH_RUNNING: u64 = 1
+pub const FLUSH_DIRTY: u64 = 2
+
+pub fn SignalCacheFlushError.code(e: SignalCacheFlushError) -> str {
+    match e {
+        SignalCacheFlushError.Store(_) => "Store",
+        SignalCacheFlushError.SenderKeyDeletion(_) => "SenderKeyDeletion",
+        SignalCacheFlushError.InvalidIdentity(_, _) => "InvalidIdentity",
+        SignalCacheFlushError.SenderKeySerialization(_, _) => "SenderKeySerialization",
+    }
+}
+
+pub enum FlushPhase {
+    Sessions,
+    Identities,
+    SenderKeys,
+}
+
+pub fn FlushPhase.code(phase: FlushPhase) -> str {
+    match phase {
+        FlushPhase.Sessions => "Sessions",
+        FlushPhase.Identities => "Identities",
+        FlushPhase.SenderKeys => "SenderKeys",
+    }
+}
+
+pub fn flush_phase_order() -> Vec<str> {
+    ["Sessions", "Identities", "SenderKeys"]
+}
+
+@derive(Copy, Eq)
+pub enum FlushEntryKind {
+    Present,
+    Absent,
+    Missing,
+    CheckedOut,
+}
+
+pub fn FlushEntryKind.code(entry: FlushEntryKind) -> str {
+    match entry {
+        FlushEntryKind.Present => "Present",
+        FlushEntryKind.Absent => "Absent",
+        FlushEntryKind.Missing => "Missing",
+        FlushEntryKind.CheckedOut => "CheckedOut",
+    }
+}
+
+pub struct FlushRecordState {
+    pub address: str,
+    pub entry: FlushEntryKind,
+    pub version: u64,
+    pub dirty: bool,
+    pub deleted: bool,
+    pub gate_pending: bool,
+    pub reservation_pending: bool,
+    pub wire_snapshot: bool,
+}
+
+pub struct FlushWrite {
+    pub address: str,
+    pub version: u64,
+}
+
+pub struct FlushBatch {
+    pub writes: Vec<FlushWrite>,
+    pub deletes: Vec<str>,
+}
+
+pub fn flush_batch_summary(batch: FlushBatch) -> str {
+    let writes: Vec<str> = []
+    for write in batch.writes {
+        writes.push("${write.address}:${write.version}")
+    }
+    "${str_list_join(writes, ",")}|${str_list_join(batch.deletes, ",")}"
+}
+
+priv fn flush_bool_digit(value: bool) -> str {
+    if value { "1" } else { "0" }
+}
+
+pub fn flush_records_summary(records: Vec<FlushRecordState>) -> str {
+    if records.is_empty() {
+        return "-"
+    }
+    let parts: Vec<str> = []
+    for record in records {
+        parts.push("${record.address}:${record.entry.code()}:v${record.version}:d${flush_bool_digit(record.dirty)}x${flush_bool_digit(record.deleted)}g${flush_bool_digit(record.gate_pending)}r${flush_bool_digit(record.reservation_pending)}w${flush_bool_digit(record.wire_snapshot)}")
+    }
+    str_list_join(parts, ";")
+}
+
+priv fn flush_writeable(phase: FlushPhase, record: FlushRecordState) -> bool {
+    match phase {
+        FlushPhase.Sessions => record.entry == FlushEntryKind.Present
+            || (record.entry == FlushEntryKind.CheckedOut && record.wire_snapshot),
+        _ => record.entry == FlushEntryKind.Present,
+    }
+}
+
+pub fn flush_collect(phase: FlushPhase, records: Vec<FlushRecordState>) -> FlushBatch {
+    let writes: Vec<FlushWrite> = []
+    let deletes: Vec<str> = []
+    for record in records {
+        if record.dirty && flush_writeable(phase, record) {
+            writes.push(FlushWrite { address: record.address.clone(), version: record.version })
+        }
+        let deleted = match phase {
+            FlushPhase.SenderKeys => record.dirty && record.entry == FlushEntryKind.Absent,
+            _ => record.deleted,
+        }
+        if deleted {
+            deletes.push(record.address.clone())
+        }
+    }
+    FlushBatch { writes, deletes }
+}
+
+// A write clears only the version it carried; a record dirtied again
+// after collection keeps its flags for the next flush.
+pub fn flush_apply_writes(phase: FlushPhase, records: Vec<FlushRecordState>, writes: Vec<FlushWrite>, success: bool) -> Vec<FlushRecordState> {
+    if !success {
+        return records.clone()
+    }
+    let out = records.clone()
+    for write in writes {
+        for i in 0..out.len() {
+            if out[i].address == write.address && out[i].version == write.version
+                && flush_writeable(phase, out[i]) {
+                out[i].dirty = false
+                match phase {
+                    FlushPhase.Sessions => {
+                        out[i].reservation_pending = false
+                        if out[i].entry == FlushEntryKind.CheckedOut {
+                            out[i].wire_snapshot = false
+                        }
+                    },
+                    FlushPhase.Identities => {},
+                    FlushPhase.SenderKeys => {
+                        out[i].gate_pending = false
+                    },
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn flush_apply_deletes(phase: FlushPhase, records: Vec<FlushRecordState>, deletes: Vec<str>, success: bool) -> (Vec<FlushRecordState>, Vec<str>) {
+    if !success {
+        return (records.clone(), [])
+    }
+    let out = records.clone()
+    let acked: Vec<str> = []
+    for address in deletes {
+        for i in 0..out.len() {
+            if out[i].address == address && out[i].entry == FlushEntryKind.Absent {
+                match phase {
+                    FlushPhase.Sessions => {
+                        out[i].deleted = false
+                        out[i].reservation_pending = false
+                    },
+                    FlushPhase.Identities => {
+                        out[i].deleted = false
+                        out[i].dirty = false
+                    },
+                    FlushPhase.SenderKeys => {
+                        out[i].dirty = false
+                        out[i].gate_pending = false
+                    },
+                }
+                acked.push(address.clone())
+            }
+        }
+    }
+    (out, acked)
+}
+
+@derive(Copy, Eq)
+pub enum PrekeyProbe {
+    Needed,
+    Durable,
+    Deferred,
+}
+
+pub fn PrekeyProbe.code(probe: PrekeyProbe) -> str {
+    match probe {
+        PrekeyProbe.Needed => "Needed",
+        PrekeyProbe.Durable => "Durable",
+        PrekeyProbe.Deferred => "Deferred",
+    }
+}
+
+pub fn prekey_probe(intent_current: bool, dirty: bool, deleted: bool, entry: FlushEntryKind) -> PrekeyProbe {
+    if !intent_current || dirty || deleted || entry == FlushEntryKind.CheckedOut {
+        PrekeyProbe.Deferred
+    } else if entry == FlushEntryKind.Present {
+        PrekeyProbe.Durable
+    } else {
+        PrekeyProbe.Needed
+    }
+}
+
+pub fn prekey_probe_backend(probe: PrekeyProbe, row_present: bool, row_decodes: bool, explicitly_absent: bool) -> PrekeyProbe {
+    match probe {
+        PrekeyProbe.Needed => {
+            if (row_present && row_decodes) || (!row_present && explicitly_absent) {
+                PrekeyProbe.Durable
+            } else {
+                PrekeyProbe.Deferred
+            }
+        },
+        _ => probe,
+    }
+}
+
+pub fn prekey_retire_decision(live: PrekeyProbe, snapshot: PrekeyProbe) -> bool {
+    match live {
+        PrekeyProbe.Durable => true,
+        PrekeyProbe.Deferred => false,
+        PrekeyProbe.Needed => snapshot == PrekeyProbe.Durable,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ConsumedPrekey {
+    Classic(u64),
+    Kyber(u64),
+}
+
+pub struct ConsumedPrekeyIntent {
+    pub prekey: ConsumedPrekey,
+    pub address: str,
+    pub intent_current: bool,
+}
+
+pub fn consumed_prekey_intents_summary(intents: Vec<ConsumedPrekeyIntent>) -> str {
+    let parts: Vec<str> = []
+    for intent in intents {
+        match intent.prekey {
+            ConsumedPrekey.Classic(id) => parts.push("Classic:${id}:${intent.address}"),
+            ConsumedPrekey.Kyber(id) => parts.push("Kyber:${id}:${intent.address}"),
+        }
+    }
+    str_list_join(parts, ",")
+}
+
+pub struct FlushSessionRow {
+    pub address: str,
+    pub decodes: bool,
+}
+
+pub struct FlushBackendScript {
+    pub failures: Vec<str>,
+    pub rows: Vec<FlushSessionRow>,
+    pub error_message: str,
+}
+
+pub struct FlushBackendOutcome {
+    pub ok: bool,
+    pub error: str,
+    pub row: Option<bool>,
+}
+
+pub service SignalFlushBackend {
+    fn put_sessions(writes: Vec<FlushWrite>, retire_kyber: Vec<u64>) -> FlushBackendOutcome;
+    fn delete_sessions(deletes: Vec<str>) -> FlushBackendOutcome;
+    fn get_session_row(address: str) -> FlushBackendOutcome;
+    fn remove_classic_prekeys(ids: Vec<u64>) -> FlushBackendOutcome;
+    fn remove_kyber_prekeys(ids: Vec<u64>) -> FlushBackendOutcome;
+    fn put_identities(writes: Vec<FlushWrite>) -> FlushBackendOutcome;
+    fn delete_identities(deletes: Vec<str>) -> FlushBackendOutcome;
+    fn put_sender_keys(writes: Vec<FlushWrite>) -> FlushBackendOutcome;
+    fn delete_sender_keys(deletes: Vec<str>) -> FlushBackendOutcome;
+}
+
+pub struct FlushBackendMemoryState {
+    pub script: FlushBackendScript,
+    pub calls: Vec<str>,
+}
+
+pub fn flush_backend_memory(script: FlushBackendScript) -> std.sync.Shared<std.sync.Mutex<FlushBackendMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(FlushBackendMemoryState {
+        script: script.clone(),
+        calls: [],
+    }))
+}
+
+pub fn flush_backend_calls(cell: std.sync.Shared<std.sync.Mutex<FlushBackendMemoryState>>) -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+priv fn flush_backend_step(mut state: FlushBackendMemoryState, name: str, log: str) -> FlushBackendOutcome {
+    state.calls.push(log.clone())
+    let failed = false
+    for failure in state.script.failures {
+        if failure == name {
+            failed = true
+        }
+    }
+    FlushBackendOutcome {
+        ok: !failed,
+        error: if failed { state.script.error_message.clone() } else { "" },
+        row: Option.None,
+    }
+}
+
+pub layer SignalFlushBackend.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<FlushBackendMemoryState>>,
+): SignalFlushBackend {
+    fn put_sessions(writes: Vec<FlushWrite>, retire_kyber: Vec<u64>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "put_sessions", "put_sessions") }
+    }
+    fn delete_sessions(deletes: Vec<str>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "delete_sessions", "delete_sessions") }
+    }
+    fn get_session_row(address: str) -> FlushBackendOutcome {
+        cell.with_mutex { mut state =>
+            let outcome = flush_backend_step(mut state, "get_session_row", "get_session_row:${address}")
+            let row: Option<bool> = Option.None
+            for candidate in state.script.rows {
+                if candidate.address == address {
+                    row = Option.Some(candidate.decodes)
+                }
+            }
+            FlushBackendOutcome { ok: outcome.ok, error: outcome.error.clone(), row }
+        }
+    }
+    fn remove_classic_prekeys(ids: Vec<u64>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "remove_classic_prekeys", "remove_classic_prekeys") }
+    }
+    fn remove_kyber_prekeys(ids: Vec<u64>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "remove_kyber_prekeys", "remove_kyber_prekeys") }
+    }
+    fn put_identities(writes: Vec<FlushWrite>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "put_identities", "put_identities") }
+    }
+    fn delete_identities(deletes: Vec<str>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "delete_identities", "delete_identities") }
+    }
+    fn put_sender_keys(writes: Vec<FlushWrite>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "put_sender_keys", "put_sender_keys") }
+    }
+    fn delete_sender_keys(deletes: Vec<str>) -> FlushBackendOutcome {
+        cell.with_mutex { mut state => flush_backend_step(mut state, "delete_sender_keys", "delete_sender_keys") }
+    }
+}
+
+pub struct FlushEngineResult {
+    pub sessions: Vec<FlushRecordState>,
+    pub identities: Vec<FlushRecordState>,
+    pub sender_keys: Vec<FlushRecordState>,
+    pub deleted_acked: Vec<str>,
+    pub retired_classic: Vec<u64>,
+    pub retired_kyber: Vec<u64>,
+    pub remaining_prekeys: Vec<ConsumedPrekeyIntent>,
+    pub error: Option<str>,
+}
+
+priv fn flush_find_record(records: Vec<FlushRecordState>, address: str) -> Option<FlushRecordState> {
+    for record in records {
+        if record.address == address {
+            return Option.Some(record.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn flush_probe_for(sessions: Vec<FlushRecordState>, intent: ConsumedPrekeyIntent) -> PrekeyProbe {
+    match flush_find_record(sessions, intent.address) {
+        Option.Some(record) => prekey_probe(
+            intent.intent_current, record.dirty, record.deleted, record.entry),
+        Option.None => prekey_probe(
+            intent.intent_current, false, false, FlushEntryKind.Missing),
+    }
+}
+
+priv fn flush_contains(values: Vec<str>, wanted: str) -> bool {
+    for value in values {
+        if value == wanted {
+            return true
+        }
+    }
+    false
+}
+
+// A deferred retirement after its deletion was acknowledged must not
+// lose the tombstone: the marker is restored so a later flush can
+// finish the retirement.
+priv fn flush_restore_markers(sessions: Vec<FlushRecordState>, acked: Vec<str>, remaining: Vec<ConsumedPrekeyIntent>) -> Vec<FlushRecordState> {
+    let out = sessions.clone()
+    for intent in remaining {
+        if flush_contains(acked, intent.address) {
+            let found = false
+            for i in 0..out.len() {
+                if out[i].address == intent.address {
+                    found = true
+                    if out[i].entry == FlushEntryKind.Absent {
+                        out[i].deleted = true
+                    }
+                }
+            }
+            if !found {
+                out.push(FlushRecordState {
+                    address: intent.address.clone(),
+                    entry: FlushEntryKind.Absent,
+                    version: 0,
+                    dirty: false,
+                    deleted: true,
+                    gate_pending: false,
+                    reservation_pending: false,
+                    wire_snapshot: false,
+                })
+            }
+        }
+    }
+    out
+}
+
+pub fn signal_flush_engine(sessions_in: Vec<FlushRecordState>, identities_in: Vec<FlushRecordState>, sender_keys_in: Vec<FlushRecordState>, prekeys_in: Vec<ConsumedPrekeyIntent>) -> FlushEngineResult needs { SignalFlushBackend } {
+    let sessions = sessions_in.clone()
+    let identities = identities_in.clone()
+    let sender_keys = sender_keys_in.clone()
+    let remaining = prekeys_in.clone()
+    let deleted_acked: Vec<str> = []
+    let retired_classic: Vec<u64> = []
+    let retired_kyber: Vec<u64> = []
+    let error: Option<str> = Option.None
+    let snapshots: Vec<PrekeyProbe> = []
+    for intent in remaining {
+        snapshots.push(flush_probe_for(sessions, intent))
+    }
+
+    // Sessions phase; a failure stops the flush before later phases.
+    let batch = flush_collect(FlushPhase.Sessions, sessions)
+    let batch_kyber: Vec<u64> = []
+    for intent in remaining {
+        match intent.prekey {
+            ConsumedPrekey.Kyber(id) => {
+                match flush_find_record(sessions, intent.address) {
+                    Option.Some(record) => {
+                        if record.dirty && flush_writeable(FlushPhase.Sessions, record) {
+                            batch_kyber.push(id)
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            ConsumedPrekey.Classic(_) => {},
+        }
+    }
+    if !batch.writes.is_empty() {
+        let outcome = SignalFlushBackend.put_sessions(batch.writes.clone(), batch_kyber.clone())
+        if !outcome.ok {
+            error = Option.Some(outcome.error.clone())
+        } else {
+            sessions = flush_apply_writes(FlushPhase.Sessions, sessions, batch.writes, true)
+            if !batch_kyber.is_empty() {
+                let kept: Vec<ConsumedPrekeyIntent> = []
+                let kept_snapshots: Vec<PrekeyProbe> = []
+                for i in 0..remaining.len() {
+                    let retire = false
+                    match remaining[i].prekey {
+                        ConsumedPrekey.Kyber(id) => {
+                            for wanted in batch_kyber {
+                                if wanted == id {
+                                    retire = true
+                                }
+                            }
+                        },
+                        ConsumedPrekey.Classic(_) => {},
+                    }
+                    if retire {
+                        retired_kyber.push(match remaining[i].prekey {
+                            ConsumedPrekey.Kyber(id) => id,
+                            ConsumedPrekey.Classic(id) => id,
+                        })
+                    } else {
+                        kept.push(remaining[i].clone())
+                        kept_snapshots.push(snapshots[i])
+                    }
+                }
+                remaining = kept
+                snapshots = kept_snapshots
+            }
+        }
+    }
+    if error.is_none() && !batch.deletes.is_empty() {
+        let outcome = SignalFlushBackend.delete_sessions(batch.deletes.clone())
+        if !outcome.ok {
+            error = Option.Some(outcome.error.clone())
+        } else {
+            let applied = flush_apply_deletes(FlushPhase.Sessions, sessions, batch.deletes, true)
+            sessions = applied.0
+            for address in applied.1 {
+                deleted_acked.push(address.clone())
+            }
+        }
+    }
+
+    // Consumed-prekey retirement against the post-write state.
+    if error.is_none() && !remaining.is_empty() {
+        let classic_ids: Vec<u64> = []
+        let kyber_ids: Vec<u64> = []
+        let deferred: Vec<ConsumedPrekeyIntent> = []
+        for i in 0..remaining.len() {
+            let intent = remaining[i].clone()
+            let live = flush_probe_for(sessions, intent)
+            let effective = live
+            if live == PrekeyProbe.Needed {
+                let outcome = SignalFlushBackend.get_session_row(intent.address.clone())
+                if !outcome.ok {
+                    error = Option.Some(outcome.error.clone())
+                    break
+                }
+                let explicitly_absent = flush_contains(deleted_acked, intent.address)
+                    || match flush_find_record(sessions, intent.address) {
+                        Option.Some(record) => record.entry == FlushEntryKind.Absent,
+                        Option.None => false,
+                    }
+                effective = prekey_probe_backend(
+                    live, outcome.row.is_some(),
+                    match outcome.row {
+                        Option.Some(decodes) => decodes,
+                        Option.None => false,
+                    },
+                    explicitly_absent)
+            }
+            if prekey_retire_decision(effective, snapshots[i]) {
+                match intent.prekey {
+                    ConsumedPrekey.Classic(id) => classic_ids.push(id),
+                    ConsumedPrekey.Kyber(id) => kyber_ids.push(id),
+                }
+            } else {
+                deferred.push(intent.clone())
+            }
+        }
+        if error.is_some() {
+            sessions = flush_restore_markers(sessions, deleted_acked, remaining)
+        } else {
+            let classic_done = classic_ids.is_empty()
+            let kyber_done = kyber_ids.is_empty()
+            if !classic_ids.is_empty() {
+                let outcome = SignalFlushBackend.remove_classic_prekeys(classic_ids.clone())
+                if !outcome.ok {
+                    error = Option.Some(outcome.error.clone())
+                } else {
+                    classic_done = true
+                    for id in classic_ids {
+                        retired_classic.push(id)
+                    }
+                }
+            }
+            if error.is_none() && !kyber_ids.is_empty() {
+                let outcome = SignalFlushBackend.remove_kyber_prekeys(kyber_ids.clone())
+                if !outcome.ok {
+                    error = Option.Some(outcome.error.clone())
+                } else {
+                    kyber_done = true
+                    for id in kyber_ids {
+                        retired_kyber.push(id)
+                    }
+                }
+            }
+            let kept: Vec<ConsumedPrekeyIntent> = []
+            for intent in remaining {
+                let was_deferred = false
+                for candidate in deferred {
+                    if candidate.address == intent.address
+                        && candidate.prekey == intent.prekey {
+                        was_deferred = true
+                    }
+                }
+                let removed = match intent.prekey {
+                    ConsumedPrekey.Classic(_) => classic_done && !was_deferred,
+                    ConsumedPrekey.Kyber(_) => kyber_done && !was_deferred,
+                }
+                if !removed {
+                    kept.push(intent.clone())
+                }
+            }
+            remaining = kept
+            sessions = flush_restore_markers(sessions, deleted_acked, remaining)
+        }
+    }
+
+    // Identities phase; a failure leaves sender keys untouched.
+    if error.is_none() {
+        let identity_batch = flush_collect(FlushPhase.Identities, identities)
+        if !identity_batch.writes.is_empty() {
+            let outcome = SignalFlushBackend.put_identities(identity_batch.writes.clone())
+            if !outcome.ok {
+                error = Option.Some(outcome.error.clone())
+            } else {
+                identities = flush_apply_writes(
+                    FlushPhase.Identities, identities, identity_batch.writes, true)
+            }
+        }
+        if error.is_none() && !identity_batch.deletes.is_empty() {
+            let outcome = SignalFlushBackend.delete_identities(identity_batch.deletes.clone())
+            if !outcome.ok {
+                error = Option.Some(outcome.error.clone())
+            } else {
+                identities = flush_apply_deletes(
+                    FlushPhase.Identities, identities, identity_batch.deletes, true).0
+            }
+        }
+    }
+
+    // Sender-key writes and deletes are independent; the first error
+    // is kept, and a deletion error is wrapped when it is first.
+    if error.is_none() {
+        let sender_batch = flush_collect(FlushPhase.SenderKeys, sender_keys)
+        if !sender_batch.writes.is_empty() {
+            let outcome = SignalFlushBackend.put_sender_keys(sender_batch.writes.clone())
+            if !outcome.ok {
+                error = Option.Some(outcome.error.clone())
+            } else {
+                sender_keys = flush_apply_writes(
+                    FlushPhase.SenderKeys, sender_keys, sender_batch.writes, true)
+            }
+        }
+        if !sender_batch.deletes.is_empty() {
+            let outcome = SignalFlushBackend.delete_sender_keys(sender_batch.deletes.clone())
+            if !outcome.ok {
+                if error.is_none() {
+                    error = Option.Some("sender-key deletion failed: ${outcome.error}")
+                }
+            } else {
+                sender_keys = flush_apply_deletes(
+                    FlushPhase.SenderKeys, sender_keys, sender_batch.deletes, true).0
+            }
+        }
+    }
+
+    FlushEngineResult {
+        sessions,
+        identities,
+        sender_keys,
+        deleted_acked,
+        retired_classic,
+        retired_kyber,
+        remaining_prekeys: remaining,
+        error,
+    }
+}
+
+pub fn pack_flush_state(generation: u64, flags: u64) -> u64 {
+    (generation << 2) | flags
+}
+
+pub fn flush_state_generation(word: u64) -> u64 {
+    word >> 2
+}
+
+pub fn flush_state_flags(word: u64) -> u64 {
+    word & 3
+}
+
+pub fn flush_worker_armed(word: u64) -> bool {
+    word & FLUSH_RUNNING != 0
+}
+
+pub enum FlushScheduleDecision {
+    Arm,
+    MarkDirty,
+    NoOp,
+}
+
+pub fn FlushScheduleDecision.code(decision: FlushScheduleDecision) -> str {
+    match decision {
+        FlushScheduleDecision.Arm => "Arm",
+        FlushScheduleDecision.MarkDirty => "MarkDirty",
+        FlushScheduleDecision.NoOp => "NoOp",
+    }
+}
+
+pub fn flush_schedule(word: u64, lane_generation: u64, live_generation: u64) -> (u64, FlushScheduleDecision) {
+    if lane_generation != live_generation {
+        return (word, FlushScheduleDecision.NoOp)
+    }
+    let current = flush_state_generation(word)
+    if current > lane_generation {
+        (word, FlushScheduleDecision.NoOp)
+    } else if current == lane_generation && flush_worker_armed(word) {
+        (word | FLUSH_DIRTY, FlushScheduleDecision.MarkDirty)
+    } else {
+        (pack_flush_state(lane_generation, FLUSH_RUNNING), FlushScheduleDecision.Arm)
+    }
+}
+
+pub enum FlushSettleDecision {
+    Exit,
+    RunAgain,
+    StandDown,
+}
+
+pub fn FlushSettleDecision.code(decision: FlushSettleDecision) -> str {
+    match decision {
+        FlushSettleDecision.Exit => "Exit",
+        FlushSettleDecision.RunAgain => "RunAgain",
+        FlushSettleDecision.StandDown => "StandDown",
+    }
+}
+
+pub fn flush_settle(word: u64, generation: u64) -> (u64, FlushSettleDecision) {
+    if flush_state_generation(word) != generation {
+        (word, FlushSettleDecision.StandDown)
+    } else if word & FLUSH_DIRTY != 0 {
+        (pack_flush_state(generation, FLUSH_RUNNING), FlushSettleDecision.RunAgain)
+    } else {
+        (pack_flush_state(generation, 0), FlushSettleDecision.Exit)
+    }
+}
+
+pub fn flush_retry_backoff_ms(current: u64) -> u64 {
+    let doubled = current * 2
+    if doubled < current || doubled > SIGNAL_FLUSH_RETRY_CEILING_MS {
+        SIGNAL_FLUSH_RETRY_CEILING_MS
+    } else {
+        doubled
+    }
+}
+
+pub fn try_needs_pre_wire_flush(session_gate: bool, sender_gate: bool, pending_restores: bool) -> Option<bool> {
+    if session_gate || sender_gate {
+        Option.Some(true)
+    } else if pending_restores {
+        Option.None
+    } else {
+        Option.Some(false)
+    }
+}
+
+pub fn pre_wire_flush_required(session_gate: bool, sender_gate: bool) -> bool {
+    session_gate || sender_gate
+}

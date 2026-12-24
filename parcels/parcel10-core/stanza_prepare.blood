@@ -1,0 +1,568 @@
+namespace parcel10_core
+
+pub struct ResolvedGroupDevices {
+    pub devices: Vec<Jid>,
+    pub frozen: Vec<(Jid, Jid)>,
+    pub phash_memo: Option<(Jid, str)>,
+}
+
+pub fn resolved_group_devices_new(devices: Vec<Jid>) -> ResolvedGroupDevices {
+    ResolvedGroupDevices { devices: devices.clone(), frozen: [], phash_memo: Option.None }
+}
+
+priv fn cmp_str_order(a: str, b: str) -> i64 {
+    if a == b {
+        return 0
+    }
+    let limit = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..limit {
+        if a.byte(i) != b.byte(i) {
+            if a.byte(i) < b.byte(i) {
+                return -1
+            }
+            return 1
+        }
+    }
+    if a.len() < b.len() {
+        -1
+    } else {
+        1
+    }
+}
+
+priv fn cmp_device_order(a: Jid, b: Jid) -> i64 {
+    let first = cmp_str_order(a.user.clone(), b.user.clone())
+    if first != 0 {
+        return first
+    }
+    let second = server_discriminant(a.server) - server_discriminant(b.server)
+    if second != 0 {
+        if second < 0 {
+            return -1
+        }
+        return 1
+    }
+    if a.device != b.device {
+        if a.device < b.device {
+            return -1
+        }
+        return 1
+    }
+    if a.integrator != b.integrator {
+        if a.integrator < b.integrator {
+            return -1
+        }
+        return 1
+    }
+    if a.agent != b.agent {
+        if a.agent < b.agent {
+            return -1
+        }
+        return 1
+    }
+    0
+}
+
+pub fn resolved_group_devices_with_frozen(devices: Vec<Jid>, frozen: Vec<(Jid, Jid)>) -> ResolvedGroupDevices {
+    let devices = sort_dedup_by_device(devices.clone())
+    let sorted: Vec<(Jid, Jid)> = []
+    for pair in frozen {
+        let at = sorted.len()
+        for i in 0..sorted.len() {
+            if at == sorted.len() && cmp_device_order(pair.0.clone(), sorted[i].0.clone()) < 0 {
+                at = i
+            }
+        }
+        try { sorted.insert(at, pair.clone())? } catch { _ => sorted.push(pair.clone()) }
+    }
+    let kept: Vec<(Jid, Jid)> = []
+    for pair in sorted {
+        let duplicate = false
+        for prior in kept {
+            if cmp_device_order(prior.0.clone(), pair.0.clone()) == 0 {
+                duplicate = true
+            }
+        }
+        if duplicate {
+            continue
+        }
+        if jid_eq(pair.0.clone(), pair.1.clone()) {
+            continue
+        }
+        let present = false
+        for device in devices {
+            if jid_eq(device.clone(), pair.0.clone()) {
+                present = true
+            }
+        }
+        if present {
+            kept.push(pair.clone())
+        }
+    }
+    ResolvedGroupDevices { devices: devices, frozen: kept, phash_memo: Option.None }
+}
+
+pub fn resolved_group_frozen_for(resolved: ResolvedGroupDevices, device: Jid) -> Option<Jid> {
+    frozen_signal_for_pairs(resolved.frozen.clone(), device.clone())
+}
+
+pub fn resolved_group_phash(resolved: ResolvedGroupDevices, own: Jid) -> Option<str> {
+    match resolved.phash_memo {
+        Option.Some(pair) => {
+            if jid_eq(pair.0.clone(), own.clone()) {
+                return Option.Some(pair.1.clone())
+            }
+        },
+        Option.None => {},
+    }
+    let set = build_group_phash_set(resolved.devices.clone(), own.clone())
+    try { Option.Some(participant_list_hash(set)?) } catch { _ => Option.None }
+}
+
+pub fn resolved_group_debug(resolved: ResolvedGroupDevices) -> str {
+    let warm = resolved.phash_memo.is_some()
+    "ResolvedGroupDevices { devices: ${resolved.devices.len()}, frozen_signal_addresses: ${resolved.frozen.len()}, phash_warm: ${warm} }"
+}
+
+pub struct DmSignalAddressing {
+    pub encryption: Vec<Jid>,
+    pub lock_keys: Vec<Jid>,
+}
+
+pub struct ResolvedDmDevices {
+    pub partitioned: PartitionedDmDevices,
+    pub phash_memo: Option<str>,
+    pub signal: Option<DmSignalAddressing>,
+}
+
+pub fn resolved_dm_devices_new(all: Vec<Jid>, own: Jid, own_lid: Option<Jid>) -> ResolvedDmDevices {
+    ResolvedDmDevices {
+        partitioned: partition_dm_devices(all.clone(), own.clone(), own_lid.clone()),
+        phash_memo: Option.None,
+        signal: Option.None,
+    }
+}
+
+pub fn resolved_dm_devices(resolved: ResolvedDmDevices) -> Vec<Jid> {
+    resolved.partitioned.devices.clone()
+}
+
+pub fn resolved_dm_recipient_devices(resolved: ResolvedDmDevices) -> Vec<Jid> {
+    partitioned_recipient_devices(resolved.partitioned.clone())
+}
+
+pub fn resolved_dm_own_other_devices(resolved: ResolvedDmDevices) -> Vec<Jid> {
+    partitioned_own_other_devices(resolved.partitioned.clone())
+}
+
+pub fn resolved_dm_phash(resolved: ResolvedDmDevices) -> (ResolvedDmDevices, Option<str>) {
+    match resolved.phash_memo {
+        Option.Some(hash) => return (resolved.clone(), Option.Some(hash.clone())),
+        Option.None => {},
+    }
+    let hash: Option<str> = try {
+        Option.Some(participant_list_hash(resolved_dm_devices(resolved.clone()))?)
+    } catch { _ => Option.None }
+    let out = resolved.clone()
+    out.phash_memo = hash.clone()
+    (out, hash)
+}
+
+pub fn resolved_dm_signal_or_init(resolved: ResolvedDmDevices, addressing: DmSignalAddressing) -> (ResolvedDmDevices, Option<DmSignalAddressing>) {
+    if addressing.encryption.len() != resolved_dm_devices(resolved.clone()).len() {
+        return (resolved.clone(), Option.Some(addressing.clone()))
+    }
+    if resolved.signal.is_some() {
+        return (resolved.clone(), Option.None)
+    }
+    let out = resolved.clone()
+    out.signal = Option.Some(addressing.clone())
+    (out, Option.None)
+}
+
+pub fn resolved_dm_debug(resolved: ResolvedDmDevices) -> str {
+    let warm = resolved.phash_memo.is_some()
+    "ResolvedDmDevices { devices: ${resolved_dm_devices(resolved.clone()).len()}, recipients: ${resolved_dm_recipient_devices(resolved.clone()).len()}, phash_warm: ${warm} }"
+}
+
+pub fn dm_stanza_node(to: Jid, id: str, stanza_type: str, peer_recipient_pn: Option<Jid>, edit: Option<EditAttribute>, participant_nodes: Vec<StanzaNode>, device_identity: Option<Vec<u8>>, reporting_node: Option<StanzaNode>, extra_nodes: Vec<StanzaNode>) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "to", value: to.render() },
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr { key: "type", value: stanza_type.clone() },
+    ]
+    match peer_recipient_pn {
+        Option.Some(pn) => attrs.push(StanzaAttr { key: "peer_recipient_pn", value: pn.render() }),
+        Option.None => {},
+    }
+    match edit {
+        Option.Some(value) => {
+            if value != EditAttribute.Empty {
+                attrs.push(StanzaAttr { key: "edit", value: EditAttribute.wire(value.clone()) })
+            }
+        },
+        Option.None => {},
+    }
+    let children: Vec<StanzaNode> = [stanza_node("participants", [], participant_nodes.clone())]
+    match device_identity {
+        Option.Some(bytes) => children.push(stanza_bytes_node("device-identity", [], bytes.clone())),
+        Option.None => {},
+    }
+    match reporting_node {
+        Option.Some(node) => children.push(node.clone()),
+        Option.None => {},
+    }
+    for node in extra_nodes {
+        children.push(node.clone())
+    }
+    stanza_node("message", attrs, children)
+}
+
+pub fn dm_device_identity_lenient(includes_prekey: bool, account: Option<Vec<u8>>, role: SenderIdentityRole) -> Option<Vec<u8>> {
+    try {
+        needs_device_identity_for_role(includes_prekey, account.clone(), role.clone())?
+    } catch { _ => Option.None }
+}
+
+@derive(Eq)
+pub enum DmFanoutDecision {
+    Proceed,
+    EncryptionFailed,
+    Unresolved,
+    NoOwnDevice,
+}
+
+pub fn dm_fanout_decision_code(decision: DmFanoutDecision) -> str {
+    match decision {
+        DmFanoutDecision.Proceed => "Proceed",
+        DmFanoutDecision.EncryptionFailed => "EncryptionFailed",
+        DmFanoutDecision.Unresolved => "Unresolved",
+        DmFanoutDecision.NoOwnDevice => "NoOwnDevice",
+    }
+}
+
+pub fn dm_fanout_decision(recipient_devices: u64, recipient_nodes: u64, to: Jid, own: Jid, own_lid: Option<Jid>, allow_own_only: bool, own_other_count: u64, total_nodes: u64, total_devices: u64) -> DmFanoutDecision {
+    if recipient_devices > 0 && recipient_nodes == 0 {
+        return DmFanoutDecision.EncryptionFailed
+    }
+    if recipient_devices == 0
+        && !jid_matches_user_or_lid(to.clone(), own.clone(), own_lid.clone())
+        && (!allow_own_only || own_other_count == 0) {
+        return DmFanoutDecision.Unresolved
+    }
+    if total_nodes == 0 && total_devices > 0 {
+        return DmFanoutDecision.NoOwnDevice
+    }
+    DmFanoutDecision.Proceed
+}
+
+pub fn dm_recipient_address_split(addresses: Option<Vec<Jid>>, total: u64, recipient_count: u64) -> (Vec<Jid>, Vec<Jid>) {
+    match addresses {
+        Option.Some(list) => {
+            if list.len() != total {
+                let empty: Vec<Jid> = []
+                return (empty.clone(), empty)
+            }
+            (list.slice(0, recipient_count), list.slice(recipient_count, list.len()))
+        },
+        Option.None => {
+            let empty: Vec<Jid> = []
+            (empty.clone(), empty)
+        },
+    }
+}
+
+pub fn dm_message_secret_decision(override_used: bool, secret: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    if override_used {
+        Option.None
+    } else {
+        secret.clone()
+    }
+}
+
+pub fn group_own_sending_jid(mode: AddressingMode, own: Jid, own_lid: Jid) -> Jid {
+    match mode {
+        AddressingMode.Lid => own_lid.clone(),
+        AddressingMode.Pn => own.clone(),
+    }
+}
+
+pub fn group_enc_node(ciphertext: Vec<u8>, mediatype: Option<str>, hide: bool) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "v", value: "2" },
+        StanzaAttr { key: "type", value: "skmsg" },
+    ]
+    match mediatype {
+        Option.Some(value) => attrs.push(StanzaAttr { key: "mediatype", value: value.clone() }),
+        Option.None => {},
+    }
+    if hide {
+        attrs.push(StanzaAttr { key: "decrypt-fail", value: "hide" })
+    }
+    stanza_bytes_node("enc", attrs, ciphertext.clone())
+}
+
+pub fn group_stanza_node(to: Jid, id: str, stanza_type: str, mode: AddressingMode, edit: Option<EditAttribute>, phash: Option<str>, children: Vec<StanzaNode>) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "to", value: to.render() },
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr { key: "type", value: stanza_type.clone() },
+    ]
+    if !to.is_status_broadcast() {
+        attrs.push(StanzaAttr { key: "addressing_mode", value: AddressingMode.wire(mode) })
+    }
+    match edit {
+        Option.Some(value) => {
+            if value != EditAttribute.Empty {
+                attrs.push(StanzaAttr { key: "edit", value: EditAttribute.wire(value.clone()) })
+            }
+        },
+        Option.None => {},
+    }
+    match phash {
+        Option.Some(value) => attrs.push(StanzaAttr { key: "phash", value: value.clone() }),
+        Option.None => {},
+    }
+    stanza_node("message", attrs, children.clone())
+}
+
+pub enum GroupDistributionDecision {
+    None,
+    Targets(Vec<Jid>),
+    Resolve,
+    MissingTargets,
+}
+
+pub fn group_distribution_decision_code(decision: GroupDistributionDecision) -> str {
+    match decision {
+        GroupDistributionDecision.None => "None",
+        GroupDistributionDecision.Targets(_) => "Targets",
+        GroupDistributionDecision.Resolve => "Resolve",
+        GroupDistributionDecision.MissingTargets => "MissingTargets",
+    }
+}
+
+pub fn group_distribution_decision(targets: Option<Vec<Jid>>, force: bool, policy: SenderKeyDistributionPolicy) -> GroupDistributionDecision {
+    let has_targets = match targets {
+        Option.Some(list) => !list.is_empty(),
+        Option.None => false,
+    }
+    if policy == SenderKeyDistributionPolicy.Required && !has_targets {
+        return GroupDistributionDecision.MissingTargets
+    }
+    match targets {
+        Option.Some(list) => {
+            if list.is_empty() {
+                GroupDistributionDecision.None
+            } else {
+                GroupDistributionDecision.Targets(list.clone())
+            }
+        },
+        Option.None => {
+            if force {
+                GroupDistributionDecision.Resolve
+            } else {
+                GroupDistributionDecision.None
+            }
+        },
+    }
+}
+
+pub struct GroupSetupFailure {
+    pub code: str,
+    pub had_unregistered: bool,
+}
+
+pub fn group_setup_failure_code(failure: GroupSetupFailure) -> str {
+    failure.code.clone()
+}
+
+pub fn group_session_setup_failure(policy: SenderKeyDistributionPolicy, has_primary_target: bool, server_code: u64) -> GroupSetupFailure {
+    if policy == SenderKeyDistributionPolicy.PrimaryRequired && has_primary_target {
+        return GroupSetupFailure { code: "RequiredDistribution", had_unregistered: false }
+    }
+    if policy == SenderKeyDistributionPolicy.Required {
+        return GroupSetupFailure { code: "SessionSetup", had_unregistered: false }
+    }
+    GroupSetupFailure {
+        code: "Continue",
+        had_unregistered: server_code == UNREGISTERED_DEVICE_CODE,
+    }
+}
+
+pub struct RequiredDistributionGate {
+    pub cause_code: str,
+    pub encrypted: u64,
+    pub required: u64,
+    pub stale_users: Vec<str>,
+    pub primary_source_code: str,
+}
+
+pub fn group_required_distribution_check(policy: SenderKeyDistributionPolicy, distribution: Vec<Jid>, encrypted: Vec<Jid>, first_error: Option<DeviceEncryptionError>, first_is_primary: bool, had_unregistered: bool, rejected: Vec<Jid>, mode: AddressingMode, lid_map: Vec<(str, str)>) -> Option<RequiredDistributionGate> {
+    if policy == SenderKeyDistributionPolicy.PrimaryRequired {
+        if encrypted.len() == distribution.len() {
+            return Option.None
+        }
+        let primaries: u64 = 0
+        let encrypted_primaries: u64 = 0
+        for device in distribution {
+            if device.device == 0 {
+                primaries += 1
+                for hit in encrypted {
+                    if jid_eq(hit.clone(), device.clone()) {
+                        encrypted_primaries += 1
+                    }
+                }
+            }
+        }
+        if encrypted_primaries == primaries {
+            return Option.None
+        }
+        let primary_source_code = ""
+        if first_is_primary {
+            match first_error {
+                Option.Some(error) => primary_source_code = DeviceEncryptionError.code(error.clone()),
+                Option.None => {},
+            }
+        }
+        return Option.Some(RequiredDistributionGate {
+            cause_code: "PrimaryIncomplete",
+            encrypted: encrypted_primaries,
+            required: primaries,
+            stale_users: stale_users_for(had_unregistered, rejected.clone(), Option.Some(distribution.clone()), encrypted.clone(), mode, lid_map.clone()),
+            primary_source_code: primary_source_code,
+        })
+    }
+    if policy == SenderKeyDistributionPolicy.Required {
+        if encrypted.len() == distribution.len() && first_error.is_none() {
+            return Option.None
+        }
+        let cause_code = if first_error.is_some() { "Device" } else { "Incomplete" }
+        return Option.Some(RequiredDistributionGate {
+            cause_code: cause_code,
+            encrypted: encrypted.len(),
+            required: distribution.len(),
+            stale_users: stale_users_for(had_unregistered, rejected.clone(), Option.Some(distribution.clone()), encrypted.clone(), mode, lid_map.clone()),
+            primary_source_code: "",
+        })
+    }
+    Option.None
+}
+
+pub fn group_device_identity(policy: SenderKeyDistributionPolicy, includes_prekey: bool, account: Option<Vec<u8>>, role: SenderIdentityRole) -> Option<Vec<u8>> fails { DeviceIdentityError } {
+    if policy == SenderKeyDistributionPolicy.Required {
+        needs_device_identity_for_role(includes_prekey, account.clone(), role.clone())?
+    } else {
+        dm_device_identity_lenient(includes_prekey, account.clone(), role.clone())
+    }
+}
+
+pub fn group_skdm_report_devices(is_status: bool, distribution: Vec<Jid>, encrypted: Vec<Jid>) -> Vec<Jid> {
+    if is_status {
+        encrypted.clone()
+    } else {
+        retain_reportable_sender_key_devices(distribution.clone(), encrypted.clone())
+    }
+}
+
+pub fn peer_preflight(role: SenderIdentityRole, account_present: bool, pkmsg_would: bool) -> bool fails { PeerStanzaError } {
+    let valid = try {
+        sender_identity_role_validate(role.clone())?
+    } catch { e => fail PeerStanzaError.DeviceIdentity(DeviceIdentityError.message(e)) }
+    if sender_identity_role_requires_account(role.clone()) && !account_present && pkmsg_would {
+        fail PeerStanzaError.MissingDeviceIdentity
+    }
+    valid
+}
+
+pub fn peer_stanza_node(to: Jid, id: str, enc_type: str, ciphertext: Vec<u8>, device_identity: Option<Vec<u8>>, options: PeerMessageOptions) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "to", value: to.render() },
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr { key: "type", value: "text" },
+        StanzaAttr { key: "category", value: "peer" },
+        StanzaAttr { key: "push_priority", value: PushPriority.wire(options.push_priority) },
+    ]
+    match options.privacy_sensitive {
+        Option.Some(value) => attrs.push(StanzaAttr { key: "privacy_sensitive", value: PrivacySensitiveType.wire(value) }),
+        Option.None => {},
+    }
+    let children: Vec<StanzaNode> = [
+        stanza_empty_node("meta", [StanzaAttr { key: "appdata", value: "default" }]),
+        stanza_bytes_node("enc", [
+            StanzaAttr { key: "v", value: "2" },
+            StanzaAttr { key: "type", value: enc_type.clone() },
+        ], ciphertext.clone()),
+    ]
+    match device_identity {
+        Option.Some(bytes) => children.push(stanza_bytes_node("device-identity", [], bytes.clone())),
+        Option.None => {},
+    }
+    stanza_node("message", attrs, children)
+}
+
+pub fn ensure_status_participants(node: StanzaNode, participants: Vec<Jid>) -> StanzaNode {
+    let children = stanza_children(node.clone())
+    let participants_index: Option<u64> = Option.None
+    for i in 0..children.len() {
+        if children[i].tag == "participants" && participants_index.is_none() {
+            participants_index = Option.Some(i)
+        }
+    }
+    match participants_index {
+        Option.Some(index) => {
+            let existing = stanza_children(children[index].clone())
+            let existing_users: Vec<str> = []
+            for child in existing {
+                match stanza_attr(child.clone(), "jid") {
+                    Option.Some(value) => {
+                        let parsed: Option<Jid> = try { Option.Some(parse_jid(value.clone())?) } catch { _ => Option.None }
+                        match parsed {
+                            Option.Some(jid) => existing_users.push(jid.user.clone()),
+                            Option.None => {},
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+            let additions: Vec<StanzaNode> = []
+            for participant in participants {
+                if !existing_users.contains(participant.user.clone()) {
+                    additions.push(stanza_node("to", [
+                        StanzaAttr { key: "jid", value: participant.to_non_ad().render() },
+                    ], []))
+                }
+            }
+            let updated = children[index].clone()
+            match updated.content {
+                StanzaContent.Nodes(nodes) => {
+                    let merged = nodes.clone()
+                    for addition in additions {
+                        merged.push(addition.clone())
+                    }
+                    updated.content = StanzaContent.Nodes(merged)
+                },
+                _ => {
+                    if !additions.is_empty() {
+                        updated.content = StanzaContent.Nodes(additions.clone())
+                    }
+                },
+            }
+            children[index] = updated
+            stanza_node(node.tag.clone(), node.attrs.clone(), children)
+        },
+        Option.None => {
+            let entries: Vec<StanzaNode> = []
+            for participant in participants {
+                entries.push(stanza_node("to", [
+                    StanzaAttr { key: "jid", value: participant.to_non_ad().render() },
+                ], []))
+            }
+            let out: Vec<StanzaNode> = [stanza_node("participants", [], entries)]
+            for child in children {
+                out.push(child.clone())
+            }
+            stanza_node(node.tag.clone(), node.attrs.clone(), out)
+        },
+    }
+}

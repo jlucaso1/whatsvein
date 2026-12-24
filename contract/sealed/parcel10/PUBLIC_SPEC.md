@@ -744,3 +744,730 @@ retry HKDF info is `WhatsApp Media Retry Notification`, IV size
 else `GeneralError`; result type `SUCCESS` requires a direct path,
 `NOT_FOUND` and `DECRYPTION_ERROR` map directly, anything else is
 `GeneralError`; the returned stanza id must be present and equal.
+
+## Slice 10e: encryption and stanza preparation, AB props, client payload
+
+Oracle pin and rules as above. Checks append after the 900 checks
+of slices 10a to 10d, which stay byte-identical. Mobile, history
+sync, media and the session and sync engines stay out, as do
+libsignal cipher operations, prekey bundle processing,
+reporting-token generation, plaintext padding and transport.
+Proto messages, stanza nodes, account identity and device props
+bytes are explicit models; protobuf encoding of the client
+payload and device props is in scope.
+
+### Stanza node model
+
+`StanzaAttr { key, value }`, `StanzaContent` is `Bytes(Vec<u8>)`,
+`Nodes(Vec<StanzaNode>)` or `Empty`, `StanzaNode { tag, attrs,
+content }`. `stanza_node(tag, attrs, children)`,
+`stanza_bytes_node(tag, attrs, bytes)`, `stanza_empty_node(tag,
+attrs)`, `stanza_attr(node, key)`, `stanza_children(node)`.
+`stanza_render(node)` is canonical: `<tag k="v">children</tag>`,
+bytes content as lowercase hex, `Empty` as `<tag k="v"/>`, an
+empty child list as `<tag k="v"></tag>`; attribute values escape
+`&`, `<`, `>` and `"`. Attribute order is insertion order.
+
+### Proto message classification (`send/classify.rs`, `types/message.rs`)
+
+`ProtoMessage` is a field-presence model of `wa::Message`:
+`fields` holds set field names in oracle snake_case, `wrappers`
+holds `ProtoWrapper { field, inner }` for nested messages, and
+scalar slots carry the values classification reads:
+`protocol_type`, `secret_enc_type`, `matched_text`,
+`reaction_text`, `peer_request_type`, `member_label_set`,
+`member_label`, `protocol_edited_message`,
+`protocol_key_from_me`, `protocol_key_id`, `keep_key_from_me`,
+`keep_undo`, `video_gif_playback`, `audio_ptt`,
+`location_is_live`, `poll_update_vote`, the four inline
+`image/video/audio/ptv_view_once` flags, and the chat-theme and
+member-label builder slots. `proto_empty()`,
+`proto_with_fields(fields)`, `proto_wrap(field, inner)`,
+`proto_wrap_empty(field)`, `proto_has_field(msg, field)` (fields
+or wrappers), `proto_wrapper_inner(msg, field)`.
+
+`classified_wrapper_fields()` is the 25-field ordered table from
+`proto_helpers.rs`; `history_wrapper_fields()` adds
+`edited_message`, `bot_task_message`,
+`newsletter_admin_profile_status_message`,
+`bot_platform_registration_success_message`,
+`device_sent_message` and `comment_message` (31).
+`contains_group_history_payload` is true for a set
+`message_history_bundle` or `message_history_notice` at any
+history-wrapper depth. `unwrap_message` descends classified
+wrappers in table order, then `device_sent_message`, repeating;
+a wrapper without an inner stops the walk, and `edited_message`
+is never unwrapped. `is_chat_theme_setting` is a protocol
+message of type `ChatThemeSetting`.
+
+`stanza_type_from_message` unwraps, then reaction, event,
+secret-encrypted edit kinds, poll, chat theme as media, the
+oracle text field list (payment family included), poll result
+snapshots as text, extended text as media only with non-blank
+matched text, else media. `media_type_from_message` checks a
+top-level or bot-forwarded lottie sticker before unwrapping,
+then chat theme, image, video or gif, ptv, audio or ptt,
+document, sticker, sticker pack, location or live location,
+live location, vcard, contact array, url (extended text with
+non-blank matched text, group invite), list, list response,
+buttons response, order, product, native flow response, group
+history bundle, else absent. Buttons messages map to absent.
+
+`message_meta_from_message` returns an optional `meta` node.
+Metadata content peels device-sent first, then classified
+wrappers, tracking view-once wrappers; an empty wrapper or a
+chain past `PROTO_RECURSION_LIMIT` (100) yields no meta. The
+primary attribute is polltype creation or vote, event_type
+creation, response or edit, or appdata member_tag with
+tag_reason user_delete for an absent or empty label and
+user_update otherwise. `view_once="true"` needs a media leaf
+(image, video, audio or ptv) plus a view-once wrapper or the
+inline flag, image taking precedence over video over audio
+over ptv. No primary and no view-once means no node.
+
+`PushPriority` is `high` or `high_force`;
+`PrivacySensitiveType` is `1` for on-demand.
+`PeerMessageOptions { push_priority, privacy_sensitive }` with
+`peer_options_default` and `peer_options_high` (high, absent),
+`peer_options_high_force`, `peer_options_high_force_on_demand`.
+`peer_message_options_from_message` reads the unwrapped
+protocol peer-data request type: history sync on demand is
+high-force on-demand; link preview, placeholder resend and
+companion nonce fetch are high-force; anything else defaults.
+
+`should_hide_decrypt_fail` unwraps and covers reaction, enc
+reaction, pin, edited, keep, enc event response, poll vote,
+history notice, conditional reveal, secret event and poll
+edits, bot request welcome, and protocol ephemeral sync
+response, group member label change, chat theme setting,
+message unschedule or an edited protocol message.
+`should_hide_decrypt_fail_for_send(edit, msg)` also hides for
+any edit attribute except empty, admin revoke and sender
+revoke. `is_bot_request_welcome_message` follows the oracle
+bot-invoke and direct protocol forms.
+`status_carries_privacy_meta` is false only for an unwrapped
+revoke or reaction; `status_revoke_target_id` is the protocol
+key id of an unwrapped revoke.
+
+`EditAttribute` wire values are empty, `1` message edit, `2`
+pin, `3` admin edit, `7` sender revoke, `8` admin revoke, and
+unknown values verbatim. `edit_attribute_infer(msg)` unwraps,
+then pin, edited, protocol unschedule as sender revoke,
+protocol revoke by key from-me, protocol message edit or
+edited protocol message, secret message or event edit, empty
+reaction text as sender revoke, and keep undo from self as
+sender revoke, else absent. `envelope_is_coherent` needs a
+known stanza type: hide coheres only with reaction or a poll
+vote, show only with text, media, media-notify or poll.
+
+`build_member_label_message(label, ts_secs)` is a protocol
+message of type `GroupMemberLabelChange` carrying the label
+and second timestamp. `build_clear_chat_theme_message(ts_ms)`
+and `build_chat_theme_setting_message(color_scheme, clear,
+ts_ms)` are protocol chat-theme settings with a millisecond
+timestamp; theme validation stays with the chat-theme types.
+
+### Encryption preparation (`send/encrypt.rs`)
+
+Constants: `UNREGISTERED_DEVICE_CODE` 406,
+`ENCRYPT_FANOUT_CONCURRENCY` 16, `INLINE_ENCRYPT_DEVICES` 5.
+`ServerErrorInfo { code, text, error_type, backoff }`.
+`SessionSetupError` is `Signal(message)` or
+`Resolver(message, Option<ServerErrorInfo>)` with code, message
+and `session_setup_server_error`. `DeviceEncryptionError` is
+`Encrypt(address, source)`, `SessionSetup(address, source)`,
+`Resolver(message, Option<ServerErrorInfo>)`, `TaskCanceled` or
+`NoCiphertext`, with the oracle messages; source summaries are
+the source strings as given.
+
+`PrimaryDeviceIdentityPolicy` is `Omit` (default) or
+`AttachWhenAvailable`. `SenderIdentityRole` is `Companion`
+(default), `MobilePrimary(policy)` or `Unknown`.
+`DeviceIdentityError` is `UnknownRole` or `MissingAccount` with
+the oracle messages. Validation rejects `Unknown` before any
+other rule. `needs_device_identity_for_role(includes_prekey,
+account_bytes, role)` fails typed: no prekey or primary-omit
+yields absent, primary-attach yields the account bytes when
+present, companion requires them. `needs_device_identity` is
+the companion form. Account bytes are the encoded ADV identity
+as given; encoding stays with the proto parcel.
+
+`EncryptOneResult { enc_type, is_prekey, pq_session,
+ciphertext }`, `EncryptedDevice { device_jid, enc_type,
+is_prekey, pq_session, ciphertext }`. `RecordedErrors { first,
+first_is_primary, primary }`: recording keeps the first failure
+overall and the first later primary failure when the first was
+not primary; `recorded_errors_record_primary` fills only the
+primary slot; `recorded_errors_primary_source` prefers the
+primary slot, else the first error when it was primary.
+`EncryptOutcome` is `Encrypted(one)`, `Skipped` or
+`Failed(error)`. `encrypt_fold(devices, outcomes,
+already_counted, had_unregistered, rejected)` zips devices with
+outcomes into `EncryptForDevicesRaw { devices,
+includes_prekey_message, had_unregistered_device,
+rejected_devices, unkeyed_at_encrypt }` plus the recorded
+errors: skipped outcomes produce nothing and count nothing,
+failures count as unkeyed unless the device was already
+counted, and primary means device 0.
+`encrypted_device_to_participant_node(one, mediatype, hide)`
+is `<to jid><enc v="2" type mediatype? decrypt-fail="hide"?
+session_type="pq"?>ciphertext</enc></to>` in that attribute
+order; the pq marker follows the session scope, never the
+ciphertext bytes. `encrypt_fanout_summary(devices, raw,
+first_error)` reports includes-prekey, had-unregistered,
+encrypted count, dropped devices in input order (only computed
+when counts disagree), skipped primary, and the first error.
+`encrypt_drops_to_report(unkeyed)` is the count to report, 0
+when none.
+
+`SessionPlan { device_count, encryption_overrides,
+effective_addresses, device_fingerprint,
+had_unregistered_device, rejected_devices, recorded,
+unkeyed_devices }`; `session_plan_assume_ready(count)` is the
+empty plan. `encryption_override_at` tolerates an empty or
+short map. `record_encryption_override` materializes the map
+on first use at the device count and replaces in place.
+`device_list_fingerprint` is FNV-1a 64 over each device user
+bytes, server discriminant (call is 11, leaving the legacy gap)
+and device id. `encrypt_address_at(effective, overrides,
+devices, index)` prefers the memoized render, then the
+override, then the device protocol address; an index past the
+devices is absent here where the oracle indexes.
+
+`SessionSignalAddressing` is `Lookup`, `Parallel(addresses)` or
+`Frozen(pairs)`. Normalization degrades a non-parallel
+`Parallel` list to `Lookup` and keeps `Frozen`.
+`frozen_signal_for_pairs` looks a wire device up by canonical
+device key. `plan_sessions(devices, addressing, lid_map,
+has_session, pq_fanout)` is the probe-loop decision:
+`lid_map` maps a phone user to its LID user, `has_session`
+holds protocol-address strings that already have sessions. A
+frozen entry wins without lookup; a parallel address equal to
+the device is no upgrade; otherwise a PN device upgrades
+through the map keeping its device id. With PQ fan-out, an
+existing PQ session of the encryption JID wins first and
+records the LID override when one applied. Then an existing
+LID session wins over the wire session; a frozen device never
+falls back to its wire session; otherwise the device needs a
+prekey fetch, named by its frozen address when frozen and by
+its wire JID otherwise, encrypting under the LID upgrade when
+one exists. The result carries the plan, the prekey indices
+and the fetch JIDs in device order.
+
+`PrekeyFetchOutcome` is `Fetched(rejected, bundle_jids)`,
+`BatchRefused(message, server)` or `Failed(message, server)`,
+with `RejectedDevice { jid, code }` naming fetch identities.
+`prekey_fetch_decision(devices, indices, fetch_jids, outcome)`
+maps named 406 rejections back to wire devices, sets
+had-unregistered only from 406s, records a named primary 406
+without a bundle in the primary slot, and keeps the rejected
+list as server-named. A batch 406 refuses the whole batch:
+had-unregistered, batch-refused, every fetch counted, and the
+resolver error recorded with primary set when any fetch JID is
+a primary. Any other failure is a session-setup failure
+decision. `encrypt_chunk_bounds(total, concurrency)` partitions
+indices into at most `concurrency` contiguous chunks by the
+oracle index formula; `encrypt_inline(count)` is count at most
+5. Spawn, locks and cipher operations stay out.
+
+### Resolved devices and stanza assembly
+
+`ResolvedGroupDevices { devices, frozen }`:
+`resolved_group_devices_new` keeps the list as given;
+`resolved_group_devices_with_frozen` sorts and deduplicates
+devices by canonical device key, sorts frozen pairs by wire
+key, deduplicates by wire device, and prunes pairs whose wire
+device is absent or whose frozen address equals it.
+`resolved_group_frozen_for` and `resolved_group_phash(devices,
+own)` (hosted-filtered set plus sender, absent on hash error).
+`DmSignalAddressing { encryption, lock_keys }`.
+`ResolvedDmDevices { partitioned, phash_memo, signal }` built
+by `resolved_dm_devices_new(all, own, own_lid)` over the slice
+10c partition; device, recipient and own-other projections,
+`resolved_dm_phash` returning the updated memo and value, and
+`resolved_dm_signal_or_init` refusing a non-parallel addressing
+and handing it back, else keeping the first installed memo.
+Debug summaries count devices, recipients, frozen pairs and
+phash warmth.
+
+DM assembly: `dm_stanza_node(to, id, stanza_type,
+peer_recipient_pn, edit, participant_nodes, device_identity,
+reporting_node, extra_nodes)` is `<message to id type
+peer_recipient_pn? edit?>` with children participants,
+device-identity, reporting, then extras; an empty edit adds no
+attribute. `dm_device_identity_lenient` maps the identity
+decision error to omission. `dm_fanout_decision` applies the
+oracle order: recipient nodes empty with addressed recipients
+fails encryption-failed; no recipients and a non-self
+destination fails unresolved unless an own-only resend has own
+devices; no nodes at all with addressed devices fails
+no-own-device. `dm_recipient_address_split` splits a parallel
+memo at the recipient count and ignores any other length.
+`dm_message_secret_decision` drops the secret when a recipient
+plaintext override was used.
+
+Group assembly: `group_own_sending_jid(mode, own, own_lid)`,
+`group_enc_node(ciphertext, mediatype, hide)` is the skmsg enc
+node, and `group_stanza_node(to, id, stanza_type, mode, edit,
+phash, children)` omits `addressing_mode` for status broadcast
+and carries `phash` last. `group_distribution_decision(targets,
+force, policy)` is absent for no or empty targets without
+force, the target list when given, resolution-required when
+forced without targets, and a missing-targets failure when the
+required policy has no list. `group_session_setup_failure`
+decides by policy: primary-required with a primary target and
+required turn setup failure into typed failures, best-effort
+continues and marks had-unregistered on a 406.
+`group_required_distribution_check` applies the primary and
+required completeness gates over encrypted and distribution
+lists, naming stale users and the primary source.
+`group_device_identity` is strict only under the required
+policy. `group_skdm_report_devices` reports encrypted devices
+for status and the reportable target set otherwise.
+
+Peer assembly: `PeerStanzaError` carries the oracle taxonomy
+and messages. `peer_preflight(role, account_present,
+pkmsg_would)` validates the role, then refuses a companion
+pkmsg without an account before encrypting.
+`peer_stanza_node(to, id, enc_type, ciphertext,
+device_identity, options)` is `<message to id type="text"
+category="peer" push_priority privacy_sensitive?>` with meta
+appdata default, the enc node, then device-identity.
+`ensure_status_participants(node, participants)` inserts bare
+user `<to>` entries into the first participants child for
+users not already represented, creates participants first when
+absent, and replaces non-node participants content only when
+additions exist.
+
+### AB props (`store/ab_props.rs`)
+
+`AbPropType` is `Bool`, `Int`, `Float` or `Str`; `AbDefault` is
+`Bool(bool)`, `Int(i64)`, `Float(f64)` or `Str(str)`;
+`AbProp { name, code, value_type, default }`.
+`ab_watched_props()` is the 40-prop interest table with names,
+codes, types and defaults; `ab_pq_codes()` is the four PQ gate
+codes, which are also watched. `ab_is_builtin(code)` tests the
+table.
+
+`AbPropsState { props, seeded, generation,
+applied_in_generation, extra_interest, pq_interest,
+pq_reads_admitted, interest_revision, seeded_flag }` keeps both
+seeded records: the state record snapshots read and the flag
+`ab_is_seeded` reads. `ab_watch` and `ab_watch_many` register
+only non-builtin codes. `ab_interest` is the watched codes plus
+extras plus PQ codes under PQ interest, sorted and
+deduplicated here where the oracle returns a set.
+`ab_begin_generation` keeps props and clears applied.
+`ab_apply_props(state, delta, props)` and
+`ab_apply_props_for_generation(state, generation, revision,
+delta, props)` retain only builtin, extra-interest or
+PQ-interest codes; a full apply clears first and seeds both
+records only when the revision still matches; a stale
+generation applies nothing and returns no snapshot.
+`ab_invalidate_seed` clears only the flag and bumps the
+interest revision. `ab_set_pq_interest`,
+`ab_admit_pq_read` and `ab_end_pq_read` track the admitted
+count; `ab_watch_eligible(state, prop)` is the debug guard as
+a predicate: builtin, extra, or a PQ code under interest or an
+admitted read.
+
+`AbPropsSnapshot { props, seeded, applied_in_generation }`
+reads strictly: bool accepts `1`, `true`, `enabled` as true
+and `0`, `false`, `disabled` as false case-insensitively,
+anything else unknown, absent falls back to a bool default;
+int parses a Rust i64, invalid is unknown, absent falls back
+to an int default; `ab_snapshot_is_enabled` reads truthiness
+of a present value and substitutes the bool default only when
+absent. Cache reads differ: `ab_get` is the
+raw value, `ab_get_bool` has no default and reads any
+non-truthy value as false, `ab_is_enabled` falls back to the
+bool default, and `ab_get_int` falls back to the int default
+or 0 on absence or parse failure. `AbPropsStore` is the
+service effect (snapshot, get, is-enabled, get-bool, get-int,
+watch, begin generation, apply) with a memory layer over
+shared state; helpers need it.
+
+### Client payload (`client_profile.rs`, `store/device.rs`)
+
+`UserAgentPlatform`, `WebSubPlatform`, `ReleaseChannel`,
+`ConnectType`, `ConnectReason` and `DevicePropsPlatformType`
+carry the proto name and code tables with parse by name and by
+code. `ClientProfileModel { platform, device, os_version,
+manufacturer, include_web_info, web_sub_platform,
+passive_login, phone_id, locale_language, locale_country }`
+with `client_profile_web`, `client_profile_web_with_sub_platform`,
+`client_profile_android`, `client_profile_smb_android`,
+`client_profile_ios`, `client_profile_macos`,
+`client_profile_windows` and `client_profile_default` (web).
+Native profiles drop web info; desktop web keeps the web
+platform and selects the sub-platform.
+
+`UserAgentModel`, `WebInfoModel` and `ClientPayloadModel
+{ username, passive, user_agent, web_info, push_name,
+connect_type, connect_reason, device, device_pairing_data, lc,
+pull, lid_db_migrated }`. `build_base_client_payload(version,
+profile)` sets release channel, mcc and mnc `000`, os version
+as os build number, phone id as given (never generated), web
+info only when included, wifi-unknown connect type and
+user-activated connect reason. `login_client_payload(device,
+profile, jid)` parses the username as a Rust u64, sets device,
+passive from the profile, pull true, lc from the login
+counter and lid-db-migrated false, with no pairing data or
+push name. `registration_client_payload(device, profile)`
+encodes device props, hashes the dotted version string with
+MD5 as the build hash, carries companion registration data,
+passive and pull false, and push name only when non-empty.
+`client_payload_for_device(device, profile)` chooses login
+when a PN is present, registration otherwise. The profile is
+explicit because the device model still carries its name.
+
+`md5_digest(bytes)` is RFC 1321 MD5.
+`device_props_encode(props)` and `client_payload_encode(payload)`
+are protobuf encodings in field-number order, present optional
+fields encoded even at default values, absent fields omitted,
+history-sync booleans at their proto field numbers, and
+pairing data as its eight byte fields.
+
+Helpers: `jid_renders(jid)` is `Jid.render`; `jid_list_renders(list)`
+joins renders with commas. `primary_device_identity_policy_default()`
+is `Omit` and `sender_identity_role_default()` is `Unknown`.
+`session_addressing_code(addressing)` names the variant (`Lookup`,
+`Frozen`, `Parallel`). `login_username_parse(user)` parses a decimal
+u64 username, absent on empty, non-digit, or overflow input.
+
+## Slice 10f: mobile token, primary, registration wire, history extraction
+
+### Mobile token (`mobile/token.rs`)
+
+`AndroidTokenError` is the single `InvalidMaterial` failure with the
+oracle message. SHA-1, MD5, HMAC-SHA1 and PBKDF2-HMAC-SHA1 are pure
+models. Material import rejects empty, more than 32, empty-entry,
+over-64KiB-entry, or over-1MiB-total certificate lists; certificate
+order is significant. Secret derivation accepts only `com.whatsapp`
+and `com.whatsapp.w4b`, logo 1 byte to 8 MiB, salt 1 to 1024 bytes,
+rounds 1 to 1,000,000, and derives 64 bytes from package bytes
+followed by logo. The token is HMAC-SHA1 over certificates, dex MD5,
+then ASCII national digits (1 to 32), base64 standard; the form form
+percent-encodes `+`, `/`, `=`. Debug redacts material. The iOS token
+validates ASCII version (1 to 128), static token (1 to 1024) and
+national digits, and is hex MD5 of static token, hex MD5 of version,
+then national digits. Base64 helpers cover standard and URL-safe
+alphabets, padded or not; decode accepts all four engines and
+rejects malformed padding.
+
+### Mobile primary (`mobile/primary/*`)
+
+`PrimaryLinkError` carries the oracle taxonomy and messages,
+including payload forms. Pairing method and challenge kind wire
+names round-trip; challenge support is a bit set (passkey 1,
+friction 2) and a response holds at most two completions, each
+supported and unique. Location is finite latitude -90 to 90 and
+longitude -180 to 180, debug redacted. Continuations validate
+timestamp, method list and challenge list shapes and carry the
+`retry-ts`, `retry-with-method`, `retry-after-challenges` tags.
+Pairing timestamp correction is positive, within a day past now,
+and within i64. Companion QR parses five comma fields from the
+right (reference may contain commas), strips the native-camera deep
+link prefix, bounds reference and platform text, decodes 32-byte
+base64 keys with any engine, and rejects zero public keys. Pairing
+codes strip dashes, uppercase, and must be eight Crockford symbols;
+Crockford encoding maps five bytes to eight symbols. PEM profile
+validates key, TTL, key id and bounded algorithm/version; the PEM
+key is HKDF-SHA256 with the oracle info string. Identity parameters
+require a unique key-index set containing zero within 4096 entries;
+the next index is one past the high-water mark and live indexes,
+failing on exhaustion. Account JIDs are one or two device-zero PN
+or LID accounts of distinct servers; a companion JID has a device,
+is not hosted, and matches an account. Pending companion binds
+reference, accounts, peer identity and signed material lengths;
+acknowledgement validates the companion; binding verification
+checks reference and device JID. Remove and hello spec models
+validate reason, reference and signed-list lengths. Code
+notification models validate reference text, wrapped lengths
+(80 and 156) and non-zero keys. ADV signing and verification,
+DH/AEAD exchange, notification node parsing and IQ stanza building
+stay out.
+
+### Registration wire (`mobile/registration_wire/*`)
+
+Endpoint paths and the wire error taxonomy carry the oracle names
+and messages; form, field and response limits are 128 KiB, 256 and
+256 KiB. The form preserves order, rejects duplicate names, invalid
+names, non-printable, `&`, `#` and malformed percent values, and
+accounts bytes as name plus value plus two. Percent encoding
+escapes every byte; RFC 3986 keeps unreserved; form text keeps
+`-._*`, maps space to `+` and escapes `~`. Base64 fields are
+URL-safe with explicit padding. Encode reorders by the declared
+order, keeps the rest after, and rejects duplicate order names.
+Birth dates validate the Gregorian calendar including leap years
+and encode `dob` as year or ISO date. App-store age status wire
+names round-trip; the signal validates bound order and bounded
+text and encodes its fields. Consent answers report their
+requirement and fields. Verification method and platform wire
+names round-trip with android/business predicates. App version is
+three or four parts with non-zero first part. The header profile
+builds the oracle user agent, rejects reserved or duplicate
+additional headers and invalid header values; request headers add
+the Android request-token UUID rules. Builder validation covers
+query mirroring, phone digits, identity bounds, business
+certificate presence rules and metadata. The common form assembles
+the oracle fields in order with signal padding, fdid case by
+platform, percent-encoded identity id and optional token. Token
+use is endpoint-scoped; verification input strips whitespace and
+dashes. Operations build exist, code (or already-requested),
+register, challenge, security and consent requests with the flash
+and consent reserved-field rules. The context fingerprint is the
+oracle domain-separated SHA-256. Flash code extraction follows the
+caller-id digit and filter rules. The HTTP finish model appends
+body attestation and authorization under policy. Material
+persistence policy validation and the 60 KiB limit are modeled;
+envelope encryption and snapshot serde stay out.
+
+Response status wire names round-trip with unknown preserved and
+redacted in debug. Wait hints answer per method and maximum over
+non-negative values; wait text parses signed decimal only.
+Delivery hints validate code length, flash timeout and bounded
+strings. Challenge blobs decode with any base64 engine, empty
+means absent. Wait-hint selection prefers a positive method wait,
+then the maximum positive known wait, then positive retry-after.
+The endpoint-scoped decision follows the oracle order: blocked,
+consent, required input, challenge, PIN, rate limited, no route,
+success by endpoint, account keys differ, rejected, unknown.
+
+### History inflate and extraction (`history_sync.rs`)
+
+Varint reading rejects truncation and 64-bit overflow including a
+tenth byte above one; tag decoding rejects zero field and tags
+above u32. Field skipping follows wire types 0, 1, 2 and 5 with
+the oracle overflow messages; other wire types are malformed.
+Inflate is bounded zlib with the decompressed ceiling; failures
+are decompression errors. The top-level walk counts conversations,
+extracts own pushname (first match, sentinel absent), NCT salt
+(last non-empty), bulk LID mappings and call-record framing under
+the 1024-record and 128 KiB budgets (exceeding either suppresses
+the whole call harvest), and conversation metadata: chat id,
+message count, TC-token candidate for non-group, non-newsletter,
+non-bot chats with token and timestamp, and PN/LID mapping from
+explicit fields or the chat JID namespace. Mappings dedupe with
+bulk outranking conversation. Malformed top-level framing is a
+malformed-protobuf error; malformed optional entries are skipped.
+Streaming windows, typed protobuf decode and message-secret fast
+extraction stay out.
+
+## Slice 10g: media HTTP/crypto, signal-cache flush, session and sync engines
+
+Oracle pin and rules as slice 10a. Pure state models and service
+effects only; explicit time in monotonic milliseconds; live media
+key generation needs `std.sys.Random`. Batch order in flush models
+is input order where the oracle iterates a hash set.
+
+### Media crypto (`download.rs`, `upload.rs`)
+
+Constants: AES block 16, SHA-256 block 64, stream chunk 8192,
+withheld tail 26 (MAC 10 + block), expanded key material 112,
+sidecar chunk 65536, sidecar MAC 10, sidecar overlap 16, encrypt
+batch 128, write flush 8192. `media_expanded_keys` is HKDF-SHA256
+with zero salt and the media type app-info, 112 bytes;
+`media_keys` slices IV `[0..16]`, cipher key `[16..48]`, MAC key
+`[48..80]` and accepts any media-key length, as the oracle HKDF
+input contract does. AES-256 block and CBC encrypt (PKCS#7) are
+local; CBC decrypt of whole blocks does not unpad.
+`encrypt_media_with_key_and_sidecar` appends the 10-byte truncated
+HMAC-SHA256 over IV and ciphertext, hashes plaintext and the whole
+blob, and selects the sidecar by override or media type
+(audio/ptt/video/gif). A sidecar window is 64 KiB of blob prefixed
+by the preceding 16 bytes (the IV first), one truncated HMAC per
+window, no entry for an empty final window.
+`verify_and_decrypt` error order: payload at most 10 bytes is
+`PayloadTooShort`; MAC mismatch is `InvalidMac`; empty or
+non-block ciphertext after a valid MAC is
+`Decryption("invalid ciphertext length")`; bad padding is
+`Decryption("invalid PKCS#7 padding")`. The hashes form checks the
+encrypted digest after decryption, then the plaintext digest.
+`validate_plaintext_sha256` fails `PlaintextChecksumMismatch`
+with hex expected and got. The incremental encryptor emits whole
+blocks on update, buffers at most 15 remainder bytes, and
+finalizes with padding, MAC, hashes, and sidecar. The incremental
+decryptor emits `floor64(total - 26)` plaintext bytes in total
+after each push (never negative), and finish checks final size,
+MAC, encrypted hash, padding (`InvalidPkcs7Padding` for a length
+outside 1..16, `BadPkcs7PaddingBytes` for wrong bytes), then the
+plaintext hash, returning final plaintext and total written.
+
+### Media HTTP (`net.rs`, `download.rs`, `src/download.rs`, `src/upload.rs`, `src/mediaconn.rs`)
+
+`HttpRequest` is method, URL, ordered headers, optional body;
+header replacement is by exact name. `HttpError` is
+`StreamingUnsupported`, `UploadStreamingUnsupported`, `Timeout`,
+or `Adapter`, with oracle messages; a timed-out I/O kind maps to
+`Timeout`. `HttpClient` is a service effect (`execute`,
+`supports_streaming`, `supports_async_streaming`,
+`supports_upload_streaming`, `execute_upload`) with a memory
+layer answering queued responses in order, no streaming support,
+and upload streaming refused. Status constants 200, 300, 401,
+403, 404, 410, 429, 507; auth is 401/403, throttle is 429/507,
+auth refresh attempts 1, resumable threshold 5 MiB, web origin
+`https://web.whatsapp.com`.
+Download metadata validation order: encrypted media on a
+plaintext type `RequiresPlaintext`; unencrypted music artwork
+`RequiresEncryption`; encrypted without key `MissingMediaKey`;
+unencrypted without plaintext hash `MissingPlaintextHash`; hash
+lengths; then, without a static URL, `MissingDirectPath` and
+required `MissingEncryptedHash`. Request preparation builds the
+decryption mode, validates a static URL against the HTTPS
+`whatsapp.net` allowlist or an explicit route origin (port 443
+default, no userinfo, reg-name host charset), and otherwise pins
+each route host origin: invalid hosts are skipped while a usable
+fallback remains, the last preparation error surfaces when none
+is usable, and an empty route yields no requests. The token is
+base64url-no-pad of the encrypted hash (encrypted, when present
+or required) or the plaintext hash, appended to the preserved
+query. Direct paths that change scheme, host, or port, carry
+userinfo, or fail to parse are refused; bracketed IPv6 hosts
+compare by address. The download request debug form shows only
+the host and the redacted decryption mode.
+The mobile media HTTP profile rejects a blank, over-1024-byte, or
+non-printable-ASCII user agent and more than 64 routes
+(`InvalidProfile`); an origin must be bare HTTPS with a valid
+host and no path, query, fragment, or userinfo (`InvalidOrigin`);
+routes are unique per media type, at most 128 bytes, absolute,
+not slash-terminated, without `..`, `//`, or bytes outside
+alphanumeric and `/-_` (`InvalidUploadRoute`). Native MMS routes
+sticker, ptt, and gif to `/mms/sticker`, `/mms/ptt`, `/mms/gif`.
+Applying a profile drops existing Origin and User-Agent headers
+case-insensitively, then sets `User-Agent` and, when present,
+`Origin`.
+Upload requests are POSTs to
+`https://{host}{path}/{token}?auth={auth}&token={token}` with
+optional `&file_offset=`, content type octet-stream and web
+origin; the resume check appends `&resume=1` and carries only
+the origin. Upload progress parsing: status at least 400, bad
+JSON, `complete` without URL and direct path, and offsets outside
+`0 < offset < total` are all `NotFound`. Below the resumable
+threshold no check runs and the plan is from-start. Download
+status below 300 proceeds; 401 refreshes the route while
+attempts remain, other auth, 404/410, and throttle stop, and
+transport or other statuses move to the next host; writer and
+policy failures stop. Upload status below 400 succeeds, throttle
+stops, auth refreshes once then stops, anything else moves to
+the next host. An upload source reads from `min(offset, len)`.
+
+### Signal-cache flush engine (`store/signal_cache.rs`, `src/signal_flush.rs`)
+
+Flush order is sessions, identities, sender keys. Collection:
+sessions write dirty present records and checked-out records
+with a wire snapshot, and delete the deleted set; identities
+write dirty present records and delete the deleted set; sender
+keys write dirty present records and delete dirty absent
+records. A landed write clears dirty only when the current
+record version still matches the snapshot version; sessions also
+clear reservation pending and the wire snapshot, sender keys
+also clear the wire gate. A landed deletion clears its markers
+only while the entry is still absent (sessions: deleted and
+reservation, and the address is acknowledged; identities:
+deleted and dirty; sender keys: dirty and gate). Sender-key
+write and deletion phases are independent and the first error is
+retained, a deletion error wrapped as sender-key deletion.
+Sessions and identities stop at the first failed phase.
+Consumed Kyber prekeys whose session is dirty and flushable
+retire with the session batch; other consumed prekeys probe:
+deferred when the intent is stale or the session is dirty,
+deleted, or checked out; durable when present; needed when
+absent or missing, where a decoding backend row, or no row with
+an explicitly absent entry, is durable and anything else
+defers. The live probe decides, except a live `Needed` trusts
+the snapshot probe. A deferred retirement after a deletion
+acknowledgment, or a prekey-phase error with intent remaining,
+restores the absent tombstone and deleted marker. The engine is
+a pure model over a `SignalFlushBackend` service effect with a
+scripted memory layer recording calls; the result carries final
+record states, acknowledged deletions, retired prekeys,
+remaining intents, and the first error message if any.
+The pre-wire gate is raised by a session reservation or a
+sender-key gate; the try form is undecided while session
+restores are pending and no gate is raised. The coalesced
+scheduler word is `(generation << 2) | flags`, running 1, dirty
+2, window 25 ms, retry ceiling 5000 ms doubling per failure. A
+schedule request from a stale generation, or behind a newer
+generation, is a no-op; idle or older state arms; a running
+worker for the same generation only marks dirty. Settling exits
+to idle, runs again when dirty, and stands down on a foreign
+generation.
+
+### Session engine (`session_engine/`, `protocol/reconnect.rs`, `session.rs`)
+
+Session check batch is 50. Worker generations cap at
+`2^62 - 1`; creating or advancing past it fails
+`GenerationExhausted`. Reconnect: stable reset at 30 s without a
+pending penalty, attempt saturates at 64, Fibonacci base
+millis from 1000 capped at 900000, delay is base minus a tenth
+plus a sample in `0..=base/5`, action is stop, immediate, or
+backoff. The lifecycle model carries drive lease and phase,
+transport phase, authentication phase with its generation
+ticket, desired connection, reconnect policy, disconnect
+intent, generation, pause generation, attempt, pause-exit,
+backoff attempt and penalty, readiness, orphaned cleanup, and
+close cause, plus operation, attempt, transport, connected-at,
+pending backoff, and cleanup state. Transitions follow the
+oracle: drive start refuses shutdown, a second driver, and a
+direct reader needing cleanup, and a supervisor over a live
+transport orphans it; cancelling a connected or reading drive
+orphans it; cleanup tickets are owner-checked; attempts refuse
+shutdown, forbidden policy, pause, orphaned cleanup, a second
+attempt, and an established transport, re-arm a paid rate limit
+to preserved, and reset authentication, readiness, and intent;
+handshake requires opening or handshaking; authentication claim
+advances the generation and requires established transport with
+no expected disconnect; admit and ready are generation- and
+phase-checked and refuse pause, shutdown, and expected
+disconnect; pause bumps the pause generation, retires a live
+transport, and owes a pause exit; resume only unpauses;
+reconnect policy cannot leave forbidden; intent transitions
+compose expected and intentional; manual reconnect sets attempt
+4 and preserves the penalty unless already rate-limited; a
+backoff penalty pays once per attempt; shutdown parks intent
+expected and idles the drive; `next_connection` stops on
+shutdown or no driver (resetting backoff), stops on disabled
+policy, parks or connects after a pause exit, connects after an
+expected disconnect, and otherwise samples backoff with the
+stability reset; sampling validates serial, attempt, pause
+generation, and sample range. Lifecycle errors carry the oracle
+messages. Exchange, publication, and retry stages are distinct
+types in oracle order; retry admission drops unknown devices,
+operator policy applies to sender-key routes for non-own
+devices, missing-message key install skips direct, sender-key
+repair and refresh skip history bundles, and rotation is
+group-only for unknown non-LID requesters outside history
+bundles. Publication confirms prepared, committing, then
+durable payload access.
+
+### Sync engine (`sync_engine/app_state.rs`)
+
+Collections are the six patch names with wire names and
+reservation ranks 0 to 5. A sync scope admits only its
+generation before its deadline (`Retired` before `Expired`),
+reports remaining time saturating, is bootstrap with a
+deadline, and rebinds reporting movement. Reservation waits
+skip behind an equivalent sync, always wait, or try once.
+Batched outcomes partition synced, fatal, retryable, and
+skipped, track reaching the server, and derive unsynced and
+all-synced; the critical plan retries retryable plus skipped
+and is stranded by any fatal. Retry backoff doubles from 1 s to
+a 1 h cap; the budget allows 8 attempts and 32 rounds, a round
+consumed per delay. Unaccounted is omitted, not applied, or
+none. Key retry starts at half the timeout clamped to
+1 ms..10 s and doubles to 60 s. The bootstrap word packs
+generation above an outstanding bit; arming for pairing takes
+the max generation plus one, settling refuses a newer armed
+generation. Collection retry state absorbs initial-sync
+dominance and stranded stickiness, rebind revokes bootstrap
+settlement on a generation move, and observing completes only
+with no retryable collections, reporting bootstrap outstanding
+only for initial sync. Disposition: conflict with more pages
+refetches, conflict without pages syncs only with a baseline,
+other conflict and retry are retryable, fatal is fatal.
+Snapshot recovery refuses unknown and critical-block
+collections and record counts over a positive allowance.
+Pagination yields pages 1 to 500. Recovery is eligible only
+for snapshot MAC mismatch or missing outside critical block,
+and a rollout value of `0` or case-insensitive `false` refuses.
