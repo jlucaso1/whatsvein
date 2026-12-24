@@ -93,3 +93,16 @@ settlement effect records actions instead of performing them.
 Slice 10d out, declared: `mobile/token.rs`, `mobile/primary/*`,
 `mobile/registration_wire/*`, history inflate/extraction, media
 HTTP and crypto, session/sync engines beyond history admission.
+
+## Slice 10f covered
+
+| Oracle file | Status |
+|---|---|
+| `mobile/token.rs` | C: material validation, PBKDF2-HMAC-SHA1 derivation, HMAC-SHA1 token (base64 and form-encoded), iOS MD5 registration token. SHA-1, MD5, HMAC and PBKDF2 are pure Blood. |
+| `mobile/primary/*` | P: error taxonomy, pairing method/challenge vocabularies, challenge support/response validation, location, continuation/timestamp validation, companion QR and pairing-code parsing, account/companion JID validation, key-index allocation, identity-parameter validation, PEM profile validation and HKDF derivation, pending/acknowledged companion, remove/hello/publish/code-notification models. ADV signing, DH/AEAD exchange, notification node parsing and IQ stanza building stay out. |
+| `mobile/registration_wire/*` | P: endpoint paths, wire errors, form encodings, consent birth date and app-store age signal, verification method/platform/app version, header profile and request-token validation, common-field/builder validation, common form assembly, token-use and code normalization, request operations, context fingerprint, flash code, HTTP finish/attestation model, material persistence policy, wait/delivery hints, challenge decode, response status and endpoint-scoped decision. Envelope encryption, material snapshot serde, HTTP transport and response JSON parsing stay out; response inputs are extracted fields. |
+| `history_sync.rs` inflate/extraction | P: bounded zlib inflate, protobuf varint/tag/field skipping, top-level walk with conversation counting, own pushname, NCT salt, bulk LID mapping, call-record count/byte budget with whole-harvest suppression, conversation metadata (chat id, message count, TC-token candidate, PN/LID mapping). Streaming windows, typed HistorySync/CallLogRecord decode, message-secret fast extraction and visitor sink density reserve stay out; conversation messages are counted and secret records stay empty. |
+
+Slice 10f divergences: extracted response fields replace JSON
+parsing; call records are counted by framing and budget only;
+conversation message secrets are not extracted.

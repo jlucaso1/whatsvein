@@ -471,3 +471,15 @@ In scope, from the oracle pin:
 Declared out: encryption and stanza preparation, AB props,
 client-payload assembly, media HTTP and crypto, and the session and
 sync engines.
+
+Slice 10f sealed and closed: 251 new checks, parcel10 at 1151
+checks, earlier 900 checks byte-identical. Verifier PASS on the
+sealed contract (1151 passed, 0 failed, 0 skipped, 0 refused);
+`blood check` and `blood test` pass in `parcels/parcel10-core`.
+Declared gaps stay as declared above: ADV signing, DH/AEAD primary
+exchange, primary notification parsing and IQ building, registration
+envelope encryption, material snapshot serde, HTTP transport,
+response JSON parsing, history streaming windows, typed protobuf
+decode, message-secret fast extraction and visitor sink density
+reserve. Encryption/stanza, AB props, client-payload assembly, media
+and engines remain with other fronts; parcel10 stays open.

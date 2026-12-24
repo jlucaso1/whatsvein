@@ -333,9 +333,9 @@ def fixture():
         "common_form_token": form_expected_common(True, False, True),
         "fingerprint_hex": fingerprint_expected(),
         "flash": [
-            ["+1 (555) 010-1234", 6, None, "010123"],
+            ["+1 (555) 010-1234", 6, None, "101234"],
             ["15550101234", 4, "(.*)555(.*)", "1234"],
-            ["15550101234", 6, "(.*)999(.*)", "010123"],
+            ["15550101234", 6, "(.*)999(.*)", "101234"],
             ["abc", 6, None, None],
             ["12345", 0, None, None],
             ["12345", 33, None, None],

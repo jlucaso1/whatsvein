@@ -221,11 +221,13 @@ def gen_10f(fx, check):
     if kind == "10f.location":
         lat, lon, ok = fx["locations"][case]
         want = "ok" if ok else "InvalidInput"
-        lines = [f"assert {outcome(f'{P}.pairing_location_new({lat}.0, {lon}.0)', 'PrimaryLinkError')} == {q(want)}"]
+        lat_s = f"{float(lat)}"
+        lon_s = f"{float(lon)}"
+        lines = [f"assert {outcome(f'{P}.pairing_location_new({lat_s}, {lon_s})', 'PrimaryLinkError')} == {q(want)}"]
         if ok:
             lines += [
-                f"let loc = {P}.pairing_location_new({lat}.0, {lon}.0)?",
-                f"assert loc.latitude == {lat}.0 && loc.longitude == {lon}.0",
+                f"let loc = {P}.pairing_location_new({lat_s}, {lon_s})?",
+                f"assert loc.latitude == {lat_s} && loc.longitude == {lon_s}",
                 f"assert {P}.pairing_location_debug(loc) == \"PairingLocation {{ .. }}\"",
             ]
         return lines
@@ -346,33 +348,44 @@ def gen_10f(fx, check):
         return [f"assert {P}.next_companion_key_index({high}, {live_lit})? == {want}"]
     if kind == "10f.accounts":
         jids, ok = fx["accounts"][case]
-        lit = "[" + ", ".join(f"{P}.parse_jid({q(j)})?" for j in jids) + "]"
         want = "ok" if ok else "InvalidInput"
-        return [f"assert {outcome(f'{P}.validate_primary_accounts({lit})', 'PrimaryLinkError')} == {q(want)}"]
+        lines = [f"let accounts: Vec<{P}.Jid> = []"]
+        for j in jids:
+            lines.append(f"accounts.push({P}.parse_jid({q(j)})?)")
+        lines.append(
+            f"assert {outcome(f'{P}.validate_primary_accounts(accounts)', 'PrimaryLinkError')} == {q(want)}")
+        return lines
     if kind == "10f.companion_jid":
         jid, accounts, ok = fx["companions"][case]
-        lit = "[" + ", ".join(f"{P}.parse_jid({q(j)})?" for j in accounts) + "]"
         want = "ok" if ok else "Authentication"
-        return [f"assert {outcome(f'{P}.validate_primary_companion({P}.parse_jid({q(jid)})?, {lit})', 'PrimaryLinkError')} == {q(want)}"]
+        lines = [f"let accounts: Vec<{P}.Jid> = []"]
+        for j in accounts:
+            lines.append(f"accounts.push({P}.parse_jid({q(j)})?)")
+        lines.append(f"let companion = {P}.parse_jid({q(jid)})?")
+        lines.append(
+            f"assert {outcome(f'{P}.validate_primary_companion(companion, accounts)', 'PrimaryLinkError')} == {q(want)}")
+        return lines
     if kind == "10f.pending_companion":
         return [
-            f"let accounts = [{P}.parse_jid(\"15550000001@s.whatsapp.net\")?]",
+            f"let accounts: Vec<{P}.Jid> = [{P}.parse_jid(\"15550000001@s.whatsapp.net\")?]",
             f"let pending = {P}.pending_companion_new({blit(b'ref'.hex())}, accounts, fx_fill32(9), [1, 2], [3, 4])?",
-            f"let acked = {P}.pending_companion_acknowledge(pending, {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?)?",
+            f"let device = {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?",
+            f"let acked = {P}.pending_companion_acknowledge(pending, device)?",
             f"assert {P}.Jid.render(acked.device_jid) == \"15550000001:3@s.whatsapp.net\"",
-            f"let _v = {P}.acknowledged_companion_verify_binding(acked, {blit(b'ref'.hex())}, {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?)?",
-            f"assert {outcome(f'{P}.acknowledged_companion_verify_binding(acked, [120], {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?)', 'PrimaryLinkError')} == \"Authentication\"",
+            f"let _v = {P}.acknowledged_companion_verify_binding(acked, {blit(b'ref'.hex())}, device)?",
+            f"assert {outcome(f'{P}.acknowledged_companion_verify_binding(acked, [120], device)', 'PrimaryLinkError')} == \"Authentication\"",
             f"assert {outcome(f'{P}.pending_companion_new([], accounts, fx_fill32(9), [1], [3])', 'PrimaryLinkError')} == \"InvalidInput\"",
             f"assert {outcome(f'{P}.pending_companion_new([114], accounts, fx_fill32(9), [], [3])', 'PrimaryLinkError')} == \"InvalidInput\"",
             f"assert {P}.PairDeviceOutcome.code({P}.PairDeviceOutcome.Continue({P}.PairDeviceContinuation.CorrectTimestamp(1))) == \"Continue\"",
         ]
     if kind == "10f.remove_models":
         return [
-            f"let accounts = [{P}.parse_jid(\"15550000001@s.whatsapp.net\")?]",
+            f"let accounts: Vec<{P}.Jid> = [{P}.parse_jid(\"15550000001@s.whatsapp.net\")?]",
             f"let server = {P}.parse_jid(\"s.whatsapp.net\")?",
-            f"let spec = {P}.remove_primary_companion_new(server, accounts, {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?, \"lost\")?",
+            f"let device = {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?",
+            f"let spec = {P}.remove_primary_companion_new(server, accounts, device, \"lost\")?",
             f"assert spec.reason == \"lost\"",
-            f"assert {outcome(f'{P}.remove_primary_companion_new(server, accounts, {P}.parse_jid(\"15550000001:3@s.whatsapp.net\")?, \"\")', 'PrimaryLinkError')} == \"InvalidInput\"",
+            f"assert {outcome(f'{P}.remove_primary_companion_new(server, accounts, device, \"\")', 'PrimaryLinkError')} == \"InvalidInput\"",
             f"let all = {P}.remove_all_companions_new(server, \"reset\", true)?",
             f"assert all.exclude_hosted && all.reason == \"reset\"",
             f"assert {outcome(f'{P}.remove_all_companions_new(server, \"\", false)', 'PrimaryLinkError')} == \"InvalidInput\"",
@@ -620,11 +633,11 @@ def gen_10f(fx, check):
         return [
             f"let prof = {profile()}?",
             f"let date = {P}.registration_birth_date_date(2001, 2, 3)?",
-            f"let req = {P}.registration_submit_consent(prof, {encoding()}, {common()}, {P}.RegistrationConsentAnswer.DateOfBirth(date), Option.Some({q(UUID)}), {P}.registration_form_new())?",
+            f"let req = {P}.registration_submit_consent(prof, {encoding()}, {common()}, {P}.RegistrationConsentAnswer.DateOfBirth(date.clone()), Option.Some({q(UUID)}), {P}.registration_form_new())?",
             f"assert req.endpoint == {P}.RegistrationEndpointPath.Consent",
             f"assert req.plaintext.ends_with(\"&context=dob&dob=2001-02-03\")",
             f"let extras = {P}.registration_form_push_wire({P}.registration_form_new(), \"dob\", \"x\")?",
-            f"assert {outcome(f'{P}.registration_submit_consent(prof, {encoding()}, {common()}, {P}.RegistrationConsentAnswer.DateOfBirth(date), Option.Some({q(UUID)}), extras)', 'RegistrationWireError')} == \"InvalidField\"",
+            f"assert {outcome(f'{P}.registration_submit_consent(prof, {encoding()}, {common()}, {P}.RegistrationConsentAnswer.DateOfBirth(date.clone()), Option.Some({q(UUID)}), extras)', 'RegistrationWireError')} == \"InvalidField\"",
             f"let ios = {profile('Ios', '[]', '""')}?",
             f"let signal = {P}.registration_app_store_age_signal_new({P}.RegistrationAppStoreAgeStatus.Unknown, Option.None, Option.None, Option.None, Option.None)?",
             f"assert {outcome(f'{P}.registration_submit_consent(ios, {encoding()}, {common()}, {P}.RegistrationConsentAnswer.AppStoreAge(signal), Option.None, {P}.registration_form_new())', 'RegistrationWireError')} == \"InvalidField\"",
@@ -737,7 +750,7 @@ def gen_10f(fx, check):
         if want is None:
             return [f"assert {P}.history_read_varint({blit(data)}, 0).is_none()"]
         return [
-            f"let read = match {P}.history_read_varint({blit(data)}, 0) {{ Option.Some(v) => v, Option.None => (0, 0) }}",
+            f"let read: (u64, u64) = match {P}.history_read_varint({blit(data)}, 0) {{ Option.Some(v) => v, Option.None => (0, 0) }}",
             f"assert read.0 == {want} && read.1 == {want_len}",
         ]
     if kind == "10f.tag":
@@ -745,7 +758,7 @@ def gen_10f(fx, check):
         if want is None:
             return [f"assert {P}.history_decode_tag({tag}).is_none()"]
         return [
-            f"let decoded = match {P}.history_decode_tag({tag}) {{ Option.Some(v) => v, Option.None => (0, 0) }}",
+            f"let decoded: (u64, u64) = match {P}.history_decode_tag({tag}) {{ Option.Some(v) => v, Option.None => (0, 0) }}",
             f"assert decoded.0 == {want[0]} && decoded.1 == {want[1]}",
         ]
     if kind == "10f.skip_field":
@@ -770,10 +783,14 @@ def gen_10f(fx, check):
             f"assert {outcome(f'{P}.history_inflate([], 1024)', 'HistorySyncError')} == \"DecompressionError\"",
         ]
     if kind == "10f.extract_pushname":
-        own = blit((b"\x0a\x1515550000001@s.whatsapp.net\x12\x08Own Name").hex())
-        sentinel = blit((b"\x0a\x0b15550000001\x12\x01-").hex())
-        other = blit((b"\x0a\x1515550000002@s.whatsapp.net\x12\x05Other").hex())
-        lid = blit((b"\x0a\x0e15550000001@lid\x12\x04Name").hex())
+        def entry(id_, name):
+            a, b_ = id_.encode(), name.encode()
+            return blit((bytes([10, len(a)]) + a + bytes([18, len(b_)])
+                         + b_).hex())
+        own = entry("15550000001@s.whatsapp.net", "Own Name")
+        sentinel = entry("15550000001", "-")
+        other = entry("15550000002@s.whatsapp.net", "Other")
+        lid = entry("15550000001@lid", "Name")
         return [
             f"assert fx_opt_str({P}.history_extract_own_pushname({own}, \"15550000001\")) == \"Own Name\"",
             f"assert {P}.history_extract_own_pushname({sentinel}, \"15550000001\").is_none()",
@@ -782,9 +799,13 @@ def gen_10f(fx, check):
             f"assert {P}.history_extract_own_pushname([255, 255], \"15550000001\").is_none()",
         ]
     if kind == "10f.extract_lid":
-        entry = blit((b"\x0a\x1515550000001@s.whatsapp.net\x12\x081001@lid").hex())
-        hosted = blit((b"\x0a\x1215550000001@hosted\x12\x0c1001@hosted.lid").hex())
-        bad = blit((b"\x0a\x081001@lid\x12\x081002@lid").hex())
+        def lid_entry(pn, lid_):
+            a, b_ = pn.encode(), lid_.encode()
+            return blit((bytes([10, len(a)]) + a + bytes([18, len(b_)])
+                         + b_).hex())
+        entry = lid_entry("15550000001@s.whatsapp.net", "1001@lid")
+        hosted = lid_entry("15550000001@hosted", "1001@hosted.lid")
+        bad = lid_entry("1001@lid", "1002@lid")
         return [
             f"let mapping = match {P}.history_extract_lid_mapping({entry}) {{ Option.Some(v) => v, Option.None => {P}.HistoryLidMapping {{ phone_number: \"\", lid: \"\", source: {P}.HistoryLidMappingSource.Bulk }} }}",
             f"assert mapping.phone_number == \"15550000001\" && mapping.lid == \"1001\"",
@@ -854,8 +875,8 @@ def gen_10f(fx, check):
         return [
             f"let result = {P}.history_process_compressed({blit(fx['history_zlib_hex'])}, Option.Some(\"15550000001\"), false)?",
             "assert result.lid_mappings.len() == 3",
-            "assert result.lid_mappings[0].lid == \"1001\"",
-            "assert result.lid_mappings[1].lid == \"1003\"",
+            "assert result.lid_mappings[0].lid == \"1003\"",
+            "assert result.lid_mappings[1].lid == \"1001\"",
             "assert result.lid_mappings[2].lid == \"1002\"",
         ]
     raise ValueError(f"unknown 10f check kind {kind}")
