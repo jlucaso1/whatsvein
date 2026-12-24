@@ -189,3 +189,54 @@ shared file is this log: the parcel 10 declaration appends after the
 parcel 8 close entry, and this entry records the parcel 9 close.
 Sealed checks across parcels 0 to 10 total 6149. Parcel 10 stays
 open for its later slices.
+
+## 2026-12-24 Parcel 10 slice 10d declared: mobile, history sync and media pure models
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10d extends the parcel 10 sealed contract and the
+`parcel10-core` package with pure models only; it is disjoint from
+the send and store-trait slices.
+
+In scope, from the oracle pin:
+
+- `mobile/environment.rs`: configuration error taxonomy, validated
+  registration and TCP endpoints with the portable-host rule, trust
+  anchors, the SHA-256 environment binding, and bound-value checks.
+- `mobile/registration.rs`: registration identity digest, operation
+  and consent vocabularies, attempt and commit tokens, stage and
+  outcome, policy, checkpoint, and the pure workflow state machine
+  (begin, complete, expire, abandon, external code, persistence
+  confirmation, restore) over caller-supplied milliseconds.
+- `mobile/session.rs` pure models: session error taxonomy, platform
+  mapping, app version parsing, device profile text validation,
+  login options validation, Noise prologue, certificate expiry
+  policy decision. Payload encoding, certificate signature
+  verification, and the XX handshake stay out.
+- `store/mobile_session.rs` pure models: stored platform and role
+  serde names, session binding construction and validation, and
+  primary/companion PN validation. Device keys stay out.
+- `history_sync.rs` pure models: error taxonomy, decompressed-size
+  ceiling, result record shape, LID mapping source and the
+  bulk-over-conversation dedupe, inline-or-heap secret bytes,
+  message-secret and TC-token records, own-pushname identity and
+  absent-sentinel rules. Inflate, protobuf walk, and streaming stay
+  out.
+- `sync_engine/history.rs`: recovery, admission, publication
+  receipt point, and activity accounting with generations.
+- `download.rs` and `upload.rs` pure models: media type table
+  (HKDF info, MMS type, upload path, encryption), preparation and
+  decryption error taxonomies, decryption mode with redacted debug,
+  media hosts and route, encrypted length, sidecar selection, and
+  encrypted-media records. HTTP, key derivation, and cipher streams
+  stay out.
+- `media_retry.rs` pure models: error taxonomy, result with
+  redacted debug, error-code and result-type mappings, HKDF info
+  and IV size. Receipt encryption, node building, and notification
+  decryption stay out; mediaconn remains parcel 8.
+
+Declared out: `mobile/token.rs` (PBKDF2/HMAC-SHA1 token derivation),
+`mobile/primary/*`, `mobile/registration_wire/*`, history inflate
+and extraction, media HTTP and crypto streams, and the session and
+sync engines beyond the history admission models above.
