@@ -1,0 +1,657 @@
+namespace parcel10_core
+
+// Registration request wire models, independent of transport and
+// providers. Encoding a request does not establish official
+// qualification. Envelope encryption and HTTP transport stay out.
+
+pub const REGISTRATION_FORM_LIMIT: u64 = 131072
+pub const REGISTRATION_FIELD_LIMIT: u64 = 256
+pub const REGISTRATION_RESPONSE_LIMIT: u64 = 262144
+pub const REGISTRATION_MATERIAL_LIMIT: u64 = 61440
+
+@derive(Copy, Eq)
+pub enum RegistrationEndpointPath {
+    Exist,
+    Code,
+    Register,
+    Challenge,
+    Security,
+    Consent,
+}
+
+pub fn RegistrationEndpointPath.wire(
+    endpoint: RegistrationEndpointPath) -> str {
+    match endpoint {
+        RegistrationEndpointPath.Exist => "/exist",
+        RegistrationEndpointPath.Code => "/code",
+        RegistrationEndpointPath.Register => "/register",
+        RegistrationEndpointPath.Challenge => "/challenge",
+        RegistrationEndpointPath.Security => "/security",
+        RegistrationEndpointPath.Consent => "/consent",
+    }
+}
+
+pub fn registration_endpoint_path_parse(
+    wire: str) -> Option<RegistrationEndpointPath> {
+    match wire {
+        "/exist" => Option.Some(RegistrationEndpointPath.Exist),
+        "/code" => Option.Some(RegistrationEndpointPath.Code),
+        "/register" => Option.Some(RegistrationEndpointPath.Register),
+        "/challenge" => Option.Some(RegistrationEndpointPath.Challenge),
+        "/security" => Option.Some(RegistrationEndpointPath.Security),
+        "/consent" => Option.Some(RegistrationEndpointPath.Consent),
+        _ => Option.None,
+    }
+}
+
+pub enum RegistrationWireError {
+    SizeLimit,
+    InvalidField(str),
+    DuplicateField,
+    MissingMaterial(str),
+    Crypto,
+    InvalidServerKey,
+    InvalidJson,
+    InvalidResponseField(str),
+    InvalidChallenge,
+}
+
+pub fn RegistrationWireError.code(e: RegistrationWireError) -> str {
+    match e {
+        RegistrationWireError.SizeLimit => "SizeLimit",
+        RegistrationWireError.InvalidField(_) => "InvalidField",
+        RegistrationWireError.DuplicateField => "DuplicateField",
+        RegistrationWireError.MissingMaterial(_) => "MissingMaterial",
+        RegistrationWireError.Crypto => "Crypto",
+        RegistrationWireError.InvalidServerKey => "InvalidServerKey",
+        RegistrationWireError.InvalidJson => "InvalidJson",
+        RegistrationWireError.InvalidResponseField(_) => "InvalidResponseField",
+        RegistrationWireError.InvalidChallenge => "InvalidChallenge",
+    }
+}
+
+pub fn RegistrationWireError.message(e: RegistrationWireError) -> str {
+    match e {
+        RegistrationWireError.SizeLimit => "registration data exceeds its byte or field budget",
+        RegistrationWireError.InvalidField(field) => "invalid registration field ${field}",
+        RegistrationWireError.DuplicateField => "duplicate registration field",
+        RegistrationWireError.MissingMaterial(field) => "missing required registration material ${field}",
+        RegistrationWireError.Crypto => "registration cryptographic provider failed",
+        RegistrationWireError.InvalidServerKey => "registration peer key produces an all-zero agreement",
+        RegistrationWireError.InvalidJson => "malformed registration JSON response",
+        RegistrationWireError.InvalidResponseField(field) => "invalid registration response field type ${field}",
+        RegistrationWireError.InvalidChallenge => "malformed registration challenge encoding",
+    }
+}
+
+pub fn registration_header_value_valid(value: str) -> bool {
+    if value.is_empty() || value.len() > 16384 {
+        return false
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let c = value.byte(i)
+        if c > 127 || c < 32 || c == 127 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn validate_header_value(value: str) -> ()
+    fails { RegistrationWireError } {
+    if !registration_header_value_valid(value) {
+        fail RegistrationWireError.InvalidField("HTTP header")
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Base64Padding {
+    Padded,
+    Unpadded,
+}
+
+pub fn Base64Padding.code(padding: Base64Padding) -> str {
+    match padding {
+        Base64Padding.Padded => "Padded",
+        Base64Padding.Unpadded => "Unpadded",
+    }
+}
+
+pub fn base64_padding_encode(padding: Base64Padding,
+                             bytes: Vec<u8>) -> str {
+    base64_url_encode(bytes, padding == Base64Padding.Padded)
+}
+
+// Ordered, already-wire-encoded fields. Values may contain secrets.
+// Fields are concatenated verbatim; a generic form encoder afterward
+// would double-encode percent bytes.
+pub struct RegistrationForm {
+    pub fields: Vec<(str, str)>,
+    pub bytes: u64,
+}
+
+pub fn registration_form_new() -> RegistrationForm {
+    RegistrationForm { fields: [], bytes: 0 }
+}
+
+pub fn registration_form_len(form: RegistrationForm) -> u64 {
+    form.fields.len()
+}
+
+pub fn registration_form_bytes(form: RegistrationForm) -> u64 {
+    form.bytes
+}
+
+pub fn registration_form_contains(form: RegistrationForm,
+                                  name: str) -> bool {
+    let i: u64 = 0
+    while i < form.fields.len() {
+        if form.fields[i].0 == name {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn wire_is_alnum_byte(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn wire_is_hex_byte(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+// Append an explicitly encoded value, preserving exact bytes and
+// order. Invalid fields are atomic: the input form is unchanged.
+pub fn registration_form_push_wire(form: RegistrationForm, name: str,
+                                   value: str) -> RegistrationForm
+    fails { RegistrationWireError } {
+    if name.is_empty() || name.len() > 64 {
+        fail RegistrationWireError.InvalidField("name")
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        if !wire_is_alnum_byte(c) && c != 95 {
+            fail RegistrationWireError.InvalidField("name")
+        }
+        i = i + 1
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let c = value.byte(i)
+        if c < 33 || c > 126 || c == 38 || c == 35 {
+            fail RegistrationWireError.InvalidField("encoded value")
+        }
+        i = i + 1
+    }
+    let cursor: u64 = 0
+    while cursor < value.len() {
+        if value.byte(cursor) == 37 {
+            if cursor + 2 >= value.len()
+                || !wire_is_hex_byte(value.byte(cursor + 1))
+                || !wire_is_hex_byte(value.byte(cursor + 2)) {
+                fail RegistrationWireError.InvalidField("percent encoding")
+            }
+            cursor = cursor + 3
+        } else {
+            cursor = cursor + 1
+        }
+    }
+    if registration_form_contains(form.clone(), name.clone()) {
+        fail RegistrationWireError.DuplicateField
+    }
+    let size = form.bytes + name.len() + value.len() + 2
+    if size > REGISTRATION_FORM_LIMIT
+        || form.fields.len() >= REGISTRATION_FIELD_LIMIT {
+        fail RegistrationWireError.SizeLimit
+    }
+    let fields = form.fields.clone()
+    fields.push((name.clone(), value.clone()))
+    RegistrationForm { fields, bytes: size }
+}
+
+priv fn percent_encode_bytes(value: Vec<u8>, mode: u64) -> str {
+    // mode 0: every byte, 1: RFC 3986 unreserved, 2: form text.
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let byte = value[i]
+        let literal = if mode == 0 {
+            false
+        } else if mode == 1 {
+            wire_is_alnum_byte(byte) || byte == 45 || byte == 46
+                || byte == 95 || byte == 126
+        } else {
+            wire_is_alnum_byte(byte) || byte == 45 || byte == 46
+                || byte == 95 || byte == 42
+        }
+        if literal {
+            let single: Vec<u8> = [byte]
+            out.push(std.text.from_utf8_slice(single) ?? "")
+        } else if mode == 2 && byte == 32 {
+            out.push("+")
+        } else {
+            out.push("%")
+            let hi = (byte >> 4).to_u64()
+            let lo = (byte & 15).to_u64()
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn push_encoded_bytes(form: RegistrationForm, name: str,
+                           value: Vec<u8>, mode: u64)
+    -> RegistrationForm fails { RegistrationWireError } {
+    if value.len() > REGISTRATION_FORM_LIMIT / 3 {
+        fail RegistrationWireError.SizeLimit
+    }
+    registration_form_push_wire(
+        form, name, percent_encode_bytes(value, mode))?
+}
+
+pub fn registration_form_push_percent_bytes(
+    form: RegistrationForm, name: str, value: Vec<u8>)
+    -> RegistrationForm fails { RegistrationWireError } {
+    push_encoded_bytes(form, name, value, 0)?
+}
+
+pub fn registration_form_push_rfc3986_bytes(
+    form: RegistrationForm, name: str, value: Vec<u8>)
+    -> RegistrationForm fails { RegistrationWireError } {
+    push_encoded_bytes(form, name, value, 1)?
+}
+
+pub fn registration_form_push_form_text(
+    form: RegistrationForm, name: str, value: str)
+    -> RegistrationForm fails { RegistrationWireError } {
+    push_encoded_bytes(form, name, bytes_of_str(value), 2)?
+}
+
+pub fn registration_form_push_base64(
+    form: RegistrationForm, name: str, value: Vec<u8>,
+    padding: Base64Padding) -> RegistrationForm
+    fails { RegistrationWireError } {
+    if value.len() > REGISTRATION_FORM_LIMIT / 2 {
+        fail RegistrationWireError.SizeLimit
+    }
+    registration_form_push_wire(
+        form, name, base64_padding_encode(padding, value))?
+}
+
+// Reorder known fields by a declared order; retain other fields
+// afterward.
+pub fn registration_form_encode(form: RegistrationForm,
+                                order: Vec<str>) -> str
+    fails { RegistrationWireError } {
+    if order.len() > REGISTRATION_FIELD_LIMIT {
+        fail RegistrationWireError.SizeLimit
+    }
+    let i: u64 = 0
+    while i < order.len() {
+        let j: u64 = 0
+        while j < i {
+            if order[j] == order[i] {
+                fail RegistrationWireError.DuplicateField
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < order.len() {
+        let j: u64 = 0
+        while j < form.fields.len() {
+            if form.fields[j].0 == order[i] {
+                if !out.is_empty() {
+                    out.push("&")
+                }
+                out.push(form.fields[j].0.clone())
+                out.push("=")
+                out.push(form.fields[j].1.clone())
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < form.fields.len() {
+        let in_order = false
+        let i: u64 = 0
+        while i < order.len() {
+            if order[i] == form.fields[j].0 {
+                in_order = true
+            }
+            i = i + 1
+        }
+        if !in_order {
+            if !out.is_empty() {
+                out.push("&")
+            }
+            out.push(form.fields[j].0.clone())
+            out.push("=")
+            out.push(form.fields[j].1.clone())
+        }
+        j = j + 1
+    }
+    out
+}
+
+pub fn registration_form_append(form: RegistrationForm,
+                                other: RegistrationForm)
+    -> RegistrationForm fails { RegistrationWireError } {
+    let out = form.clone()
+    let i: u64 = 0
+    while i < other.fields.len() {
+        out = registration_form_push_wire(
+            out, other.fields[i].0.clone(), other.fields[i].1.clone())?
+        i = i + 1
+    }
+    out
+}
+
+// A user-supplied year or calendar date. It contains personal data.
+pub struct RegistrationBirthDate {
+    pub year: u64,
+    pub month_day: Option<(u64, u64)>,
+}
+
+pub fn registration_birth_date_year(year: u64) -> RegistrationBirthDate
+    fails { RegistrationWireError } {
+    if year == 0 || year > 9999 {
+        fail RegistrationWireError.InvalidField("birth year")
+    }
+    RegistrationBirthDate { year, month_day: Option.None }
+}
+
+pub fn registration_birth_date_date(year: u64, month: u64, day: u64)
+    -> RegistrationBirthDate fails { RegistrationWireError } {
+    let date = registration_birth_date_year(year)?
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: u64 = match month {
+        4 => 30,
+        6 => 30,
+        9 => 30,
+        11 => 30,
+        2 => if leap { 29 } else { 28 },
+        1 => 31,
+        3 => 31,
+        5 => 31,
+        7 => 31,
+        8 => 31,
+        10 => 31,
+        12 => 31,
+        _ => 0,
+    }
+    if day == 0 || day > days {
+        fail RegistrationWireError.InvalidField("birth date")
+    }
+    RegistrationBirthDate {
+        year: date.year,
+        month_day: Option.Some((month, day)),
+    }
+}
+
+priv fn pad_number(value: u64, width: u64) -> str {
+    let text = "${value}"
+    while text.len() < width {
+        text = "0${text}"
+    }
+    text
+}
+
+pub fn registration_birth_date_text(date: RegistrationBirthDate) -> str {
+    match date.month_day {
+        Option.Some(pair) => "${pad_number(date.year, 4)}-${pad_number(pair.0, 2)}-${pad_number(pair.1, 2)}",
+        Option.None => pad_number(date.year, 4),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationAppStoreAgeStatus {
+    Verified,
+    Declared,
+    Supervised,
+    SupervisedApprovalPending,
+    SupervisedApprovalDenied,
+    Unknown,
+}
+
+pub fn RegistrationAppStoreAgeStatus.wire(
+    status: RegistrationAppStoreAgeStatus) -> str {
+    match status {
+        RegistrationAppStoreAgeStatus.Verified => "verified",
+        RegistrationAppStoreAgeStatus.Declared => "declared",
+        RegistrationAppStoreAgeStatus.Supervised => "supervised",
+        RegistrationAppStoreAgeStatus.SupervisedApprovalPending => "supervised_approval_pending",
+        RegistrationAppStoreAgeStatus.SupervisedApprovalDenied => "supervised_approval_denied",
+        RegistrationAppStoreAgeStatus.Unknown => "unknown",
+    }
+}
+
+pub fn registration_app_store_age_status_parse(
+    wire: str) -> Option<RegistrationAppStoreAgeStatus> {
+    match wire {
+        "verified" => Option.Some(RegistrationAppStoreAgeStatus.Verified),
+        "declared" => Option.Some(RegistrationAppStoreAgeStatus.Declared),
+        "supervised" => Option.Some(RegistrationAppStoreAgeStatus.Supervised),
+        "supervised_approval_pending" => Option.Some(
+            RegistrationAppStoreAgeStatus.SupervisedApprovalPending),
+        "supervised_approval_denied" => Option.Some(
+            RegistrationAppStoreAgeStatus.SupervisedApprovalDenied),
+        "unknown" => Option.Some(RegistrationAppStoreAgeStatus.Unknown),
+        _ => Option.None,
+    }
+}
+
+// Values from the host app store integration. The SDK does not
+// obtain or verify platform age signals.
+pub struct RegistrationAppStoreAgeSignal {
+    pub status: RegistrationAppStoreAgeStatus,
+    pub lower_bound: Option<u64>,
+    pub upper_bound: Option<u64>,
+    pub last_approval_date: Option<str>,
+    pub install_id: Option<str>,
+}
+
+priv fn bounded_signal_text(value: Option<str>) -> bool {
+    match value {
+        Option.None => true,
+        Option.Some(text) => {
+            if text.is_empty() || text.len() > 256 {
+                return false
+            }
+            let i: u64 = 0
+            while i < text.len() {
+                let c = text.byte(i)
+                if c < 32 || c == 127 {
+                    return false
+                }
+                i = i + 1
+            }
+            true
+        },
+    }
+}
+
+pub fn registration_app_store_age_signal_new(
+    status: RegistrationAppStoreAgeStatus, lower_bound: Option<u64>,
+    upper_bound: Option<u64>, last_approval_date: Option<str>,
+    install_id: Option<str>) -> RegistrationAppStoreAgeSignal
+    fails { RegistrationWireError } {
+    let bad_bounds = match lower_bound {
+        Option.Some(lower) => match upper_bound {
+            Option.Some(upper) => lower > upper,
+            Option.None => false,
+        },
+        Option.None => false,
+    }
+    if bad_bounds || !bounded_signal_text(last_approval_date.clone())
+        || !bounded_signal_text(install_id.clone()) {
+        fail RegistrationWireError.InvalidField(
+            "Android app store age signal")
+    }
+    RegistrationAppStoreAgeSignal {
+        status,
+        lower_bound,
+        upper_bound,
+        last_approval_date: last_approval_date.clone(),
+        install_id: install_id.clone(),
+    }
+}
+
+pub enum RegistrationConsentAnswer {
+    DateOfBirth(RegistrationBirthDate),
+    AppStoreAge(RegistrationAppStoreAgeSignal),
+}
+
+pub fn registration_consent_answer_requirement(
+    answer: RegistrationConsentAnswer) -> RegistrationConsentRequirement {
+    match answer {
+        RegistrationConsentAnswer.DateOfBirth(_) => RegistrationConsentRequirement.DateOfBirth,
+        RegistrationConsentAnswer.AppStoreAge(_) => RegistrationConsentRequirement.AppStoreAge,
+    }
+}
+
+pub fn registration_consent_answer_fields(
+    answer: RegistrationConsentAnswer) -> RegistrationForm
+    fails { RegistrationWireError } {
+    let form = registration_form_new()
+    match answer {
+        RegistrationConsentAnswer.DateOfBirth(date) => {
+            let form = registration_form_push_wire(form, "context", "dob")?
+            registration_form_push_wire(
+                form, "dob", registration_birth_date_text(date))?
+        },
+        RegistrationConsentAnswer.AppStoreAge(signal) => {
+            let form = registration_form_push_wire(
+                form, "context", "app_store_age")?
+            let form = registration_form_push_wire(
+                form, "android_age_status", signal.status.wire())?
+            let form = match signal.lower_bound {
+                Option.Some(value) => registration_form_push_wire(
+                    form, "age_lower_bound", "${value}")?,
+                Option.None => form,
+            }
+            let form = match signal.upper_bound {
+                Option.Some(value) => registration_form_push_wire(
+                    form, "age_upper_bound", "${value}")?,
+                Option.None => form,
+            }
+            let form = match signal.last_approval_date.clone() {
+                Option.Some(value) => registration_form_push_form_text(
+                    form, "android_last_approval_date", value)?,
+                Option.None => form,
+            }
+            match signal.install_id.clone() {
+                Option.Some(value) => registration_form_push_form_text(
+                    form, "android_install_id", value)?,
+                Option.None => form,
+            }
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VerificationMethod {
+    Sms,
+    Voice,
+    WhatsApp,
+    Flash,
+    Email,
+}
+
+pub fn VerificationMethod.wire(method: VerificationMethod) -> str {
+    match method {
+        VerificationMethod.Sms => "sms",
+        VerificationMethod.Voice => "voice",
+        VerificationMethod.WhatsApp => "wa_old",
+        VerificationMethod.Flash => "flash",
+        VerificationMethod.Email => "email_otp",
+    }
+}
+
+pub fn verification_method_parse(wire: str) -> Option<VerificationMethod> {
+    match wire {
+        "sms" => Option.Some(VerificationMethod.Sms),
+        "voice" => Option.Some(VerificationMethod.Voice),
+        "wa_old" => Option.Some(VerificationMethod.WhatsApp),
+        "flash" => Option.Some(VerificationMethod.Flash),
+        "email_otp" => Option.Some(VerificationMethod.Email),
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RegistrationPlatform {
+    Android,
+    AndroidBusiness,
+    Ios,
+    IosBusiness,
+}
+
+pub fn RegistrationPlatform.wire(platform: RegistrationPlatform) -> str {
+    match platform {
+        RegistrationPlatform.Android => "Android",
+        RegistrationPlatform.AndroidBusiness => "SMBA",
+        RegistrationPlatform.Ios => "iOS",
+        RegistrationPlatform.IosBusiness => "SMB iOS",
+    }
+}
+
+pub fn registration_platform_parse(
+    wire: str) -> Option<RegistrationPlatform> {
+    match wire {
+        "Android" => Option.Some(RegistrationPlatform.Android),
+        "SMBA" => Option.Some(RegistrationPlatform.AndroidBusiness),
+        "iOS" => Option.Some(RegistrationPlatform.Ios),
+        "SMB iOS" => Option.Some(RegistrationPlatform.IosBusiness),
+        _ => Option.None,
+    }
+}
+
+pub fn RegistrationPlatform.is_android(
+    platform: RegistrationPlatform) -> bool {
+    platform == RegistrationPlatform.Android
+        || platform == RegistrationPlatform.AndroidBusiness
+}
+
+pub fn RegistrationPlatform.is_business(
+    platform: RegistrationPlatform) -> bool {
+    platform == RegistrationPlatform.AndroidBusiness
+        || platform == RegistrationPlatform.IosBusiness
+}
+
+pub struct RegistrationAppVersion {
+    pub parts: Vec<u32>,
+}
+
+pub fn registration_app_version_new(parts: Vec<u32>)
+    -> RegistrationAppVersion fails { RegistrationWireError } {
+    if parts.len() < 3 || parts.len() > 4 || parts[0] == 0 {
+        fail RegistrationWireError.InvalidField("application version")
+    }
+    RegistrationAppVersion { parts: parts.clone() }
+}
+
+pub fn registration_app_version_display(
+    version: RegistrationAppVersion) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < version.parts.len() {
+        if i != 0 {
+            out.push(".")
+        }
+        out.push("${version.parts[i]}")
+        i = i + 1
+    }
+    out
+}

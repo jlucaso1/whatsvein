@@ -1,0 +1,583 @@
+namespace parcel10_core
+
+// History-sync inflate and extraction. The whole blob is inflated
+// under the decompressed ceiling and walked field by field;
+// streaming windows, typed protobuf decode and message-secret fast
+// extraction stay out.
+
+pub const HISTORY_WIRE_VARINT: u64 = 0
+pub const HISTORY_WIRE_FIXED64: u64 = 1
+pub const HISTORY_WIRE_LENGTH_DELIMITED: u64 = 2
+pub const HISTORY_WIRE_FIXED32: u64 = 5
+
+pub const HISTORY_MAX_CALL_RECORDS: u64 = 1024
+pub const HISTORY_MAX_CALL_RECORD_BYTES: u64 = 131072
+
+// None covers truncation and 64-bit overflow alike.
+pub fn history_read_varint(data: Vec<u8>,
+                           pos: u64) -> Option<(u64, u64)> {
+    if pos >= data.len() {
+        return Option.None
+    }
+    let first = data[pos]
+    if first < 128 {
+        return Option.Some((first.to_u64(), 1))
+    }
+    let value = (first & 127).to_u64()
+    let shift: u64 = 7
+    let i = pos + 1
+    while i < data.len() {
+        let byte = data[i]
+        // The tenth byte of a 64-bit varint may only carry one bit.
+        if shift == 63 && byte > 1 {
+            return Option.None
+        }
+        value = value | ((byte & 127).to_u64() << shift)
+        if byte & 128 == 0 {
+            return Option.Some((value, i - pos + 1))
+        }
+        shift = shift + 7
+        if shift >= 64 {
+            return Option.None
+        }
+        i = i + 1
+    }
+    Option.None
+}
+
+// Protobuf tags are 32-bit: field number at least one, at most
+// 2^29 - 1.
+pub fn history_decode_tag(tag: u64) -> Option<(u64, u64)> {
+    if tag > 4294967295 {
+        return Option.None
+    }
+    let field = tag >> 3
+    if field == 0 {
+        return Option.None
+    }
+    Option.Some((field, tag & 7))
+}
+
+priv fn malformed_varint() -> HistorySyncError {
+    HistorySyncError.MalformedProtobuf("truncated or overlong varint")
+}
+
+priv fn field_overflow(field: str, pos: u64, len: u64,
+                       buf_len: u64) -> HistorySyncError {
+    HistorySyncError.MalformedProtobuf(
+        "${field} field overflows buffer: pos=${pos}, len=${len}, buf=${buf_len}")
+}
+
+pub fn history_checked_end(pos: u64, len: u64,
+                           buf_len: u64) -> Option<u64> {
+    if len > buf_len || pos > buf_len - len {
+        return Option.None
+    }
+    Option.Some(pos + len)
+}
+
+pub fn history_skip_field(wire_type: u64, buf: Vec<u8>, pos: u64) -> u64
+    fails { HistorySyncError } {
+    if wire_type == HISTORY_WIRE_VARINT {
+        let read = match history_read_varint(buf.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => fail malformed_varint(),
+        }
+        return pos + read.1
+    }
+    if wire_type == HISTORY_WIRE_FIXED64 {
+        return match history_checked_end(pos, 8, buf.len()) {
+            Option.Some(end) => end,
+            Option.None => fail field_overflow(
+                "fixed64", pos, 8, buf.len()),
+        }
+    }
+    if wire_type == HISTORY_WIRE_LENGTH_DELIMITED {
+        let read = match history_read_varint(buf.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => fail malformed_varint(),
+        }
+        return match history_checked_end(pos + read.1, read.0, buf.len()) {
+            Option.Some(end) => end,
+            Option.None => fail field_overflow(
+                "length-delimited", pos + read.1, read.0, buf.len()),
+        }
+    }
+    if wire_type == HISTORY_WIRE_FIXED32 {
+        return match history_checked_end(pos, 4, buf.len()) {
+            Option.Some(end) => end,
+            Option.None => fail field_overflow(
+                "fixed32", pos, 4, buf.len()),
+        }
+    }
+    fail HistorySyncError.MalformedProtobuf(
+        "unknown wire type ${wire_type}")
+}
+
+pub fn history_inflate(compressed: Vec<u8>,
+                       max_decompressed: u64) -> Vec<u8>
+    fails { HistorySyncError } {
+    let options = std.compress.deflate.Options {
+        max_out: max_decompressed,
+    }
+    try {
+        std.compress.deflate.inflate_zlib(compressed, options)?
+    } catch {
+        err => fail HistorySyncError.DecompressionError(match err {
+            std.compress.deflate.Error.Truncated => "zlib stream truncated",
+            std.compress.deflate.Error.OutputTooLarge => "decompressed payload exceeds limit",
+            std.compress.deflate.Error.ChecksumMismatch => "zlib checksum mismatch",
+            _ => "data error",
+        }),
+    }
+}
+
+priv fn slice_bytes(data: Vec<u8>, start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = start
+    while i < end {
+        out.push(data[i])
+        i = i + 1
+    }
+    out
+}
+
+priv fn utf8_text(bytes: Vec<u8>) -> Option<str> {
+    let valid = try {
+        std.bytes.validate_utf8(bytes.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    if !valid {
+        return Option.None
+    }
+    Option.Some(std.text.from_utf8_slice(bytes) ?? "")
+}
+
+// Read one length-delimited field payload at pos (after the tag).
+// Returns (payload, end) or None on broken framing.
+priv fn read_length_delimited(data: Vec<u8>,
+                              pos: u64) -> Option<(Vec<u8>, u64)> {
+    let read = match history_read_varint(data.clone(), pos) {
+        Option.Some(pair) => pair,
+        Option.None => return Option.None,
+    }
+    let start = pos + read.1
+    let end = match history_checked_end(start, read.0, data.len()) {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    Option.Some((slice_bytes(data, start, end), end))
+}
+
+// Best-effort: a malformed pushname must not abort the sync.
+pub fn history_extract_own_pushname(data: Vec<u8>,
+                                    own_user: str) -> Option<str> {
+    let pos: u64 = 0
+    let id_match = false
+    let pushname: Option<str> = Option.None
+    while pos < data.len() {
+        let tag_read = match history_read_varint(data.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => return Option.None,
+        }
+        let decoded = match history_decode_tag(tag_read.0) {
+            Option.Some(pair) => pair,
+            Option.None => return Option.None,
+        }
+        pos = pos + tag_read.1
+        if decoded.1 == HISTORY_WIRE_LENGTH_DELIMITED
+            && (decoded.0 == 1 || decoded.0 == 2) {
+            let field = match read_length_delimited(data.clone(), pos) {
+                Option.Some(pair) => pair,
+                Option.None => return Option.None,
+            }
+            let text = match utf8_text(field.0) {
+                Option.Some(value) => value,
+                Option.None => return Option.None,
+            }
+            if decoded.0 == 1 {
+                id_match = history_pushname_id_is(
+                    text, own_user.clone())
+                if !id_match {
+                    return Option.None
+                }
+            } else {
+                pushname = Option.Some(text)
+            }
+            pos = field.1
+        } else {
+            let next_pos: Option<u64> = try {
+                Option.Some(history_skip_field(decoded.1, data.clone(), pos)?)
+            } catch {
+                _ => Option.None
+            }
+            pos = match next_pos {
+                Option.Some(next) => next,
+                Option.None => return Option.None,
+            }
+        }
+    }
+    if !id_match {
+        return Option.None
+    }
+    history_own_pushname(pushname)
+}
+
+priv fn jid_user_base(jid: Jid) -> str {
+    jid.user.clone()
+}
+
+pub fn history_lid_mapping_from_jids(
+    pn_raw: str, lid_raw: str,
+    source: HistoryLidMappingSource) -> Option<HistoryLidMapping> {
+    let pn_parsed: Option<Jid> = try {
+        Option.Some(parse_jid(pn_raw.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let pn = match pn_parsed {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let lid_parsed: Option<Jid> = try {
+        Option.Some(parse_jid(lid_raw.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let lid = match lid_parsed {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    if !pn.server.is_pn_family() || !lid.server.is_lid_family() {
+        return Option.None
+    }
+    if jid_user_base(pn.clone()).is_empty()
+        || jid_user_base(lid.clone()).is_empty() {
+        return Option.None
+    }
+    Option.Some(HistoryLidMapping {
+        phone_number: jid_user_base(pn),
+        lid: jid_user_base(lid),
+        source,
+    })
+}
+
+// Best-effort: a malformed mapping entry must not abort the sync.
+pub fn history_extract_lid_mapping(
+    data: Vec<u8>) -> Option<HistoryLidMapping> {
+    let pos: u64 = 0
+    let pn_raw: Option<str> = Option.None
+    let lid_raw: Option<str> = Option.None
+    while pos < data.len() {
+        let tag_read = match history_read_varint(data.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => return Option.None,
+        }
+        let decoded = match history_decode_tag(tag_read.0) {
+            Option.Some(pair) => pair,
+            Option.None => return Option.None,
+        }
+        pos = pos + tag_read.1
+        if decoded.1 == HISTORY_WIRE_LENGTH_DELIMITED
+            && (decoded.0 == 1 || decoded.0 == 2) {
+            let field = match read_length_delimited(data.clone(), pos) {
+                Option.Some(pair) => pair,
+                Option.None => return Option.None,
+            }
+            let text = match utf8_text(field.0) {
+                Option.Some(value) => value,
+                Option.None => return Option.None,
+            }
+            if decoded.0 == 1 {
+                pn_raw = Option.Some(text)
+            } else {
+                lid_raw = Option.Some(text)
+            }
+            pos = field.1
+        } else {
+            let next_pos: Option<u64> = try {
+                Option.Some(history_skip_field(decoded.1, data.clone(), pos)?)
+            } catch {
+                _ => Option.None
+            }
+            pos = match next_pos {
+                Option.Some(next) => next,
+                Option.None => return Option.None,
+            }
+        }
+    }
+    match pn_raw {
+        Option.Some(pn) => match lid_raw {
+            Option.Some(lid) => history_lid_mapping_from_jids(
+                pn, lid, HistoryLidMappingSource.Bulk),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct HistoryConversationMeta {
+    pub chat_id: str,
+    pub conversation_index: u64,
+    pub messages: u64,
+    pub tc_candidate: Option<TcTokenCandidate>,
+    pub lid_mapping: Option<HistoryLidMapping>,
+}
+
+pub fn history_extract_conversation(
+    data: Vec<u8>, conversation_index: u64) -> HistoryConversationMeta {
+    let pos: u64 = 0
+    let chat_id = ""
+    let messages: u64 = 0
+    let tc_token: Vec<u8> = []
+    let tc_timestamp: Option<u64> = Option.None
+    let tc_sender_timestamp: Option<u64> = Option.None
+    let pn_jid: Option<str> = Option.None
+    let lid_jid: Option<str> = Option.None
+    let malformed_id = false
+    while pos < data.len() {
+        let tag_read = match history_read_varint(data.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => break,
+        }
+        let decoded = match history_decode_tag(tag_read.0) {
+            Option.Some(pair) => pair,
+            Option.None => break,
+        }
+        pos = pos + tag_read.1
+        let field = decoded.0
+        let wire = decoded.1
+        if wire == HISTORY_WIRE_LENGTH_DELIMITED
+            && (field == 1 || field == 2 || field == 21 || field == 39
+                || field == 42) {
+            let payload = match read_length_delimited(data.clone(), pos) {
+                Option.Some(pair) => pair,
+                Option.None => break,
+            }
+            if field == 1 {
+                match utf8_text(payload.0.clone()) {
+                    Option.Some(text) => chat_id = text,
+                    Option.None => malformed_id = true,
+                }
+                if malformed_id {
+                    break
+                }
+            } else if field == 2 {
+                messages = messages + 1
+            } else if field == 21 {
+                tc_token = payload.0.clone()
+            } else if field == 39 {
+                match utf8_text(payload.0.clone()) {
+                    Option.Some(text) => pn_jid = Option.Some(text),
+                    Option.None => {},
+                }
+            } else {
+                match utf8_text(payload.0.clone()) {
+                    Option.Some(text) => lid_jid = Option.Some(text),
+                    Option.None => {},
+                }
+            }
+            pos = payload.1
+        } else if wire == HISTORY_WIRE_VARINT
+            && (field == 22 || field == 28) {
+            let read = match history_read_varint(data.clone(), pos) {
+                Option.Some(pair) => pair,
+                Option.None => break,
+            }
+            if field == 22 {
+                tc_timestamp = Option.Some(read.0)
+            } else {
+                tc_sender_timestamp = Option.Some(read.0)
+            }
+            pos = pos + read.1
+        } else {
+            let next_pos: Option<u64> = try {
+                Option.Some(history_skip_field(wire, data.clone(), pos)?)
+            } catch {
+                _ => Option.None
+            }
+            pos = match next_pos {
+                Option.Some(next) => next,
+                Option.None => break,
+            }
+        }
+    }
+    if malformed_id {
+        return HistoryConversationMeta {
+            chat_id: "",
+            conversation_index,
+            messages: 0,
+            tc_candidate: Option.None,
+            lid_mapping: Option.None,
+        }
+    }
+    // A conversation addressed in one namespace supplies that half
+    // itself.
+    let chat_parsed: Option<Jid> = try {
+        Option.Some(parse_jid(chat_id.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    let pn_effective: Option<str> = match pn_jid.clone() {
+        Option.Some(value) => Option.Some(value),
+        Option.None => match chat_parsed.clone() {
+            Option.Some(jid) => if jid.server.is_pn_family() {
+                Option.Some(chat_id.clone())
+            } else {
+                Option.None
+            },
+            Option.None => Option.None,
+        },
+    }
+    let lid_effective: Option<str> = match lid_jid.clone() {
+        Option.Some(value) => Option.Some(value),
+        Option.None => match chat_parsed.clone() {
+            Option.Some(jid) => if jid.server.is_lid_family() {
+                Option.Some(chat_id.clone())
+            } else {
+                Option.None
+            },
+            Option.None => Option.None,
+        },
+    }
+    let lid_mapping: Option<HistoryLidMapping> = match pn_effective {
+        Option.Some(pn) => match lid_effective {
+            Option.Some(lid) => history_lid_mapping_from_jids(
+                pn, lid, HistoryLidMappingSource.Conversation),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+    let tc_candidate: Option<TcTokenCandidate> = if chat_id.is_empty() || tc_token.is_empty() {
+        Option.None
+    } else {
+        let excluded = match chat_parsed.clone() {
+            Option.Some(jid) => jid.server == Server.Group
+                || jid.server == Server.Newsletter
+                || jid.server == Server.Bot,
+            Option.None => false,
+        }
+        if excluded {
+            Option.None
+        } else {
+            match tc_timestamp {
+                Option.Some(timestamp) => Option.Some(TcTokenCandidate {
+                    id: chat_id.clone(),
+                    tc_token: tc_token.clone(),
+                    tc_token_timestamp: timestamp,
+                    tc_token_sender_timestamp: tc_sender_timestamp,
+                }),
+                Option.None => Option.None,
+            }
+        }
+    }
+    HistoryConversationMeta {
+        chat_id: chat_id.clone(),
+        conversation_index,
+        messages,
+        tc_candidate,
+        lid_mapping,
+    }
+}
+
+// Decompress and process a history sync blob. With retain_blob, the
+// original compressed input is handed back in the result.
+pub fn history_process_compressed(
+    compressed: Vec<u8>, own_user: Option<str>, retain_blob: bool)
+    -> HistorySyncResult fails { HistorySyncError } {
+    history_process_compressed_capped(
+        compressed, own_user, retain_blob,
+        HISTORY_SYNC_MAX_DECOMPRESSED)?
+}
+
+pub fn history_process_compressed_capped(
+    compressed: Vec<u8>, own_user: Option<str>, retain_blob: bool,
+    max_decompressed: u64) -> HistorySyncResult
+    fails { HistorySyncError } {
+    let data = history_inflate(compressed.clone(), max_decompressed)?
+    let result = history_sync_result_empty()
+    result.decompressed_size = data.len()
+    if retain_blob {
+        result.compressed_bytes = Option.Some(compressed.clone())
+    }
+    let pos: u64 = 0
+    let call_count: u64 = 0
+    let call_bytes: u64 = 0
+    let call_budget_exceeded = false
+    while pos < data.len() {
+        let tag_read = match history_read_varint(data.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => fail malformed_varint(),
+        }
+        let decoded = match history_decode_tag(tag_read.0) {
+            Option.Some(pair) => pair,
+            Option.None => fail HistorySyncError.MalformedProtobuf(
+                "invalid protobuf tag: ${tag_read.0}"),
+        }
+        pos = pos + tag_read.1
+        if decoded.1 != HISTORY_WIRE_LENGTH_DELIMITED {
+            pos = history_skip_field(decoded.1, data.clone(), pos)?
+            continue
+        }
+        let payload = match read_length_delimited(data.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => fail malformed_varint(),
+        }
+        let value = payload.0
+        pos = payload.1
+        if decoded.0 == 2 {
+            let index = result.conversations_processed
+            result.conversations_processed = index + 1
+            let meta = history_extract_conversation(value, index)
+            match meta.lid_mapping.clone() {
+                Option.Some(mapping) => result.lid_mappings.push(mapping),
+                Option.None => {},
+            }
+            match meta.tc_candidate.clone() {
+                Option.Some(candidate) => result.tc_token_candidates
+                    .push(candidate),
+                Option.None => {},
+            }
+        } else if decoded.0 == 13 {
+            if !call_budget_exceeded {
+                call_count = call_count + 1
+                call_bytes = call_bytes + value.len()
+                if call_count > HISTORY_MAX_CALL_RECORDS
+                    || call_bytes > HISTORY_MAX_CALL_RECORD_BYTES {
+                    // Suppress the whole typed-call harvest, not a
+                    // misleading prefix.
+                    call_budget_exceeded = true
+                    result.call_log_records = 0
+                } else {
+                    result.call_log_records = call_count
+                }
+            }
+        } else if decoded.0 == 7 {
+            if result.own_pushname.is_none() {
+                match own_user.clone() {
+                    Option.Some(own) => {
+                        match history_extract_own_pushname(value, own) {
+                            Option.Some(name) => result.own_pushname =
+                                Option.Some(name),
+                            Option.None => {},
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        } else if decoded.0 == 19 {
+            if !value.is_empty() {
+                result.nct_salt = Option.Some(value)
+            }
+        } else if decoded.0 == 15 {
+            match history_extract_lid_mapping(value) {
+                Option.Some(mapping) => result.lid_mappings.push(mapping),
+                Option.None => {},
+            }
+        }
+    }
+    result.lid_mappings = dedupe_lid_mappings(result.lid_mappings.clone())
+    result
+}

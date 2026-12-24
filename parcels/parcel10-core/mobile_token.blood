@@ -1,0 +1,587 @@
+namespace parcel10_core
+
+// Android and iOS registration-token primitives. The host supplies
+// version-bound material and derivation parameters; nothing here
+// authenticates an APK or establishes server acceptance.
+
+@derive(Copy, Eq)
+pub enum AndroidTokenError {
+    InvalidMaterial,
+}
+
+pub fn AndroidTokenError.code(e: AndroidTokenError) -> str {
+    match e {
+        AndroidTokenError.InvalidMaterial => "InvalidMaterial",
+    }
+}
+
+pub fn AndroidTokenError.message(e: AndroidTokenError) -> str {
+    match e {
+        AndroidTokenError.InvalidMaterial => "invalid Android registration-token material",
+    }
+}
+
+pub fn bytes_of_str(text: str) -> Vec<u8> {
+    std.bytes.of_str(text)
+}
+
+priv fn rotl32(value: u64, bits: u64) -> u64 {
+    ((value << bits) | (value >> (32 - bits))) & 4294967295
+}
+
+priv fn rotr32(value: u64, bits: u64) -> u64 {
+    ((value >> bits) | (value << (32 - bits))) & 4294967295
+}
+
+priv fn pad_message(data: Vec<u8>, big_endian_len: bool) -> Vec<u8> {
+    let out = data.clone()
+    let bit_len = data.len() * 8
+    out.push(128)
+    while out.len() % 64 != 56 {
+        out.push(0)
+    }
+    if big_endian_len {
+        let shift: u64 = 56
+        while shift > 0 {
+            out.push(((bit_len >> shift) & 255).to_u8())
+            shift = shift - 8
+        }
+        out.push((bit_len & 255).to_u8())
+    } else {
+        let i: u64 = 0
+        while i < 8 {
+            out.push(((bit_len >> (8 * i)) & 255).to_u8())
+            i = i + 1
+        }
+    }
+    out
+}
+
+priv fn be_word(data: Vec<u8>, offset: u64) -> u64 {
+    (data[offset].to_u64() << 24) | (data[offset + 1].to_u64() << 16)
+        | (data[offset + 2].to_u64() << 8) | data[offset + 3].to_u64()
+}
+
+priv fn le_word(data: Vec<u8>, offset: u64) -> u64 {
+    data[offset].to_u64() | (data[offset + 1].to_u64() << 8)
+        | (data[offset + 2].to_u64() << 16)
+        | (data[offset + 3].to_u64() << 24)
+}
+
+priv fn push_be_word(move out: Vec<u8>, value: u64) -> Vec<u8> {
+    out.push(((value >> 24) & 255).to_u8())
+    out.push(((value >> 16) & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn push_le_word(move out: Vec<u8>, value: u64) -> Vec<u8> {
+    out.push((value & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+    out.push(((value >> 16) & 255).to_u8())
+    out.push(((value >> 24) & 255).to_u8())
+    out
+}
+
+pub fn sha1_digest(data: Vec<u8>) -> Vec<u8> {
+    let padded = pad_message(data, true)
+    let h: Vec<u64> = [1732584193, 4023233417, 2562383102, 271733878,
+                       3285377520]
+    let block: u64 = 0
+    while block < padded.len() {
+        let w: Vec<u64> = []
+        let i: u64 = 0
+        while i < 16 {
+            w.push(be_word(padded, block + 4 * i))
+            i = i + 1
+        }
+        while i < 80 {
+            w.push(rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1))
+            i = i + 1
+        }
+        let a = h[0]
+        let b = h[1]
+        let c = h[2]
+        let d = h[3]
+        let e = h[4]
+        let t: u64 = 0
+        while t < 80 {
+            let f: u64 = 0
+            let k: u64 = 0
+            if t < 20 {
+                f = (b & c) | ((~b & 4294967295) & d)
+                k = 1518500249
+            } else if t < 40 {
+                f = b ^ c ^ d
+                k = 1859775393
+            } else if t < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 2400959708
+            } else {
+                f = b ^ c ^ d
+                k = 3395469782
+            }
+            let temp = (rotl32(a, 5) + f + e + k + w[t]) & 4294967295
+            e = d
+            d = c
+            c = rotl32(b, 30)
+            b = a
+            a = temp
+            t = t + 1
+        }
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        h[4] = (h[4] + e) & 4294967295
+        block = block + 64
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 5 {
+        out = push_be_word(move out, h[i])
+        i = i + 1
+    }
+    out
+}
+
+priv fn md5_k() -> Vec<u64> {
+    [3614090360, 3905402710, 606105819, 3250441966, 4118548399,
+     1200080426, 2821735955, 4249261313, 1770035416, 2336552879,
+     4294925233, 2304563134, 1804603682, 4254626195, 2792965006,
+     1236535329, 4129170786, 3225465664, 643717713, 3921069994,
+     3593408605, 38016083, 3634488961, 3889429448, 568446438,
+     3275163606, 4107603335, 1163531501, 2850285829, 4243563512,
+     1735328473, 2368359562, 4294588738, 2272392833, 1839030562,
+     4259657740, 2763975236, 1272893353, 4139469664, 3200236656,
+     681279174, 3936430074, 3572445317, 76029189, 3654602809,
+     3873151461, 530742520, 3299628645, 4096336452, 1126891415,
+     2878612391, 4237533241, 1700485571, 2399980690, 4293915773,
+     2240044497, 1873313359, 4264355552, 2734768916, 1309151649,
+     4149444226, 3174756917, 718787259, 3951481745]
+}
+
+priv fn md5_s() -> Vec<u64> {
+    [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+     5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+     4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+     6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+}
+
+pub fn md5_digest(data: Vec<u8>) -> Vec<u8> {
+    let padded = pad_message(data, false)
+    let k = md5_k()
+    let s = md5_s()
+    let h: Vec<u64> = [1732584193, 4023233417, 2562383102, 271733878]
+    let block: u64 = 0
+    while block < padded.len() {
+        let m: Vec<u64> = []
+        let i: u64 = 0
+        while i < 16 {
+            m.push(le_word(padded, block + 4 * i))
+            i = i + 1
+        }
+        let a = h[0]
+        let b = h[1]
+        let c = h[2]
+        let d = h[3]
+        let t: u64 = 0
+        while t < 64 {
+            let f: u64 = 0
+            let g: u64 = 0
+            if t < 16 {
+                f = (b & c) | ((~b & 4294967295) & d)
+                g = t
+            } else if t < 32 {
+                f = (d & b) | ((~d & 4294967295) & c)
+                g = (5 * t + 1) % 16
+            } else if t < 48 {
+                f = b ^ c ^ d
+                g = (3 * t + 5) % 16
+            } else {
+                f = c ^ (b | (~d & 4294967295))
+                g = (7 * t) % 16
+            }
+            let temp = d
+            d = c
+            c = b
+            let sum = (a + f + k[t] + m[g]) & 4294967295
+            b = (b + rotl32(sum, s[t])) & 4294967295
+            a = temp
+            t = t + 1
+        }
+        h[0] = (h[0] + a) & 4294967295
+        h[1] = (h[1] + b) & 4294967295
+        h[2] = (h[2] + c) & 4294967295
+        h[3] = (h[3] + d) & 4294967295
+        block = block + 64
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 4 {
+        out = push_le_word(move out, h[i])
+        i = i + 1
+    }
+    out
+}
+
+pub fn hmac_sha1(key: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
+    let block_key = if key.len() > 64 { sha1_digest(key) } else { key }
+    let inner: Vec<u8> = []
+    let outer: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        let byte: u8 = if i < block_key.len() { block_key[i] } else { 0 }
+        inner.push(byte ^ 54)
+        outer.push(byte ^ 92)
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < data.len() {
+        inner.push(data[j])
+        j = j + 1
+    }
+    let inner_hash = sha1_digest(inner)
+    let j: u64 = 0
+    while j < inner_hash.len() {
+        outer.push(inner_hash[j])
+        j = j + 1
+    }
+    sha1_digest(outer)
+}
+
+pub fn pbkdf2_hmac_sha1(password: Vec<u8>, salt: Vec<u8>, rounds: u64,
+                        out_len: u64) -> Vec<u8> fails { AndroidTokenError } {
+    if rounds == 0 || out_len == 0 || out_len > 1048576 {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    let out: Vec<u8> = []
+    let block_index: u64 = 1
+    while out.len() < out_len {
+        let message = salt.clone()
+        message = push_be_word(move message, block_index)
+        let u = hmac_sha1(password.clone(), message)
+        let chunk = u.clone()
+        let round: u64 = 1
+        while round < rounds {
+            u = hmac_sha1(password.clone(), u)
+            let i: u64 = 0
+            while i < 20 {
+                chunk[i] = chunk[i] ^ u[i]
+                i = i + 1
+            }
+            round = round + 1
+        }
+        let i: u64 = 0
+        while i < 20 && out.len() < out_len {
+            out.push(chunk[i])
+            i = i + 1
+        }
+        block_index = block_index + 1
+    }
+    out
+}
+
+priv fn base64_alphabet(url_safe: bool) -> str {
+    if url_safe {
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    }
+}
+
+pub fn base64_encode_with(data: Vec<u8>, url_safe: bool,
+                          padded: bool) -> str {
+    let alphabet = base64_alphabet(url_safe)
+    let out = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let remaining = data.len() - i
+        let a = data[i].to_u64()
+        let b: u64 = if remaining > 1 { data[i + 1].to_u64() } else { 0 }
+        let c: u64 = if remaining > 2 { data[i + 2].to_u64() } else { 0 }
+        let triple = (a << 16) | (b << 8) | c
+        out.push(alphabet[(triple >> 18) & 63..((triple >> 18) & 63) + 1])
+        out.push(alphabet[(triple >> 12) & 63..((triple >> 12) & 63) + 1])
+        if remaining > 1 {
+            out.push(alphabet[(triple >> 6) & 63..((triple >> 6) & 63) + 1])
+        } else if padded {
+            out.push("=")
+        }
+        if remaining > 2 {
+            out.push(alphabet[triple & 63..(triple & 63) + 1])
+        } else if padded {
+            out.push("=")
+        }
+        i = i + 3
+    }
+    out
+}
+
+pub fn base64_standard_encode(data: Vec<u8>) -> str {
+    base64_encode_with(data, false, true)
+}
+
+pub fn base64_url_encode(data: Vec<u8>, padded: bool) -> str {
+    base64_encode_with(data, true, padded)
+}
+
+priv fn base64_value(byte: u8) -> Option<u64> {
+    if byte >= 65 && byte <= 90 {
+        return Option.Some((byte - 65).to_u64())
+    }
+    if byte >= 97 && byte <= 122 {
+        return Option.Some((byte - 97 + 26).to_u64())
+    }
+    if byte >= 48 && byte <= 57 {
+        return Option.Some((byte - 48 + 52).to_u64())
+    }
+    if byte == 43 || byte == 45 {
+        return Option.Some(62)
+    }
+    if byte == 47 || byte == 95 {
+        return Option.Some(63)
+    }
+    Option.None
+}
+
+// Decode with any of the standard, standard-no-pad, URL-safe and
+// URL-safe-no-pad engines. Mixed alphabets decode here where the
+// oracle tries each engine in turn; malformed padding is rejected.
+pub fn base64_decode_any(text: str) -> Option<Vec<u8>> {
+    let len = text.len()
+    if len == 0 {
+        return Option.Some([])
+    }
+    let padding: u64 = 0
+    if text.byte(len - 1) == 61 {
+        padding = 1
+        if len > 1 && text.byte(len - 2) == 61 {
+            padding = 2
+        }
+    }
+    if padding > 0 && len % 4 != 0 {
+        return Option.None
+    }
+    let body_len = len - padding
+    if body_len % 4 == 1 {
+        return Option.None
+    }
+    let out: Vec<u8> = []
+    let acc: u64 = 0
+    let acc_bits: u64 = 0
+    let i: u64 = 0
+    while i < body_len {
+        let value = match base64_value(text.byte(i)) {
+            Option.Some(v) => v,
+            Option.None => return Option.None,
+        }
+        acc = (acc << 6) | value
+        acc_bits = acc_bits + 6
+        if acc_bits >= 8 {
+            acc_bits = acc_bits - 8
+            out.push(((acc >> acc_bits) & 255).to_u8())
+        }
+        i = i + 1
+    }
+    Option.Some(out)
+}
+
+pub fn hex_encode(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let hi = (data[i] >> 4).to_u64()
+        let lo = (data[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+        i = i + 1
+    }
+    out
+}
+
+pub struct AndroidTokenMaterial {
+    pub secret: [u8; 64],
+    pub dex_md5: [u8; 16],
+    pub certificates: Vec<Vec<u8>>,
+}
+
+pub fn android_token_material_debug(material: AndroidTokenMaterial) -> str {
+    let _ = material
+    "AndroidTokenMaterial([REDACTED])"
+}
+
+// Certificate order is significant; no sorting or deduplication.
+pub fn android_token_material_from_derived(
+    secret: [u8; 64], dex_md5: [u8; 16],
+    certificates: Vec<Vec<u8>>) -> AndroidTokenMaterial
+    fails { AndroidTokenError } {
+    if certificates.is_empty() || certificates.len() > 32 {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < certificates.len() {
+        if certificates[i].is_empty() || certificates[i].len() > 65536 {
+            fail AndroidTokenError.InvalidMaterial
+        }
+        total = total + certificates[i].len()
+        i = i + 1
+    }
+    if total > 1048576 {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    AndroidTokenMaterial { secret, dex_md5, certificates: certificates.clone() }
+}
+
+// No current production salt, package, logo path or iteration count
+// is assumed. Cost is four PBKDF2 blocks.
+pub fn android_token_derive_secret(package: str, logo: Vec<u8>,
+                                   salt: Vec<u8>, rounds: u64) -> [u8; 64]
+    fails { AndroidTokenError } {
+    if package != "com.whatsapp" && package != "com.whatsapp.w4b" {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    if logo.is_empty() || logo.len() > 8388608 || salt.is_empty()
+        || salt.len() > 1024 || rounds == 0 || rounds > 1000000 {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    let password = bytes_of_str(package)
+    let i: u64 = 0
+    while i < logo.len() {
+        password.push(logo[i])
+        i = i + 1
+    }
+    let derived = pbkdf2_hmac_sha1(password, salt, rounds, 64)?
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 64 {
+        out[i] = derived[i]
+        i = i + 1
+    }
+    out
+}
+
+pub fn android_token_export_private_parts(
+    material: AndroidTokenMaterial) -> ([u8; 64], [u8; 16], Vec<Vec<u8>>) {
+    (material.secret, material.dex_md5, material.certificates.clone())
+}
+
+priv fn valid_national(national: str) -> bool {
+    if national.is_empty() || national.len() > 32 {
+        return false
+    }
+    let i: u64 = 0
+    while i < national.len() {
+        let c = national.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+// Raw base64 for ASCII national digits, retaining leading zeroes.
+pub fn android_token_base64(material: AndroidTokenMaterial,
+                            national: str) -> str
+    fails { AndroidTokenError } {
+    if !valid_national(national) {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    let key: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        key.push(material.secret[i])
+        i = i + 1
+    }
+    let data: Vec<u8> = []
+    let i: u64 = 0
+    while i < material.certificates.len() {
+        let cert = material.certificates[i].clone()
+        let j: u64 = 0
+        while j < cert.len() {
+            data.push(cert[j])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    let i: u64 = 0
+    while i < 16 {
+        data.push(material.dex_md5[i])
+        i = i + 1
+    }
+    let digits = bytes_of_str(national)
+    let i: u64 = 0
+    while i < digits.len() {
+        data.push(digits[i])
+        i = i + 1
+    }
+    base64_standard_encode(hmac_sha1(key, data))
+}
+
+// Percent-encoded form value; supply to a raw query builder exactly
+// once to avoid double encoding.
+pub fn android_token_form_encoded(material: AndroidTokenMaterial,
+                                  national: str) -> str
+    fails { AndroidTokenError } {
+    let token = android_token_base64(material, national)?
+    let out = ""
+    let i: u64 = 0
+    while i < token.len() {
+        let c = token.byte(i)
+        if c == 43 {
+            out.push("%2B")
+        } else if c == 47 {
+            out.push("%2F")
+        } else if c == 61 {
+            out.push("%3D")
+        } else {
+            out.push(token[i..i + 1])
+        }
+        i = i + 1
+    }
+    out
+}
+
+priv fn is_ascii_text(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) > 127 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn ios_registration_token(exact_version: str, static_token: str,
+                              national: str) -> str
+    fails { AndroidTokenError } {
+    if exact_version.is_empty() || exact_version.len() > 128
+        || !is_ascii_text(exact_version) || static_token.is_empty()
+        || static_token.len() > 1024 || !is_ascii_text(static_token)
+        || !valid_national(national) {
+        fail AndroidTokenError.InvalidMaterial
+    }
+    let version = hex_encode(md5_digest(bytes_of_str(exact_version)))
+    let data = bytes_of_str(static_token)
+    let version_bytes = bytes_of_str(version)
+    let i: u64 = 0
+    while i < version_bytes.len() {
+        data.push(version_bytes[i])
+        i = i + 1
+    }
+    let digits = bytes_of_str(national)
+    let i: u64 = 0
+    while i < digits.len() {
+        data.push(digits[i])
+        i = i + 1
+    }
+    hex_encode(md5_digest(data))
+}

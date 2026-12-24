@@ -1,0 +1,48 @@
+namespace parcel10_core
+
+test "android token derivation and form encoding" {
+    let secret = android_token_derive_secret(
+        "com.whatsapp", [0, 255, 7], [9, 0, 2], 128)?
+    let material = android_token_material_from_derived(
+        secret,
+        [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+        [[1], [2]])?
+    assert android_token_base64(material, "01234")?
+        == "ynDf0WRRrRVjhKogPZpT9Q/ofOE="
+    assert android_token_form_encoded(material, "01234")?
+        == "ynDf0WRRrRVjhKogPZpT9Q%2FofOE%3D"
+    assert ios_registration_token("2.0.1", "synthetic-static-token", "01234")?
+        == "a767d4d0a67308a3122bbb255c77fc37"
+}
+
+test "companion qr and pairing code parse" {
+    let code = companion_pairing_code_parse("abcd-efgh")?
+    assert companion_pairing_code_eq(code, "ABCDEFGH")
+    assert crockford_validate_code("ABCDEFGH")
+    let support = pairing_challenge_support_with(
+        pairing_challenge_support_new(), PairingChallengeKind.Friction)
+    assert pairing_challenge_support_contains(
+        support, PairingChallengeKind.Friction)
+}
+
+test "registration form encodings stay distinct" {
+    let form = registration_form_new()
+    let form = registration_form_push_percent_bytes(
+        form, "legacy", bytes_of_str("A ~*+"))?
+    let form = registration_form_push_form_text(form, "text", "A ~*+")?
+    assert registration_form_encode(form, [])?
+        == "legacy=%41%20%7E%2A%2B&text=A+%7E*%2B"
+    let date = registration_birth_date_date(2001, 2, 3)?
+    assert registration_birth_date_text(date) == "2001-02-03"
+}
+
+test "history inflate and extraction roundtrip" {
+    let waits = registration_wait_hints_new([("sms_wait", 9)])
+    assert registration_wait_hints_maximum_seconds(waits)
+        == Option.Some(9)
+    let varint_read: (u64, u64) = match history_read_varint([150, 1], 0) {
+        Option.Some(pair) => pair,
+        Option.None => (0, 0),
+    }
+    assert varint_read.0 == 150 && varint_read.1 == 2
+}

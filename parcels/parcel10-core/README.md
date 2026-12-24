@@ -64,3 +64,18 @@ and activity), and `media_models.blood` (media type table, error
 taxonomies, route, encrypted length, media retry mapping). HTTP,
 inflate, protobuf walks, cipher streams, token derivation and
 handshakes stay out.
+
+Slice 10f adds mobile token, mobile primary, registration-wire and
+history inflate/extraction pure models: `mobile_token.blood`
+(pure SHA-1/MD5/HMAC-SHA1/PBKDF2, Android token, iOS registration
+token), `mobile_primary.blood` and `mobile_primary_specs.blood`
+(pairing vocabularies, QR and pairing-code parsing, identity
+parameters, PEM profile, pending/acknowledged companion and
+remove/hello/publish models), `registration_wire.blood`,
+`registration_request.blood`, `registration_finish.blood` and
+`registration_response.blood` (form encodings, consent, request
+assembly, flash code, wait/delivery hints, response decision), and
+`history_extract.blood` (bounded zlib inflate, protobuf field walk,
+pushname, LID mapping, call-record budget and conversation metadata
+extraction). ADV signing, DH/AEAD exchange, envelope encryption,
+HTTP transport, typed protobuf decode and engines stay out.

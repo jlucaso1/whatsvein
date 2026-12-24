@@ -1,0 +1,755 @@
+namespace parcel10_core
+
+// Registration header profile, common fields, request assembly and
+// flash-code models. See registration_wire.blood for the form and
+// vocabularies.
+
+pub struct RegistrationHeaderProfile {
+    pub platform: RegistrationPlatform,
+    pub version: RegistrationAppVersion,
+    pub os_version: str,
+    pub manufacturer: str,
+    pub model: str,
+    pub user_agent: str,
+    pub additional: Vec<(str, str)>,
+}
+
+priv fn wire_ascii_lower(text: str) -> str {
+    let bytes = bytes_of_str(text)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] >= 65 && bytes[i] <= 90 {
+            bytes[i] = bytes[i] + 32
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn wire_ascii_upper(text: str) -> str {
+    let bytes = bytes_of_str(text)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] >= 97 && bytes[i] <= 122 {
+            bytes[i] = bytes[i] - 32
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+pub fn registration_uuid_valid(value: str) -> bool {
+    if value.len() != 36 {
+        return false
+    }
+    let i: u64 = 0
+    while i < 36 {
+        let c = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != 45 {
+                return false
+            }
+        } else if !wire_is_hex_byte(c) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn reserved_header_name(name: str) -> bool {
+    let lower = wire_ascii_lower(name)
+    lower == "user-agent" || lower == "content-type"
+        || lower == "content-encoding" || lower == "authorization"
+        || lower == "request_token" || lower == "wamsysrequest"
+        || lower == "host" || lower == "content-length"
+        || lower == "transfer-encoding" || lower == "connection"
+        || lower == "proxy-authorization"
+        || lower == "proxy-authenticate" || lower == "proxy-connection"
+        || lower == "te" || lower == "trailer" || lower == "upgrade"
+        || lower == "cookie" || lower == "expect"
+}
+
+pub fn registration_header_profile_new(
+    platform: RegistrationPlatform, version_parts: Vec<u32>,
+    os_version: str, manufacturer: str, model: str,
+    additional: Vec<(str, str)>) -> RegistrationHeaderProfile
+    fails { RegistrationWireError } {
+    let version = registration_app_version_new(version_parts)?
+    validate_header_value(os_version.clone())?
+    validate_header_value(model.clone())?
+    let device = if platform.is_android() {
+        validate_header_value(manufacturer.clone())?
+        "${manufacturer}-${model}"
+    } else {
+        model.clone()
+    }
+    let user_agent = "WhatsApp/${registration_app_version_display(version.clone())} ${platform.wire()}/${os_version} Device/${device}"
+    validate_header_value(user_agent.clone())?
+    if additional.len() > 32 {
+        fail RegistrationWireError.SizeLimit
+    }
+    let header_bytes = user_agent.len()
+    let i: u64 = 0
+    while i < additional.len() {
+        let name = additional[i].0.clone()
+        let value = additional[i].1.clone()
+        if name.is_empty() || name.len() > 64
+            || reserved_header_name(name.clone()) {
+            fail RegistrationWireError.InvalidField("header name")
+        }
+        let j: u64 = 0
+        while j < name.len() {
+            let c = name.byte(j)
+            if !wire_is_alnum_byte(c) && c != 45 && c != 95 {
+                fail RegistrationWireError.InvalidField("header name")
+            }
+            j = j + 1
+        }
+        let j: u64 = 0
+        while j < i {
+            if wire_ascii_lower(additional[j].0.clone())
+                == wire_ascii_lower(name.clone()) {
+                fail RegistrationWireError.InvalidField("header name")
+            }
+            j = j + 1
+        }
+        validate_header_value(value.clone())?
+        header_bytes = header_bytes + name.len() + value.len()
+        if header_bytes > 32768 {
+            fail RegistrationWireError.SizeLimit
+        }
+        i = i + 1
+    }
+    RegistrationHeaderProfile {
+        platform,
+        version,
+        os_version: os_version.clone(),
+        manufacturer: manufacturer.clone(),
+        model: model.clone(),
+        user_agent,
+        additional: additional.clone(),
+    }
+}
+
+pub fn registration_header_profile_headers(
+    profile: RegistrationHeaderProfile, request_token: Option<str>)
+    -> Vec<(str, str)> fails { RegistrationWireError } {
+    let headers: Vec<(str, str)> = [
+        ("User-Agent", profile.user_agent.clone()),
+        ("Content-Type", "application/x-www-form-urlencoded"),
+    ]
+    if profile.platform.is_android() {
+        let token = match request_token.clone() {
+            Option.Some(value) => value,
+            Option.None => fail RegistrationWireError.MissingMaterial(
+                "request_token"),
+        }
+        if !registration_uuid_valid(token.clone()) {
+            fail RegistrationWireError.InvalidField("request_token UUID")
+        }
+        headers.push(("WaMsysRequest", "1"))
+        headers.push(("request_token", token))
+    } else if request_token.is_some() {
+        fail RegistrationWireError.InvalidField("iOS request_token")
+    }
+    let i: u64 = 0
+    while i < profile.additional.len() {
+        headers.push(profile.additional[i].clone())
+        i = i + 1
+    }
+    headers
+}
+
+pub struct RegistrationIdentityFields {
+    pub noise_public_key: [u8; 32],
+    pub registration_id: u32,
+    pub identity_public_key: [u8; 32],
+    pub signed_prekey_id: u32,
+    pub signed_prekey_public: [u8; 32],
+    pub signed_prekey_signature: [u8; 64],
+    pub experience_id: [u8; 16],
+    pub identity_id: Vec<u8>,
+}
+
+pub fn registration_identity_fields_new(
+    noise_public_key: [u8; 32], registration_id: u32,
+    identity_public_key: [u8; 32], signed_prekey_id: u32,
+    signed_prekey_public: [u8; 32],
+    signed_prekey_signature: [u8; 64], experience_id: [u8; 16],
+    identity_id: Vec<u8>) -> RegistrationIdentityFields {
+    RegistrationIdentityFields {
+        noise_public_key,
+        registration_id,
+        identity_public_key,
+        signed_prekey_id,
+        signed_prekey_public,
+        signed_prekey_signature,
+        experience_id,
+        identity_id: identity_id.clone(),
+    }
+}
+
+// Common caller-owned material, without ambient locale, country
+// lookup or generated IDs. The registration token is already form
+// encoded and appended verbatim.
+pub struct RegistrationCommonFields {
+    pub country_code: str,
+    pub national_number: str,
+    pub release_channel: u32,
+    pub language: str,
+    pub locale_country: str,
+    pub family_device_id: str,
+    pub access_session_id: str,
+    pub registration_token: Option<str>,
+    pub business_certificate: Option<str>,
+    pub identity: RegistrationIdentityFields,
+    pub platform_fields: RegistrationForm,
+}
+
+pub fn registration_common_fields_new(
+    country_code: str, national_number: str, release_channel: u32,
+    language: str, locale_country: str, family_device_id: str,
+    access_session_id: str, registration_token: Option<str>,
+    business_certificate: Option<str>,
+    identity: RegistrationIdentityFields,
+    platform_fields: RegistrationForm) -> RegistrationCommonFields {
+    RegistrationCommonFields {
+        country_code: country_code.clone(),
+        national_number: national_number.clone(),
+        release_channel,
+        language: language.clone(),
+        locale_country: locale_country.clone(),
+        family_device_id: family_device_id.clone(),
+        access_session_id: access_session_id.clone(),
+        registration_token: registration_token.clone(),
+        business_certificate: business_certificate.clone(),
+        identity: identity.clone(),
+        platform_fields: platform_fields.clone(),
+    }
+}
+
+// Explicit differences between reference encoders. There is no
+// current-build default.
+pub struct RegistrationEncoding {
+    pub signal_padding: Base64Padding,
+    pub token_on_register: bool,
+    pub mirror_code_and_register_query: bool,
+    pub code_order: Vec<str>,
+    pub register_order: Vec<str>,
+}
+
+pub fn registration_encoding_new(
+    signal_padding: Base64Padding, token_on_register: bool,
+    mirror_code_and_register_query: bool, code_order: Vec<str>,
+    register_order: Vec<str>) -> RegistrationEncoding {
+    RegistrationEncoding {
+        signal_padding,
+        token_on_register,
+        mirror_code_and_register_query,
+        code_order: code_order.clone(),
+        register_order: register_order.clone(),
+    }
+}
+
+priv fn all_digits(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn registration_builder_validate(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields) -> ()
+    fails { RegistrationWireError } {
+    if encoding.mirror_code_and_register_query
+        && !profile.platform.is_android() {
+        fail RegistrationWireError.InvalidField("iOS query mirroring")
+    }
+    if common.country_code.is_empty() || common.country_code.len() > 3
+        || common.country_code.starts_with("0")
+        || !all_digits(common.country_code.clone())
+        || common.national_number.is_empty()
+        || common.national_number.len() > 15
+        || common.country_code.len() + common.national_number.len() > 15
+        || !all_digits(common.national_number.clone()) {
+        fail RegistrationWireError.InvalidField("phone digits")
+    }
+    if common.identity.signed_prekey_id > 16777215
+        || common.identity.identity_id.is_empty()
+        || common.identity.identity_id.len() > 64 {
+        fail RegistrationWireError.InvalidField("registration identity")
+    }
+    if profile.platform.is_business()
+        && common.business_certificate.is_none() {
+        fail RegistrationWireError.MissingMaterial("business certificate")
+    }
+    if !profile.platform.is_business()
+        && common.business_certificate.is_some() {
+        fail RegistrationWireError.InvalidField(
+            "consumer business certificate")
+    }
+    let empty_cert = match common.business_certificate.clone() {
+        Option.Some(value) => value.is_empty(),
+        Option.None => false,
+    }
+    if !registration_uuid_valid(common.family_device_id.clone())
+        || common.access_session_id.is_empty()
+        || common.language.is_empty() || common.locale_country.is_empty()
+        || empty_cert {
+        fail RegistrationWireError.InvalidField("registration metadata")
+    }
+}
+
+priv fn key_bytes32(key: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < 32 {
+        out.push(key[i])
+        i = i + 1
+    }
+    out
+}
+
+priv fn be_bytes32(value: u32) -> Vec<u8> {
+    let v = value.to_u64()
+    [((v >> 24) & 255).to_u8(), ((v >> 16) & 255).to_u8(),
+     ((v >> 8) & 255).to_u8(), (v & 255).to_u8()]
+}
+
+pub fn registration_common_form(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields, include_token: bool)
+    -> RegistrationForm fails { RegistrationWireError } {
+    let padding = encoding.signal_padding
+    let form = registration_form_new()
+    let form = registration_form_push_wire(
+        form, "cc", common.country_code.clone())?
+    let form = registration_form_push_wire(
+        form, "in", common.national_number.clone())?
+    let form = registration_form_push_wire(
+        form, "rc", "${common.release_channel}")?
+    let form = registration_form_push_wire(
+        form, "lg", common.language.clone())?
+    let form = registration_form_push_wire(
+        form, "lc", common.locale_country.clone())?
+    let form = registration_form_push_base64(
+        form, "authkey", key_bytes32(common.identity.noise_public_key),
+        padding)?
+    let form = match common.business_certificate.clone() {
+        Option.Some(cert) => registration_form_push_wire(
+            form, "vname", cert)?,
+        Option.None => form,
+    }
+    let form = registration_form_push_base64(
+        form, "e_regid", be_bytes32(common.identity.registration_id),
+        padding)?
+    let form = registration_form_push_base64(
+        form, "e_keytype", [5], padding)?
+    let form = registration_form_push_base64(
+        form, "e_ident",
+        key_bytes32(common.identity.identity_public_key), padding)?
+    let skey_id = be_bytes32(common.identity.signed_prekey_id)
+    let form = registration_form_push_base64(
+        form, "e_skey_id", [skey_id[1], skey_id[2], skey_id[3]], padding)?
+    let form = registration_form_push_base64(
+        form, "e_skey_val",
+        key_bytes32(common.identity.signed_prekey_public), padding)?
+    let signature: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        signature.push(common.identity.signed_prekey_signature[i])
+        i = i + 1
+    }
+    let form = registration_form_push_base64(
+        form, "e_skey_sig", signature, padding)?
+    let fdid = if profile.platform.is_android() {
+        wire_ascii_lower(common.family_device_id.clone())
+    } else {
+        wire_ascii_upper(common.family_device_id.clone())
+    }
+    let form = registration_form_push_wire(form, "fdid", fdid)?
+    let experience: Vec<u8> = []
+    let i: u64 = 0
+    while i < 16 {
+        experience.push(common.identity.experience_id[i])
+        i = i + 1
+    }
+    let form = registration_form_push_base64(
+        form, "expid", experience, padding)?
+    let form = registration_form_push_percent_bytes(
+        form, "id", common.identity.identity_id.clone())?
+    let form = registration_form_push_wire(
+        form, "access_session_id", common.access_session_id.clone())?
+    let form = if include_token {
+        let token = match common.registration_token.clone() {
+            Option.Some(value) => if value.is_empty() {
+                fail RegistrationWireError.MissingMaterial(
+                    "registration token")
+            } else {
+                value
+            },
+            Option.None => fail RegistrationWireError.MissingMaterial(
+                "registration token"),
+        }
+        registration_form_push_wire(form, "token", token)?
+    } else {
+        form
+    }
+    registration_form_append(form, common.platform_fields.clone())?
+}
+
+priv fn fingerprint_field(move data: Vec<u8>, value: Vec<u8>) -> Vec<u8> {
+    let len = value.len()
+    let shift: u64 = 56
+    while shift > 0 {
+        data.push(((len >> shift) & 255).to_u8())
+        shift = shift - 8
+    }
+    data.push((len & 255).to_u8())
+    let i: u64 = 0
+    while i < value.len() {
+        data.push(value[i])
+        i = i + 1
+    }
+    data
+}
+
+priv fn fingerprint_u64(move data: Vec<u8>, value: u64) -> Vec<u8> {
+    let shift: u64 = 56
+    while shift > 0 {
+        data.push(((value >> shift) & 255).to_u8())
+        shift = shift - 8
+    }
+    data.push((value & 255).to_u8())
+    data
+}
+
+// Domain-separated, length-delimited immutable profile and material
+// binding. OTPs, PINs, request tokens and per-attempt extras are
+// excluded.
+pub fn registration_context_fingerprint(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields) -> [u8; 32]
+    fails { RegistrationWireError } {
+    let data = bytes_of_str("whatsapp-rust/mobile-registration-context/v1")
+    data = fingerprint_field(move data, bytes_of_str(profile.platform.wire()))
+    data = fingerprint_field(move data, bytes_of_str(profile.user_agent.clone()))
+    data = fingerprint_u64(move data, profile.additional.len())
+    let i: u64 = 0
+    while i < profile.additional.len() {
+        data = fingerprint_field(move data, bytes_of_str(profile.additional[i].0.clone()))
+        data = fingerprint_field(move data, bytes_of_str(profile.additional[i].1.clone()))
+        i = i + 1
+    }
+    data.push(if encoding.signal_padding == Base64Padding.Padded {
+        1
+    } else {
+        0
+    })
+    data.push(if encoding.token_on_register { 1 } else { 0 })
+    data.push(if encoding.mirror_code_and_register_query { 1 } else { 0 })
+    let orders: Vec<Vec<str>> = [encoding.code_order.clone(),
+                                 encoding.register_order.clone()]
+    let o: u64 = 0
+    while o < 2 {
+        data = fingerprint_u64(move data, orders[o].len())
+        let i: u64 = 0
+        while i < orders[o].len() {
+            data = fingerprint_field(move data, bytes_of_str(orders[o][i].clone()))
+            i = i + 1
+        }
+        o = o + 1
+    }
+    let values: Vec<str> = [
+        common.country_code.clone(), common.national_number.clone(),
+        common.language.clone(), common.locale_country.clone(),
+        common.family_device_id.clone(),
+        common.access_session_id.clone(),
+    ]
+    let i: u64 = 0
+    while i < values.len() {
+        data = fingerprint_field(move data, bytes_of_str(values[i].clone()))
+        i = i + 1
+    }
+    let channel = be_bytes32(common.release_channel)
+    let i: u64 = 0
+    while i < 4 {
+        data.push(channel[i])
+        i = i + 1
+    }
+    let optionals: Vec<Option<str>> = [
+        common.registration_token.clone(),
+        common.business_certificate.clone(),
+    ]
+    let i: u64 = 0
+    while i < 2 {
+        match optionals[i].clone() {
+            Option.Some(value) => {
+                data.push(1)
+                data = fingerprint_field(move data, bytes_of_str(value))
+            },
+            Option.None => data.push(0),
+        }
+        i = i + 1
+    }
+    let reg = be_bytes32(common.identity.registration_id)
+    let i: u64 = 0
+    while i < 4 {
+        data.push(reg[i])
+        i = i + 1
+    }
+    let skey = be_bytes32(common.identity.signed_prekey_id)
+    let i: u64 = 0
+    while i < 4 {
+        data.push(skey[i])
+        i = i + 1
+    }
+    data = fingerprint_field(move data, key_bytes32(common.identity.noise_public_key))
+    data = fingerprint_field(move data, key_bytes32(common.identity.identity_public_key))
+    data = fingerprint_field(move data, key_bytes32(common.identity.signed_prekey_public))
+    let signature: Vec<u8> = []
+    let i: u64 = 0
+    while i < 64 {
+        signature.push(common.identity.signed_prekey_signature[i])
+        i = i + 1
+    }
+    data = fingerprint_field(move data, signature)
+    let experience: Vec<u8> = []
+    let i: u64 = 0
+    while i < 16 {
+        experience.push(common.identity.experience_id[i])
+        i = i + 1
+    }
+    data = fingerprint_field(move data, experience)
+    data = fingerprint_field(move data, common.identity.identity_id.clone())
+    let platform_encoded = registration_form_encode(
+        common.platform_fields.clone(), [])?
+    data = fingerprint_field(move data, bytes_of_str(platform_encoded))
+    std.crypto.sha256(data)
+}
+
+pub fn registration_uses_token(endpoint: RegistrationEndpointPath,
+                               encoding: RegistrationEncoding) -> bool {
+    match endpoint {
+        RegistrationEndpointPath.Exist => false,
+        RegistrationEndpointPath.Consent => false,
+        RegistrationEndpointPath.Register => encoding.token_on_register,
+        _ => true,
+    }
+}
+
+pub fn registration_normalize_verification_input(code: str) -> str
+    fails { RegistrationWireError } {
+    let out = ""
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code.byte(i)
+        if c != 32 && c != 9 && c != 10 && c != 13 && c != 45 {
+            out.push(code[i..i + 1])
+        }
+        i = i + 1
+    }
+    if out.is_empty() || out.len() > 256 {
+        fail RegistrationWireError.InvalidField("verification input")
+    }
+    out
+}
+
+pub struct RegistrationRequestModel {
+    pub endpoint: RegistrationEndpointPath,
+    pub plaintext: str,
+    pub headers: Vec<(str, str)>,
+    pub mirror_query: bool,
+}
+
+priv fn registration_build(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields,
+    endpoint: RegistrationEndpointPath,
+    method: Option<VerificationMethod>, code: Option<str>,
+    extras: RegistrationForm, request_token: Option<str>)
+    -> RegistrationRequestModel fails { RegistrationWireError } {
+    registration_builder_validate(
+        profile.clone(), encoding.clone(), common.clone())?
+    let form = registration_common_form(
+        profile.clone(), encoding.clone(), common.clone(),
+        registration_uses_token(endpoint, encoding.clone()))?
+    let form = match method {
+        Option.Some(value) => registration_form_push_wire(
+            form, "method", value.wire())?,
+        Option.None => form,
+    }
+    let form = match code.clone() {
+        Option.Some(value) => registration_form_push_wire(
+            form, "code",
+            registration_normalize_verification_input(value)?)?,
+        Option.None => form,
+    }
+    let form = registration_form_append(form, extras)?
+    let order = match endpoint {
+        RegistrationEndpointPath.Code => encoding.code_order.clone(),
+        RegistrationEndpointPath.Register => encoding.register_order.clone(),
+        _ => [],
+    }
+    let plaintext = registration_form_encode(form, order)?
+    let mirror_query = encoding.mirror_code_and_register_query
+        && (endpoint == RegistrationEndpointPath.Code
+            || endpoint == RegistrationEndpointPath.Register)
+    if mirror_query {
+        let i: u64 = 0
+        while i < plaintext.len() {
+            let c = plaintext.byte(i)
+            let allowed = wire_is_alnum_byte(c) || c == 45 || c == 46
+                || c == 95 || c == 126 || c == 33 || c == 36 || c == 38
+                || c == 39 || c == 40 || c == 41 || c == 42 || c == 43
+                || c == 44 || c == 59 || c == 61 || c == 58 || c == 64
+                || c == 47 || c == 63 || c == 37
+            if !allowed {
+                fail RegistrationWireError.InvalidField("mirrored URI query")
+            }
+            i = i + 1
+        }
+    }
+    RegistrationRequestModel {
+        endpoint,
+        plaintext,
+        headers: registration_header_profile_headers(
+            profile, request_token)?,
+        mirror_query,
+    }
+}
+
+// This lookup constructs only /exist. It never falls back to /code.
+pub fn registration_check_account(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields, request_token: Option<str>)
+    -> RegistrationRequestModel fails { RegistrationWireError } {
+    registration_build(profile, encoding, common,
+                       RegistrationEndpointPath.Exist, Option.None,
+                       Option.None, registration_form_new(),
+                       request_token)?
+}
+
+pub enum CodeRequestPlan {
+    AlreadyRequested,
+    Request(RegistrationRequestModel),
+}
+
+pub fn CodeRequestPlan.code(plan: CodeRequestPlan) -> str {
+    match plan {
+        CodeRequestPlan.AlreadyRequested => "AlreadyRequested",
+        CodeRequestPlan.Request(_) => "Request",
+    }
+}
+
+pub fn code_request_plan_request(
+    plan: CodeRequestPlan) -> RegistrationRequestModel {
+    match plan {
+        CodeRequestPlan.Request(request) => request.clone(),
+        CodeRequestPlan.AlreadyRequested => RegistrationRequestModel {
+            endpoint: RegistrationEndpointPath.Code,
+            plaintext: "",
+            headers: [],
+            mirror_query: false,
+        },
+    }
+}
+
+// None means the caller already requested a code elsewhere; no
+// request is built.
+pub fn registration_request_code(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields,
+    method: Option<VerificationMethod>, request_token: Option<str>,
+    extras: RegistrationForm) -> CodeRequestPlan
+    fails { RegistrationWireError } {
+    let chosen = match method {
+        Option.Some(value) => value,
+        Option.None => return CodeRequestPlan.AlreadyRequested,
+    }
+    if chosen == VerificationMethod.Flash
+        && !profile.platform.is_android() {
+        fail RegistrationWireError.InvalidField("flash on iOS")
+    }
+    CodeRequestPlan.Request(registration_build(
+        profile, encoding, common, RegistrationEndpointPath.Code,
+        Option.Some(chosen), Option.None, extras, request_token)?)
+}
+
+pub fn registration_submit_code(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields, code: str,
+    request_token: Option<str>, extras: RegistrationForm)
+    -> RegistrationRequestModel fails { RegistrationWireError } {
+    registration_build(profile, encoding, common,
+                       RegistrationEndpointPath.Register, Option.None,
+                       Option.Some(code.clone()), extras, request_token)?
+}
+
+pub fn registration_submit_challenge(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields, answer: str,
+    request_token: Option<str>, extras: RegistrationForm)
+    -> RegistrationRequestModel fails { RegistrationWireError } {
+    registration_build(profile, encoding, common,
+                       RegistrationEndpointPath.Challenge, Option.None,
+                       Option.Some(answer.clone()), extras, request_token)?
+}
+
+pub fn registration_submit_pin(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields, pin: str,
+    request_token: Option<str>, extras: RegistrationForm)
+    -> RegistrationRequestModel fails { RegistrationWireError } {
+    registration_build(profile, encoding, common,
+                       RegistrationEndpointPath.Security, Option.None,
+                       Option.Some(pin.clone()), extras, request_token)?
+}
+
+// Build the consent exchange without resubmitting a verification
+// code.
+pub fn registration_submit_consent(
+    profile: RegistrationHeaderProfile, encoding: RegistrationEncoding,
+    common: RegistrationCommonFields,
+    answer: RegistrationConsentAnswer, request_token: Option<str>,
+    extras: RegistrationForm) -> RegistrationRequestModel
+    fails { RegistrationWireError } {
+    if registration_consent_answer_requirement(answer.clone())
+            == RegistrationConsentRequirement.AppStoreAge
+        && !profile.platform.is_android() {
+        fail RegistrationWireError.InvalidField(
+            "Android app store age signal on non-Android profile")
+    }
+    let reserved: Vec<str> = [
+        "code", "method", "token", "security_code", "context", "dob",
+        "android_age_status", "age_error", "age_lower_bound",
+        "age_upper_bound", "android_last_approval_date",
+        "android_install_id",
+    ]
+    let i: u64 = 0
+    while i < reserved.len() {
+        if registration_form_contains(extras.clone(), reserved[i].clone())
+            || registration_form_contains(
+                common.platform_fields.clone(), reserved[i].clone()) {
+            fail RegistrationWireError.InvalidField(
+                "reserved consent field")
+        }
+        i = i + 1
+    }
+    let fields = registration_consent_answer_fields(answer)?
+    let fields = registration_form_append(fields, extras)?
+    registration_build(profile, encoding, common,
+                       RegistrationEndpointPath.Consent, Option.None,
+                       Option.None, fields, request_token)?
+}
+
