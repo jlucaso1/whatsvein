@@ -115,7 +115,7 @@ priv fn fx_device() -> parcel10_core.Device {{
 }}
 
 priv fn fx_err(e: parcel10_core.StoreError) -> str {{
-    parcel10_core.StoreError.code(e) + ":" + parcel10_core.store_error_detail(e)
+    "${{parcel10_core.StoreError.code(e)}}:${{parcel10_core.store_error_detail(e)}}"
 }}
 
 """
@@ -775,7 +775,7 @@ def gen10b(fx, kind, case):
                 f"{P}.protocol_default_delete_group_metadata(\"g\")?",
                 f"assert {P}.protocol_default_delete_expired_base_keys(100)? == 0",
                 f"assert {P}.protocol_default_delete_expired_pending_inbound(100)? == 0",
-                f"assert {P}.pending_default_delete_batch_if([])?.is_none()",
+                f"assert {P}.pending_default_delete_batch_if([], 10)?.is_none()",
                 f"assert {P}.device_store_default_load_link_preview_settings()?.is_none()",
                 f"{P}.device_store_default_snapshot_db(\"x\", Option.None)?",
                 f"{P}.device_store_default_maintenance()?",
