@@ -159,3 +159,14 @@ disjoint from parcel 9 appstate: no appstate sync, `AppSyncStore`,
   `Device`, commands, persistence, in-memory and signal-cache backends
   stay for later parcel 10 slices, as do send, mobile, history sync,
   media, and the session and sync engines.
+
+Slice 10a is sealed at 347 checks and the verifier passes: candidate
+`blood check` and `blood test` (11 tests) plus 347 of 347 sealed
+checks, 10 Blood files, 2161 lines, every file under 800 lines.
+Fixtures were transcribed from the oracle pin and computed in
+`oracle/seal.py`; the Rust oracle was read, not executed, for this
+slice. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`. Parcel 10 stays open: the
+async store traits, device, commands, persistence, backends, send,
+mobile, history sync, media, and the session and sync engines are
+later slices.
