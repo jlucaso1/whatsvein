@@ -189,3 +189,63 @@ shared file is this log: the parcel 10 declaration appends after the
 parcel 8 close entry, and this entry records the parcel 9 close.
 Sealed checks across parcels 0 to 10 total 6149. Parcel 10 stays
 open for its later slices.
+
+## 2026-12-24 Parcel 10 slice 10b declared: store effects, device, commands, persistence, pure backends
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a and parcel 8 sealed against. Blood 0.0.22.
+Zero dependencies beyond Blood std. Every source file stays under
+800 lines. The oracle is read, not executed, for this slice.
+
+Slice 10b is the store-effects and pure-backends slice of parcel 10,
+disjoint from parcel 9 appstate: no `AppSyncStore`, `AppStateSyncKey`,
+WASA roots, labels, or business directory enter here. In scope, from
+`wacore/src/store` at the pin:
+
+- `traits.rs` async store traits as Blood service effects with
+  `needs`/`fails { StoreError }`: `SignalStore`, `ProtocolStore`,
+  `DeviceStore`, and `MsgSecretStore`, with the oracle default
+  behaviours as derived helpers (batch loops that stop on first
+  error, conservative `has_signal_state_for_user`, fail-closed
+  enumeration, Kyber and pending-inbound unsupported defaults,
+  group-metadata and retirement-intent defaults, account-type
+  defaults, link-preview and mobile-init refusals, sent-message
+  read refusal). `Backend` is the composition of the four services;
+  appstate stays parcel 9, so no `AppSyncStore` member.
+- `device.rs` pure model: `Device` fields and defaults with explicit
+  key material and clock inputs (live key generation stays out),
+  `DevicePropsOverride` builders and application over a props model,
+  default history-sync config and device props, cached noise cert
+  and server cert chain, `ServerClientExpiration` decision,
+  mobile identity hash, companion registration data fields.
+  Client-payload protobuf assembly and mobile-session validation
+  stay for later slices.
+- `commands.rs`: every `DeviceCommand` variant, its redacted debug
+  form, and `apply_command_to_device_at` as a pure transition with
+  an explicit clock; the live form needs `std.sys.Clock`.
+  Mobile-session binding commands carry an opaque binding token;
+  mobile validation stays out.
+- `persistence.rs` pure model: init decision over exists/load,
+  dirty and notify state, command processing marking dirty, the
+  save decision (dirty swap, restore on failure), and the snapshot
+  decision. Background saver, runtime, and shutdown stay out.
+- `in_memory.rs` pure backend: one in-memory layer per store
+  service over shared state, with the oracle semantics for
+  identities, sessions, prekeys (uploaded flag, packed batches),
+  signed prekeys, sender keys, Kyber rows and ID reservation wrap,
+  sender-key device tracking, LID-PN mappings with reverse index,
+  base keys, device lists with account types, group metadata and
+  retirement intent, TC tokens with atomic merges, sent messages,
+  pending inbound with conditional mutations, message secrets with
+  merge and expiry, device row, and link-preview settings.
+  Appstate tables, test gates, and failure injection stay out.
+- `signal_cache.rs` pure backend core: cache constants and high
+  watermark, protocol-address user extraction and matching, the
+  user-indexed cache with removal ring and opaque removals, the
+  pending wire gate set, and a dirty/deleted byte-store state with
+  flush plan and clean-entry eviction. The async flush engine,
+  checkout, identity continuity journal, and durability chaos stay
+  for later slices.
+
+Send, mobile, history sync, media, AB props, and the session and
+sync engines stay for later parcel 10 slices.
