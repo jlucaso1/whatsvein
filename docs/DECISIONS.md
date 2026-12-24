@@ -170,3 +170,22 @@ slice. Declared divergences are in
 async store traits, device, commands, persistence, backends, send,
 mobile, history sync, media, and the session and sync engines are
 later slices.
+
+## 2026-12-24 Parcel 9 closed, parcel 10 slice 10a integrated
+
+Parcel 9 appstate lands complete over the parcel 4 pure core, in the
+slices declared when parcel 8 closed: 9a sync action schemas and
+registry (254 checks), 9b mutation validation and proto shapes (158
+checks), 9c patch processing, patch-list node parsing, record
+encode/decode restated standalone (134 checks). Parcel 9 closes at
+546 sealed checks. Declared gaps and approximations stay in
+`contract/sealed/parcel9/coverage.md`: async sync, key lookup
+callbacks, persistence, downloads and event dispatch remain with the
+core parcel.
+
+Parcel 9 and parcel 10 slice 10a were developed in parallel on
+disjoint trees and integrated onto the parcel 8 close head. The only
+shared file is this log: the parcel 10 declaration appends after the
+parcel 8 close entry, and this entry records the parcel 9 close.
+Sealed checks across parcels 0 to 10 total 6149. Parcel 10 stays
+open for its later slices.
