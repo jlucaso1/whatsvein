@@ -422,3 +422,65 @@ preparation, AB props, client-payload assembly, mobile token,
 primary and registration-wire, history inflate and extraction,
 media HTTP and crypto, the async signal-cache flush engine, and
 the session and sync engines are later slices.
+
+## 2026-12-24 Parcel 10 slice 10g declared: media HTTP/crypto, signal-cache flush, session and sync engines
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slice 10a sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10g extends the parcel 10 sealed contract append-only
+and the `parcel10-core` package with pure state models and effects;
+no socket, timer, task, or file I/O enters here. The oracle is read,
+not executed, for this slice.
+
+In scope, from the oracle pin:
+
+- Media crypto (`wacore/src/download.rs`, `wacore/src/upload.rs`):
+  HKDF media-key expansion (IV, cipher key, MAC key slices of the
+  112-byte output), AES-256-CBC with PKCS#7, truncated HMAC-SHA256,
+  buffered encrypt with automatic or overridden streaming sidecar,
+  verify-and-decrypt with encrypted/plaintext hash checks and the
+  oracle error order, plaintext SHA-256 validation, and the
+  incremental encryptor/decryptor state models (remainder, withheld
+  tail, sidecar windows). Live key generation needs
+  `std.sys.Random`; caller-supplied keys stay pure.
+- Media HTTP pure models (`wacore/src/net.rs`,
+  `wacore/src/download.rs`, `src/download.rs`, `src/upload.rs`,
+  `src/mediaconn.rs`, `src/http.rs`): HTTP request/response/error
+  records with an `HttpClient` service effect and a memory layer,
+  download metadata validation, download request preparation
+  (static-URL allowlist, route-host origin pinning, token query),
+  the mobile media HTTP profile (validation, native routes, header
+  application), upload/resume request building, upload progress
+  parsing, status classification (auth, throttle, not-found,
+  refresh and failover decisions), and the upload-source offset
+  model. Real HTTP transport stays with the host adapter.
+- Signal-cache flush engine (`wacore/src/store/signal_cache.rs`
+  flush phases, `src/signal_flush.rs` scheduler): the ordered
+  sessions, identities, sender-keys flush as a pure state model
+  over explicit backend outcomes (batch and deletion phases,
+  version-matched dirty/gate clearing, sender-key phase
+  independence with first-error retention, consumed-prekey probe
+  and retirement decisions, deletion-acknowledgment marker
+  restore), the pre-wire flush gate decision, and the coalesced
+  flush scheduler state word (generation packing, arm, dirty,
+  settle, retry backoff). Checkout, identity continuity journal,
+  and durability chaos stay out.
+- Session engine (`wacore/src/session_engine/`,
+  `wacore/src/protocol/reconnect.rs`, `wacore/src/session.rs`):
+  the lifecycle state machine (drive leases, attempts, transport
+  and authentication phases, pause/resume/shutdown, disconnect
+  intent, backoff penalty and sampling, cleanup tickets) over
+  explicit monotonic milliseconds, reconnect backoff helpers, and
+  the exchange, publication, and retry typestate models.
+- Sync engine (`wacore/src/sync_engine/app_state.rs`): sync scope
+  admission, batched outcome and critical plan, retry budget and
+  backoff, reservation waits, bootstrap state word, collection
+  retry state, disposition, snapshot recovery admission, and
+  pagination. History admission already landed in slice 10d;
+  appstate patch processing stays parcel 9.
+
+Declared out: real HTTP and socket transport, timers and tasks,
+media retry receipt crypto and node building, mediaconn IQ
+(parcel 8), client orchestration around these engines, and the
+signal-cache checkout/journal internals.
