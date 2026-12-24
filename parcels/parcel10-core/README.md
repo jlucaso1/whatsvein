@@ -1,8 +1,9 @@
 # parcel10-core
 
 Core types, store pure models, store effects, device, commands,
-persistence, pure backends, and the send path pure core, slices
-10a, 10b and 10c of the core parcel:
+persistence, pure backends, the send path pure core, and mobile,
+history-sync and media pure models, slices 10a, 10b, 10c and 10d
+of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -51,3 +52,15 @@ Std and official Blood packages only. No third-party dependencies.
 blood check
 blood test
 ```
+
+Slice 10d adds mobile, history-sync and media pure models:
+`mobile_environment.blood` (endpoints, trust, binding digest),
+`mobile_registration.blood` (pure registration workflow),
+`mobile_session.blood` (platform, version, device profile, login
+options, prologue, expiry policy), `mobile_binding.blood` (stored
+session binding and PN validation), `history_models.blood` (lid
+dedupe, secret bytes, records, visitor service effect, admission
+and activity), and `media_models.blood` (media type table, error
+taxonomies, route, encrypted length, media retry mapping). HTTP,
+inflate, protobuf walks, cipher streams, token derivation and
+handshakes stay out.

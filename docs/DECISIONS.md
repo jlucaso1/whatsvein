@@ -342,3 +342,83 @@ Parcel 10 stays open: encryption and stanza preparation, mobile,
 history sync, media, AB props, client-payload assembly, the async
 signal-cache flush engine, and the session and sync engines are
 later slices.
+
+## 2026-12-24 Parcel 10 slice 10d declared: mobile, history sync and media pure models
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10d extends the parcel 10 sealed contract and the
+`parcel10-core` package with pure models only; it is disjoint from
+the send and store-trait slices.
+
+In scope, from the oracle pin:
+
+- `mobile/environment.rs`: configuration error taxonomy, validated
+  registration and TCP endpoints with the portable-host rule, trust
+  anchors, the SHA-256 environment binding, and bound-value checks.
+- `mobile/registration.rs`: registration identity digest, operation
+  and consent vocabularies, attempt and commit tokens, stage and
+  outcome, policy, checkpoint, and the pure workflow state machine
+  (begin, complete, expire, abandon, external code, persistence
+  confirmation, restore) over caller-supplied milliseconds.
+- `mobile/session.rs` pure models: session error taxonomy, platform
+  mapping, app version parsing, device profile text validation,
+  login options validation, Noise prologue, certificate expiry
+  policy decision. Payload encoding, certificate signature
+  verification, and the XX handshake stay out.
+- `store/mobile_session.rs` pure models: stored platform and role
+  serde names, session binding construction and validation, and
+  primary/companion PN validation. Device keys stay out.
+- `history_sync.rs` pure models: error taxonomy, decompressed-size
+  ceiling, result record shape, LID mapping source and the
+  bulk-over-conversation dedupe, inline-or-heap secret bytes,
+  message-secret and TC-token records, own-pushname identity and
+  absent-sentinel rules. Inflate, protobuf walk, and streaming stay
+  out.
+- `sync_engine/history.rs`: recovery, admission, publication
+  receipt point, and activity accounting with generations.
+- `download.rs` and `upload.rs` pure models: media type table
+  (HKDF info, MMS type, upload path, encryption), preparation and
+  decryption error taxonomies, decryption mode with redacted debug,
+  media hosts and route, encrypted length, sidecar selection, and
+  encrypted-media records. HTTP, key derivation, and cipher streams
+  stay out.
+- `media_retry.rs` pure models: error taxonomy, result with
+  redacted debug, error-code and result-type mappings, HKDF info
+  and IV size. Receipt encryption, node building, and notification
+  decryption stay out; mediaconn remains parcel 8.
+
+Declared out: `mobile/token.rs` (PBKDF2/HMAC-SHA1 token derivation),
+`mobile/primary/*`, `mobile/registration_wire/*`, history inflate
+and extraction, media HTTP and crypto streams, and the session and
+sync engines beyond the history admission models above.
+
+Slice 10d is sealed at 248 new checks (595 parcel 10 checks total
+with 10a) and the verifier passes: candidate `blood check` and
+`blood test` (16 tests) plus 595 of 595 sealed checks, 17 Blood
+files, 4705 lines, every file under 800 lines. Fixtures were
+transcribed from the oracle pin and computed in
+`oracle/seal_10d.py`; the Rust oracle was read, not executed, for
+this slice. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`. Parcel 10 stays open: send,
+async store traits, device, persistence, mobile token/primary/
+registration-wire, history extraction, media HTTP/crypto, and the
+session and sync engines are later slices.
+
+## 2026-12-24 Parcel 10 slice 10d integrated
+
+Slice 10d (mobile, history-sync and media pure models) was
+developed in parallel on the slice 10a head and integrated here
+over slices 10b and 10c. The sealed contract is resealed by running
+`oracle/seal.py` (slices 10a, 10c and 10d) and then
+`oracle/seal10b.py`, which appends the slice 10b checks: 900 sealed
+checks in total (347 from 10a, 115 from 10b, 190 from 10c, 248 from
+10d). The verifier passes: candidate `blood check` and `blood test`
+(24 tests) plus 900 of 900 sealed checks, 30 Blood files, 9550
+lines, every file under 800 lines. Sealed checks across parcels 0
+to 10 total 6702. Parcel 10 stays open: encryption and stanza
+preparation, AB props, client-payload assembly, mobile token,
+primary and registration-wire, history inflate and extraction,
+media HTTP and crypto, the async signal-cache flush engine, and
+the session and sync engines are later slices.

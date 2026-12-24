@@ -75,3 +75,21 @@ opaque tokens or bytes until their slices.
 Slice 10c divergences: stale users return sorted where the oracle
 collects a hash set; error sources are message strings; the
 settlement effect records actions instead of performing them.
+
+## Slice 10d covered
+
+| Oracle file | Status |
+|---|---|
+| `mobile/environment.rs` | C for endpoints, portable host, trust, binding digest, bound check. Heap bytes use lengths, not capacities. |
+| `mobile/registration.rs` | C pure workflow, checkpoint, restore, tokens. Serde forms are name tables only. |
+| `mobile/session.rs` | P: error taxonomy, platform, version, device profile validation, login options, prologue, expiry policy. Payload encode, companion props, certificate verify, XX handshake out. Proto enum fields are name strings. |
+| `store/mobile_session.rs` | P: stored platform/role, binding validate, PN validation. Device keys and serde byte guards out (bound checked in validate). |
+| `history_sync.rs` | P: errors, ceiling, result shape (call records as count), lid dedupe, secret bytes, records, pushname rules, visitor effect. Inflate, extraction, streaming out. |
+| `sync_engine/history.rs` | C. Closure predicates become explicit booleans. |
+| `download.rs` | P: media type table, error taxonomies, decryption mode, hosts/route, downloadable rule. URL preparation, HTTP, decrypt streams out. |
+| `upload.rs` | P: encryption errors, encrypted records, `encrypted_len`, sidecar selection. Encryptor and streams out. |
+| `media_retry.rs` | P: errors, result, code/result mappings, stanza-id check. Crypto and node build/parse out. |
+
+Slice 10d out, declared: `mobile/token.rs`, `mobile/primary/*`,
+`mobile/registration_wire/*`, history inflate/extraction, media
+HTTP and crypto, session/sync engines beyond history admission.

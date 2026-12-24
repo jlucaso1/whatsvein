@@ -28,3 +28,8 @@ and `send/{classify,dm,group,peer,status}.rs`, `wacore/src/messages.rs`
 `src/receipt.rs`, `src/retry.rs` (audience envelope, group retry
 authorization), and `src/client/node_io.rs` (ack settlement). Same
 pin, read not executed.
+
+Slice 10d tables live in `seal_10d.py` (mobile environment,
+registration, session and binding models, history-sync models,
+media models), transcribed from the same pin; `seal.py` imports it
+so one command regenerates every slice.

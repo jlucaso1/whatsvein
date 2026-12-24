@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a, 10b and 10c sealed checks
+# Parcel 10 slices 10a, 10b, 10c and 10d sealed checks
 
-652 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+900 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -539,118 +539,366 @@
 - P10-535 settlement_effect None: ack settlement service effect
 - P10-536 invariant.phash_order None: participant hash order free
 - P10-537 invariant.retry_cap None: retry count cap never wraps
-- P10-538 b_constants None: slice 10b constants
-- P10-539 b_device_defaults None: device defaults and registration
-- P10-540 b_props None: device props override builders and apply
-- P10-541 b_history_config None: default history sync config
-- P10-542 b_cert_chain None: cached cert chain verified and legacy
-- P10-543 b_identity_hash None: mobile identity hash
-- P10-544 b_companion_data None: companion registration data fields
-- P10-545 b_key_pair_serde None: key pair serde bytes roundtrip
-- P10-546 b_expiration 0: client expiration decision
-- P10-547 b_expiration 1: client expiration decision
-- P10-548 b_expiration 2: client expiration decision
-- P10-549 b_expiration 3: client expiration decision
-- P10-550 b_expiration 4: client expiration decision
-- P10-551 b_expiration 5: client expiration decision
-- P10-552 b_expiration 6: client expiration decision
-- P10-553 b_expiration 7: client expiration decision
-- P10-554 b_expiration 8: client expiration decision
-- P10-555 b_expiration 9: client expiration decision
-- P10-556 b_command 0: command SetId apply and debug
-- P10-557 b_command 1: command SetIdNone apply and debug
-- P10-558 b_command 2: command SetMobileSessionBinding apply and debug
-- P10-559 b_command 3: command CompleteMobileRegistration apply and debug
-- P10-560 b_command 4: command SetLid apply and debug
-- P10-561 b_command 5: command SetPushName apply and debug
-- P10-562 b_command 6: command SetAccount apply and debug
-- P10-563 b_command 7: command SetAppVersion apply and debug
-- P10-564 b_command 8: command SetDeviceProps apply and debug
-- P10-565 b_command 9: command SetClientProfile apply and debug
-- P10-566 b_command 10: command SetPropsHash apply and debug
-- P10-567 b_command 11: command SetPreKeyWatermarks apply and debug
-- P10-568 b_command 12: command SetAdvSecretKey apply and debug
-- P10-569 b_command 13: command SetNctSalt apply and debug
-- P10-570 b_command 14: command SetNctSaltNone apply and debug
-- P10-571 b_command 15: command SetNctSaltFromHistorySync apply and debug
-- P10-572 b_command 16: command SetNctSaltFromHistorySyncEmpty apply and debug
-- P10-573 b_command 17: command SetStatusPrivacy apply and debug
-- P10-574 b_command 18: command SetServerCertChain apply and debug
-- P10-575 b_command 19: command ClearServerCertChain apply and debug
-- P10-576 b_command 20: command IncrementLoginCounter apply and debug
-- P10-577 b_command 21: command SetLidMigrated apply and debug
-- P10-578 b_command 22: command SetServerClientExpiration apply and debug
-- P10-579 b_command 23: command SetSignedPreKey apply and debug
-- P10-580 b_command 24: command SetSignedPreKeyRotationBaseline apply and debug
-- P10-581 b_command 25: command SetReadReceiptsDisabled apply and debug
-- P10-582 b_command_salt_guards None: history sync salt guards
-- P10-583 b_command_login_saturate None: login counter saturates
-- P10-584 b_default_error 0: trait default fail-closed error
-- P10-585 b_default_error 1: trait default fail-closed error
-- P10-586 b_default_error 2: trait default fail-closed error
-- P10-587 b_default_error 3: trait default fail-closed error
-- P10-588 b_default_error 4: trait default fail-closed error
-- P10-589 b_default_error 5: trait default fail-closed error
-- P10-590 b_default_error 6: trait default fail-closed error
-- P10-591 b_default_error 7: trait default fail-closed error
-- P10-592 b_default_error 8: trait default fail-closed error
-- P10-593 b_default_error 9: trait default fail-closed error
-- P10-594 b_default_error 10: trait default fail-closed error
-- P10-595 b_default_error 11: trait default fail-closed error
-- P10-596 b_default_error 12: trait default fail-closed error
-- P10-597 b_defaults_benign None: trait defaults benign values
-- P10-598 b_backend_signal None: in-memory signal store roundtrip
-- P10-599 b_backend_batches None: derived batch helpers over memory layer
-- P10-600 b_backend_kyber None: in-memory kyber rows and plan
-- P10-601 b_backend_kyber_reserve None: kyber id reservation wrap
-- P10-602 b_backend_atomic_retire None: atomic session and kyber retirement
-- P10-603 b_backend_protocol None: in-memory protocol store roundtrip
-- P10-604 b_backend_lid_pn None: lid pn reverse index
-- P10-605 b_backend_device_list None: device list account types
-- P10-606 b_backend_group_meta None: group metadata and retirement intent
-- P10-607 b_backend_tc None: tc token merges and expiry
-- P10-608 b_backend_sent None: sent message store and expiry
-- P10-609 b_backend_pending None: pending inbound conditional mutations
-- P10-610 b_backend_pending_group None: pending inbound bounded group read
-- P10-611 b_backend_msg_secret None: message secret merge and expiry
-- P10-612 b_backend_device None: device store create save load
-- P10-613 b_backend_mobile_init None: mobile initialize empty namespace
-- P10-614 b_persistence None: persistence decisions and dirty state
-- P10-615 b_watermark 0: signal cache high watermark
-- P10-616 b_watermark 1: signal cache high watermark
-- P10-617 b_watermark 2: signal cache high watermark
-- P10-618 b_watermark 3: signal cache high watermark
-- P10-619 b_watermark 4: signal cache high watermark
-- P10-620 b_watermark 5: signal cache high watermark
-- P10-621 b_watermark 6: signal cache high watermark
-- P10-622 b_user_of 0: user of protocol address
-- P10-623 b_user_of 1: user of protocol address
-- P10-624 b_user_of 2: user of protocol address
-- P10-625 b_user_of 3: user of protocol address
-- P10-626 b_user_of 4: user of protocol address
-- P10-627 b_user_of 5: user of protocol address
-- P10-628 b_user_of 6: user of protocol address
-- P10-629 b_user_of 7: user of protocol address
-- P10-630 b_matches_user 0: protocol address matches user
-- P10-631 b_matches_user 1: protocol address matches user
-- P10-632 b_matches_user 2: protocol address matches user
-- P10-633 b_matches_user 3: protocol address matches user
-- P10-634 b_matches_user 4: protocol address matches user
-- P10-635 b_matches_user 5: protocol address matches user
-- P10-636 b_companion 0: companion identity address
-- P10-637 b_companion 1: companion identity address
-- P10-638 b_companion 2: companion identity address
-- P10-639 b_companion 3: companion identity address
-- P10-640 b_companion 4: companion identity address
-- P10-641 b_companion 5: companion identity address
-- P10-642 b_user_cache None: user indexed cache superset and removals
-- P10-643 b_wire_gate None: pending wire gate set
-- P10-644 b_byte_cache None: byte cache dirty deleted flush plan
-- P10-645 b_byte_cache_evict None: byte cache clean eviction
-- P10-646 b_cache_errors None: signal cache error models
-- P10-647 b_trim 0: sent message trim target
-- P10-648 b_trim 1: sent message trim target
-- P10-649 b_trim 2: sent message trim target
-- P10-650 b_trim 3: sent message trim target
-- P10-651 invariant.b_expiration_forward_only None: expiration never extends
-- P10-652 invariant.b_command_idempotent_salt None: history salt does not resurrect
+- P10-538 10d.config_error 0: mobile config error InvalidEnvironment
+- P10-539 10d.config_error 1: mobile config error InvalidRegistrationEndpoint
+- P10-540 10d.config_error 2: mobile config error InvalidTcpEndpoint
+- P10-541 10d.config_error 3: mobile config error InvalidTrust
+- P10-542 10d.config_error 4: mobile config error EnvironmentMismatch
+- P10-543 10d.registration_endpoint 0: registration endpoint 'https://registration.test/v2'
+- P10-544 10d.registration_endpoint 1: registration endpoint 'http://mock.test/v2'
+- P10-545 10d.registration_endpoint 2: registration endpoint 'http://mock.test/v2'
+- P10-546 10d.registration_endpoint 3: registration endpoint 'http://barback:8080/v2'
+- P10-547 10d.registration_endpoint 4: registration endpoint 'HTTPS://registration.test/v2'
+- P10-548 10d.registration_endpoint 5: registration endpoint 'https://user:secret@host/v2'
+- P10-549 10d.registration_endpoint 6: registration endpoint 'https://host/v2?token=secret'
+- P10-550 10d.registration_endpoint 7: registration endpoint 'https://host/v2#fragment'
+- P10-551 10d.registration_endpoint 8: registration endpoint 'https://host:0/v2'
+- P10-552 10d.registration_endpoint 9: registration endpoint 'https://host:/v2'
+- P10-553 10d.registration_endpoint 10: registration endpoint 'https://host:65536/v2'
+- P10-554 10d.registration_endpoint 11: registration endpoint 'https://host:443/v2'
+- P10-555 10d.registration_endpoint 12: registration endpoint 'relative/path'
+- P10-556 10d.registration_endpoint 13: registration endpoint 'https:///v2'
+- P10-557 10d.registration_endpoint 14: registration endpoint 'https://[v1.fixture]/v2'
+- P10-558 10d.registration_endpoint 15: registration endpoint 'https://fixture%2etest/v2'
+- P10-559 10d.registration_endpoint 16: registration endpoint 'https://fixture!name/v2'
+- P10-560 10d.registration_endpoint 17: registration endpoint 'https://bartender_mobile/v2'
+- P10-561 10d.registration_endpoint 18: registration endpoint 'https://fixture.test./v2'
+- P10-562 10d.registration_endpoint 19: registration endpoint 'https://127.0.0.1/v2'
+- P10-563 10d.registration_endpoint 20: registration endpoint 'https://[::1]/v2'
+- P10-564 10d.registration_endpoint 21: registration endpoint 'https://[::1]:8443/v2'
+- P10-565 10d.registration_endpoint 22: registration endpoint 'ftp://host/v2'
+- P10-566 10d.tcp_endpoint 0: tcp endpoint 'mock.test':4443
+- P10-567 10d.tcp_endpoint 1: tcp endpoint 'barback':443
+- P10-568 10d.tcp_endpoint 2: tcp endpoint 'bartender_mobile':443
+- P10-569 10d.tcp_endpoint 3: tcp endpoint 'fixture.test.':443
+- P10-570 10d.tcp_endpoint 4: tcp endpoint '127.0.0.1':443
+- P10-571 10d.tcp_endpoint 5: tcp endpoint '[::1]':443
+- P10-572 10d.tcp_endpoint 6: tcp endpoint '':443
+- P10-573 10d.tcp_endpoint 7: tcp endpoint 'host:443':443
+- P10-574 10d.tcp_endpoint 8: tcp endpoint 'https://host':443
+- P10-575 10d.tcp_endpoint 9: tcp endpoint 'host/path':443
+- P10-576 10d.tcp_endpoint 10: tcp endpoint 'host\n':443
+- P10-577 10d.tcp_endpoint 11: tcp endpoint '[v1.fixture]':443
+- P10-578 10d.tcp_endpoint 12: tcp endpoint 'fixture%2etest':443
+- P10-579 10d.tcp_endpoint 13: tcp endpoint 'fixture!name':443
+- P10-580 10d.tcp_endpoint 14: tcp endpoint 'mock.test':0
+- P10-581 10d.tcp_endpoint 15: tcp endpoint 'mock.test':65536
+- P10-582 10d.trust None: mobile trust zero key rejection
+- P10-583 10d.environment_binding None: environment binding digest
+- P10-584 10d.environment_bound None: bound value environment check
+- P10-585 10d.environment_id 0: environment id 'fixture'
+- P10-586 10d.environment_id 1: environment id 'a-1_.x'
+- P10-587 10d.environment_id 2: environment id ''
+- P10-588 10d.environment_id 3: environment id 'has space'
+- P10-589 10d.environment_id 4: environment id 'slash/id'
+- P10-590 10d.environment_id 5: environment id 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- P10-591 10d.environment_id 6: environment id 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- P10-592 10d.registration_identity None: registration identity digest
+- P10-593 10d.operation 0: registration operation CheckAccount
+- P10-594 10d.operation 1: registration operation RequestCode
+- P10-595 10d.operation 2: registration operation SubmitCode
+- P10-596 10d.operation 3: registration operation SubmitChallenge
+- P10-597 10d.operation 4: registration operation SubmitPin
+- P10-598 10d.operation 5: registration operation SubmitConsent
+- P10-599 10d.consent 0: consent requirement DateOfBirth
+- P10-600 10d.consent 1: consent requirement AppStoreAge
+- P10-601 10d.consent 2: consent requirement ParentOrGuardian
+- P10-602 10d.consent 3: consent requirement Unspecified
+- P10-603 10d.consent 4: consent requirement Unrecognized
+- P10-604 10d.policy None: registration policy validation
+- P10-605 10d.registration_error 0: registration error InvalidPolicy
+- P10-606 10d.registration_error 1: registration error InvalidCheckpoint
+- P10-607 10d.registration_error 2: registration error EnvironmentMismatch
+- P10-608 10d.registration_error 3: registration error IdentityMismatch
+- P10-609 10d.registration_error 4: registration error InvalidTransition
+- P10-610 10d.registration_error 5: registration error AttemptLimit
+- P10-611 10d.registration_error 6: registration error Cooldown
+- P10-612 10d.registration_error 7: registration error StaleCompletion
+- P10-613 10d.registration_error 8: registration error TimestampOverflow
+- P10-614 10d.registration_error 9: registration error ClockMovedBackwards
+- P10-615 10d.allows 0: allows Ready CheckAccount
+- P10-616 10d.allows 1: allows Ready RequestCode
+- P10-617 10d.allows 2: allows Ready SubmitCode
+- P10-618 10d.allows 3: allows AwaitingCode SubmitCode
+- P10-619 10d.allows 4: allows AwaitingCode RequestCode
+- P10-620 10d.allows 5: allows AwaitingCode CheckAccount
+- P10-621 10d.allows 6: allows AwaitingChallenge SubmitChallenge
+- P10-622 10d.allows 7: allows AwaitingChallenge SubmitPin
+- P10-623 10d.allows 8: allows AwaitingPin SubmitPin
+- P10-624 10d.allows 9: allows AwaitingConsent SubmitConsent
+- P10-625 10d.allows 10: allows Verified CheckAccount
+- P10-626 10d.allows 11: allows Registered RequestCode
+- P10-627 10d.allows 12: allows Rejected RequestCode
+- P10-628 10d.workflow happy: registration workflow happy
+- P10-629 10d.workflow retry_cooldown: registration workflow retry_cooldown
+- P10-630 10d.workflow attempt_limit: registration workflow attempt_limit
+- P10-631 10d.workflow expire_unknown: registration workflow expire_unknown
+- P10-632 10d.workflow abandon: registration workflow abandon
+- P10-633 10d.workflow external_code: registration workflow external_code
+- P10-634 10d.workflow consent_flow: registration workflow consent_flow
+- P10-635 10d.workflow restore_inflight: registration workflow restore_inflight
+- P10-636 10d.workflow restore_invalid: registration workflow restore_invalid
+- P10-637 10d.workflow stale_and_clock: registration workflow stale_and_clock
+- P10-638 10d.workflow overflow: registration workflow overflow
+- P10-639 10d.workflow pending_consent_token: registration workflow pending_consent_token
+- P10-640 10d.session_error 0: mobile session error MissingClock
+- P10-641 10d.session_error 1: mobile session error MalformedClock
+- P10-642 10d.session_error 2: mobile session error InvalidVersion
+- P10-643 10d.session_error 3: mobile session error InvalidUsername
+- P10-644 10d.session_error 4: mobile session error InvalidDevice
+- P10-645 10d.session_error 5: mobile session error InvalidKeyMaterial
+- P10-646 10d.session_error 6: mobile session error InvalidTrust
+- P10-647 10d.session_error 7: mobile session error SizeLimit
+- P10-648 10d.session_error 8: mobile session error ExpiredCertificate
+- P10-649 10d.platform 0: mobile platform Android
+- P10-650 10d.platform 1: mobile platform AndroidBusiness
+- P10-651 10d.platform 2: mobile platform Ios
+- P10-652 10d.platform 3: mobile platform IosBusiness
+- P10-653 10d.app_version 0: app version '2.24.1'
+- P10-654 10d.app_version 1: app version '2.24.1.5'
+- P10-655 10d.app_version 2: app version '2.24.1.5.9'
+- P10-656 10d.app_version 3: app version '02.024.001'
+- P10-657 10d.app_version 4: app version '2.24'
+- P10-658 10d.app_version 5: app version '0.24.1'
+- P10-659 10d.app_version 6: app version '2.24.1.5.9.3'
+- P10-660 10d.app_version 7: app version '2..1'
+- P10-661 10d.app_version 8: app version '2.24.x'
+- P10-662 10d.app_version 9: app version ''
+- P10-663 10d.app_version 10: app version '2.24.4294967296'
+- P10-664 10d.app_version 11: app version '2.24.11111111111111111111111111111111111111111111111111111111111111'
+- P10-665 10d.device_profile None: mobile device profile validation
+- P10-666 10d.companion_binding None: companion installation binding
+- P10-667 10d.login_options None: mobile login options validation
+- P10-668 10d.prologue_trust_expiry None: noise prologue and cert expiry
+- P10-669 10d.stored_platform 0: stored platform Android
+- P10-670 10d.stored_platform 1: stored platform AndroidBusiness
+- P10-671 10d.stored_platform 2: stored platform Ios
+- P10-672 10d.stored_platform 3: stored platform IosBusiness
+- P10-673 10d.stored_role 0: stored role Primary
+- P10-674 10d.stored_role 1: stored role Companion
+- P10-675 10d.session_binding None: mobile session binding validation
+- P10-676 10d.primary_pn 0: primary pn 15550000001@s.whatsapp.net
+- P10-677 10d.primary_pn 1: primary pn 15550000001:3@s.whatsapp.net
+- P10-678 10d.primary_pn 2: primary pn 015550000001@s.whatsapp.net
+- P10-679 10d.primary_pn 3: primary pn 1234567890123456@s.whatsapp.net
+- P10-680 10d.primary_pn 4: primary pn 15550000001@lid
+- P10-681 10d.primary_pn 5: primary pn 15550000001@hosted
+- P10-682 10d.primary_pn 6: primary pn abc@s.whatsapp.net
+- P10-683 10d.companion_pn 0: companion pn 15550000001:3@s.whatsapp.net
+- P10-684 10d.companion_pn 1: companion pn 15550000001:255@s.whatsapp.net
+- P10-685 10d.companion_pn 2: companion pn 15550000001:256@s.whatsapp.net
+- P10-686 10d.companion_pn 3: companion pn 15550000001@s.whatsapp.net
+- P10-687 10d.companion_pn 4: companion pn 15550000001:99@s.whatsapp.net
+- P10-688 10d.companion_pn 5: companion pn 15550000001:3@hosted
+- P10-689 10d.companion_pn 6: companion pn 015550000001:3@s.whatsapp.net
+- P10-690 10d.history_error 0: history sync error DecompressionError
+- P10-691 10d.history_error 1: history sync error ProtobufDecodeError
+- P10-692 10d.history_error 2: history sync error MalformedProtobuf
+- P10-693 10d.history_error 3: history sync error UnreadConversations
+- P10-694 10d.history_constants None: history sync constants and result
+- P10-695 10d.lid_dedupe 0: lid mapping dedupe
+- P10-696 10d.lid_dedupe 1: lid mapping dedupe
+- P10-697 10d.lid_dedupe 2: lid mapping dedupe
+- P10-698 10d.lid_dedupe 3: lid mapping dedupe
+- P10-699 10d.lid_dedupe 4: lid mapping dedupe
+- P10-700 10d.lid_dedupe 5: lid mapping dedupe
+- P10-701 10d.secret_bytes None: secret bytes inline and heap
+- P10-702 10d.history_records None: history secret and tc token records
+- P10-703 10d.pushname_id 0: pushname id '15550000001'
+- P10-704 10d.pushname_id 1: pushname id '15550000001@s.whatsapp.net'
+- P10-705 10d.pushname_id 2: pushname id '15550000001@c.us'
+- P10-706 10d.pushname_id 3: pushname id '15550000001@hosted'
+- P10-707 10d.pushname_id 4: pushname id '15550000001:3@s.whatsapp.net'
+- P10-708 10d.pushname_id 5: pushname id '15550000002@s.whatsapp.net'
+- P10-709 10d.pushname_id 6: pushname id '15550000001@lid'
+- P10-710 10d.pushname_id 7: pushname id '15550000002'
+- P10-711 10d.pushname_id 8: pushname id 'not a jid@unknown.example'
+- P10-712 10d.pushname_sentinel None: pushname absent sentinel
+- P10-713 10d.visitor_effect None: history visitor service effect
+- P10-714 10d.history_admission None: history recovery admission publication
+- P10-715 10d.history_activity None: history activity accounting
+- P10-716 10d.media_type 0: media type Image
+- P10-717 10d.media_type 1: media type Video
+- P10-718 10d.media_type 2: media type Audio
+- P10-719 10d.media_type 3: media type Document
+- P10-720 10d.media_type 4: media type History
+- P10-721 10d.media_type 5: media type AppState
+- P10-722 10d.media_type 6: media type Sticker
+- P10-723 10d.media_type 7: media type StickerPack
+- P10-724 10d.media_type 8: media type StickerPackThumbnail
+- P10-725 10d.media_type 9: media type LinkThumbnail
+- P10-726 10d.media_type 10: media type ProductCatalogImage
+- P10-727 10d.media_type 11: media type GroupHistory
+- P10-728 10d.media_type 12: media type MusicArtwork
+- P10-729 10d.media_type 13: media type NewsletterMusicArtwork
+- P10-730 10d.media_type 14: media type Ptt
+- P10-731 10d.media_type 15: media type Gif
+- P10-732 10d.media_type 16: media type ChatWallpaperImage
+- P10-733 10d.preparation_error 0: download preparation error InvalidMediaKeyLength
+- P10-734 10d.preparation_error 1: download preparation error InvalidPlaintextHashLength
+- P10-735 10d.preparation_error 2: download preparation error InvalidEncryptedHashLength
+- P10-736 10d.preparation_error 3: download preparation error RequiresPlaintext
+- P10-737 10d.preparation_error 4: download preparation error RequiresEncryption
+- P10-738 10d.preparation_error 5: download preparation error MissingMediaKey
+- P10-739 10d.preparation_error 6: download preparation error MissingPlaintextHash
+- P10-740 10d.preparation_error 7: download preparation error MissingEncryptedHash
+- P10-741 10d.preparation_error 8: download preparation error MissingDirectPath
+- P10-742 10d.preparation_error 9: download preparation error InvalidRouteHost
+- P10-743 10d.preparation_error 10: download preparation error InvalidRoutePort
+- P10-744 10d.preparation_error 11: download preparation error InvalidDirectPath
+- P10-745 10d.preparation_error 12: download preparation error InvalidDirectPathPort
+- P10-746 10d.preparation_error 13: download preparation error OriginChanged
+- P10-747 10d.preparation_error 14: download preparation error InvalidQuery
+- P10-748 10d.preparation_error 15: download preparation error InvalidUrl
+- P10-749 10d.preparation_error 16: download preparation error UntrustedStaticUrl
+- P10-750 10d.decryption_error 0: media decryption error PayloadTooShort
+- P10-751 10d.decryption_error 1: media decryption error InvalidMac
+- P10-752 10d.decryption_error 2: media decryption error EncryptedSha256Mismatch
+- P10-753 10d.decryption_error 3: media decryption error PlaintextSha256Mismatch
+- P10-754 10d.decryption_error 4: media decryption error InvalidFinalMediaSize
+- P10-755 10d.decryption_error 5: media decryption error EmptyPlaintext
+- P10-756 10d.decryption_error 6: media decryption error InvalidPkcs7Padding
+- P10-757 10d.decryption_error 7: media decryption error BadPkcs7PaddingBytes
+- P10-758 10d.decryption_error 8: media decryption error HmacInit
+- P10-759 10d.decryption_error 9: media decryption error PlaintextHashMismatch
+- P10-760 10d.media_decryption_mode None: media decryption mode debug
+- P10-761 10d.media_route None: media hosts and route
+- P10-762 10d.encrypted_len 0: encrypted len 0
+- P10-763 10d.encrypted_len 1: encrypted len 1
+- P10-764 10d.encrypted_len 2: encrypted len 15
+- P10-765 10d.encrypted_len 3: encrypted len 16
+- P10-766 10d.encrypted_len 4: encrypted len 1000
+- P10-767 10d.encrypted_len 5: encrypted len 65536
+- P10-768 10d.encrypted_records None: encrypted media records and errors
+- P10-769 10d.retry_error 0: media retry error InvalidIv
+- P10-770 10d.retry_error 1: media retry error MissingId
+- P10-771 10d.retry_error 2: media retry error MissingEncrypt
+- P10-772 10d.retry_error 3: media retry error MissingCiphertext
+- P10-773 10d.retry_error 4: media retry error MissingIv
+- P10-774 10d.retry_error 5: media retry error MissingStanzaId
+- P10-775 10d.retry_error 6: media retry error MissingDirectPath
+- P10-776 10d.retry_code 0: media retry error code 2
+- P10-777 10d.retry_code 1: media retry error code 3
+- P10-778 10d.retry_code 2: media retry error code 0
+- P10-779 10d.retry_code 3: media retry error code 1
+- P10-780 10d.retry_code 4: media retry error code -1
+- P10-781 10d.retry_code 5: media retry error code 99
+- P10-782 10d.retry_result None: media retry result mapping and debug
+- P10-783 10d.retry_stanza_id None: media retry stanza id binding
+- P10-784 10d.invariant.media_paths None: media upload path matches mms type
+- P10-785 10d.invariant.workflow_budget None: workflow budget never refunds
+- P10-786 b_constants None: slice 10b constants
+- P10-787 b_device_defaults None: device defaults and registration
+- P10-788 b_props None: device props override builders and apply
+- P10-789 b_history_config None: default history sync config
+- P10-790 b_cert_chain None: cached cert chain verified and legacy
+- P10-791 b_identity_hash None: mobile identity hash
+- P10-792 b_companion_data None: companion registration data fields
+- P10-793 b_key_pair_serde None: key pair serde bytes roundtrip
+- P10-794 b_expiration 0: client expiration decision
+- P10-795 b_expiration 1: client expiration decision
+- P10-796 b_expiration 2: client expiration decision
+- P10-797 b_expiration 3: client expiration decision
+- P10-798 b_expiration 4: client expiration decision
+- P10-799 b_expiration 5: client expiration decision
+- P10-800 b_expiration 6: client expiration decision
+- P10-801 b_expiration 7: client expiration decision
+- P10-802 b_expiration 8: client expiration decision
+- P10-803 b_expiration 9: client expiration decision
+- P10-804 b_command 0: command SetId apply and debug
+- P10-805 b_command 1: command SetIdNone apply and debug
+- P10-806 b_command 2: command SetMobileSessionBinding apply and debug
+- P10-807 b_command 3: command CompleteMobileRegistration apply and debug
+- P10-808 b_command 4: command SetLid apply and debug
+- P10-809 b_command 5: command SetPushName apply and debug
+- P10-810 b_command 6: command SetAccount apply and debug
+- P10-811 b_command 7: command SetAppVersion apply and debug
+- P10-812 b_command 8: command SetDeviceProps apply and debug
+- P10-813 b_command 9: command SetClientProfile apply and debug
+- P10-814 b_command 10: command SetPropsHash apply and debug
+- P10-815 b_command 11: command SetPreKeyWatermarks apply and debug
+- P10-816 b_command 12: command SetAdvSecretKey apply and debug
+- P10-817 b_command 13: command SetNctSalt apply and debug
+- P10-818 b_command 14: command SetNctSaltNone apply and debug
+- P10-819 b_command 15: command SetNctSaltFromHistorySync apply and debug
+- P10-820 b_command 16: command SetNctSaltFromHistorySyncEmpty apply and debug
+- P10-821 b_command 17: command SetStatusPrivacy apply and debug
+- P10-822 b_command 18: command SetServerCertChain apply and debug
+- P10-823 b_command 19: command ClearServerCertChain apply and debug
+- P10-824 b_command 20: command IncrementLoginCounter apply and debug
+- P10-825 b_command 21: command SetLidMigrated apply and debug
+- P10-826 b_command 22: command SetServerClientExpiration apply and debug
+- P10-827 b_command 23: command SetSignedPreKey apply and debug
+- P10-828 b_command 24: command SetSignedPreKeyRotationBaseline apply and debug
+- P10-829 b_command 25: command SetReadReceiptsDisabled apply and debug
+- P10-830 b_command_salt_guards None: history sync salt guards
+- P10-831 b_command_login_saturate None: login counter saturates
+- P10-832 b_default_error 0: trait default fail-closed error
+- P10-833 b_default_error 1: trait default fail-closed error
+- P10-834 b_default_error 2: trait default fail-closed error
+- P10-835 b_default_error 3: trait default fail-closed error
+- P10-836 b_default_error 4: trait default fail-closed error
+- P10-837 b_default_error 5: trait default fail-closed error
+- P10-838 b_default_error 6: trait default fail-closed error
+- P10-839 b_default_error 7: trait default fail-closed error
+- P10-840 b_default_error 8: trait default fail-closed error
+- P10-841 b_default_error 9: trait default fail-closed error
+- P10-842 b_default_error 10: trait default fail-closed error
+- P10-843 b_default_error 11: trait default fail-closed error
+- P10-844 b_default_error 12: trait default fail-closed error
+- P10-845 b_defaults_benign None: trait defaults benign values
+- P10-846 b_backend_signal None: in-memory signal store roundtrip
+- P10-847 b_backend_batches None: derived batch helpers over memory layer
+- P10-848 b_backend_kyber None: in-memory kyber rows and plan
+- P10-849 b_backend_kyber_reserve None: kyber id reservation wrap
+- P10-850 b_backend_atomic_retire None: atomic session and kyber retirement
+- P10-851 b_backend_protocol None: in-memory protocol store roundtrip
+- P10-852 b_backend_lid_pn None: lid pn reverse index
+- P10-853 b_backend_device_list None: device list account types
+- P10-854 b_backend_group_meta None: group metadata and retirement intent
+- P10-855 b_backend_tc None: tc token merges and expiry
+- P10-856 b_backend_sent None: sent message store and expiry
+- P10-857 b_backend_pending None: pending inbound conditional mutations
+- P10-858 b_backend_pending_group None: pending inbound bounded group read
+- P10-859 b_backend_msg_secret None: message secret merge and expiry
+- P10-860 b_backend_device None: device store create save load
+- P10-861 b_backend_mobile_init None: mobile initialize empty namespace
+- P10-862 b_persistence None: persistence decisions and dirty state
+- P10-863 b_watermark 0: signal cache high watermark
+- P10-864 b_watermark 1: signal cache high watermark
+- P10-865 b_watermark 2: signal cache high watermark
+- P10-866 b_watermark 3: signal cache high watermark
+- P10-867 b_watermark 4: signal cache high watermark
+- P10-868 b_watermark 5: signal cache high watermark
+- P10-869 b_watermark 6: signal cache high watermark
+- P10-870 b_user_of 0: user of protocol address
+- P10-871 b_user_of 1: user of protocol address
+- P10-872 b_user_of 2: user of protocol address
+- P10-873 b_user_of 3: user of protocol address
+- P10-874 b_user_of 4: user of protocol address
+- P10-875 b_user_of 5: user of protocol address
+- P10-876 b_user_of 6: user of protocol address
+- P10-877 b_user_of 7: user of protocol address
+- P10-878 b_matches_user 0: protocol address matches user
+- P10-879 b_matches_user 1: protocol address matches user
+- P10-880 b_matches_user 2: protocol address matches user
+- P10-881 b_matches_user 3: protocol address matches user
+- P10-882 b_matches_user 4: protocol address matches user
+- P10-883 b_matches_user 5: protocol address matches user
+- P10-884 b_companion 0: companion identity address
+- P10-885 b_companion 1: companion identity address
+- P10-886 b_companion 2: companion identity address
+- P10-887 b_companion 3: companion identity address
+- P10-888 b_companion 4: companion identity address
+- P10-889 b_companion 5: companion identity address
+- P10-890 b_user_cache None: user indexed cache superset and removals
+- P10-891 b_wire_gate None: pending wire gate set
+- P10-892 b_byte_cache None: byte cache dirty deleted flush plan
+- P10-893 b_byte_cache_evict None: byte cache clean eviction
+- P10-894 b_cache_errors None: signal cache error models
+- P10-895 b_trim 0: sent message trim target
+- P10-896 b_trim 1: sent message trim target
+- P10-897 b_trim 2: sent message trim target
+- P10-898 b_trim 3: sent message trim target
+- P10-899 invariant.b_expiration_forward_only None: expiration never extends
+- P10-900 invariant.b_command_idempotent_salt None: history salt does not resurrect

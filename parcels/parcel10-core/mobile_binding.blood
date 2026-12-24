@@ -1,0 +1,225 @@
+namespace parcel10_core
+
+@derive(Copy, Eq)
+pub enum StoredMobilePlatform {
+    Android,
+    AndroidBusiness,
+    Ios,
+    IosBusiness,
+}
+
+pub fn StoredMobilePlatform.serde_name(platform: StoredMobilePlatform) -> str {
+    match platform {
+        StoredMobilePlatform.Android => "android",
+        StoredMobilePlatform.AndroidBusiness => "android_business",
+        StoredMobilePlatform.Ios => "ios",
+        StoredMobilePlatform.IosBusiness => "ios_business",
+    }
+}
+
+pub fn StoredMobilePlatform.code(platform: StoredMobilePlatform) -> str {
+    match platform {
+        StoredMobilePlatform.Android => "Android",
+        StoredMobilePlatform.AndroidBusiness => "AndroidBusiness",
+        StoredMobilePlatform.Ios => "Ios",
+        StoredMobilePlatform.IosBusiness => "IosBusiness",
+    }
+}
+
+pub fn stored_mobile_platform_parse_serde(name: str) -> Option<StoredMobilePlatform> {
+    match name {
+        "android" => Option.Some(StoredMobilePlatform.Android),
+        "android_business" => Option.Some(StoredMobilePlatform.AndroidBusiness),
+        "ios" => Option.Some(StoredMobilePlatform.Ios),
+        "ios_business" => Option.Some(StoredMobilePlatform.IosBusiness),
+        _ => Option.None,
+    }
+}
+
+pub fn stored_mobile_platform(platform: MobilePlatform) -> StoredMobilePlatform {
+    match platform {
+        MobilePlatform.Android => StoredMobilePlatform.Android,
+        MobilePlatform.AndroidBusiness => StoredMobilePlatform.AndroidBusiness,
+        MobilePlatform.Ios => StoredMobilePlatform.Ios,
+        MobilePlatform.IosBusiness => StoredMobilePlatform.IosBusiness,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum StoredMobileRole {
+    Primary,
+    Companion,
+}
+
+pub fn StoredMobileRole.serde_name(role: StoredMobileRole) -> str {
+    match role {
+        StoredMobileRole.Primary => "primary",
+        StoredMobileRole.Companion => "companion",
+    }
+}
+
+pub fn StoredMobileRole.code(role: StoredMobileRole) -> str {
+    match role {
+        StoredMobileRole.Primary => "Primary",
+        StoredMobileRole.Companion => "Companion",
+    }
+}
+
+pub fn stored_mobile_role_parse_serde(name: str) -> Option<StoredMobileRole> {
+    match name {
+        "primary" => Option.Some(StoredMobileRole.Primary),
+        "companion" => Option.Some(StoredMobileRole.Companion),
+        _ => Option.None,
+    }
+}
+
+pub const MAX_BINDING_FIELD_BYTES: u64 = 65536
+
+pub struct MobileSessionBinding {
+    pub schema_version: u32,
+    pub environment_hash: [u8; 32],
+    pub identity_hash: [u8; 32],
+    pub platform: StoredMobilePlatform,
+    pub role: StoredMobileRole,
+    pub companion_installation: Option<[u8; 32]>,
+    pub companion_bootstrap_complete: bool,
+    pub registration_context: Vec<u8>,
+    pub registration_checkpoint: Option<Vec<u8>>,
+    pub primary_state: Option<Vec<u8>>,
+}
+
+priv fn binding_validation(message: str) -> StoreError {
+    StoreError.Validation(message.clone())
+}
+
+pub fn mobile_session_binding_validate(binding: MobileSessionBinding) -> bool fails { StoreError } {
+    if binding.role == StoredMobileRole.Primary
+        && (binding.companion_installation.is_some()
+            || binding.companion_bootstrap_complete)
+    {
+        fail binding_validation("primary binding contains companion state")
+    }
+    if binding.role == StoredMobileRole.Companion {
+        let missing = match binding.companion_installation {
+            Option.None => true,
+            Option.Some(hash) => {
+                let zero = true
+                for i in 0..32 {
+                    if hash[i] != 0 {
+                        zero = false
+                    }
+                }
+                zero
+            },
+        }
+        if missing {
+            fail binding_validation("missing companion installation binding")
+        }
+        if !binding.registration_context.is_empty()
+            || binding.registration_checkpoint.is_some()
+            || binding.primary_state.is_some()
+        {
+            fail binding_validation("companion binding contains primary state")
+        }
+    }
+    let bad_primary_state = match binding.primary_state.clone() {
+        Option.Some(value) => value.is_empty() || value.len() > MAX_BINDING_FIELD_BYTES,
+        Option.None => false,
+    }
+    let bad_checkpoint = match binding.registration_checkpoint.clone() {
+        Option.Some(value) => value.is_empty() || value.len() > MAX_BINDING_FIELD_BYTES,
+        Option.None => false,
+    }
+    if bad_primary_state
+        || binding.schema_version != 1
+        || binding.registration_context.len() > MAX_BINDING_FIELD_BYTES
+        || bad_checkpoint
+    {
+        fail binding_validation("invalid mobile session binding")
+    }
+    true
+}
+
+pub fn mobile_session_binding_new(environment_hash: [u8; 32], identity_hash: [u8; 32], platform: StoredMobilePlatform, registration_context: Vec<u8>, registration_checkpoint: Option<Vec<u8>>) -> MobileSessionBinding fails { StoreError } {
+    let value = MobileSessionBinding {
+        schema_version: 1,
+        environment_hash,
+        identity_hash,
+        platform,
+        role: StoredMobileRole.Primary,
+        companion_installation: Option.None,
+        companion_bootstrap_complete: false,
+        registration_context: registration_context.clone(),
+        registration_checkpoint: registration_checkpoint.clone(),
+        primary_state: Option.None,
+    }
+    let _ok = mobile_session_binding_validate(value.clone())?
+    value
+}
+
+pub fn mobile_session_binding_companion(environment_hash: [u8; 32], identity_hash: [u8; 32], platform: StoredMobilePlatform, installation: [u8; 32]) -> MobileSessionBinding fails { StoreError } {
+    let value = MobileSessionBinding {
+        schema_version: 1,
+        environment_hash,
+        identity_hash,
+        platform,
+        role: StoredMobileRole.Companion,
+        companion_installation: Option.Some(installation),
+        companion_bootstrap_complete: false,
+        registration_context: [],
+        registration_checkpoint: Option.None,
+        primary_state: Option.None,
+    }
+    let _ok = mobile_session_binding_validate(value.clone())?
+    value
+}
+
+pub fn mobile_session_binding_debug(binding: MobileSessionBinding) -> str {
+    "MobileSessionBinding { schema_version: ${binding.schema_version}, platform: ${binding.platform.code()}, role: ${binding.role.code()}, .. }"
+}
+
+priv fn digits_only(user: str) -> bool {
+    if user.is_empty() {
+        return false
+    }
+    for i in 0..user.len() {
+        let c = user.byte(i)
+        if c < 48 || c > 57 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn validate_mobile_primary_pn(pn: Jid) -> bool fails { StoreError } {
+    if pn.server != Server.Pn
+        || pn.device != 0
+        || pn.agent != 0
+        || pn.integrator != 0
+        || pn.user.is_empty()
+        || pn.user.len() > 15
+        || !digits_only(pn.user)
+        || pn.user.byte(0) < 49
+        || pn.user.byte(0) > 57
+    {
+        fail binding_validation("invalid canonical mobile primary identity")
+    }
+    true
+}
+
+pub fn validate_mobile_companion_pn(pn: Jid) -> bool fails { StoreError } {
+    if pn.device == 0
+        || pn.device > 255
+        || pn.is_hosted()
+        || pn.agent != 0
+        || pn.integrator != 0
+        || pn.server != Server.Pn
+        || pn.user.is_empty()
+        || pn.user.len() > 15
+        || pn.user.starts_with("0")
+        || !digits_only(pn.user)
+    {
+        fail binding_validation("invalid mobile companion identity")
+    }
+    true
+}

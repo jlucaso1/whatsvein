@@ -1,0 +1,337 @@
+namespace parcel10_core
+
+@derive(Copy, Eq)
+pub enum MobileConfigurationError {
+    InvalidEnvironment,
+    InvalidRegistrationEndpoint,
+    InvalidTcpEndpoint,
+    InvalidTrust,
+    EnvironmentMismatch,
+}
+
+pub fn MobileConfigurationError.code(e: MobileConfigurationError) -> str {
+    match e {
+        MobileConfigurationError.InvalidEnvironment => "InvalidEnvironment",
+        MobileConfigurationError.InvalidRegistrationEndpoint => "InvalidRegistrationEndpoint",
+        MobileConfigurationError.InvalidTcpEndpoint => "InvalidTcpEndpoint",
+        MobileConfigurationError.InvalidTrust => "InvalidTrust",
+        MobileConfigurationError.EnvironmentMismatch => "EnvironmentMismatch",
+    }
+}
+
+pub fn MobileConfigurationError.message(e: MobileConfigurationError) -> str {
+    match e {
+        MobileConfigurationError.InvalidEnvironment => "invalid mobile environment identifier",
+        MobileConfigurationError.InvalidRegistrationEndpoint => "invalid mobile registration endpoint",
+        MobileConfigurationError.InvalidTcpEndpoint => "invalid mobile TCP endpoint",
+        MobileConfigurationError.InvalidTrust => "mobile trust keys must not be all zero",
+        MobileConfigurationError.EnvironmentMismatch => "mobile session belongs to another environment or trust configuration",
+    }
+}
+
+priv fn is_alnum_byte(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn is_hex_byte(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+// RFC URI reg-names also permit percent escapes and sub-delimiters, and
+// IPvFuture has no portable socket address interpretation. Exclude
+// URI-only syntax before the host reaches an adapter.
+pub fn portable_host(host: str) -> bool {
+    if host.is_empty() {
+        return false
+    }
+    if host.starts_with("[") {
+        if !host.ends_with("]") || host.len() < 4 {
+            return false
+        }
+        let inner = host[1..host.len() - 1]
+        let has_colon = false
+        for i in 0..inner.len() {
+            let c = inner.byte(i)
+            if c == 58 {
+                has_colon = true
+            } else if !is_hex_byte(c) && c != 46 {
+                return false
+            }
+        }
+        return has_colon
+    }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !is_alnum_byte(c) && c != 46 && c != 45 && c != 95 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 {
+            bytes.push(c + 32)
+        } else {
+            bytes.push(c)
+        }
+    }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn parse_port(text: str) -> Option<u32> {
+    if text.is_empty() || text.len() > 5 {
+        return Option.None
+    }
+    let value: u32 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        value = value * 10 + (c - 48).to_u32()
+    }
+    if value > 65535 {
+        return Option.None
+    }
+    Option.Some(value)
+}
+
+// Split an authority into host and optional port text; None is malformed.
+priv fn split_authority(authority: str) -> Option<(str, Option<str>)> {
+    if authority.is_empty() {
+        return Option.None
+    }
+    if authority.starts_with("[") {
+        let close = try { authority.find("]")? } catch { _ => return Option.None }
+        let host = authority[0..close + 1].clone()
+        let rest = authority[close + 1..authority.len()]
+        if rest.is_empty() {
+            return Option.Some((host, Option.None))
+        }
+        if !rest.starts_with(":") {
+            return Option.None
+        }
+        return Option.Some((host, Option.Some(rest[1..rest.len()].clone())))
+    }
+    let colon: Option<u64> = Option.None
+    for i in 0..authority.len() {
+        if authority.byte(i) == 58 {
+            if colon.is_some() {
+                return Option.None
+            }
+            colon = Option.Some(i)
+        }
+    }
+    match colon {
+        Option.None => Option.Some((authority.clone(), Option.None)),
+        Option.Some(pos) => Option.Some((
+            authority[0..pos].clone(),
+            Option.Some(authority[pos + 1..authority.len()].clone()),
+        )),
+    }
+}
+
+pub struct RegistrationEndpoint {
+    pub url: str,
+}
+
+priv fn registration_endpoint_parse(url: str, allow_http: bool) -> RegistrationEndpoint fails { MobileConfigurationError } {
+    let invalid = MobileConfigurationError.InvalidRegistrationEndpoint
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == 92 || c == 63 || c == 35 {
+            fail invalid
+        }
+    }
+    let scheme_end = try { url.find("://")? } catch { _ => fail invalid }
+    let scheme = ascii_lower_str(url[0..scheme_end].clone())
+    if scheme != "https" && !(allow_http && scheme == "http") {
+        fail invalid
+    }
+    let rest = url[scheme_end + 3..url.len()]
+    let authority_end = try { rest.find("/")? } catch { _ => rest.len() }
+    let authority = rest[0..authority_end].clone()
+    if authority.contains("@") {
+        fail invalid
+    }
+    let parts = match split_authority(authority) {
+        Option.Some(parts) => parts,
+        Option.None => fail invalid,
+    }
+    if !portable_host(parts.0) {
+        fail invalid
+    }
+    match parts.1 {
+        Option.Some(port_text) => {
+            match parse_port(port_text) {
+                Option.Some(port) => {
+                    if port == 0 {
+                        fail invalid
+                    }
+                },
+                Option.None => fail invalid,
+            }
+        },
+        Option.None => {},
+    }
+    RegistrationEndpoint { url: url.clone() }
+}
+
+pub fn registration_endpoint_new(url: str) -> RegistrationEndpoint fails { MobileConfigurationError } {
+    registration_endpoint_parse(url, false)?
+}
+
+pub fn registration_endpoint_for_test_http(url: str) -> RegistrationEndpoint fails { MobileConfigurationError } {
+    registration_endpoint_parse(url, true)?
+}
+
+pub fn RegistrationEndpoint.as_str(endpoint: RegistrationEndpoint) -> str {
+    endpoint.url.clone()
+}
+
+pub struct TcpEndpoint {
+    pub host: str,
+    pub port: u32,
+}
+
+pub fn tcp_endpoint_new(host: str, port: u32) -> TcpEndpoint fails { MobileConfigurationError } {
+    let invalid = MobileConfigurationError.InvalidTcpEndpoint
+    if port == 0 || port > 65535 || host.is_empty() {
+        fail invalid
+    }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if c <= 32 || c == 127 || c == 47 || c == 92 || c == 64 || c == 63 || c == 35 {
+            fail invalid
+        }
+    }
+    if !portable_host(host.clone()) {
+        fail invalid
+    }
+    TcpEndpoint { host: host.clone(), port }
+}
+
+pub struct MobileTrust {
+    pub registration_key: [u8; 32],
+    pub noise_root: [u8; 32],
+}
+
+priv fn is_zero32(bytes: [u8; 32]) -> bool {
+    for i in 0..32 {
+        if bytes[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn mobile_trust_new(registration_key: [u8; 32], noise_root: [u8; 32]) -> MobileTrust fails { MobileConfigurationError } {
+    if is_zero32(registration_key) || is_zero32(noise_root) {
+        fail MobileConfigurationError.InvalidTrust
+    }
+    MobileTrust { registration_key, noise_root }
+}
+
+pub struct EnvironmentBinding {
+    pub bytes: [u8; 32],
+}
+
+pub fn environment_binding_from_bytes(bytes: [u8; 32]) -> EnvironmentBinding {
+    EnvironmentBinding { bytes }
+}
+
+pub fn environment_binding_eq(a: EnvironmentBinding, b: EnvironmentBinding) -> bool {
+    for i in 0..32 {
+        if a.bytes[i] != b.bytes[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub struct MobileEnvironment {
+    pub id: str,
+    pub registration: RegistrationEndpoint,
+    pub connection: TcpEndpoint,
+    pub trust: MobileTrust,
+    pub binding: EnvironmentBinding,
+}
+
+priv fn push_len_prefixed(mut data: Vec<u8>, field: str) {
+    let len = field.len()
+    let shift: u64 = 56
+    while true {
+        data.push(((len >> shift) & 255).to_u8())
+        if shift == 0 {
+            break
+        }
+        shift -= 8
+    }
+    for i in 0..field.len() {
+        data.push(field.byte(i))
+    }
+}
+
+pub fn mobile_environment_new(id: str, registration: RegistrationEndpoint, connection: TcpEndpoint, trust: MobileTrust) -> MobileEnvironment fails { MobileConfigurationError } {
+    if id.is_empty() || id.len() > 128 {
+        fail MobileConfigurationError.InvalidEnvironment
+    }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !is_alnum_byte(c) && c != 45 && c != 95 && c != 46 {
+            fail MobileConfigurationError.InvalidEnvironment
+        }
+    }
+    let data: Vec<u8> = []
+    let domain = "whatsapp-rust/mobile-environment/v1"
+    for i in 0..domain.len() {
+        data.push(domain.byte(i))
+    }
+    push_len_prefixed(mut data, id.clone())
+    push_len_prefixed(mut data, registration.url.clone())
+    push_len_prefixed(mut data, connection.host.clone())
+    data.push((connection.port >> 8).to_u8())
+    data.push((connection.port & 255).to_u8())
+    for i in 0..32 {
+        data.push(trust.registration_key[i])
+    }
+    for i in 0..32 {
+        data.push(trust.noise_root[i])
+    }
+    MobileEnvironment {
+        id: id.clone(),
+        registration: registration.clone(),
+        connection: connection.clone(),
+        trust: trust.clone(),
+        binding: EnvironmentBinding { bytes: std.crypto.sha256(data) },
+    }
+}
+
+pub fn MobileEnvironment.heap_bytes(env: MobileEnvironment) -> u64 {
+    env.id.len() + env.registration.url.len() + env.connection.host.len()
+}
+
+pub fn environment_binding_check(binding: EnvironmentBinding, env: MobileEnvironment) -> bool fails { MobileConfigurationError } {
+    if !environment_binding_eq(binding, env.binding) {
+        fail MobileConfigurationError.EnvironmentMismatch
+    }
+    true
+}
+
+pub struct EnvironmentBoundBytes {
+    pub binding: EnvironmentBinding,
+    pub value: Vec<u8>,
+}
+
+pub fn mobile_environment_bind_bytes(env: MobileEnvironment, value: Vec<u8>) -> EnvironmentBoundBytes {
+    EnvironmentBoundBytes { binding: env.binding.clone(), value: value.clone() }
+}
+
+pub fn environment_bound_bytes_get(bound: EnvironmentBoundBytes, env: MobileEnvironment) -> Vec<u8> fails { MobileConfigurationError } {
+    let _checked = environment_binding_check(bound.binding, env)?
+    bound.value.clone()
+}
