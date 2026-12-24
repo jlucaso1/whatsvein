@@ -224,8 +224,9 @@ are not an error.
   `sync` or carry a `sync` child, else `MissingSyncNode`; every
   `collection` child in order; no children is an empty list.
   `parse_sync_patch_list(node)` and `parse_sync_patch_lists(node)`
-  also return each collection's `version` attr parsed as u64
-  (unparseable or absent is None).
+  return `PatchListWithVersion { list, version }` where version is
+  each collection's `version` attr parsed as u64 (unparseable or
+  absent is None).
 - `collect_key_ids(snapshot, patches)`: unique key ids in first-seen
   order — snapshot key, snapshot record keys, then per patch patch
   key and record keys of present records. Absent ids skip; present

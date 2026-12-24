@@ -1,0 +1,39 @@
+# Sealed contract parcel 9 (appstate)
+
+Designer read only the Rust oracle at
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2` (crate `wacore/appstate`)
+and parcels 4 and 8 as format models. No Blood port code was read for
+the design beyond the sealed specs of earlier parcels.
+The Author receives only `PUBLIC_SPEC.md`. Sealed check internals stay
+here. The verifier decides pass or fail. `checks/run_checks.py` is the
+sealed runner. It generates one Blood test per check from the fixtures
+and runs it in the verifier overlay.
+
+Slices: 9a schemas, 9b validation, 9c patches. Inventory and declared
+gaps are in `coverage.md`.
+
+## Files
+
+- `PUBLIC_SPEC.md` - spec handed to the Author. No expected vectors.
+- `fixtures/schemas.json` - slice 9a registry, lookup, patch name,
+  known command and sanitize cases.
+- `checks.json` and `checks.md` - numbered checks from the extractor.
+- `checks/run_checks.py` - sealed runner.
+- `coverage.md` - inventory, mapping, declared gaps.
+- `oracle/` - Rust extractor that produced the fixtures by running the
+  oracle, plus `seal.py`.
+- `MANIFEST.json` and `MANIFEST.sha256` - seal over every file in this
+  directory except the manifests themselves.
+
+Bytes values use hex strings. Parse and process cases carry `expect`
+as a canonical projection string produced by the extractor; the runner
+projects the candidate result the same way.
+
+## How the verifier consumes this
+
+1. Verify manifest hashes and the exact file set.
+2. Run `checks/run_checks.py` in the overlay. It generates
+   `sealed_checks_gen/harness.blood` with one test per check and runs
+   `blood test`.
+3. Pass needs every check passed, 0 failed, 0 skipped, 0 refused, plus
+   candidate `blood check` and `blood test`.
