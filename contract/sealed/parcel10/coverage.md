@@ -1,0 +1,44 @@
+# Parcel 10 slice 10a coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`. Slice 10a is
+the first slice of the core parcel; it does not close parcel 10.
+
+## Covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/types/jid.rs` | C for address rendering, scoped sessions, ADV account, lock order, dedup, sender-key names. Buffer-reuse forms collapse to the string forms. `observe_protocol_address` (keyed PII token) is out. |
+| `wacore/binary/src/jid.rs` | P: server and JID model as parcel 8 sealed it, plus hosting, user server, identity agent, same-chat. Binary codec stays parcel 1. |
+| `wacore/src/types/lid_pn.rs` | C. Live constructor needs `std.sys.Clock`. |
+| `wacore/src/types/presence.rs` | C, wire and serde names kept apart. |
+| `wacore/src/types/wire_enums.rs` | C, fallback, closed, and default arms per enum. |
+| `wacore/src/types/message_secret.rs` | C. |
+| `wacore/src/store/error.rs` | C over an explicit source chain; boxed sources become message strings. |
+| `wacore/src/store/cache.rs` | C as a service effect with a memory layer; TTL seconds are explicit in the pure core. |
+| `wacore/src/store/traits.rs` | P: pure models only (packed prekeys, Kyber row and plan, stored secret, LID-PN and TC-token entries, message-secret entry and merges, device info and list, ADV type update, pending-inbound revision, mutation and group sender, link preview settings). |
+
+## Out, declared
+
+Parcel 9 owns appstate: `AppSyncStore`, `AppStateSyncKey`, WASA
+roots, labels. Later parcel 10 slices own the async store traits
+(`SignalStore`, `ProtocolStore`, `DeviceStore`, `MsgSecretStore`,
+`Backend`), `store/device.rs`, `store/commands.rs`,
+`store/persistence.rs`, `store/in_memory.rs`,
+`store/signal_cache.rs`, `store/ab_props.rs`,
+`store/mobile_session.rs`, the remaining `types/` files (events,
+message, call, group call, chat theme, labels, link preview,
+message ref), send, mobile, history sync, media, and the session
+and sync engines.
+
+## Divergences
+
+- `packed_get` out of range returns `None`; the oracle indexes and
+  panics. No sealed check depends on the panic.
+- `DeviceListRecord::edit_devices` takes a closure in the oracle;
+  the candidate takes the replacement device list as data.
+- Cache memory-layer semantics (expiry at `now >= expires_at`,
+  namespace clear, live entry count) are defined here; the oracle
+  trait leaves them to implementations.
+- Fixtures are transcribed from the oracle pin by `oracle/seal.py`
+  and computed independently of the candidate; the Rust oracle was
+  not executed for this slice.

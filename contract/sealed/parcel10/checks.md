@@ -1,0 +1,351 @@
+# Parcel 10 slice 10a sealed checks
+
+347 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+
+- P10-001 constants None: jid and secret constants
+- P10-002 server 0: server Pn table
+- P10-003 server 1: server Lid table
+- P10-004 server 2: server Group table
+- P10-005 server 3: server Broadcast table
+- P10-006 server 4: server Newsletter table
+- P10-007 server 5: server Hosted table
+- P10-008 server 6: server HostedLid table
+- P10-009 server 7: server Messenger table
+- P10-010 server 8: server Interop table
+- P10-011 server 9: server Bot table
+- P10-012 server 10: server Call table
+- P10-013 server_parse 0: server parse 's.whatsapp.net'
+- P10-014 server_parse 1: server parse 'lid'
+- P10-015 server_parse 2: server parse 'g.us'
+- P10-016 server_parse 3: server parse 'broadcast'
+- P10-017 server_parse 4: server parse 'newsletter'
+- P10-018 server_parse 5: server parse 'hosted'
+- P10-019 server_parse 6: server parse 'hosted.lid'
+- P10-020 server_parse 7: server parse 'msgr'
+- P10-021 server_parse 8: server parse 'interop'
+- P10-022 server_parse 9: server parse 'bot'
+- P10-023 server_parse 10: server parse 'call'
+- P10-024 server_parse 11: server parse 'c.us'
+- P10-025 server_parse 12: server parse 'unknown.example'
+- P10-026 server_parse 13: server parse ''
+- P10-027 jid_parse 0: jid parse and projections 15550000001@s.whatsapp.net
+- P10-028 jid_parse 1: jid parse and projections 15550000001@c.us
+- P10-029 jid_parse 2: jid parse and projections 15550000001:33@s.whatsapp.net
+- P10-030 jid_parse 3: jid parse and projections 15550000001.2:33@c.us
+- P10-031 jid_parse 4: jid parse and projections 123456789@lid
+- P10-032 jid_parse 5: jid parse and projections 123456789:33@lid
+- P10-033 jid_parse 6: jid parse and projections 100000000000001.1:75@lid
+- P10-034 jid_parse 7: jid parse and projections 120363000000000001@g.us
+- P10-035 jid_parse 8: jid parse and projections 999999999999999999@newsletter
+- P10-036 jid_parse 9: jid parse and projections status@broadcast
+- P10-037 jid_parse 10: jid parse and projections 123@hosted
+- P10-038 jid_parse 11: jid parse and projections 123:99@hosted.lid
+- P10-039 jid_parse 12: jid parse and projections 123.4@bot
+- P10-040 jid_parse 13: jid parse and projections 123.4:5@interop
+- P10-041 jid_parse 14: jid parse and projections 123@msgr
+- P10-042 jid_parse 15: jid parse and projections 123@call
+- P10-043 jid_parse 16: jid parse and projections s.whatsapp.net
+- P10-044 jid_parse 17: jid parse and projections lid
+- P10-045 jid_parse 18: jid parse and projections @lid
+- P10-046 jid_parse_error 0: jid parse rejects 123@unknown.example
+- P10-047 jid_parse_error 1: jid parse rejects 1.999@unknown.test
+- P10-048 jid_parse_error 2: jid parse rejects 1:99999@unknown.test
+- P10-049 scoped 0: scoped session names 100000000000180:3@lid
+- P10-050 scoped 1: scoped session names 12025550180:3@c.us
+- P10-051 scoped 2: scoped session names 100000000000180:99@lid
+- P10-052 scoped 3: scoped session names 123@hosted
+- P10-053 scoped 4: scoped session names 123@hosted.lid
+- P10-054 scoped 5: scoped session names 120363000000000001@g.us
+- P10-055 scoped 6: scoped session names 123@bot
+- P10-056 base_name 0: scoped base name 100000000000180:3@lid_pq
+- P10-057 base_name 1: scoped base name 100000000000180:99@lid_pq
+- P10-058 base_name 2: scoped base name 12025550180@c.us_pq
+- P10-059 base_name 3: scoped base name 12025550180@c.us_status
+- P10-060 base_name 4: scoped base name 100000000000180@lid_status
+- P10-061 base_name 5: scoped base name 120363000000000001@g.us_status
+- P10-062 base_name 6: scoped base name 123@bot_status
+- P10-063 base_name 7: scoped base name plain
+- P10-064 base_name 8: scoped base name 123@unknown_status
+- P10-065 base_name 9: scoped base name 100000000000180@lid_pq_status
+- P10-066 lock_pair 0: lock order pair
+- P10-067 lock_pair 1: lock order pair
+- P10-068 lock_pair 2: lock order pair
+- P10-069 lock_pair 3: lock order pair
+- P10-070 lock_pair 4: lock order pair
+- P10-071 lock_pair 5: lock order pair
+- P10-072 lock_pair 6: lock order pair
+- P10-073 lock_pair 7: lock order pair
+- P10-074 lock_pair 8: lock order pair
+- P10-075 lock_pair 9: lock order pair
+- P10-076 lock_pair 10: lock order pair
+- P10-077 dedup 0: sort dedup by user and device
+- P10-078 dedup 1: sort dedup by user and device
+- P10-079 dedup 2: sort dedup by user and device
+- P10-080 dedup 3: sort dedup by user and device
+- P10-081 dedup 4: sort dedup by user and device
+- P10-082 sender_key 0: sender key name
+- P10-083 sender_key 1: sender key name
+- P10-084 sender_key 2: sender key name
+- P10-085 sender_key 3: sender key name
+- P10-086 jid_eq 0: jid equality and same chat
+- P10-087 jid_eq 1: jid equality and same chat
+- P10-088 jid_eq 2: jid equality and same chat
+- P10-089 jid_eq 3: jid equality and same chat
+- P10-090 jid_eq 4: jid equality and same chat
+- P10-091 pq_send 0: pq send scope
+- P10-092 pq_send 1: pq send scope
+- P10-093 pq_send 2: pq send scope
+- P10-094 pq_send 3: pq send scope
+- P10-095 pq_send 4: pq send scope
+- P10-096 learning_wire 0: learning source Usync
+- P10-097 learning_wire 1: learning source PeerPnMessage
+- P10-098 learning_wire 2: learning source PeerLidMessage
+- P10-099 learning_wire 3: learning source RecipientLatestLid
+- P10-100 learning_wire 4: learning source MigrationSyncLatest
+- P10-101 learning_wire 5: learning source MigrationSyncOld
+- P10-102 learning_wire 6: learning source BlocklistActive
+- P10-103 learning_wire 7: learning source BlocklistInactive
+- P10-104 learning_wire 8: learning source Pairing
+- P10-105 learning_wire 9: learning source DeviceNotification
+- P10-106 learning_wire 10: learning source Other
+- P10-107 learning_parse 0: learning parse 'usync'
+- P10-108 learning_parse 1: learning parse 'peer_pn_message'
+- P10-109 learning_parse 2: learning parse 'peer_lid_message'
+- P10-110 learning_parse 3: learning parse 'recipient_latest_lid'
+- P10-111 learning_parse 4: learning parse 'migration_sync_latest'
+- P10-112 learning_parse 5: learning parse 'migration_sync_old'
+- P10-113 learning_parse 6: learning parse 'blocklist_active'
+- P10-114 learning_parse 7: learning parse 'blocklist_inactive'
+- P10-115 learning_parse 8: learning parse 'pairing'
+- P10-116 learning_parse 9: learning parse 'device_notification'
+- P10-117 learning_parse 10: learning parse 'other'
+- P10-118 learning_parse 11: learning parse 'unknown'
+- P10-119 learning_parse 12: learning parse ''
+- P10-120 lid_pn_entry None: lid pn entry and heap bytes
+- P10-121 presence 0: presence Available
+- P10-122 presence 1: presence Unavailable
+- P10-123 chat_activity 0: chat activity Typing
+- P10-124 chat_activity 1: chat activity RecordingAudio
+- P10-125 chat_activity 2: chat activity Idle
+- P10-126 chat_activity_default None: chat activity default and serde
+- P10-127 receipt_wire 0: receipt Delivered wire and serde
+- P10-128 receipt_wire 1: receipt Sent wire and serde
+- P10-129 receipt_wire 2: receipt Sender wire and serde
+- P10-130 receipt_wire 3: receipt Retry wire and serde
+- P10-131 receipt_wire 4: receipt EncRekeyRetry wire and serde
+- P10-132 receipt_wire 5: receipt Read wire and serde
+- P10-133 receipt_wire 6: receipt ReadSelf wire and serde
+- P10-134 receipt_wire 7: receipt Played wire and serde
+- P10-135 receipt_wire 8: receipt PlayedSelf wire and serde
+- P10-136 receipt_wire 9: receipt ServerError wire and serde
+- P10-137 receipt_wire 10: receipt Inactive wire and serde
+- P10-138 receipt_wire 11: receipt PeerMsg wire and serde
+- P10-139 receipt_wire 12: receipt HistorySync wire and serde
+- P10-140 receipt_parse 0: receipt parse ''
+- P10-141 receipt_parse 1: receipt parse 'delivery'
+- P10-142 receipt_parse 2: receipt parse 'sent'
+- P10-143 receipt_parse 3: receipt parse 'sender'
+- P10-144 receipt_parse 4: receipt parse 'retry'
+- P10-145 receipt_parse 5: receipt parse 'enc_rekey_retry'
+- P10-146 receipt_parse 6: receipt parse 'read'
+- P10-147 receipt_parse 7: receipt parse 'read-self'
+- P10-148 receipt_parse 8: receipt parse 'played'
+- P10-149 receipt_parse 9: receipt parse 'played-self'
+- P10-150 receipt_parse 10: receipt parse 'server-error'
+- P10-151 receipt_parse 11: receipt parse 'inactive'
+- P10-152 receipt_parse 12: receipt parse 'peer_msg'
+- P10-153 receipt_parse 13: receipt parse 'hist_sync'
+- P10-154 receipt_parse 14: receipt parse 'custom-type'
+- P10-155 receipt_parse 15: receipt parse 'ReadSelf'
+- P10-156 receipt_serde_other 0: receipt serde other 'custom-type'
+- P10-157 receipt_serde_other 1: receipt serde other ''
+- P10-158 receipt_serde_other 2: receipt serde other 'ReadSelf'
+- P10-159 receipt_serde_other 3: receipt serde other 'Delivered'
+- P10-160 receipt_serde_other 4: receipt serde other 'Other'
+- P10-161 receipt_serde_other 5: receipt serde other 'read-self'
+- P10-162 receipt_serde_other 6: receipt serde other 'delivery'
+- P10-163 wire_enum StanzaMessageType:0: StanzaMessageType Text
+- P10-164 wire_enum StanzaMessageType:1: StanzaMessageType Media
+- P10-165 wire_enum StanzaMessageType:2: StanzaMessageType MediaNotify
+- P10-166 wire_enum StanzaMessageType:3: StanzaMessageType Pay
+- P10-167 wire_enum StanzaMessageType:4: StanzaMessageType Poll
+- P10-168 wire_enum StanzaMessageType:5: StanzaMessageType Reaction
+- P10-169 wire_enum StanzaMessageType:6: StanzaMessageType Event
+- P10-170 wire_enum_unknown StanzaMessageType: StanzaMessageType unknown value
+- P10-171 wire_enum PollType:0: PollType Creation
+- P10-172 wire_enum PollType:1: PollType QuizCreation
+- P10-173 wire_enum PollType:2: PollType Vote
+- P10-174 wire_enum PollType:3: PollType ResultSnapshot
+- P10-175 wire_enum PollType:4: PollType Edit
+- P10-176 wire_enum_unknown PollType: PollType unknown value
+- P10-177 wire_enum EncMediaType:0: EncMediaType Image
+- P10-178 wire_enum EncMediaType:1: EncMediaType InstantImage
+- P10-179 wire_enum EncMediaType:2: EncMediaType Video
+- P10-180 wire_enum EncMediaType:3: EncMediaType Ptv
+- P10-181 wire_enum EncMediaType:4: EncMediaType Audio
+- P10-182 wire_enum EncMediaType:5: EncMediaType Ptt
+- P10-183 wire_enum EncMediaType:6: EncMediaType Location
+- P10-184 wire_enum EncMediaType:7: EncMediaType Vcard
+- P10-185 wire_enum EncMediaType:8: EncMediaType Document
+- P10-186 wire_enum EncMediaType:9: EncMediaType Url
+- P10-187 wire_enum EncMediaType:10: EncMediaType Call
+- P10-188 wire_enum EncMediaType:11: EncMediaType Gif
+- P10-189 wire_enum EncMediaType:12: EncMediaType Future
+- P10-190 wire_enum EncMediaType:13: EncMediaType ContactArray
+- P10-191 wire_enum EncMediaType:14: EncMediaType LiveLocation
+- P10-192 wire_enum EncMediaType:15: EncMediaType ProfilePic
+- P10-193 wire_enum EncMediaType:16: EncMediaType Sticker
+- P10-194 wire_enum EncMediaType:17: EncMediaType StickerPack
+- P10-195 wire_enum EncMediaType:18: EncMediaType Hsm
+- P10-196 wire_enum EncMediaType:19: EncMediaType ProductImage
+- P10-197 wire_enum EncMediaType:20: EncMediaType Template
+- P10-198 wire_enum EncMediaType:21: EncMediaType MdAppState
+- P10-199 wire_enum EncMediaType:22: EncMediaType MdHistorySync
+- P10-200 wire_enum EncMediaType:23: EncMediaType List
+- P10-201 wire_enum EncMediaType:24: EncMediaType ListResponse
+- P10-202 wire_enum EncMediaType:25: EncMediaType Button
+- P10-203 wire_enum EncMediaType:26: EncMediaType ButtonResponse
+- P10-204 wire_enum EncMediaType:27: EncMediaType Order
+- P10-205 wire_enum EncMediaType:28: EncMediaType Product
+- P10-206 wire_enum EncMediaType:29: EncMediaType NativeFlowResponse
+- P10-207 wire_enum EncMediaType:30: EncMediaType GroupHistory
+- P10-208 wire_enum EncMediaType:31: EncMediaType Music
+- P10-209 wire_enum EncMediaType:32: EncMediaType Collection
+- P10-210 wire_enum_unknown EncMediaType: EncMediaType unknown value
+- P10-211 wire_enum DecryptFailMode:0: DecryptFailMode Hide
+- P10-212 wire_enum DecryptFailMode:1: DecryptFailMode Show
+- P10-213 wire_enum_unknown DecryptFailMode: DecryptFailMode unknown value
+- P10-214 wire_enum MemberAddMode:0: MemberAddMode AdminAdd
+- P10-215 wire_enum MemberAddMode:1: MemberAddMode AllMemberAdd
+- P10-216 wire_enum_unknown MemberAddMode: MemberAddMode unknown value
+- P10-217 wire_enum MemberShareHistoryMode:0: MemberShareHistoryMode AdminShare
+- P10-218 wire_enum MemberShareHistoryMode:1: MemberShareHistoryMode AllMemberShare
+- P10-219 wire_enum_unknown MemberShareHistoryMode: MemberShareHistoryMode unknown value
+- P10-220 wire_enum DisallowedListAction:0: DisallowedListAction Add
+- P10-221 wire_enum DisallowedListAction:1: DisallowedListAction Remove
+- P10-222 wire_enum_unknown DisallowedListAction: DisallowedListAction unknown value
+- P10-223 wire_enum GroupParticipantType:0: GroupParticipantType SuperAdmin
+- P10-224 wire_enum GroupParticipantType:1: GroupParticipantType Admin
+- P10-225 wire_enum GroupParticipantType:2: GroupParticipantType Participant
+- P10-226 wire_enum_unknown GroupParticipantType: GroupParticipantType unknown value
+- P10-227 receipt_mode_bits None: receipt mode bits
+- P10-228 message_secret None: message secret validation and debug
+- P10-229 store_error 0: store error Io
+- P10-230 store_error 1: store error Serialization
+- P10-231 store_error 2: store error Validation
+- P10-232 store_error 3: store error InvalidMessageSecret
+- P10-233 store_error 4: store error Connection
+- P10-234 store_error 5: store error Database
+- P10-235 store_error 6: store error RetriesExhausted
+- P10-236 store_error 7: store error Migration
+- P10-237 store_error 8: store error InvalidConfig
+- P10-238 store_error 9: store error DeviceNotFound
+- P10-239 busy_chain 0: busy or locked chain
+- P10-240 busy_chain 1: busy or locked chain
+- P10-241 busy_chain 2: busy or locked chain
+- P10-242 busy_chain 3: busy or locked chain
+- P10-243 busy_chain 4: busy or locked chain
+- P10-244 busy_chain 5: busy or locked chain
+- P10-245 busy_chain 6: busy or locked chain
+- P10-246 busy_chain 7: busy or locked chain
+- P10-247 busy_chain 8: busy or locked chain
+- P10-248 busy_chain 9: busy or locked chain
+- P10-249 busy_chain 10: busy or locked chain
+- P10-250 busy_chain 11: busy or locked chain
+- P10-251 packed_bad 0: packed prekeys reject
+- P10-252 packed_bad 1: packed prekeys reject
+- P10-253 packed_bad 2: packed prekeys reject
+- P10-254 packed_bad 3: packed prekeys reject
+- P10-255 packed_bad 4: packed prekeys reject
+- P10-256 packed_bad 5: packed prekeys reject
+- P10-257 packed_good None: packed prekeys last id
+- P10-258 packed_ops None: packed prekeys remove compact records
+- P10-259 kyber_row None: kyber row debug redacts record
+- P10-260 stored_secret_ts 0: stored secret timestamp filter
+- P10-261 stored_secret_ts 1: stored secret timestamp filter
+- P10-262 stored_secret_ts 2: stored secret timestamp filter
+- P10-263 stored_secret_ts 3: stored secret timestamp filter
+- P10-264 stored_secret_bytes None: stored secret from bytes
+- P10-265 device_info 0: device info accessors
+- P10-266 device_info 1: device info accessors
+- P10-267 device_info 2: device info accessors
+- P10-268 device_info 3: device info accessors
+- P10-269 device_info 4: device info accessors
+- P10-270 device_info 5: device info accessors
+- P10-271 device_info 6: device info accessors
+- P10-272 device_info 7: device info accessors
+- P10-273 device_info 8: device info accessors
+- P10-274 device_info 9: device info accessors
+- P10-275 device_info 10: device info accessors
+- P10-276 device_info 11: device info accessors
+- P10-277 device_info 12: device info accessors
+- P10-278 device_info 13: device info accessors
+- P10-279 device_info 14: device info accessors
+- P10-280 device_info 15: device info accessors
+- P10-281 device_info 16: device info accessors
+- P10-282 device_info 17: device info accessors
+- P10-283 device_info 18: device info accessors
+- P10-284 device_info 19: device info accessors
+- P10-285 device_info 20: device info accessors
+- P10-286 device_info 21: device info accessors
+- P10-287 device_info 22: device info accessors
+- P10-288 device_info 23: device info accessors
+- P10-289 device_info 24: device info accessors
+- P10-290 device_info 25: device info accessors
+- P10-291 device_info 26: device info accessors
+- P10-292 device_info 27: device info accessors
+- P10-293 device_info 28: device info accessors
+- P10-294 device_info 29: device info accessors
+- P10-295 device_info 30: device info accessors
+- P10-296 device_info 31: device info accessors
+- P10-297 device_list None: device list record heap bytes
+- P10-298 adv_type 0: adv encryption type E2ee
+- P10-299 adv_type 1: adv encryption type Hosted
+- P10-300 adv_type 2: adv encryption type NonE2ee
+- P10-301 adv_type_unknown None: adv encryption type unknown
+- P10-302 merge_expiry 0: merge msg secret expiry
+- P10-303 merge_expiry 1: merge msg secret expiry
+- P10-304 merge_expiry 2: merge msg secret expiry
+- P10-305 merge_expiry 3: merge msg secret expiry
+- P10-306 merge_expiry 4: merge msg secret expiry
+- P10-307 merge_expiry 5: merge msg secret expiry
+- P10-308 merge_ts 0: merge msg secret timestamp
+- P10-309 merge_ts 1: merge msg secret timestamp
+- P10-310 merge_ts 2: merge msg secret timestamp
+- P10-311 merge_ts 3: merge msg secret timestamp
+- P10-312 merge_ts 4: merge msg secret timestamp
+- P10-313 msg_secret_entry 0: msg secret entry identifiers
+- P10-314 msg_secret_entry 1: msg secret entry identifiers
+- P10-315 msg_secret_entry 2: msg secret entry identifiers
+- P10-316 link_preview 0: link preview settings transition
+- P10-317 link_preview 1: link preview settings transition
+- P10-318 link_preview 2: link preview settings transition
+- P10-319 link_preview 3: link preview settings transition
+- P10-320 link_preview 4: link preview settings transition
+- P10-321 link_preview 5: link preview settings transition
+- P10-322 link_support 0: link preview support bits
+- P10-323 link_support 1: link preview support bits
+- P10-324 link_support 2: link preview support bits
+- P10-325 link_support 3: link preview support bits
+- P10-326 link_support 4: link preview support bits
+- P10-327 link_bootstrap None: link preview bootstrap flag
+- P10-328 pending_group_sender 0: pending group sender selection
+- P10-329 pending_group_sender 1: pending group sender selection
+- P10-330 pending_group_sender 2: pending group sender selection
+- P10-331 pending_group_sender 3: pending group sender selection
+- P10-332 pending_group_sender 4: pending group sender selection
+- P10-333 pending_group_sender 5: pending group sender selection
+- P10-334 pending_group_sender 6: pending group sender selection
+- P10-335 pending_group_sender 7: pending group sender selection
+- P10-336 pending_revision 0: pending inbound revision
+- P10-337 pending_revision 1: pending inbound revision
+- P10-338 pending_mutation None: pending inbound mutation codes
+- P10-339 cache_ttl 0: cache ttl expiry core
+- P10-340 cache_ttl 1: cache ttl expiry core
+- P10-341 cache_ttl 2: cache ttl expiry core
+- P10-342 cache_ttl 3: cache ttl expiry core
+- P10-343 cache_memory None: cache memory layer roundtrip
+- P10-344 invariant.receipt_roundtrip None: receipt wire roundtrip
+- P10-345 invariant.wire_enum_roundtrip None: wire enum roundtrip
+- P10-346 invariant.dedup_idempotent None: dedup idempotent
+- P10-347 invariant.lock_order_total None: lock order antisymmetry
