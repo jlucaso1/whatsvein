@@ -14,3 +14,8 @@ candidate. The Rust oracle was read, not executed, for this slice.
 ```sh
 python3 contract/sealed/parcel10/oracle/seal.py
 ```
+
+Slice 10d tables live in `seal_10d.py` (mobile environment,
+registration, session and binding models, history-sync models,
+media models), transcribed from the same pin; `seal.py` imports it
+so one command regenerates every slice.

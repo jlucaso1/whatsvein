@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate sealed parcel 10 slice 10a fixtures, checks, and manifest.
+"""Generate sealed parcel 10 fixtures, checks, and manifest (slices 10a, 10d).
 
 Provenance: tables and rules transcribed from the whatsapp-rust oracle at
 162a04aa152007cdb9f7fe817dfd8aa6381cc9d2 (wacore/src/types/jid.rs,
@@ -15,7 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from seal_10d import checks_10d, fixture_10d  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CONTRACT = HERE.parent
@@ -717,20 +721,22 @@ def build_checks(fixtures):
     add("invariant.wire_enum_roundtrip", None, "wire enum roundtrip")
     add("invariant.dedup_idempotent", None, "dedup idempotent")
     add("invariant.lock_order_total", None, "lock order antisymmetry")
+    checks_10d(fixtures["mobile_history_media"], add)
     return checks
 
 
 def main() -> int:
     fixtures = {"jid": jid_fixture(), "types": types_fixture(),
-                "store": store_fixture()}
+                "store": store_fixture(),
+                "mobile_history_media": fixture_10d()}
     for name, data in fixtures.items():
         write_json(CONTRACT / "fixtures" / f"{name}.json", data)
     checks = build_checks(fixtures)
     write_json(CONTRACT / "checks.json",
-               {"parcel": "parcel10", "slice": "10a",
+               {"parcel": "parcel10", "slice": "10a+10d",
                 "oracle_pin": ORACLE_PIN, "blood": "0.0.22",
                 "count": len(checks), "checks": checks})
-    lines = ["# Parcel 10 slice 10a sealed checks", "",
+    lines = ["# Parcel 10 sealed checks (slices 10a, 10d)", "",
              f"{len(checks)} checks. Oracle pin `{ORACLE_PIN}`.", ""]
     lines += [f"- {c['id']} {c['kind']} {c['case']}: {c['desc']}"
               for c in checks]
@@ -747,7 +753,7 @@ def main() -> int:
             continue
         entries.append({"path": rel.as_posix(), "bytes": path.stat().st_size,
                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-    manifest = {"parcel": "parcel10", "slice": "10a", "blood": "0.0.22",
+    manifest = {"parcel": "parcel10", "slice": "10a+10d", "blood": "0.0.22",
                 "oracle_pin": ORACLE_PIN, "checks": ["checks/run_checks.py"],
                 "file_count": len(entries), "files": entries}
     write_json(CONTRACT / "MANIFEST.json", manifest)
@@ -758,7 +764,7 @@ def main() -> int:
     (CONTRACT / "MANIFEST.sha256").write_text(
         "\n".join(sorted(sha_lines, key=lambda line: line.split("  ", 1)[1]))
         + "\n", encoding="utf-8")
-    print(f"sealed parcel10 slice 10a: {len(checks)} checks, "
+    print(f"sealed parcel10 slices 10a+10d: {len(checks)} checks, "
           f"{len(entries)} files")
     return 0
 

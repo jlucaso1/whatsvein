@@ -1,6 +1,6 @@
-# Parcel 10 slice 10a sealed checks
+# Parcel 10 sealed checks (slices 10a, 10d)
 
-347 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+595 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -349,3 +349,251 @@
 - P10-345 invariant.wire_enum_roundtrip None: wire enum roundtrip
 - P10-346 invariant.dedup_idempotent None: dedup idempotent
 - P10-347 invariant.lock_order_total None: lock order antisymmetry
+- P10-348 10d.config_error 0: mobile config error InvalidEnvironment
+- P10-349 10d.config_error 1: mobile config error InvalidRegistrationEndpoint
+- P10-350 10d.config_error 2: mobile config error InvalidTcpEndpoint
+- P10-351 10d.config_error 3: mobile config error InvalidTrust
+- P10-352 10d.config_error 4: mobile config error EnvironmentMismatch
+- P10-353 10d.registration_endpoint 0: registration endpoint 'https://registration.test/v2'
+- P10-354 10d.registration_endpoint 1: registration endpoint 'http://mock.test/v2'
+- P10-355 10d.registration_endpoint 2: registration endpoint 'http://mock.test/v2'
+- P10-356 10d.registration_endpoint 3: registration endpoint 'http://barback:8080/v2'
+- P10-357 10d.registration_endpoint 4: registration endpoint 'HTTPS://registration.test/v2'
+- P10-358 10d.registration_endpoint 5: registration endpoint 'https://user:secret@host/v2'
+- P10-359 10d.registration_endpoint 6: registration endpoint 'https://host/v2?token=secret'
+- P10-360 10d.registration_endpoint 7: registration endpoint 'https://host/v2#fragment'
+- P10-361 10d.registration_endpoint 8: registration endpoint 'https://host:0/v2'
+- P10-362 10d.registration_endpoint 9: registration endpoint 'https://host:/v2'
+- P10-363 10d.registration_endpoint 10: registration endpoint 'https://host:65536/v2'
+- P10-364 10d.registration_endpoint 11: registration endpoint 'https://host:443/v2'
+- P10-365 10d.registration_endpoint 12: registration endpoint 'relative/path'
+- P10-366 10d.registration_endpoint 13: registration endpoint 'https:///v2'
+- P10-367 10d.registration_endpoint 14: registration endpoint 'https://[v1.fixture]/v2'
+- P10-368 10d.registration_endpoint 15: registration endpoint 'https://fixture%2etest/v2'
+- P10-369 10d.registration_endpoint 16: registration endpoint 'https://fixture!name/v2'
+- P10-370 10d.registration_endpoint 17: registration endpoint 'https://bartender_mobile/v2'
+- P10-371 10d.registration_endpoint 18: registration endpoint 'https://fixture.test./v2'
+- P10-372 10d.registration_endpoint 19: registration endpoint 'https://127.0.0.1/v2'
+- P10-373 10d.registration_endpoint 20: registration endpoint 'https://[::1]/v2'
+- P10-374 10d.registration_endpoint 21: registration endpoint 'https://[::1]:8443/v2'
+- P10-375 10d.registration_endpoint 22: registration endpoint 'ftp://host/v2'
+- P10-376 10d.tcp_endpoint 0: tcp endpoint 'mock.test':4443
+- P10-377 10d.tcp_endpoint 1: tcp endpoint 'barback':443
+- P10-378 10d.tcp_endpoint 2: tcp endpoint 'bartender_mobile':443
+- P10-379 10d.tcp_endpoint 3: tcp endpoint 'fixture.test.':443
+- P10-380 10d.tcp_endpoint 4: tcp endpoint '127.0.0.1':443
+- P10-381 10d.tcp_endpoint 5: tcp endpoint '[::1]':443
+- P10-382 10d.tcp_endpoint 6: tcp endpoint '':443
+- P10-383 10d.tcp_endpoint 7: tcp endpoint 'host:443':443
+- P10-384 10d.tcp_endpoint 8: tcp endpoint 'https://host':443
+- P10-385 10d.tcp_endpoint 9: tcp endpoint 'host/path':443
+- P10-386 10d.tcp_endpoint 10: tcp endpoint 'host\n':443
+- P10-387 10d.tcp_endpoint 11: tcp endpoint '[v1.fixture]':443
+- P10-388 10d.tcp_endpoint 12: tcp endpoint 'fixture%2etest':443
+- P10-389 10d.tcp_endpoint 13: tcp endpoint 'fixture!name':443
+- P10-390 10d.tcp_endpoint 14: tcp endpoint 'mock.test':0
+- P10-391 10d.tcp_endpoint 15: tcp endpoint 'mock.test':65536
+- P10-392 10d.trust None: mobile trust zero key rejection
+- P10-393 10d.environment_binding None: environment binding digest
+- P10-394 10d.environment_bound None: bound value environment check
+- P10-395 10d.environment_id 0: environment id 'fixture'
+- P10-396 10d.environment_id 1: environment id 'a-1_.x'
+- P10-397 10d.environment_id 2: environment id ''
+- P10-398 10d.environment_id 3: environment id 'has space'
+- P10-399 10d.environment_id 4: environment id 'slash/id'
+- P10-400 10d.environment_id 5: environment id 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- P10-401 10d.environment_id 6: environment id 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- P10-402 10d.registration_identity None: registration identity digest
+- P10-403 10d.operation 0: registration operation CheckAccount
+- P10-404 10d.operation 1: registration operation RequestCode
+- P10-405 10d.operation 2: registration operation SubmitCode
+- P10-406 10d.operation 3: registration operation SubmitChallenge
+- P10-407 10d.operation 4: registration operation SubmitPin
+- P10-408 10d.operation 5: registration operation SubmitConsent
+- P10-409 10d.consent 0: consent requirement DateOfBirth
+- P10-410 10d.consent 1: consent requirement AppStoreAge
+- P10-411 10d.consent 2: consent requirement ParentOrGuardian
+- P10-412 10d.consent 3: consent requirement Unspecified
+- P10-413 10d.consent 4: consent requirement Unrecognized
+- P10-414 10d.policy None: registration policy validation
+- P10-415 10d.registration_error 0: registration error InvalidPolicy
+- P10-416 10d.registration_error 1: registration error InvalidCheckpoint
+- P10-417 10d.registration_error 2: registration error EnvironmentMismatch
+- P10-418 10d.registration_error 3: registration error IdentityMismatch
+- P10-419 10d.registration_error 4: registration error InvalidTransition
+- P10-420 10d.registration_error 5: registration error AttemptLimit
+- P10-421 10d.registration_error 6: registration error Cooldown
+- P10-422 10d.registration_error 7: registration error StaleCompletion
+- P10-423 10d.registration_error 8: registration error TimestampOverflow
+- P10-424 10d.registration_error 9: registration error ClockMovedBackwards
+- P10-425 10d.allows 0: allows Ready CheckAccount
+- P10-426 10d.allows 1: allows Ready RequestCode
+- P10-427 10d.allows 2: allows Ready SubmitCode
+- P10-428 10d.allows 3: allows AwaitingCode SubmitCode
+- P10-429 10d.allows 4: allows AwaitingCode RequestCode
+- P10-430 10d.allows 5: allows AwaitingCode CheckAccount
+- P10-431 10d.allows 6: allows AwaitingChallenge SubmitChallenge
+- P10-432 10d.allows 7: allows AwaitingChallenge SubmitPin
+- P10-433 10d.allows 8: allows AwaitingPin SubmitPin
+- P10-434 10d.allows 9: allows AwaitingConsent SubmitConsent
+- P10-435 10d.allows 10: allows Verified CheckAccount
+- P10-436 10d.allows 11: allows Registered RequestCode
+- P10-437 10d.allows 12: allows Rejected RequestCode
+- P10-438 10d.workflow happy: registration workflow happy
+- P10-439 10d.workflow retry_cooldown: registration workflow retry_cooldown
+- P10-440 10d.workflow attempt_limit: registration workflow attempt_limit
+- P10-441 10d.workflow expire_unknown: registration workflow expire_unknown
+- P10-442 10d.workflow abandon: registration workflow abandon
+- P10-443 10d.workflow external_code: registration workflow external_code
+- P10-444 10d.workflow consent_flow: registration workflow consent_flow
+- P10-445 10d.workflow restore_inflight: registration workflow restore_inflight
+- P10-446 10d.workflow restore_invalid: registration workflow restore_invalid
+- P10-447 10d.workflow stale_and_clock: registration workflow stale_and_clock
+- P10-448 10d.workflow overflow: registration workflow overflow
+- P10-449 10d.workflow pending_consent_token: registration workflow pending_consent_token
+- P10-450 10d.session_error 0: mobile session error MissingClock
+- P10-451 10d.session_error 1: mobile session error MalformedClock
+- P10-452 10d.session_error 2: mobile session error InvalidVersion
+- P10-453 10d.session_error 3: mobile session error InvalidUsername
+- P10-454 10d.session_error 4: mobile session error InvalidDevice
+- P10-455 10d.session_error 5: mobile session error InvalidKeyMaterial
+- P10-456 10d.session_error 6: mobile session error InvalidTrust
+- P10-457 10d.session_error 7: mobile session error SizeLimit
+- P10-458 10d.session_error 8: mobile session error ExpiredCertificate
+- P10-459 10d.platform 0: mobile platform Android
+- P10-460 10d.platform 1: mobile platform AndroidBusiness
+- P10-461 10d.platform 2: mobile platform Ios
+- P10-462 10d.platform 3: mobile platform IosBusiness
+- P10-463 10d.app_version 0: app version '2.24.1'
+- P10-464 10d.app_version 1: app version '2.24.1.5'
+- P10-465 10d.app_version 2: app version '2.24.1.5.9'
+- P10-466 10d.app_version 3: app version '02.024.001'
+- P10-467 10d.app_version 4: app version '2.24'
+- P10-468 10d.app_version 5: app version '0.24.1'
+- P10-469 10d.app_version 6: app version '2.24.1.5.9.3'
+- P10-470 10d.app_version 7: app version '2..1'
+- P10-471 10d.app_version 8: app version '2.24.x'
+- P10-472 10d.app_version 9: app version ''
+- P10-473 10d.app_version 10: app version '2.24.4294967296'
+- P10-474 10d.app_version 11: app version '2.24.11111111111111111111111111111111111111111111111111111111111111'
+- P10-475 10d.device_profile None: mobile device profile validation
+- P10-476 10d.companion_binding None: companion installation binding
+- P10-477 10d.login_options None: mobile login options validation
+- P10-478 10d.prologue_trust_expiry None: noise prologue and cert expiry
+- P10-479 10d.stored_platform 0: stored platform Android
+- P10-480 10d.stored_platform 1: stored platform AndroidBusiness
+- P10-481 10d.stored_platform 2: stored platform Ios
+- P10-482 10d.stored_platform 3: stored platform IosBusiness
+- P10-483 10d.stored_role 0: stored role Primary
+- P10-484 10d.stored_role 1: stored role Companion
+- P10-485 10d.session_binding None: mobile session binding validation
+- P10-486 10d.primary_pn 0: primary pn 15550000001@s.whatsapp.net
+- P10-487 10d.primary_pn 1: primary pn 15550000001:3@s.whatsapp.net
+- P10-488 10d.primary_pn 2: primary pn 015550000001@s.whatsapp.net
+- P10-489 10d.primary_pn 3: primary pn 1234567890123456@s.whatsapp.net
+- P10-490 10d.primary_pn 4: primary pn 15550000001@lid
+- P10-491 10d.primary_pn 5: primary pn 15550000001@hosted
+- P10-492 10d.primary_pn 6: primary pn abc@s.whatsapp.net
+- P10-493 10d.companion_pn 0: companion pn 15550000001:3@s.whatsapp.net
+- P10-494 10d.companion_pn 1: companion pn 15550000001:255@s.whatsapp.net
+- P10-495 10d.companion_pn 2: companion pn 15550000001:256@s.whatsapp.net
+- P10-496 10d.companion_pn 3: companion pn 15550000001@s.whatsapp.net
+- P10-497 10d.companion_pn 4: companion pn 15550000001:99@s.whatsapp.net
+- P10-498 10d.companion_pn 5: companion pn 15550000001:3@hosted
+- P10-499 10d.companion_pn 6: companion pn 015550000001:3@s.whatsapp.net
+- P10-500 10d.history_error 0: history sync error DecompressionError
+- P10-501 10d.history_error 1: history sync error ProtobufDecodeError
+- P10-502 10d.history_error 2: history sync error MalformedProtobuf
+- P10-503 10d.history_error 3: history sync error UnreadConversations
+- P10-504 10d.history_constants None: history sync constants and result
+- P10-505 10d.lid_dedupe 0: lid mapping dedupe
+- P10-506 10d.lid_dedupe 1: lid mapping dedupe
+- P10-507 10d.lid_dedupe 2: lid mapping dedupe
+- P10-508 10d.lid_dedupe 3: lid mapping dedupe
+- P10-509 10d.lid_dedupe 4: lid mapping dedupe
+- P10-510 10d.lid_dedupe 5: lid mapping dedupe
+- P10-511 10d.secret_bytes None: secret bytes inline and heap
+- P10-512 10d.history_records None: history secret and tc token records
+- P10-513 10d.pushname_id 0: pushname id '15550000001'
+- P10-514 10d.pushname_id 1: pushname id '15550000001@s.whatsapp.net'
+- P10-515 10d.pushname_id 2: pushname id '15550000001@c.us'
+- P10-516 10d.pushname_id 3: pushname id '15550000001@hosted'
+- P10-517 10d.pushname_id 4: pushname id '15550000001:3@s.whatsapp.net'
+- P10-518 10d.pushname_id 5: pushname id '15550000002@s.whatsapp.net'
+- P10-519 10d.pushname_id 6: pushname id '15550000001@lid'
+- P10-520 10d.pushname_id 7: pushname id '15550000002'
+- P10-521 10d.pushname_id 8: pushname id 'not a jid@unknown.example'
+- P10-522 10d.pushname_sentinel None: pushname absent sentinel
+- P10-523 10d.visitor_effect None: history visitor service effect
+- P10-524 10d.history_admission None: history recovery admission publication
+- P10-525 10d.history_activity None: history activity accounting
+- P10-526 10d.media_type 0: media type Image
+- P10-527 10d.media_type 1: media type Video
+- P10-528 10d.media_type 2: media type Audio
+- P10-529 10d.media_type 3: media type Document
+- P10-530 10d.media_type 4: media type History
+- P10-531 10d.media_type 5: media type AppState
+- P10-532 10d.media_type 6: media type Sticker
+- P10-533 10d.media_type 7: media type StickerPack
+- P10-534 10d.media_type 8: media type StickerPackThumbnail
+- P10-535 10d.media_type 9: media type LinkThumbnail
+- P10-536 10d.media_type 10: media type ProductCatalogImage
+- P10-537 10d.media_type 11: media type GroupHistory
+- P10-538 10d.media_type 12: media type MusicArtwork
+- P10-539 10d.media_type 13: media type NewsletterMusicArtwork
+- P10-540 10d.media_type 14: media type Ptt
+- P10-541 10d.media_type 15: media type Gif
+- P10-542 10d.media_type 16: media type ChatWallpaperImage
+- P10-543 10d.preparation_error 0: download preparation error InvalidMediaKeyLength
+- P10-544 10d.preparation_error 1: download preparation error InvalidPlaintextHashLength
+- P10-545 10d.preparation_error 2: download preparation error InvalidEncryptedHashLength
+- P10-546 10d.preparation_error 3: download preparation error RequiresPlaintext
+- P10-547 10d.preparation_error 4: download preparation error RequiresEncryption
+- P10-548 10d.preparation_error 5: download preparation error MissingMediaKey
+- P10-549 10d.preparation_error 6: download preparation error MissingPlaintextHash
+- P10-550 10d.preparation_error 7: download preparation error MissingEncryptedHash
+- P10-551 10d.preparation_error 8: download preparation error MissingDirectPath
+- P10-552 10d.preparation_error 9: download preparation error InvalidRouteHost
+- P10-553 10d.preparation_error 10: download preparation error InvalidRoutePort
+- P10-554 10d.preparation_error 11: download preparation error InvalidDirectPath
+- P10-555 10d.preparation_error 12: download preparation error InvalidDirectPathPort
+- P10-556 10d.preparation_error 13: download preparation error OriginChanged
+- P10-557 10d.preparation_error 14: download preparation error InvalidQuery
+- P10-558 10d.preparation_error 15: download preparation error InvalidUrl
+- P10-559 10d.preparation_error 16: download preparation error UntrustedStaticUrl
+- P10-560 10d.decryption_error 0: media decryption error PayloadTooShort
+- P10-561 10d.decryption_error 1: media decryption error InvalidMac
+- P10-562 10d.decryption_error 2: media decryption error EncryptedSha256Mismatch
+- P10-563 10d.decryption_error 3: media decryption error PlaintextSha256Mismatch
+- P10-564 10d.decryption_error 4: media decryption error InvalidFinalMediaSize
+- P10-565 10d.decryption_error 5: media decryption error EmptyPlaintext
+- P10-566 10d.decryption_error 6: media decryption error InvalidPkcs7Padding
+- P10-567 10d.decryption_error 7: media decryption error BadPkcs7PaddingBytes
+- P10-568 10d.decryption_error 8: media decryption error HmacInit
+- P10-569 10d.decryption_error 9: media decryption error PlaintextHashMismatch
+- P10-570 10d.media_decryption_mode None: media decryption mode debug
+- P10-571 10d.media_route None: media hosts and route
+- P10-572 10d.encrypted_len 0: encrypted len 0
+- P10-573 10d.encrypted_len 1: encrypted len 1
+- P10-574 10d.encrypted_len 2: encrypted len 15
+- P10-575 10d.encrypted_len 3: encrypted len 16
+- P10-576 10d.encrypted_len 4: encrypted len 1000
+- P10-577 10d.encrypted_len 5: encrypted len 65536
+- P10-578 10d.encrypted_records None: encrypted media records and errors
+- P10-579 10d.retry_error 0: media retry error InvalidIv
+- P10-580 10d.retry_error 1: media retry error MissingId
+- P10-581 10d.retry_error 2: media retry error MissingEncrypt
+- P10-582 10d.retry_error 3: media retry error MissingCiphertext
+- P10-583 10d.retry_error 4: media retry error MissingIv
+- P10-584 10d.retry_error 5: media retry error MissingStanzaId
+- P10-585 10d.retry_error 6: media retry error MissingDirectPath
+- P10-586 10d.retry_code 0: media retry error code 2
+- P10-587 10d.retry_code 1: media retry error code 3
+- P10-588 10d.retry_code 2: media retry error code 0
+- P10-589 10d.retry_code 3: media retry error code 1
+- P10-590 10d.retry_code 4: media retry error code -1
+- P10-591 10d.retry_code 5: media retry error code 99
+- P10-592 10d.retry_result None: media retry result mapping and debug
+- P10-593 10d.retry_stanza_id None: media retry stanza id binding
+- P10-594 10d.invariant.media_paths None: media upload path matches mms type
+- P10-595 10d.invariant.workflow_budget None: workflow budget never refunds
