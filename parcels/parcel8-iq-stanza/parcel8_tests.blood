@@ -581,3 +581,75 @@ test "ab props catalog and props specs" {
     let conflict = try { group_props_parse(group_spec.clone(), group_node.clone())?; "ok" } catch { e => e.code() }
     assert conflict == "ConflictingGroupValues"
 }
+
+test "bot list and muse helpers" {
+    let spec = get_bot_list_new()
+    let q = get_bot_list_build(spec.clone())
+    assert q.xmlns == "bot"
+    let response = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "bot",
+                attrs: [Attr { key: "v", value: "2" }],
+                content: NodeContent.Nodes([
+                    Node { tag: "default", attrs: [Attr { key: "jid", value: "1807055946647697@bot" }, Attr { key: "persona_id", value: "muse" }], content: NodeContent.Empty },
+                ]),
+            },
+        ]),
+    }
+    let list = get_bot_list_parse(spec.clone(), response.clone())?
+    assert list.version.wire() == "2"
+    assert bot_list_flatten(list.clone()).len() == 1
+    assert is_muse_bot_jid(muse_bot_jid())
+    assert muse_bot_jid().render() == "1807055946647697@bot"
+}
+
+test "hatch profile and identity" {
+    let profile = hatch_bot_profile_parse_ab_prop("{\"name\":\" Muse \",\"profile_thumb\":\"https://example.invalid/t.png\"}")
+    match profile {
+        Option.Some(p) => assert p.name == Option.Some(" Muse "),
+        Option.None => assert false,
+    }
+    let payload = "{\"version\":1,\"payload\":{\"event\":\"identity.updated\",\"ts_ms\":42,\"payload\":{\"name\":\"Muse\",\"session_id\":\"s1\"}}}"
+    let update = parse_hatch_identity_update(std.bytes.of_str(payload), Option.None)?
+    match update {
+        Option.Some(u) => {
+            assert u.name == Option.Some("Muse")
+            assert u.timestamp_ms == Option.Some(42)
+        },
+        Option.None => assert false,
+    }
+}
+
+test "business profile update validation" {
+    let update = BusinessProfileUpdate {
+        address: Option.None,
+        latitude: Option.Some(-23.5505),
+        longitude: Option.Some(-46.6333),
+        description: Option.None,
+        email: Option.None,
+        websites: Option.Some([]),
+        categories: Option.None,
+        business_hours: Option.None,
+    }
+    let spec = business_profile_update_new(update.clone())?
+    let q = business_profile_update_build(spec.clone())
+    assert q.xmlns == "w:biz"
+    assert business_profile_update_parse(spec.clone(), Node { tag: "iq", attrs: [], content: NodeContent.Empty })
+    let empty = BusinessProfileUpdate {
+        address: Option.None,
+        latitude: Option.None,
+        longitude: Option.None,
+        description: Option.None,
+        email: Option.None,
+        websites: Option.None,
+        categories: Option.None,
+        business_hours: Option.None,
+    }
+    let rejected = try { business_profile_update_new(empty.clone())?; "ok" } catch { e => e.code() }
+    assert rejected == "Empty"
+    assert coordinate_display(1e30) == "1000000000000000000000000000000"
+    assert coordinate_debug(90.0) == "90.0"
+}

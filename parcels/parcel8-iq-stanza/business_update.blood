@@ -1,0 +1,492 @@
+namespace parcel8_iq_stanza
+
+pub struct BusinessHoursUpdate {
+    pub timezone: Option<str>,
+    pub note: Option<str>,
+    pub config: Vec<BusinessHoursConfig>,
+}
+
+pub struct BusinessProfileUpdate {
+    pub address: Option<str>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub description: Option<str>,
+    pub email: Option<str>,
+    pub websites: Option<Vec<str>>,
+    pub categories: Option<Vec<str>>,
+    pub business_hours: Option<BusinessHoursUpdate>,
+}
+
+pub enum BusinessProfileUpdateError {
+    Empty
+    TooManyWebsites { count: u64 }
+    InvalidBusinessHourTime { day: str, field: str, value: u32 }
+    MismatchedBusinessHourMode { day: str, mode: str, expectation: str }
+    IncompleteBusinessHourRange { day: str }
+    InvalidCoordinate { axis: str, value: f64, limit: f64 }
+}
+
+pub fn BusinessProfileUpdateError.code(e: BusinessProfileUpdateError) -> str {
+    match e {
+        BusinessProfileUpdateError.Empty => "Empty",
+        BusinessProfileUpdateError.TooManyWebsites { count: _ } => "TooManyWebsites",
+        BusinessProfileUpdateError.InvalidBusinessHourTime { day: _, field: _, value: _ } => "InvalidBusinessHourTime",
+        BusinessProfileUpdateError.MismatchedBusinessHourMode { day: _, mode: _, expectation: _ } => "MismatchedBusinessHourMode",
+        BusinessProfileUpdateError.IncompleteBusinessHourRange { day: _ } => "IncompleteBusinessHourRange",
+        BusinessProfileUpdateError.InvalidCoordinate { axis: _, value: _, limit: _ } => "InvalidCoordinate",
+    }
+}
+
+pub fn BusinessProfileUpdateError.message(e: BusinessProfileUpdateError) -> str {
+    match e {
+        BusinessProfileUpdateError.Empty => "business profile update is empty",
+        BusinessProfileUpdateError.TooManyWebsites { count } => "business profile accepts at most 2 websites, got ${count}",
+        BusinessProfileUpdateError.InvalidBusinessHourTime { day, field, value } => "${day} ${field} ${value} is not a minute of the day (must be < 1440)",
+        BusinessProfileUpdateError.MismatchedBusinessHourMode { day, mode, expectation } => "${day} is ${mode}, which ${expectation}",
+        BusinessProfileUpdateError.IncompleteBusinessHourRange { day } => "${day} has only one of open_time and close_time",
+        BusinessProfileUpdateError.InvalidCoordinate { axis, value, limit } => "${axis} ${coordinate_display(value)} is not a finite coordinate within ±${coordinate_display(limit)}",
+    }
+}
+
+pub fn BusinessProfileUpdateError.debug(e: BusinessProfileUpdateError) -> str {
+    match e {
+        BusinessProfileUpdateError.Empty => "Empty",
+        BusinessProfileUpdateError.TooManyWebsites { count } => "TooManyWebsites { count: ${count} }",
+        BusinessProfileUpdateError.InvalidBusinessHourTime { day, field, value } => "InvalidBusinessHourTime { day: ${quote_debug_str(day)}, field: ${quote_debug_str(field)}, value: ${value} }",
+        BusinessProfileUpdateError.MismatchedBusinessHourMode { day, mode, expectation } => "MismatchedBusinessHourMode { day: ${quote_debug_str(day)}, mode: ${quote_debug_str(mode)}, expectation: ${quote_debug_str(expectation)} }",
+        BusinessProfileUpdateError.IncompleteBusinessHourRange { day } => "IncompleteBusinessHourRange { day: ${quote_debug_str(day)} }",
+        BusinessProfileUpdateError.InvalidCoordinate { axis, value, limit } => "InvalidCoordinate { axis: ${quote_debug_str(axis)}, value: ${coordinate_debug(value)}, limit: ${coordinate_debug(limit)} }",
+    }
+}
+
+pub fn coordinate_debug(v: f64) -> str {
+    "${v}"
+}
+
+pub fn coordinate_display(v: f64) -> str {
+    let s = coordinate_debug(v)
+    let epos: u64 = 0
+    let has_e = false
+    for i in 0..s.len() {
+        if s.byte(i) == 101 {
+            epos = i
+            has_e = true
+        }
+    }
+    if !has_e {
+        if s.ends_with(".0") {
+            return s[0..s.len() - 2].clone()
+        }
+        return s.clone()
+    }
+    let mantissa = s[0..epos]
+    let exp: i64 = match rust_parse_i64_opt(s[epos + 1..s.len()]) {
+        Option.Some(n) => n,
+        Option.None => 0,
+    }
+    let neg = mantissa.starts_with("-")
+    let body = if neg { mantissa[1..mantissa.len()].clone() } else { mantissa.clone() }
+    let digits = ""
+    let int_digits: u64 = 0
+    let seen_dot = false
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        if c == 46 {
+            seen_dot = true
+        } else {
+            digits.push(body[i..i + 1])
+            if !seen_dot {
+                int_digits = int_digits + 1
+            }
+        }
+    }
+    let point: i64 = int_digits.to_i64() + exp
+    let out = if neg { "-" } else { "" }
+    if point <= 0 {
+        out.push("0.")
+        let zeros: i64 = 0
+        while zeros < -point {
+            out.push("0")
+            zeros = zeros + 1
+        }
+        out.push(digits.clone())
+    } else if point >= digits.len().to_i64() {
+        out.push(digits.clone())
+        let zeros: i64 = digits.len().to_i64()
+        while zeros < point {
+            out.push("0")
+            zeros = zeros + 1
+        }
+    } else {
+        out.push(digits[0..point.to_u64()])
+        out.push(".")
+        out.push(digits[point.to_u64()..digits.len()])
+    }
+    out.clone()
+}
+
+priv fn business_text_node(tag: str, value: str) -> Node {
+    Node { tag: tag.clone(), attrs: [], content: NodeContent.String(value.clone()) }
+}
+
+priv fn business_check_coordinate(axis: str, value: f64, limit: f64) -> () fails { BusinessProfileUpdateError } {
+    let magnitude: f64 = if value < 0.0 { -value } else { value }
+    if magnitude <= limit {
+        return
+    }
+    fail BusinessProfileUpdateError.InvalidCoordinate { axis: axis.clone(), value: value, limit: limit }
+}
+
+priv fn business_check_minutes(day: DayOfWeek, field: str, value: u32) -> () fails { BusinessProfileUpdateError } {
+    if value < 1440 {
+        return
+    }
+    fail BusinessProfileUpdateError.InvalidBusinessHourTime { day: day.wire(), field: field.clone(), value: value }
+}
+
+priv fn business_check_mode_pairing(config: BusinessHoursConfig) -> () fails { BusinessProfileUpdateError } {
+    let has_range: bool = match config.open_time.clone() {
+        Option.Some(_) => match config.close_time.clone() {
+            Option.Some(_) => true,
+            Option.None => fail BusinessProfileUpdateError.IncompleteBusinessHourRange { day: config.day_of_week.wire() },
+        },
+        Option.None => match config.close_time.clone() {
+            Option.Some(_) => fail BusinessProfileUpdateError.IncompleteBusinessHourRange { day: config.day_of_week.wire() },
+            Option.None => false,
+        },
+    }
+    let expectation: str = match config.mode.clone() {
+        BusinessHourMode.SpecificHours => {
+            if has_range {
+                return
+            }
+            "needs an opening and closing time"
+        },
+        BusinessHourMode.Open24H => {
+            if !has_range {
+                return
+            }
+            "carries no opening or closing time"
+        },
+        BusinessHourMode.AppointmentOnly => {
+            if !has_range {
+                return
+            }
+            "carries no opening or closing time"
+        },
+        BusinessHourMode.Other(_) => return,
+    }
+    fail BusinessProfileUpdateError.MismatchedBusinessHourMode {
+        day: config.day_of_week.wire(),
+        mode: config.mode.wire(),
+        expectation: expectation.clone(),
+    }
+}
+
+priv fn business_update_nodes(update: BusinessProfileUpdate) -> Vec<Node> fails { BusinessProfileUpdateError } {
+    let empty = update.address.is_none() && update.latitude.is_none()
+        && update.longitude.is_none() && update.description.is_none()
+        && update.email.is_none() && update.websites.is_none()
+        && update.categories.is_none() && update.business_hours.is_none()
+    if empty {
+        fail BusinessProfileUpdateError.Empty
+    }
+    match update.websites.clone() {
+        Option.Some(sites) => {
+            if sites.len() > BUSINESS_PROFILE_MAX_WEBSITES {
+                fail BusinessProfileUpdateError.TooManyWebsites { count: sites.len() }
+            }
+        },
+        Option.None => {}
+    }
+    match update.latitude {
+        Option.Some(v) => business_check_coordinate("latitude", v, 90.0)?,
+        Option.None => {}
+    }
+    match update.longitude {
+        Option.Some(v) => business_check_coordinate("longitude", v, 180.0)?,
+        Option.None => {}
+    }
+    match update.business_hours.clone() {
+        Option.Some(hours) => {
+            for config in hours.config.clone() {
+                match config.open_time {
+                    Option.Some(v) => business_check_minutes(config.day_of_week.clone(), "open_time", v)?,
+                    Option.None => {}
+                }
+                match config.close_time {
+                    Option.Some(v) => business_check_minutes(config.day_of_week.clone(), "close_time", v)?,
+                    Option.None => {}
+                }
+                business_check_mode_pairing(config.clone())?
+            }
+        },
+        Option.None => {}
+    }
+    let nodes: Vec<Node> = []
+    match update.address.clone() {
+        Option.Some(v) => nodes.push(business_text_node("address", v.clone())),
+        Option.None => {}
+    }
+    match update.latitude {
+        Option.Some(v) => nodes.push(business_text_node("latitude", coordinate_display(v))),
+        Option.None => {}
+    }
+    match update.longitude {
+        Option.Some(v) => nodes.push(business_text_node("longitude", coordinate_display(v))),
+        Option.None => {}
+    }
+    match update.description.clone() {
+        Option.Some(v) => nodes.push(business_text_node("description", v.clone())),
+        Option.None => {}
+    }
+    match update.email.clone() {
+        Option.Some(v) => nodes.push(business_text_node("email", v.clone())),
+        Option.None => {}
+    }
+    match update.websites.clone() {
+        Option.Some(sites) => {
+            if sites.is_empty() {
+                nodes.push(Node { tag: "website", attrs: [], content: NodeContent.Empty })
+            } else {
+                for site in sites.clone() {
+                    nodes.push(business_text_node("website", site.clone()))
+                }
+            }
+        },
+        Option.None => {}
+    }
+    match update.categories.clone() {
+        Option.Some(ids) => {
+            let children: Vec<Node> = []
+            for id in ids.clone() {
+                children.push(Node {
+                    tag: "category",
+                    attrs: [Attr { key: "id", value: id.clone() }],
+                    content: NodeContent.Empty,
+                })
+            }
+            nodes.push(Node { tag: "categories", attrs: [], content: NodeContent.Nodes(children.clone()) })
+        },
+        Option.None => {}
+    }
+    match update.business_hours.clone() {
+        Option.Some(hours) => {
+            let children: Vec<Node> = []
+            match hours.note.clone() {
+                Option.Some(note) => {
+                    if !note.is_empty() {
+                        children.push(business_text_node("business_hours_note", note.clone()))
+                    }
+                },
+                Option.None => {}
+            }
+            for config in hours.config.clone() {
+                let attrs: Vec<Attr> = [
+                    Attr { key: "day_of_week", value: config.day_of_week.wire() },
+                    Attr { key: "mode", value: config.mode.wire() },
+                ]
+                match config.open_time {
+                    Option.Some(v) => attrs.push(Attr { key: "open_time", value: "${v}" }),
+                    Option.None => {}
+                }
+                match config.close_time {
+                    Option.Some(v) => attrs.push(Attr { key: "close_time", value: "${v}" }),
+                    Option.None => {}
+                }
+                children.push(Node { tag: "business_hours_config", attrs: attrs.clone(), content: NodeContent.Empty })
+            }
+            let attrs: Vec<Attr> = []
+            match hours.timezone.clone() {
+                Option.Some(tz) => attrs.push(Attr { key: "timezone", value: tz.clone() }),
+                Option.None => {}
+            }
+            nodes.push(Node { tag: "business_hours", attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) })
+        },
+        Option.None => {}
+    }
+    nodes.clone()
+}
+
+priv fn business_mutation_query(children: Vec<Node>) -> InfoQuery {
+    let child = Node {
+        tag: "business_profile",
+        attrs: [
+            Attr { key: "v", value: "3" },
+            Attr { key: "mutation_type", value: "delta" },
+        ],
+        content: NodeContent.Nodes(children.clone()),
+    }
+    iq_set("w:biz", empty_jid(Server.Pn), NodeContent.Nodes([child.clone()]))
+}
+
+pub struct BusinessProfileUpdateSpec {
+    pub nodes: Vec<Node>,
+}
+
+pub fn business_profile_update_new(update: BusinessProfileUpdate) -> BusinessProfileUpdateSpec fails { BusinessProfileUpdateError } {
+    BusinessProfileUpdateSpec { nodes: business_update_nodes(update.clone())? }
+}
+
+pub fn business_profile_update_build(spec: BusinessProfileUpdateSpec) -> InfoQuery {
+    business_mutation_query(spec.nodes.clone())
+}
+
+pub fn business_profile_update_parse(spec: BusinessProfileUpdateSpec, response: Node) -> bool {
+    true
+}
+
+pub struct CoverPhotoUpload {
+    pub id: str,
+    pub token: str,
+    pub timestamp: i64,
+}
+
+pub struct SetCoverPhotoSpec {
+    pub upload: CoverPhotoUpload,
+}
+
+pub fn set_cover_photo_new(upload: CoverPhotoUpload) -> SetCoverPhotoSpec {
+    SetCoverPhotoSpec { upload: upload.clone() }
+}
+
+pub fn set_cover_photo_build(spec: SetCoverPhotoSpec) -> InfoQuery {
+    let child = Node {
+        tag: "cover_photo",
+        attrs: [
+            Attr { key: "op", value: "update" },
+            Attr { key: "id", value: spec.upload.id.clone() },
+            Attr { key: "ts", value: "${spec.upload.timestamp}" },
+            Attr { key: "token", value: spec.upload.token.clone() },
+        ],
+        content: NodeContent.Empty,
+    }
+    business_mutation_query([child.clone()])
+}
+
+pub fn set_cover_photo_parse(spec: SetCoverPhotoSpec, response: Node) -> bool {
+    true
+}
+
+pub struct RemoveCoverPhotoSpec {
+    pub id: str,
+}
+
+pub fn remove_cover_photo_new(id: str) -> RemoveCoverPhotoSpec {
+    RemoveCoverPhotoSpec { id: id.clone() }
+}
+
+pub fn remove_cover_photo_build(spec: RemoveCoverPhotoSpec) -> InfoQuery {
+    let child = Node {
+        tag: "cover_photo",
+        attrs: [
+            Attr { key: "op", value: "delete" },
+            Attr { key: "id", value: spec.id.clone() },
+        ],
+        content: NodeContent.Empty,
+    }
+    business_mutation_query([child.clone()])
+}
+
+pub fn remove_cover_photo_parse(spec: RemoveCoverPhotoSpec, response: Node) -> bool {
+    true
+}
+
+@derive(Copy, Eq)
+pub enum CatalogNonceStatus {
+    Success
+    RecoveryRequired
+}
+
+pub fn CatalogNonceStatus.wire(v: CatalogNonceStatus) -> str {
+    match v {
+        CatalogNonceStatus.Success => "Success",
+        CatalogNonceStatus.RecoveryRequired => "RecoveryRequired",
+    }
+}
+
+pub fn CatalogNonceStatus.debug(v: CatalogNonceStatus) -> str {
+    match v {
+        CatalogNonceStatus.Success => "Success",
+        CatalogNonceStatus.RecoveryRequired => "RecoveryRequired",
+    }
+}
+
+pub fn catalog_nonce_status_from_wire(s: str) -> Option<CatalogNonceStatus> {
+    match s {
+        "Success" => Option.Some(CatalogNonceStatus.Success),
+        "RecoveryRequired" => Option.Some(CatalogNonceStatus.RecoveryRequired),
+        _ => Option.None,
+    }
+}
+
+pub struct CatalogNonceRequestSpec {
+    pub marker: u64,
+}
+
+pub fn catalog_nonce_new() -> CatalogNonceRequestSpec {
+    CatalogNonceRequestSpec { marker: 0 }
+}
+
+pub fn catalog_nonce_build(spec: CatalogNonceRequestSpec) -> InfoQuery {
+    iq_get("fb:thrift_iq", empty_jid(Server.Pn), NodeContent.Empty)
+}
+
+pub fn catalog_nonce_additional_attributes(spec: CatalogNonceRequestSpec) -> Vec<Attr> {
+    [Attr { key: "smax_id", value: "118" }]
+}
+
+pub fn catalog_nonce_parse(spec: CatalogNonceRequestSpec, response: Node) -> Option<CatalogNonceStatus> {
+    match node_first_child(response.clone(), "result") {
+        Option.Some(result) => match optional_attr(result.clone(), "status") {
+            Option.Some(status) => catalog_nonce_status_from_wire(status.clone()),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct CatalogTokenExchangeSpec {
+    pub code: str,
+}
+
+pub fn catalog_token_exchange_new(code: str) -> CatalogTokenExchangeSpec {
+    CatalogTokenExchangeSpec { code: code.clone() }
+}
+
+pub fn catalog_token_exchange_build(spec: CatalogTokenExchangeSpec) -> InfoQuery {
+    let parameters = Node {
+        tag: "parameters",
+        attrs: [],
+        content: NodeContent.Nodes([business_text_node("code", spec.code.clone())]),
+    }
+    iq_get("fb:thrift_iq", empty_jid(Server.Pn), NodeContent.Nodes([parameters.clone()]))
+}
+
+pub fn catalog_token_exchange_additional_attributes(spec: CatalogTokenExchangeSpec) -> Vec<Attr> {
+    [Attr { key: "smax_id", value: "104" }]
+}
+
+priv fn catalog_auth_content(response: Node, tag: str) -> Option<str> {
+    match node_first_child(response.clone(), tag.clone()) {
+        Option.Some(child) => match bot_node_text(child.clone()) {
+            Option.Some(value) => {
+                if hatch_is_blank(value.clone()) {
+                    Option.None
+                } else {
+                    Option.Some(value.clone())
+                }
+            },
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn catalog_token_exchange_parse(spec: CatalogTokenExchangeSpec, response: Node) -> Option<str> {
+    catalog_auth_content(response.clone(), "access_token")
+}
+
+pub fn parse_catalog_nonce_notification(response: Node) -> Option<str> {
+    catalog_auth_content(response.clone(), "wa_ad_account_nonce")
+}

@@ -1,0 +1,569 @@
+namespace parcel8_iq_stanza
+
+pub enum HatchMetadataError {
+    InvalidJson(str),
+    NonObjectPayload
+    UnsupportedVersion(Option<i64>),
+    InvalidPayload
+    MissingOpKey
+}
+
+pub fn HatchMetadataError.code(e: HatchMetadataError) -> str {
+    match e {
+        HatchMetadataError.InvalidJson(_) => "InvalidJson",
+        HatchMetadataError.NonObjectPayload => "NonObjectPayload",
+        HatchMetadataError.UnsupportedVersion(_) => "UnsupportedVersion",
+        HatchMetadataError.InvalidPayload => "InvalidPayload",
+        HatchMetadataError.MissingOpKey => "MissingOpKey",
+    }
+}
+
+pub fn HatchMetadataError.message(e: HatchMetadataError) -> str {
+    match e {
+        HatchMetadataError.InvalidJson(msg) => "hatch metadata payload is not valid JSON: ${msg}",
+        HatchMetadataError.NonObjectPayload => "hatch metadata payload root must be a JSON object",
+        HatchMetadataError.UnsupportedVersion(v) => "unsupported hatch metadata version: ${oi64_debug(v)}",
+        HatchMetadataError.InvalidPayload => "hatch metadata event envelope is missing an object payload",
+        HatchMetadataError.MissingOpKey => "hatch metadata event envelope is missing a non-empty event name",
+    }
+}
+
+pub fn HatchMetadataError.debug(e: HatchMetadataError) -> str {
+    match e {
+        HatchMetadataError.InvalidJson(msg) => "InvalidJson(${quote_debug_str(msg)})",
+        HatchMetadataError.NonObjectPayload => "NonObjectPayload",
+        HatchMetadataError.UnsupportedVersion(v) => "UnsupportedVersion(${oi64_debug(v)})",
+        HatchMetadataError.InvalidPayload => "InvalidPayload",
+        HatchMetadataError.MissingOpKey => "MissingOpKey",
+    }
+}
+
+priv fn oi64_debug(v: Option<i64>) -> str {
+    match v {
+        Option.Some(n) => "Some(${n})",
+        Option.None => "None",
+    }
+}
+
+pub struct HatchBotProfile {
+    pub name: Option<str>,
+    pub profile_thumb: Option<str>,
+}
+
+priv fn hatch_is_blank(s: str) -> bool {
+    for c in s.chars() {
+        let ws = c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32
+            || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+            || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+        if !ws {
+            return false
+        }
+    }
+    true
+}
+
+priv fn hatch_check_depth(node: std.json.DocNode, depth: u64) -> () fails { HatchMetadataError } {
+    if depth > 127 {
+        fail HatchMetadataError.InvalidJson("recursion limit exceeded")
+    }
+    match node.kind() {
+        std.json.Kind.Array => {
+            let it = node.elems()
+            loop {
+                match it.next(node) {
+                    Option.Some(n) => hatch_check_depth(n.clone(), depth + 1)?,
+                    Option.None => break,
+                }
+            }
+        },
+        std.json.Kind.Object => {
+            let it = node.fields()
+            loop {
+                match it.next(node) {
+                    Option.Some(f) => hatch_check_depth(f.value.clone(), depth + 1)?,
+                    Option.None => break,
+                }
+            }
+        },
+        _ => {}
+    }
+}
+
+priv fn hatch_field(node: std.json.DocNode, key: str) -> Option<std.json.DocNode> {
+    if !node.is_object() {
+        return Option.None
+    }
+    let found: Option<std.json.DocNode> = Option.None
+    let it = node.fields()
+    loop {
+        match it.next(node) {
+            Option.Some(f) => {
+                if f.key_str() == key.clone() {
+                    found = Option.Some(f.value.clone())
+                }
+            },
+            Option.None => break,
+        }
+    }
+    found.clone()
+}
+
+priv fn hatch_str_value(node: Option<std.json.DocNode>) -> Option<str> {
+    match node {
+        Option.Some(v) => v.as_str(),
+        Option.None => Option.None,
+    }
+}
+
+priv fn hatch_non_blank_field(node: std.json.DocNode, key: str) -> Option<str> {
+    match hatch_str_value(hatch_field(node.clone(), key.clone())) {
+        Option.Some(s) => {
+            if hatch_is_blank(s.clone()) {
+                Option.None
+            } else {
+                Option.Some(s.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn hatch_non_empty_field(node: std.json.DocNode, key: str) -> Option<str> {
+    match hatch_str_value(hatch_field(node.clone(), key.clone())) {
+        Option.Some(s) => {
+            if s.is_empty() {
+                Option.None
+            } else {
+                Option.Some(s.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn hatch_raw_token(node: std.json.DocNode) -> str {
+    try { std.text.from_utf8_slice(node.raw_bytes().clone())? } catch { _ => "" }
+}
+
+priv fn hatch_i64_value(node: Option<std.json.DocNode>) -> Option<i64> {
+    match node {
+        Option.Some(v) => {
+            if hatch_raw_token(v.clone()) == "-0" {
+                Option.None
+            } else {
+                v.as_i64()
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn hatch_u64_value(node: Option<std.json.DocNode>) -> Option<u64> {
+    match node {
+        Option.Some(v) => {
+            if hatch_raw_token(v.clone()) == "-0" {
+                Option.None
+            } else {
+                v.as_u64()
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn hatch_bot_profile_parse_ab_prop(raw: str) -> Option<HatchBotProfile> {
+    if raw.is_empty() {
+        return Option.None
+    }
+    let bytes = std.bytes.of_str(raw.clone())
+    let opts = std.json.ParseOptions { surrogates: std.json.Surrogates.Reject }
+    let doc = try { std.json.Doc.parse_bytes_with(bytes, opts)? } catch {
+        _ => return Option.None
+    }
+    let root = doc.root()
+    try { hatch_check_depth(root.clone(), 1)? } catch { _ => return Option.None }
+    if !root.is_object() {
+        return Option.None
+    }
+    let name = hatch_non_blank_field(root.clone(), "name")
+    let profile_thumb = hatch_non_blank_field(root.clone(), "profile_thumb")
+    if name.is_none() && profile_thumb.is_none() {
+        return Option.None
+    }
+    Option.Some(HatchBotProfile { name: name.clone(), profile_thumb: profile_thumb.clone() })
+}
+
+@derive(Copy, Eq)
+pub enum HatchSecureMediaType {
+    Image
+    Video
+}
+
+pub fn HatchSecureMediaType.wire(v: HatchSecureMediaType) -> str {
+    match v {
+        HatchSecureMediaType.Image => "image",
+        HatchSecureMediaType.Video => "video",
+    }
+}
+
+pub fn HatchSecureMediaType.debug(v: HatchSecureMediaType) -> str {
+    match v {
+        HatchSecureMediaType.Image => "Image",
+        HatchSecureMediaType.Video => "Video",
+    }
+}
+
+pub fn hatch_secure_media_type_from_wire(s: str) -> Option<HatchSecureMediaType> {
+    match s {
+        "image" => Option.Some(HatchSecureMediaType.Image),
+        "video" => Option.Some(HatchSecureMediaType.Video),
+        _ => Option.None,
+    }
+}
+
+pub struct HatchSecureMedia {
+    pub media_type: HatchSecureMediaType,
+    pub direct_path: str,
+    pub media_key: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub mime_type: Option<str>,
+    pub sidecar_b64: Option<str>,
+    pub file_length: Option<u64>,
+    pub static_url: Option<str>,
+}
+
+@derive(Copy, Eq)
+pub enum HatchMediaKind {
+    Image
+    Video
+}
+
+pub fn hatch_secure_media_app_info(media: HatchSecureMedia) -> HatchMediaKind {
+    match media.media_type {
+        HatchSecureMediaType.Image => HatchMediaKind.Image,
+        HatchSecureMediaType.Video => HatchMediaKind.Video,
+    }
+}
+
+pub struct HatchSecureMediaVariant {
+    pub variant: str,
+    pub media: HatchSecureMedia,
+}
+
+pub struct HatchIdentityUpdate {
+    pub name: Option<str>,
+    pub secure_image: Option<HatchSecureMedia>,
+    pub secure_video_variants: Vec<HatchSecureMediaVariant>,
+    pub timestamp_ms: Option<i64>,
+    pub seq: Option<i64>,
+    pub session_id: Option<str>,
+}
+
+priv fn hatch_b64_value(c: u8) -> Option<u64> {
+    if c >= 65 && c <= 90 {
+        return Option.Some((c - 65).to_u64())
+    }
+    if c >= 97 && c <= 122 {
+        return Option.Some((c - 97).to_u64() + 26)
+    }
+    if c >= 48 && c <= 57 {
+        return Option.Some((c - 48).to_u64() + 52)
+    }
+    if c == 43 {
+        return Option.Some(62)
+    }
+    if c == 47 {
+        return Option.Some(63)
+    }
+    Option.None
+}
+
+priv fn hatch_b64_decode(s: str) -> Option<Vec<u8>> {
+    let n = s.len()
+    if n == 0 || n % 4 != 0 {
+        return Option.None
+    }
+    let pad: u64 = 0
+    if s.byte(n - 1) == 61 {
+        pad = pad + 1
+        if s.byte(n - 2) == 61 {
+            pad = pad + 1
+        }
+    }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n {
+        let last = i + 4 == n
+        let vals: Vec<u64> = []
+        for j in 0..4 {
+            let c = s.byte(i + j)
+            if c == 61 {
+                if !last || i + j < n - pad {
+                    return Option.None
+                }
+                vals.push(0)
+            } else {
+                match hatch_b64_value(c) {
+                    Option.Some(v) => vals.push(v),
+                    Option.None => return Option.None,
+                }
+            }
+        }
+        if last && pad == 1 && vals[2] % 4 != 0 {
+            return Option.None
+        }
+        if last && pad == 2 && vals[1] % 16 != 0 {
+            return Option.None
+        }
+        out.push((vals[0] * 4 + vals[1] / 16).to_u8())
+        if !(last && pad == 2) {
+            out.push(((vals[1] % 16) * 16 + vals[2] / 4).to_u8())
+        }
+        if !(last && pad >= 1) {
+            out.push(((vals[2] % 4) * 64 + vals[3]).to_u8())
+        }
+        i = i + 4
+    }
+    Option.Some(out.clone())
+}
+
+priv fn hatch_valid_whatsapp_net_url(url: str) -> bool {
+    if !url.starts_with("https://") {
+        return false
+    }
+    let rest = url[8..url.len()]
+    let slash: u64 = 0
+    let seen = false
+    for i in 0..rest.len() {
+        if !seen && rest.byte(i) == 47 {
+            slash = i
+            seen = true
+        }
+    }
+    if !seen {
+        return false
+    }
+    let host = rest[0..slash]
+    if !host.ends_with(".whatsapp.net") {
+        return false
+    }
+    let prefix = host[0..host.len() - 13]
+    if prefix.is_empty() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        let c = prefix.byte(i)
+        let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn hatch_parse_secure_media(value: std.json.DocNode) -> Option<HatchSecureMedia> {
+    if !value.is_object() {
+        return Option.None
+    }
+    let media_type: HatchSecureMediaType = match hatch_non_empty_field(value.clone(), "media_type") {
+        Option.Some(s) => match hatch_secure_media_type_from_wire(s.clone()) {
+            Option.Some(t) => t,
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let direct_path: str = match hatch_non_empty_field(value.clone(), "direct_path") {
+        Option.Some(s) => s.clone(),
+        Option.None => return Option.None,
+    }
+    let media_key: Vec<u8> = match hatch_non_empty_field(value.clone(), "media_key_b64") {
+        Option.Some(s) => match hatch_b64_decode(s.clone()) {
+            Option.Some(b) => b.clone(),
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let file_enc_sha256: Vec<u8> = match hatch_non_empty_field(value.clone(), "file_enc_sha256_b64") {
+        Option.Some(s) => match hatch_b64_decode(s.clone()) {
+            Option.Some(b) => b.clone(),
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let file_sha256: Vec<u8> = match hatch_non_empty_field(value.clone(), "file_sha256_b64") {
+        Option.Some(s) => match hatch_b64_decode(s.clone()) {
+            Option.Some(b) => b.clone(),
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    if media_key.len() != 32 || file_enc_sha256.len() != 32 || file_sha256.len() != 32 {
+        return Option.None
+    }
+    let static_url: Option<str> = match hatch_non_empty_field(value.clone(), "url") {
+        Option.Some(s) => {
+            if hatch_valid_whatsapp_net_url(s.clone()) {
+                Option.Some(s.clone())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+    Option.Some(HatchSecureMedia {
+        media_type: media_type,
+        direct_path: direct_path.clone(),
+        media_key: media_key.clone(),
+        file_enc_sha256: file_enc_sha256.clone(),
+        file_sha256: file_sha256.clone(),
+        mime_type: hatch_non_empty_field(value.clone(), "mime_type"),
+        sidecar_b64: hatch_non_empty_field(value.clone(), "sidecar_b64"),
+        file_length: hatch_u64_value(hatch_field(value.clone(), "file_length")),
+        static_url: static_url.clone(),
+    })
+}
+
+pub fn parse_hatch_identity_update(data: Vec<u8>, fallback_timestamp_ms: Option<i64>) -> Option<HatchIdentityUpdate> fails { HatchMetadataError } {
+    let opts = std.json.ParseOptions { surrogates: std.json.Surrogates.Reject }
+    let doc = try { std.json.Doc.parse_bytes_with(data, opts)? } catch {
+        e => fail HatchMetadataError.InvalidJson(e.format())
+    }
+    let root = doc.root()
+    hatch_check_depth(root.clone(), 1)?
+    if !root.is_object() {
+        fail HatchMetadataError.NonObjectPayload
+    }
+    let payload_node = hatch_field(root.clone(), "payload")
+    let method: Option<str> = match payload_node.clone() {
+        Option.Some(p) => hatch_str_value(hatch_field(p.clone(), "method")),
+        Option.None => Option.None,
+    }
+    match method.clone() {
+        Option.Some(m) => {
+            if m == "ideas.execute.record" {
+                return Option.None
+            }
+        },
+        Option.None => {}
+    }
+    let version = hatch_i64_value(hatch_field(root.clone(), "version"))
+    let version_ok: bool = match version {
+        Option.Some(v) => v == 1,
+        Option.None => false,
+    }
+    if !version_ok {
+        fail HatchMetadataError.UnsupportedVersion(version.clone())
+    }
+    match hatch_str_value(hatch_field(root.clone(), "type")).clone() {
+        Option.Some(t) => {
+            if t == "req" || t == "res" {
+                return Option.None
+            }
+        },
+        Option.None => {}
+    }
+    let envelope: std.json.DocNode = match payload_node.clone() {
+        Option.Some(p) => {
+            if p.is_object() {
+                p.clone()
+            } else {
+                fail HatchMetadataError.InvalidPayload
+            }
+        },
+        Option.None => fail HatchMetadataError.InvalidPayload,
+    }
+    let event: str = match hatch_non_empty_field(envelope.clone(), "event") {
+        Option.Some(s) => s.clone(),
+        Option.None => fail HatchMetadataError.MissingOpKey,
+    }
+    if event != "identity.updated" {
+        return Option.None
+    }
+    let inner: std.json.DocNode = match hatch_field(envelope.clone(), "payload") {
+        Option.Some(p) => {
+            if p.is_object() {
+                p.clone()
+            } else {
+                return Option.None
+            }
+        },
+        Option.None => return Option.None,
+    }
+    let name = hatch_non_blank_field(inner.clone(), "name")
+    let avatar = hatch_field(inner.clone(), "avatar")
+    let secure_image: Option<HatchSecureMedia> = match avatar.clone() {
+        Option.Some(a) => match hatch_field(a.clone(), "secure_image") {
+            Option.Some(img) => hatch_parse_secure_media(img.clone()),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+    let variants: Vec<HatchSecureMediaVariant> = []
+    match avatar.clone() {
+        Option.Some(a) => match hatch_field(a.clone(), "secure_video_variants") {
+            Option.Some(list) => {
+                if list.is_array() {
+                    let it = list.elems()
+                    loop {
+                        match it.next(list) {
+                            Option.Some(entry) => {
+                                if entry.is_object() {
+                                    match hatch_non_empty_field(entry.clone(), "variant") {
+                                        Option.Some(variant) => match hatch_field(entry.clone(), "media") {
+                                            Option.Some(media_node) => match hatch_parse_secure_media(media_node.clone()) {
+                                                Option.Some(media) => {
+                                                    let replaced = false
+                                                    for i in 0..variants.len() {
+                                                        if variants[i].variant == variant.clone() {
+                                                            variants[i] = HatchSecureMediaVariant { variant: variant.clone(), media: media.clone() }
+                                                            replaced = true
+                                                        }
+                                                    }
+                                                    if !replaced {
+                                                        variants.push(HatchSecureMediaVariant { variant: variant.clone(), media: media.clone() })
+                                                    }
+                                                },
+                                                Option.None => {}
+                                            },
+                                            Option.None => {}
+                                        },
+                                        Option.None => {}
+                                    }
+                                }
+                            },
+                            Option.None => break,
+                        }
+                    }
+                }
+            },
+            Option.None => {}
+        },
+        Option.None => {}
+    }
+    if name.is_none() && secure_image.is_none() && variants.is_empty() {
+        return Option.None
+    }
+    let sorted: Vec<HatchSecureMediaVariant> = []
+    for item in variants.clone() {
+        let at = sorted.len()
+        for i in 0..sorted.len() {
+            if at == sorted.len() && item.variant.clone() < sorted[i].variant.clone() {
+                at = i
+            }
+        }
+        try { sorted.insert(at, item.clone())? } catch { _ => sorted.push(item.clone()) }
+    }
+    let timestamp_ms: Option<i64> = match hatch_i64_value(hatch_field(envelope.clone(), "ts_ms")) {
+        Option.Some(v) => Option.Some(v),
+        Option.None => fallback_timestamp_ms.clone(),
+    }
+    Option.Some(HatchIdentityUpdate {
+        name: name.clone(),
+        secure_image: secure_image.clone(),
+        secure_video_variants: sorted.clone(),
+        timestamp_ms: timestamp_ms.clone(),
+        seq: hatch_i64_value(hatch_field(envelope.clone(), "seq")),
+        session_id: hatch_non_empty_field(inner.clone(), "session_id"),
+    })
+}

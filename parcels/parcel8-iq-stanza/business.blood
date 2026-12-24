@@ -1,0 +1,257 @@
+namespace parcel8_iq_stanza
+
+pub const BUSINESS_PROFILE_MAX_WEBSITES: u64 = 2
+
+pub enum DayOfWeek {
+    Sunday
+    Monday
+    Tuesday
+    Wednesday
+    Thursday
+    Friday
+    Saturday
+    Other(str)
+}
+
+pub fn DayOfWeek.wire(v: DayOfWeek) -> str {
+    match v {
+        DayOfWeek.Sunday => "sun",
+        DayOfWeek.Monday => "mon",
+        DayOfWeek.Tuesday => "tue",
+        DayOfWeek.Wednesday => "wed",
+        DayOfWeek.Thursday => "thu",
+        DayOfWeek.Friday => "fri",
+        DayOfWeek.Saturday => "sat",
+        DayOfWeek.Other(s) => s.clone(),
+    }
+}
+
+pub fn DayOfWeek.debug(v: DayOfWeek) -> str {
+    match v {
+        DayOfWeek.Sunday => "Sunday",
+        DayOfWeek.Monday => "Monday",
+        DayOfWeek.Tuesday => "Tuesday",
+        DayOfWeek.Wednesday => "Wednesday",
+        DayOfWeek.Thursday => "Thursday",
+        DayOfWeek.Friday => "Friday",
+        DayOfWeek.Saturday => "Saturday",
+        DayOfWeek.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn day_of_week_from_wire(s: str) -> DayOfWeek {
+    match s {
+        "sun" => DayOfWeek.Sunday,
+        "mon" => DayOfWeek.Monday,
+        "tue" => DayOfWeek.Tuesday,
+        "wed" => DayOfWeek.Wednesday,
+        "thu" => DayOfWeek.Thursday,
+        "fri" => DayOfWeek.Friday,
+        "sat" => DayOfWeek.Saturday,
+        _ => DayOfWeek.Other(s.clone()),
+    }
+}
+
+pub enum BusinessHourMode {
+    Open24H
+    SpecificHours
+    AppointmentOnly
+    Other(str)
+}
+
+pub fn BusinessHourMode.wire(v: BusinessHourMode) -> str {
+    match v {
+        BusinessHourMode.Open24H => "open_24h",
+        BusinessHourMode.SpecificHours => "specific_hours",
+        BusinessHourMode.AppointmentOnly => "appointment_only",
+        BusinessHourMode.Other(s) => s.clone(),
+    }
+}
+
+pub fn BusinessHourMode.debug(v: BusinessHourMode) -> str {
+    match v {
+        BusinessHourMode.Open24H => "Open24H",
+        BusinessHourMode.SpecificHours => "SpecificHours",
+        BusinessHourMode.AppointmentOnly => "AppointmentOnly",
+        BusinessHourMode.Other(s) => "Other(${quote_debug_str(s)})",
+    }
+}
+
+pub fn business_hour_mode_from_wire(s: str) -> BusinessHourMode {
+    match s {
+        "open_24h" => BusinessHourMode.Open24H,
+        "specific_hours" => BusinessHourMode.SpecificHours,
+        "appointment_only" => BusinessHourMode.AppointmentOnly,
+        _ => BusinessHourMode.Other(s.clone()),
+    }
+}
+
+pub struct BusinessCategory {
+    pub id: str,
+    pub name: str,
+}
+
+pub struct BusinessHoursConfig {
+    pub day_of_week: DayOfWeek,
+    pub mode: BusinessHourMode,
+    pub open_time: Option<u32>,
+    pub close_time: Option<u32>,
+}
+
+pub fn business_hours_config_new(day_of_week: DayOfWeek, mode: BusinessHourMode) -> BusinessHoursConfig {
+    BusinessHoursConfig {
+        day_of_week: day_of_week.clone(),
+        mode: mode.clone(),
+        open_time: Option.None,
+        close_time: Option.None,
+    }
+}
+
+pub fn business_hours_config_with_hours(day_of_week: DayOfWeek, mode: BusinessHourMode, open_time: u32, close_time: u32) -> BusinessHoursConfig {
+    BusinessHoursConfig {
+        day_of_week: day_of_week.clone(),
+        mode: mode.clone(),
+        open_time: Option.Some(open_time),
+        close_time: Option.Some(close_time),
+    }
+}
+
+pub struct BusinessHours {
+    pub timezone: Option<str>,
+    pub business_config: Option<Vec<BusinessHoursConfig>>,
+}
+
+pub struct BusinessProfile {
+    pub wid: Option<Jid>,
+    pub description: str,
+    pub email: Option<str>,
+    pub website: Vec<str>,
+    pub categories: Vec<BusinessCategory>,
+    pub address: Option<str>,
+    pub business_hours: BusinessHours,
+}
+
+pub struct BusinessProfileSpec {
+    pub jid: Jid,
+}
+
+pub fn business_profile_new(jid: Jid) -> BusinessProfileSpec {
+    BusinessProfileSpec { jid: jid.clone() }
+}
+
+pub fn business_profile_build(spec: BusinessProfileSpec) -> InfoQuery {
+    let profile = Node {
+        tag: "profile",
+        attrs: [Attr { key: "jid", value: spec.jid.render() }],
+        content: NodeContent.Empty,
+    }
+    let child = Node {
+        tag: "business_profile",
+        attrs: [Attr { key: "v", value: "244" }],
+        content: NodeContent.Nodes([profile.clone()]),
+    }
+    iq_get("w:biz", empty_jid(Server.Pn), NodeContent.Nodes([child.clone()]))
+}
+
+priv fn business_parse_u32_opt(s: str) -> Option<u32> {
+    match rust_parse_u64_opt(s.clone()) {
+        Option.Some(v) => {
+            if v > 4294967295 {
+                Option.None
+            } else {
+                Option.Some(v.to_u32())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn business_profile_parse(spec: BusinessProfileSpec, response: Node) -> Option<BusinessProfile> {
+    let biz: Node = match node_first_child(response.clone(), "business_profile") {
+        Option.Some(n) => n.clone(),
+        Option.None => return Option.None,
+    }
+    let profile: Node = match node_first_child(biz.clone(), "profile") {
+        Option.Some(n) => n.clone(),
+        Option.None => return Option.None,
+    }
+    let description: str = match bot_text_child(profile.clone(), "description") {
+        Option.Some(s) => s.clone(),
+        Option.None => "",
+    }
+    let website: Vec<str> = []
+    for child in node_children_by_tag(profile.clone(), "website") {
+        match bot_node_text(child.clone()) {
+            Option.Some(s) => website.push(s.clone()),
+            Option.None => {}
+        }
+    }
+    let categories: Vec<BusinessCategory> = []
+    match node_first_child(profile.clone(), "categories") {
+        Option.Some(cats) => {
+            for child in node_children_by_tag(cats.clone(), "category") {
+                match optional_attr(child.clone(), "id") {
+                    Option.Some(id) => {
+                        let name: str = match bot_node_text(child.clone()) {
+                            Option.Some(s) => s.clone(),
+                            Option.None => "",
+                        }
+                        categories.push(BusinessCategory { id: id.clone(), name: name.clone() })
+                    },
+                    Option.None => {}
+                }
+            }
+        },
+        Option.None => {}
+    }
+    let business_hours: BusinessHours = match node_first_child(profile.clone(), "business_hours") {
+        Option.Some(bh) => {
+            let configs: Vec<BusinessHoursConfig> = []
+            for child in node_children_by_tag(bh.clone(), "business_hours_config") {
+                let day_raw = optional_attr(child.clone(), "day_of_week")
+                let mode_raw = optional_attr(child.clone(), "mode")
+                match day_raw.clone() {
+                    Option.Some(day) => match mode_raw.clone() {
+                        Option.Some(mode) => {
+                            let open_time: Option<u32> = match optional_attr(child.clone(), "open_time") {
+                                Option.Some(v) => business_parse_u32_opt(v.clone()),
+                                Option.None => Option.None,
+                            }
+                            let close_time: Option<u32> = match optional_attr(child.clone(), "close_time") {
+                                Option.Some(v) => business_parse_u32_opt(v.clone()),
+                                Option.None => Option.None,
+                            }
+                            configs.push(BusinessHoursConfig {
+                                day_of_week: day_of_week_from_wire(day.clone()),
+                                mode: business_hour_mode_from_wire(mode.clone()),
+                                open_time: open_time.clone(),
+                                close_time: close_time.clone(),
+                            })
+                        },
+                        Option.None => {}
+                    },
+                    Option.None => {}
+                }
+            }
+            let business_config: Option<Vec<BusinessHoursConfig>> = if configs.is_empty() {
+                Option.None
+            } else {
+                Option.Some(configs.clone())
+            }
+            BusinessHours {
+                timezone: optional_attr(bh.clone(), "timezone"),
+                business_config: business_config.clone(),
+            }
+        },
+        Option.None => BusinessHours { timezone: Option.None, business_config: Option.None },
+    }
+    Option.Some(BusinessProfile {
+        wid: optional_attr_jid(profile.clone(), "jid"),
+        description: description.clone(),
+        email: bot_text_child(profile.clone(), "email"),
+        website: website.clone(),
+        categories: categories.clone(),
+        address: bot_text_child(profile.clone(), "address"),
+        business_hours: business_hours.clone(),
+    })
+}
