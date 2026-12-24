@@ -1,0 +1,13 @@
+# parcel9-appstate
+
+Appstate sync actions, validation and patch processing in Blood, from
+`contract/sealed/parcel9/PUBLIC_SPEC.md`. Std only.
+
+```bash
+blood check
+blood test
+```
+
+Sources: `schemas` (collections, patch names, scopes, index parts,
+lookups, sanitize), `schemas_registry*` (generated registry, regenerate
+with `codegen_schemas.py`), `schemas_unlisted` (`label_message`).

@@ -1,0 +1,243 @@
+namespace parcel9_appstate
+
+pub enum Collection {
+    Regular,
+    RegularLow,
+    RegularHigh,
+    CriticalBlock,
+    CriticalUnblockLow,
+}
+
+pub fn Collection.wire(c: Collection) -> str {
+    match c {
+        Collection.Regular => "regular",
+        Collection.RegularLow => "regular_low",
+        Collection.RegularHigh => "regular_high",
+        Collection.CriticalBlock => "critical_block",
+        Collection.CriticalUnblockLow => "critical_unblock_low",
+    }
+}
+
+pub fn collections() -> Vec<Collection> {
+    [
+        Collection.Regular,
+        Collection.RegularLow,
+        Collection.RegularHigh,
+        Collection.CriticalBlock,
+        Collection.CriticalUnblockLow,
+    ]
+}
+
+pub enum WAPatchName {
+    CriticalBlock,
+    CriticalUnblockLow,
+    Regular,
+    RegularHigh,
+    RegularLow,
+    Unknown,
+}
+
+pub fn WAPatchName.wire(n: WAPatchName) -> str {
+    match n {
+        WAPatchName.CriticalBlock => "critical_block",
+        WAPatchName.CriticalUnblockLow => "critical_unblock_low",
+        WAPatchName.Regular => "regular",
+        WAPatchName.RegularHigh => "regular_high",
+        WAPatchName.RegularLow => "regular_low",
+        WAPatchName.Unknown => "unknown",
+    }
+}
+
+pub fn WAPatchName.reservation_rank(n: WAPatchName) -> u64 {
+    match n {
+        WAPatchName.CriticalBlock => 0,
+        WAPatchName.CriticalUnblockLow => 1,
+        WAPatchName.Regular => 2,
+        WAPatchName.RegularHigh => 3,
+        WAPatchName.RegularLow => 4,
+        WAPatchName.Unknown => 5,
+    }
+}
+
+pub fn patch_name_from_wire(s: str) -> WAPatchName {
+    match s {
+        "critical_block" => WAPatchName.CriticalBlock,
+        "critical_unblock_low" => WAPatchName.CriticalUnblockLow,
+        "regular" => WAPatchName.Regular,
+        "regular_high" => WAPatchName.RegularHigh,
+        "regular_low" => WAPatchName.RegularLow,
+        _ => WAPatchName.Unknown,
+    }
+}
+
+pub enum Scope {
+    Account,
+    Chat,
+    ChatMessageRange,
+    ChatOrContact,
+    Message,
+}
+
+pub fn Scope.wire(s: Scope) -> str {
+    match s {
+        Scope.Account => "account",
+        Scope.Chat => "chat",
+        Scope.ChatMessageRange => "chatMessageRange",
+        Scope.ChatOrContact => "chatOrContact",
+        Scope.Message => "message",
+    }
+}
+
+pub enum IndexPart {
+    Literal { value: str },
+    Jid { name: str },
+    BoolString { name: str },
+    JidOrZero { name: str },
+    Enum { name: str, proto_enum: str },
+    StringPart { name: str },
+    Unknown { name: str },
+}
+
+pub fn IndexPart.kind(p: IndexPart) -> str {
+    match p {
+        IndexPart.Literal { .. } => "Literal",
+        IndexPart.Jid { .. } => "Jid",
+        IndexPart.BoolString { .. } => "BoolString",
+        IndexPart.JidOrZero { .. } => "JidOrZero",
+        IndexPart.Enum { .. } => "Enum",
+        IndexPart.StringPart { .. } => "StringPart",
+        IndexPart.Unknown { .. } => "Unknown",
+    }
+}
+
+pub fn IndexPart.label(p: IndexPart) -> str {
+    match p {
+        IndexPart.Literal { value } => value.clone(),
+        IndexPart.Jid { name } => name.clone(),
+        IndexPart.BoolString { name } => name.clone(),
+        IndexPart.JidOrZero { name } => name.clone(),
+        IndexPart.Enum { name, .. } => name.clone(),
+        IndexPart.StringPart { name } => name.clone(),
+        IndexPart.Unknown { name } => name.clone(),
+    }
+}
+
+pub struct EnumField {
+    pub field: str,
+    pub proto_enum: str,
+}
+
+pub struct Schema {
+    pub key: str,
+    pub name: str,
+    pub module: str,
+    pub collection: Collection,
+    pub version: u32,
+    pub scope: Scope,
+    pub value_field: Option<str>,
+    pub value_proto_type: Option<str>,
+    pub value_enum_fields: Vec<EnumField>,
+    pub chat_jid_index: Option<i64>,
+    pub index_parts: Vec<IndexPart>,
+}
+
+pub fn schema_new(
+    key: str,
+    name: str,
+    module: str,
+    collection: Collection,
+    version: u32,
+    scope: Scope,
+    index_parts: Vec<IndexPart>,
+) -> Schema {
+    Schema {
+        key: key.clone(),
+        name: name.clone(),
+        module: module.clone(),
+        collection: collection.clone(),
+        version,
+        scope: scope.clone(),
+        value_field: Option.None,
+        value_proto_type: Option.None,
+        value_enum_fields: [],
+        chat_jid_index: Option.None,
+        index_parts: index_parts.clone(),
+    }
+}
+
+pub fn schema_by_name(key: str) -> Option<Schema> {
+    for s in all_schemas() {
+        if s.key == key {
+            return Option.Some(s.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn schema_by_wire_name(name: str) -> Option<Schema> {
+    for s in all_schemas() {
+        if s.name == name {
+            return Option.Some(s.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn is_known_app_state_command(command: str) -> bool {
+    if command == "label_message" || command == "pin" || command == "mark_chat_as_read" {
+        return true
+    }
+    for s in all_schemas() {
+        if s.name == command {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_log_unsafe(c: u32) -> bool {
+    c <= 31 || (c >= 127 && c <= 159) || c == 1564 || c == 8206 || c == 8207
+        || c == 8232 || c == 8233 || (c >= 8234 && c <= 8238)
+        || (c >= 8294 && c <= 8303)
+}
+
+priv fn push_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 128 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 | (cp >> 6)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else if cp < 65536 {
+        out.push_byte((224 | (cp >> 12)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else {
+        out.push_byte((240 | (cp >> 18)).to_u8())
+        out.push_byte((128 | ((cp >> 12) & 63)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    }
+}
+
+pub fn sanitize_command(command: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    let truncated = false
+    for c in command.chars() {
+        if count >= 48 {
+            truncated = true
+            break
+        }
+        if is_log_unsafe(c) {
+            push_codepoint(mut out, 65533)
+        } else {
+            push_codepoint(mut out, c)
+        }
+        count += 1
+    }
+    if truncated {
+        push_codepoint(mut out, 8230)
+    }
+    let owned = std.bytes.Bytes.into_vec(move out)
+    try { std.text.from_utf8(owned)? } catch { _ => "" }
+}
