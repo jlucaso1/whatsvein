@@ -422,3 +422,60 @@ preparation, AB props, client-payload assembly, mobile token,
 primary and registration-wire, history inflate and extraction,
 media HTTP and crypto, the async signal-cache flush engine, and
 the session and sync engines are later slices.
+
+## 2026-12-24 Parcel 10 slice 10e declared: encryption and stanza preparation, AB props, client payload
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10d sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10e extends the parcel 10 sealed contract append-only:
+the 900 checks of slices 10a to 10d keep their ids, kinds, cases and
+descriptions byte-identical, and the new checks follow them. It is
+disjoint from mobile, history sync and media (slice 10d) and from
+the session and sync engines (later slices).
+
+In scope, from the oracle pin, as pure models and Blood effects:
+
+- `send/classify.rs` over a proto-message field-presence model:
+  classified and history wrapper tables, unwrap, group-history
+  detection, stanza type, media type, message meta node, peer
+  options, decrypt-fail hiding, bot welcome, status privacy meta
+  and revoke target, plus `types/message.rs` edit attribute,
+  push priority, privacy-sensitive and envelope coherence, and
+  the member-label and chat-theme message shapes.
+- `send/encrypt.rs` preparation core: error taxonomies, sender
+  identity role and device-identity decision, recorded-error
+  split, raw fan-out fold, participant node shape, fan-out
+  summary, session plan model with overrides, effective-address
+  memo and device-list fingerprint, session addressing modes,
+  the probe-loop session planning decision (PQ, LID-first,
+  frozen, prekey indices), prekey fetch outcome decision, and
+  fan-out chunk bounds. Signal session establishment, pairwise
+  and group cipher operations, spawn and locks stay out: they
+  are the libsignal parcels and the engine slices.
+- `send/resolved_devices.rs`, and the stanza assembly decisions
+  of `send/dm.rs`, `send/group.rs`, `send/peer.rs` and
+  `send/status.rs` over an explicit stanza node model: resolved
+  group and DM device sets with phash, DM signal addressing
+  memo, DM and group stanza shapes, fan-out and distribution
+  policy decisions, peer stanza shape and preflight, status
+  participant insertion. Reporting-token generation, plaintext
+  padding and encoding, device resolution and transport stay
+  out.
+- `store/ab_props.rs`: the watched interest table and PQ codes,
+  cache and snapshot state with generation, seed and interest
+  revision rules, typed bool and int reads with their cache and
+  snapshot asymmetries, and the cache as a Blood service effect
+  with a memory layer. The AB catalog and props IQ stay parcel
+  8; fetch serialization stays with the client slice.
+- `client_profile.rs` and client-payload assembly from
+  `store/device.rs`: profile constructors, user-agent and
+  web-info models, base, login and registration payloads, the
+  MD5 build hash, and protobuf encoding of the payload and of
+  device props. The device model keeps its opaque profile name;
+  the profile is an explicit input here until the device model
+  carries it. Handshake transport stays out.
+
+Declared out: mobile, history sync, media, the session and sync
+engines, libsignal cipher operations, prekey bundle processing,
+reporting tokens, and node transport.
