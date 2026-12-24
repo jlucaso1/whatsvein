@@ -484,3 +484,32 @@ Declared out: real HTTP and socket transport, timers and tasks,
 media retry receipt crypto and node building, mediaconn IQ
 (parcel 8), client orchestration around these engines, and the
 signal-cache checkout/journal internals.
+
+Slice 10g is sealed at 413 new checks (1313 parcel 10 checks total
+with 10a, 10b, 10c and 10d, append-only from the 900-check base) and
+the verifier passes: candidate `blood check` and `blood test` (32
+tests) plus 1313 of 1313 sealed checks, 40 Blood files, 14680
+lines, every file under 800 lines. Fixtures were computed
+independently in `oracle/seal_10g.py` (including a local AES-256
+implementation); the Rust oracle was read, not executed, for this
+slice. A few hand-transcribed expectations were corrected against
+the oracle pin during authoring (lifecycle pause intent and
+can-reach, no-driver penalty retention, sender-key deletion
+failure retention, incremental encryptor emission lengths, and
+the decryptor stream chunking); the candidate follows the oracle
+in each case. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`: flush batch order is input
+order where the oracle iterates hash sets, incremental crypto
+models retain bytes instead of hash state with identical emission
+and error order, the flush engine result carries the first error
+message with the final states where the oracle returns `Err` after
+mutating, typestate payloads are opaque models, HTTP headers are
+an ordered list, and upload progress extraction reads only the
+three string fields. Parcel 10 stays open: encryption and stanza
+preparation, AB props, client-payload assembly, mobile token,
+primary and registration-wire, history inflate and extraction,
+real HTTP transport, and client orchestration around these engines
+are later slices. This slice was developed in parallel with slices
+10e and 10f on the 10d integrated base; integration reseals in
+order `oracle/seal.py`, `oracle/seal10b.py`, then
+`oracle/seal_10g.py`.
