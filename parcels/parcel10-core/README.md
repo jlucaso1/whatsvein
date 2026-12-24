@@ -1,6 +1,7 @@
 # parcel10-core
 
-Core types and store pure models, slice 10a of the core parcel:
+Core types and store pure models (slice 10a) and the send path
+pure core (slice 10c) of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -25,6 +26,15 @@ Std and official Blood packages only. No third-party dependencies.
 - `store_error.blood` - store error taxonomy, busy-chain rule.
 - `cache.blood` - cache service effect, memory layer, TTL core.
 - `store_models.blood` - packed prekeys and the pure store records.
+- `send_model.blood` - stanza constants and types, fanout and send
+  error taxonomies, device partition and retention, participant
+  hash, stale users, status assembly, pairwise retry validation.
+- `send_retry.blood` - retry count admission, session recreation,
+  retry reasons, key inclusion, audience envelope, group retry
+  authorization.
+- `send_receipt.blood` - receipt visibility and addressing, delivery
+  model, nack reasons, ack settlement decision (phash bind, 421
+  rollback) with its service effect and memory layer.
 
 ```bash
 blood check

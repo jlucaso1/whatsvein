@@ -1,0 +1,425 @@
+namespace parcel10_core
+
+@derive(Copy, Eq)
+pub enum ReceiptVisibility {
+    AccountPrivacy,
+    Visible,
+    SelfOnly,
+}
+
+pub fn receipt_visibility_default() -> ReceiptVisibility {
+    ReceiptVisibility.AccountPrivacy
+}
+
+pub fn ReceiptVisibility.code(v: ReceiptVisibility) -> str {
+    match v {
+        ReceiptVisibility.AccountPrivacy => "AccountPrivacy",
+        ReceiptVisibility.Visible => "Visible",
+        ReceiptVisibility.SelfOnly => "SelfOnly",
+    }
+}
+
+pub fn ReceiptVisibility.self_only(v: ReceiptVisibility, chat: Jid, account_hides: bool) -> bool {
+    if chat.is_newsletter() {
+        return true
+    }
+    match v {
+        ReceiptVisibility.AccountPrivacy => account_hides && !chat.is_group(),
+        ReceiptVisibility.Visible => false,
+        ReceiptVisibility.SelfOnly => true,
+    }
+}
+
+pub fn receipt_read_type(v: ReceiptVisibility, chat: Jid, account_hides: bool) -> ReceiptType {
+    if v.self_only(chat, account_hides) {
+        ReceiptType.ReadSelf
+    } else {
+        ReceiptType.Read
+    }
+}
+
+pub fn receipt_played_type(v: ReceiptVisibility, chat: Jid, account_hides: bool) -> ReceiptType {
+    if v.self_only(chat, account_hides) {
+        ReceiptType.PlayedSelf
+    } else {
+        ReceiptType.Played
+    }
+}
+
+pub const MAX_RECEIPT_IDS_PER_STANZA: u64 = 256
+
+pub fn receipt_chunk_sizes(count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let remaining = count
+    while remaining > 0 {
+        if remaining > MAX_RECEIPT_IDS_PER_STANZA {
+            out.push(MAX_RECEIPT_IDS_PER_STANZA)
+            remaining -= MAX_RECEIPT_IDS_PER_STANZA
+        } else {
+            out.push(remaining)
+            remaining = 0
+        }
+    }
+    out
+}
+
+pub fn is_peer_thread(chat: Jid) -> bool {
+    !chat.is_group() && !chat.is_status_broadcast() && !chat.is_newsletter()
+}
+
+pub fn is_receipt_user(jid: Jid) -> bool {
+    !jid.user.is_empty() && (jid.server.is_pn_family() || jid.server.is_lid_family())
+}
+
+pub fn receipt_sender_alt(sender: Jid, pn: Option<Jid>) -> Option<Jid> {
+    match pn {
+        Option.None => Option.None,
+        Option.Some(candidate) => {
+            if sender.server.is_lid_family() && !sender.user.is_empty() && candidate.server.is_pn_family() && !candidate.user.is_empty() {
+                Option.Some(candidate.clone())
+            } else {
+                Option.None
+            }
+        },
+    }
+}
+
+pub struct ReceiptAddressing {
+    pub chat: Jid,
+    pub recipient: Option<Jid>,
+    pub is_from_me: bool,
+    pub receipt_type: ReceiptType,
+}
+
+priv fn receipt_as_received(from: Jid, receipt_type: ReceiptType) -> ReceiptAddressing {
+    ReceiptAddressing { chat: from.clone(), recipient: Option.None, is_from_me: false, receipt_type: receipt_type.clone() }
+}
+
+priv fn fold_self_receipt(receipt_type: ReceiptType) -> ReceiptType {
+    match receipt_type {
+        ReceiptType.Read => ReceiptType.ReadSelf,
+        ReceiptType.Played => ReceiptType.PlayedSelf,
+        _ => receipt_type.clone(),
+    }
+}
+
+pub fn address_receipt(from: Jid, recipient: Option<Jid>, receipt_type: ReceiptType, is_group: bool, author_is_own_account: bool) -> ReceiptAddressing {
+    if from.is_status_broadcast() {
+        let folded = if author_is_own_account {
+            fold_self_receipt(receipt_type.clone())
+        } else {
+            receipt_type.clone()
+        }
+        let kept: Option<Jid> = match recipient {
+            Option.Some(peer) => {
+                if is_receipt_user(peer.clone()) {
+                    Option.Some(peer.clone())
+                } else {
+                    Option.None
+                }
+            },
+            Option.None => Option.None,
+        }
+        return ReceiptAddressing { chat: from.clone(), recipient: kept, is_from_me: author_is_own_account, receipt_type: folded }
+    }
+    if !author_is_own_account {
+        return receipt_as_received(from, receipt_type)
+    }
+    let actionable = match receipt_type {
+        ReceiptType.Read => true,
+        ReceiptType.ReadSelf => true,
+        ReceiptType.Played => true,
+        ReceiptType.PlayedSelf => true,
+        _ => false,
+    }
+    if !actionable {
+        return receipt_as_received(from, receipt_type)
+    }
+    if is_group {
+        return ReceiptAddressing { chat: from.clone(), recipient: Option.None, is_from_me: true, receipt_type: fold_self_receipt(receipt_type) }
+    }
+    match recipient {
+        Option.None => receipt_as_received(from, receipt_type),
+        Option.Some(peer) => {
+            if !is_peer_thread(peer.clone()) {
+                receipt_as_received(from, receipt_type)
+            } else {
+                ReceiptAddressing { chat: peer.to_non_ad(), recipient: Option.Some(peer.clone()), is_from_me: true, receipt_type: fold_self_receipt(receipt_type) }
+            }
+        },
+    }
+}
+
+pub fn delivery_receipt_type(category: MessageCategory, is_self_fanout: bool, active: bool, is_status: bool) -> Option<str> {
+    let peer = match category {
+        MessageCategory.Peer => true,
+        _ => false,
+    }
+    if peer {
+        Option.Some("peer_msg")
+    } else if is_self_fanout {
+        Option.Some("sender")
+    } else if !active && !is_status {
+        Option.Some("inactive")
+    } else {
+        Option.None
+    }
+}
+
+pub struct DeliveryReceiptModel {
+    pub to: Jid,
+    pub receipt_type: Option<str>,
+    pub recipient: Option<Jid>,
+    pub participant: Option<Jid>,
+    pub status: bool,
+    pub id: str,
+}
+
+pub fn delivery_receipt_model(chat: Jid, sender: Jid, recipient: Option<Jid>, category: MessageCategory, is_group: bool, is_self_fanout: bool, status_class: bool, active: bool, id: str) -> DeliveryReceiptModel {
+    let group_or_status = is_group || status_class
+    let peer = match category.clone() {
+        MessageCategory.Peer => true,
+        _ => false,
+    }
+    let kept_recipient: Option<Jid> = if !peer && is_self_fanout {
+        recipient
+    } else {
+        Option.None
+    }
+    DeliveryReceiptModel {
+        to: if group_or_status { chat.clone() } else { sender.clone() },
+        receipt_type: delivery_receipt_type(category, is_self_fanout, active, status_class),
+        recipient: kept_recipient,
+        participant: if group_or_status { Option.Some(sender.clone()) } else { Option.None },
+        status: status_class,
+        id: id.clone(),
+    }
+}
+
+@derive(Eq)
+pub enum NackReason {
+    UnsupportedMessage,
+    StaleGroupAddressingMode,
+    NewChatMessagesCapped,
+    ParsingError,
+    UnrecognizedStanza,
+    UnrecognizedStanzaClass,
+    UnrecognizedStanzaType,
+    InvalidProtobuf,
+    InvalidHostedCompanionStanza,
+    MissingMessageSecret,
+    SignalErrorOldCounter,
+    MessageDeletedOnPeer,
+    UnhandledError,
+    UnsupportedAdminRevoke,
+    UnsupportedLIDGroup,
+    DBOperationFailed,
+    Unknown(i64),
+}
+
+pub fn NackReason.code(reason: NackReason) -> i64 {
+    match reason {
+        NackReason.UnsupportedMessage => 415,
+        NackReason.StaleGroupAddressingMode => 421,
+        NackReason.NewChatMessagesCapped => 475,
+        NackReason.ParsingError => 487,
+        NackReason.UnrecognizedStanza => 488,
+        NackReason.UnrecognizedStanzaClass => 489,
+        NackReason.UnrecognizedStanzaType => 490,
+        NackReason.InvalidProtobuf => 491,
+        NackReason.InvalidHostedCompanionStanza => 493,
+        NackReason.MissingMessageSecret => 495,
+        NackReason.SignalErrorOldCounter => 496,
+        NackReason.MessageDeletedOnPeer => 499,
+        NackReason.UnhandledError => 500,
+        NackReason.UnsupportedAdminRevoke => 550,
+        NackReason.UnsupportedLIDGroup => 551,
+        NackReason.DBOperationFailed => 552,
+        NackReason.Unknown(code) => code,
+    }
+}
+
+pub fn NackReason.parse_code(code: i64) -> NackReason {
+    match code {
+        415 => NackReason.UnsupportedMessage,
+        421 => NackReason.StaleGroupAddressingMode,
+        475 => NackReason.NewChatMessagesCapped,
+        487 => NackReason.ParsingError,
+        488 => NackReason.UnrecognizedStanza,
+        489 => NackReason.UnrecognizedStanzaClass,
+        490 => NackReason.UnrecognizedStanzaType,
+        491 => NackReason.InvalidProtobuf,
+        493 => NackReason.InvalidHostedCompanionStanza,
+        495 => NackReason.MissingMessageSecret,
+        496 => NackReason.SignalErrorOldCounter,
+        499 => NackReason.MessageDeletedOnPeer,
+        500 => NackReason.UnhandledError,
+        550 => NackReason.UnsupportedAdminRevoke,
+        551 => NackReason.UnsupportedLIDGroup,
+        552 => NackReason.DBOperationFailed,
+        _ => NackReason.Unknown(code),
+    }
+}
+
+pub fn nack_eq(a: NackReason, b: NackReason) -> bool {
+    a.code() == b.code()
+}
+
+pub fn nack_class_allowed(reason: NackReason, tag: str) -> bool {
+    match reason {
+        NackReason.UnrecognizedStanza => true,
+        _ => tag == "message" || tag == "status" || tag == "notification" || tag == "receipt",
+    }
+}
+
+pub fn nack_failure_reason_meta(reason: NackReason, failure_reason: Option<i64>) -> Option<i64> {
+    match reason {
+        NackReason.InvalidProtobuf => failure_reason,
+        _ => Option.None,
+    }
+}
+
+pub struct AckInput {
+    pub code: Option<str>,
+    pub error: Option<str>,
+    pub phash: Option<str>,
+    pub expected_phash: str,
+    pub group: bool,
+    pub scheduled: bool,
+    pub scheduled_dm: bool,
+    pub generation_matches: bool,
+    pub has_id: bool,
+    pub dm_devices: bool,
+}
+
+@derive(Copy, Eq)
+pub enum AckVerdict {
+    Nothing,
+    BindAudience,
+    RepairGroup,
+    RepairDm,
+    RepairScheduledDm,
+    HandleMismatch,
+    RollbackGroup,
+    RollbackUnconfirmed,
+}
+
+pub fn AckVerdict.code(verdict: AckVerdict) -> str {
+    match verdict {
+        AckVerdict.Nothing => "Nothing",
+        AckVerdict.BindAudience => "BindAudience",
+        AckVerdict.RepairGroup => "RepairGroup",
+        AckVerdict.RepairDm => "RepairDm",
+        AckVerdict.RepairScheduledDm => "RepairScheduledDm",
+        AckVerdict.HandleMismatch => "HandleMismatch",
+        AckVerdict.RollbackGroup => "RollbackGroup",
+        AckVerdict.RollbackUnconfirmed => "RollbackUnconfirmed",
+    }
+}
+
+pub struct AckDecision {
+    pub verdict: AckVerdict,
+    pub confirm_skdm: bool,
+    pub pend_cleanup: bool,
+    pub rollback_waiting: bool,
+}
+
+priv fn ack_nothing() -> AckDecision {
+    AckDecision { verdict: AckVerdict.Nothing, confirm_skdm: false, pend_cleanup: false, rollback_waiting: false }
+}
+
+pub fn ack_decision(input: AckInput) -> AckDecision {
+    let effective_code = match input.code.clone() {
+        Option.Some(code) => Option.Some(code.clone()),
+        Option.None => input.error.clone(),
+    }
+    let rejected = match effective_code {
+        Option.Some(code) => code == "420" || code == "421",
+        Option.None => false,
+    }
+    if input.scheduled || input.scheduled_dm {
+        if !input.generation_matches {
+            if !input.scheduled_dm && rejected {
+                return AckDecision { verdict: AckVerdict.RollbackUnconfirmed, confirm_skdm: false, pend_cleanup: true, rollback_waiting: false }
+            }
+            return ack_nothing()
+        }
+        if input.scheduled_dm {
+            let disagrees = match input.phash.clone() {
+                Option.Some(server) => server != input.expected_phash,
+                Option.None => false,
+            }
+            if input.has_id && disagrees {
+                return AckDecision { verdict: AckVerdict.RepairScheduledDm, confirm_skdm: false, pend_cleanup: false, rollback_waiting: false }
+            }
+            return ack_nothing()
+        }
+    }
+    if rejected && (input.scheduled || input.group) {
+        if !input.group {
+            return AckDecision { verdict: AckVerdict.RollbackUnconfirmed, confirm_skdm: false, pend_cleanup: false, rollback_waiting: false }
+        }
+        if !input.generation_matches {
+            return AckDecision { verdict: AckVerdict.RollbackUnconfirmed, confirm_skdm: false, pend_cleanup: true, rollback_waiting: false }
+        }
+        return AckDecision { verdict: AckVerdict.RollbackGroup, confirm_skdm: false, pend_cleanup: false, rollback_waiting: input.scheduled }
+    }
+    let server_phash = match input.phash.clone() {
+        Option.None => return ack_nothing(),
+        Option.Some(server) => server.clone(),
+    }
+    let confirm = input.group && input.code.is_none() && input.error.is_none()
+    if server_phash == input.expected_phash {
+        if confirm && input.has_id {
+            return AckDecision { verdict: AckVerdict.BindAudience, confirm_skdm: true, pend_cleanup: false, rollback_waiting: false }
+        }
+        return AckDecision { verdict: AckVerdict.Nothing, confirm_skdm: confirm, pend_cleanup: false, rollback_waiting: false }
+    }
+    if !input.generation_matches {
+        return AckDecision { verdict: AckVerdict.Nothing, confirm_skdm: confirm, pend_cleanup: false, rollback_waiting: false }
+    }
+    let verdict = if input.group && input.has_id {
+        AckVerdict.RepairGroup
+    } else if !input.group && input.dm_devices && input.has_id {
+        AckVerdict.RepairDm
+    } else {
+        AckVerdict.HandleMismatch
+    }
+    AckDecision { verdict, confirm_skdm: confirm, pend_cleanup: false, rollback_waiting: false }
+}
+
+pub service SendSettlement {
+    fn record(action: str);
+}
+
+pub fn memory_settlement() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    std.sync.Shared.new(std.sync.Mutex.new([]))
+}
+
+pub layer SendSettlement.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): SendSettlement {
+    fn record(action: str) {
+        cell.with_mutex { mut actions => actions.push(action.clone()) }
+    }
+}
+
+pub fn settlement_actions(cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    cell.with_mutex { mut actions => actions.clone() }
+}
+
+pub fn apply_ack_settlement(decision: AckDecision, group: str, id: str) needs { SendSettlement } {
+    if decision.confirm_skdm {
+        SendSettlement.record("confirm:${group}")
+    }
+    match decision.verdict {
+        AckVerdict.Nothing => {},
+        AckVerdict.BindAudience => SendSettlement.record("bind:${group}:${id}"),
+        AckVerdict.RepairGroup => SendSettlement.record("repair-group:${group}:${id}"),
+        AckVerdict.RepairDm => SendSettlement.record("repair-dm:${group}:${id}"),
+        AckVerdict.RepairScheduledDm => SendSettlement.record("repair-scheduled-dm:${group}:${id}"),
+        AckVerdict.HandleMismatch => SendSettlement.record("mismatch:${group}:${id}"),
+        AckVerdict.RollbackGroup => SendSettlement.record("rollback:${group}:${id}"),
+        AckVerdict.RollbackUnconfirmed => SendSettlement.record("rollback-unconfirmed:${group}:${id}"),
+    }
+}
