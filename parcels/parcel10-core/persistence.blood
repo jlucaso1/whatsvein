@@ -1,0 +1,51 @@
+namespace parcel10_core
+
+pub fn persistence_init_decision(exists: bool) -> str {
+    if exists { "LoadOnly" } else { "CreateThenLoad" }
+}
+
+pub struct PersistenceState {
+    pub device: Device,
+    pub dirty: bool,
+    pub notify_count: u64,
+}
+
+pub fn persistence_new(device: Device) -> PersistenceState {
+    PersistenceState { device: device.clone(), dirty: false, notify_count: 0 }
+}
+
+pub fn persistence_mark_dirty(state: PersistenceState) -> PersistenceState {
+    PersistenceState { device: state.device.clone(), dirty: true, notify_count: state.notify_count + 1 }
+}
+
+pub fn persistence_process_command_at(state: PersistenceState, command: DeviceCommand, now_ms: i64) -> PersistenceState {
+    let device = apply_command_to_device_at(state.device.clone(), command, now_ms)
+    PersistenceState { device, dirty: true, notify_count: state.notify_count + 1 }
+}
+
+pub fn persistence_process_command(state: PersistenceState, command: DeviceCommand) -> PersistenceState needs { std.sys.Clock } {
+    persistence_process_command_at(state, command, std.sys.Clock.wall().ns / 1000000)
+}
+
+pub fn persistence_save_decision(state: PersistenceState, save_succeeds: bool) -> (PersistenceState, bool, bool) {
+    if !state.dirty {
+        return (state.clone(), false, true)
+    }
+    if save_succeeds {
+        let saved = PersistenceState { device: state.device.clone(), dirty: false, notify_count: state.notify_count }
+        (saved, true, true)
+    } else {
+        (state.clone(), true, false)
+    }
+}
+
+pub fn persistence_load_decision(loaded: Option<Device>, fallback: Device) -> Device {
+    match loaded {
+        Option.Some(device) => device.clone(),
+        Option.None => fallback.clone(),
+    }
+}
+
+pub fn persistence_snapshot_decision(enabled: bool) -> str {
+    if enabled { "save-then-snapshot" } else { "warn-disabled-ok" }
+}

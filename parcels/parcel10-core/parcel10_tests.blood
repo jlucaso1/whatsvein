@@ -83,3 +83,53 @@ test "dedup collapses inert agents only" {
     let bot_b = make_jid("123456789", Server.Bot, 2, 0, 0)
     assert sort_dedup_by_device([bot_a, bot_b]).len() == 2
 }
+
+test "device defaults and command transition" {
+    let kp = DeviceKeyPair { public_key: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], private_key: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2] }
+    let sig: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let device = device_new_at(1000, 42, kp, kp, kp, sig, kp.public_key)
+    assert device_is_registered(device) == false
+    let named = apply_command_to_device_at(device, DeviceCommand.SetPushName("Ada"), 5000)
+    assert named.push_name == "Ada"
+    assert device_command_debug(DeviceCommand.SetAdvSecretKey(kp.public_key)) == "SetAdvSecretKey(..)"
+}
+
+test "client expiration only moves forward" {
+    let held = ServerClientExpiration { expires_at: 500000, version: app_version(2, 3000, 1) }
+    let later = client_expiration_decide(Option.Some(held.clone()), Option.Some(600000), 1000, app_version(2, 3000, 1))
+    assert client_expiration_update_code(later) == "Unchanged"
+    let sooner = client_expiration_decide(Option.Some(held), Option.Some(2000), 1000, app_version(2, 3000, 1))
+    assert client_expiration_update_code(sooner) == "Set"
+}
+
+test "in-memory backend signal and protocol roundtrip" {
+    let cell = memory_backend()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { SignalStore.Memory(cell.share()), ProtocolStore.Memory(cell.share()), DeviceStore.Memory(cell.share()), MsgSecretStore.Memory(cell.share()) } {
+        SignalStore.put_session("1555@c.us", [1, 2])?
+        assert signal_has_session("1555@c.us")?
+        ProtocolStore.store_sent_message_at("c", "m", [3], 100)?
+        assert ProtocolStore.take_sent_message("c", "m")?.is_some()
+        assert DeviceStore.device_exists()? == false
+        msg_secret_put_single("c", "s", "m", [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4])?
+        assert msg_secret_get_bytes("c", "s", "m")?.is_some()
+    }
+}
+
+test "byte cache flush plan and eviction guard" {
+    let state = byte_cache_put(byte_cache_new(), "a@c.us", [1])
+    assert byte_cache_needs_flush(state)
+    let flushed = byte_cache_mark_flushed(state)
+    assert byte_cache_needs_flush(flushed) == false
+    assert signal_cache_high_watermark(2000) == 2250
+    assert user_of_protocol_address("123:2@lid_pq") == "123"
+}
+
+test "persistence dirty save retry" {
+    let kp = DeviceKeyPair { public_key: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], private_key: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2] }
+    let sig: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let state = persistence_new(device_new_at(1000, 42, kp, kp, kp, sig, kp.public_key))
+    let dirty = persistence_mark_dirty(state)
+    let failed = persistence_save_decision(dirty, false)
+    assert failed.0.dirty && failed.1 && failed.2 == false
+}

@@ -1,0 +1,193 @@
+namespace parcel10_core
+
+pub enum DeviceCommand {
+    SetId(Option<Jid>),
+    SetMobileSessionBinding(str),
+    CompleteMobileRegistration(str, Jid, Option<Jid>),
+    SetLid(Option<Jid>),
+    SetPushName(str),
+    SetAccount(Option<Vec<u8>>),
+    SetAppVersion(AppVersion),
+    SetDeviceProps(DevicePropsOverride),
+    SetClientProfile(str),
+    SetPropsHash(Option<str>),
+    SetPreKeyWatermarks(u32, u32),
+    SetAdvSecretKey([u8; 32]),
+    SetNctSalt(Option<Vec<u8>>),
+    SetNctSaltFromHistorySync(Vec<u8>),
+    SetStatusPrivacy(Vec<u8>),
+    SetServerCertChain(CachedServerCertChain),
+    ClearServerCertChain,
+    IncrementLoginCounter,
+    SetLidMigrated(bool),
+    SetServerClientExpiration(Option<ServerClientExpiration>),
+    SetSignedPreKey(DeviceKeyPair, u32, [u8; 64], i64),
+    SetSignedPreKeyRotationBaseline(i64),
+    SetReadReceiptsDisabled(bool),
+}
+
+priv fn debug_opt_jid(j: Option<Jid>) -> str {
+    match j {
+        Option.Some(v) => v.render(),
+        Option.None => "None",
+    }
+}
+
+priv fn debug_bytes(bytes: Vec<u8>) -> str {
+    let out = "["
+    for i in 0..bytes.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push("${bytes[i]}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn debug_opt_bytes(v: Option<Vec<u8>>) -> str {
+    match v {
+        Option.Some(bytes) => "Some(${debug_bytes(bytes)})",
+        Option.None => "None",
+    }
+}
+
+pub fn device_command_debug(cmd: DeviceCommand) -> str {
+    match cmd {
+        DeviceCommand.SetId(v) => "SetId(${debug_opt_jid(v)})",
+        DeviceCommand.SetMobileSessionBinding(_) => "SetMobileSessionBinding([REDACTED])",
+        DeviceCommand.CompleteMobileRegistration(_, _, _) => "CompleteMobileRegistration([REDACTED])",
+        DeviceCommand.SetLid(v) => "SetLid(${debug_opt_jid(v)})",
+        DeviceCommand.SetPushName(v) => "SetPushName(\"${v}\")",
+        DeviceCommand.SetAccount(v) => "SetAccount(${debug_opt_bytes(v)})",
+        DeviceCommand.SetAppVersion(v) => "SetAppVersion(${v.primary}.${v.secondary}.${v.tertiary})",
+        DeviceCommand.SetDeviceProps(o) => {
+            let os = match o.os {
+                Option.Some(v) => "Some(\"${v}\")",
+                Option.None => "None",
+            }
+            "SetDeviceProps(os=${os})"
+        },
+        DeviceCommand.SetClientProfile(v) => "SetClientProfile(\"${v}\")",
+        DeviceCommand.SetPropsHash(v) => {
+            let hash = match v {
+                Option.Some(x) => "Some(\"${x}\")",
+                Option.None => "None",
+            }
+            "SetPropsHash(${hash})"
+        },
+        DeviceCommand.SetPreKeyWatermarks(next, first) => "SetPreKeyWatermarks { next_pre_key_id: ${next}, first_unupload_pre_key_id: ${first} }",
+        DeviceCommand.SetAdvSecretKey(_) => "SetAdvSecretKey(..)",
+        DeviceCommand.SetNctSalt(v) => "SetNctSalt(${debug_opt_bytes(v)})",
+        DeviceCommand.SetNctSaltFromHistorySync(v) => "SetNctSaltFromHistorySync(${debug_bytes(v)})",
+        DeviceCommand.SetStatusPrivacy(_) => "SetStatusPrivacy(..)",
+        DeviceCommand.SetServerCertChain(chain) => "SetServerCertChain(verified=${chain.signature_verified})",
+        DeviceCommand.ClearServerCertChain => "ClearServerCertChain",
+        DeviceCommand.IncrementLoginCounter => "IncrementLoginCounter",
+        DeviceCommand.SetLidMigrated(v) => "SetLidMigrated(${v})",
+        DeviceCommand.SetServerClientExpiration(v) => {
+            let text = match v {
+                Option.Some(x) => "Some(${x.expires_at})",
+                Option.None => "None",
+            }
+            "SetServerClientExpiration(${text})"
+        },
+        DeviceCommand.SetSignedPreKey(_, id, _, rotation_ms) => "SetSignedPreKey { id: ${id}, rotation_ms: ${rotation_ms}, .. }",
+        DeviceCommand.SetSignedPreKeyRotationBaseline(v) => "SetSignedPreKeyRotationBaseline(${v})",
+        DeviceCommand.SetReadReceiptsDisabled(v) => "SetReadReceiptsDisabled(${v})",
+    }
+}
+
+pub fn apply_command_to_device_at(device: Device, command: DeviceCommand, now_ms: i64) -> Device {
+    let out = device.clone()
+    match command {
+        DeviceCommand.SetId(id) => {
+            out.pn = id.clone()
+        },
+        DeviceCommand.SetMobileSessionBinding(binding) => {
+            out.mobile_session = Option.Some(binding.clone())
+        },
+        DeviceCommand.CompleteMobileRegistration(binding, pn, lid) => {
+            out.mobile_session = Option.Some(binding.clone())
+            out.pn = Option.Some(pn.clone())
+            out.lid = lid.clone()
+        },
+        DeviceCommand.SetLid(lid) => {
+            out.lid = lid.clone()
+        },
+        DeviceCommand.SetPushName(name) => {
+            out.push_name = name.clone()
+        },
+        DeviceCommand.SetAccount(account) => {
+            out.account = account.clone()
+        },
+        DeviceCommand.SetAppVersion(version) => {
+            out.app_version_primary = version.primary
+            out.app_version_secondary = version.secondary
+            out.app_version_tertiary = version.tertiary
+            out.app_version_last_fetched_ms = now_ms
+        },
+        DeviceCommand.SetDeviceProps(override_) => {
+            out.device_props = apply_device_props_override(out.device_props.clone(), override_)
+        },
+        DeviceCommand.SetClientProfile(profile) => {
+            out.client_profile = profile.clone()
+        },
+        DeviceCommand.SetPropsHash(hash) => {
+            out.props_hash = hash.clone()
+        },
+        DeviceCommand.SetPreKeyWatermarks(next, first) => {
+            out.next_pre_key_id = next
+            out.first_unupload_pre_key_id = first
+        },
+        DeviceCommand.SetAdvSecretKey(key) => {
+            out.adv_secret_key = key
+        },
+        DeviceCommand.SetNctSalt(salt) => {
+            out.nct_salt = salt.clone()
+            out.nct_salt_sync_seen = true
+        },
+        DeviceCommand.SetNctSaltFromHistorySync(salt) => {
+            if !salt.is_empty() && !out.nct_salt_sync_seen && out.nct_salt.is_none() {
+                out.nct_salt = Option.Some(salt.clone())
+            }
+        },
+        DeviceCommand.SetStatusPrivacy(action) => {
+            out.status_privacy = Option.Some(action.clone())
+        },
+        DeviceCommand.SetServerCertChain(chain) => {
+            out.server_cert_chain = Option.Some(chain.clone())
+        },
+        DeviceCommand.ClearServerCertChain => {
+            out.server_cert_chain = Option.None
+        },
+        DeviceCommand.IncrementLoginCounter => {
+            if out.login_counter < 2147483647 {
+                out.login_counter += 1
+            }
+        },
+        DeviceCommand.SetLidMigrated(migrated) => {
+            out.lid_migrated = migrated
+        },
+        DeviceCommand.SetServerClientExpiration(expiration) => {
+            out.server_client_expiration = expiration.clone()
+        },
+        DeviceCommand.SetSignedPreKey(key_pair, id, signature, rotation_ms) => {
+            out.signed_pre_key = key_pair.clone()
+            out.signed_pre_key_id = id
+            out.signed_pre_key_signature = signature
+            out.last_signed_pre_key_rotation_ms = rotation_ms
+        },
+        DeviceCommand.SetSignedPreKeyRotationBaseline(rotation_ms) => {
+            out.last_signed_pre_key_rotation_ms = rotation_ms
+        },
+        DeviceCommand.SetReadReceiptsDisabled(v) => {
+            out.read_receipts_disabled = v
+        },
+    }
+    out
+}
+
+pub fn apply_command_to_device(device: Device, command: DeviceCommand) -> Device needs { std.sys.Clock } {
+    apply_command_to_device_at(device, command, std.sys.Clock.wall().ns / 1000000)
+}

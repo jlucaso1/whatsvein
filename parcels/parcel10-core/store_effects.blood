@@ -1,0 +1,315 @@
+namespace parcel10_core
+
+pub const KYBER_PRE_KEY_ID_LIMIT: u32 = 16777215
+pub const MAX_SENT_MESSAGES: u64 = 4096
+pub const MAX_MSG_SECRETS: u64 = 8192
+
+pub struct PendingInboundRow {
+    pub chat: str,
+    pub sender: str,
+    pub id: str,
+    pub message: Vec<u8>,
+}
+
+pub struct PendingInboundKey {
+    pub chat: str,
+    pub sender: str,
+    pub id: str,
+}
+
+pub struct PendingInboundPayload {
+    pub bytes: Vec<u8>,
+    pub revision: PendingInboundRevision,
+}
+
+pub fn pending_inbound_payload_new(bytes: Vec<u8>) -> PendingInboundPayload {
+    PendingInboundPayload { bytes: bytes.clone(), revision: pending_revision_for_bytes(bytes) }
+}
+
+pub struct PendingInboundRecord {
+    pub bytes: Vec<u8>,
+    pub revision: PendingInboundRevision,
+}
+
+pub fn pending_inbound_record_new(bytes: Vec<u8>) -> PendingInboundRecord {
+    PendingInboundRecord { bytes: bytes.clone(), revision: pending_revision_for_bytes(bytes) }
+}
+
+pub struct StorageResourceReport {
+    pub memory_bytes: Option<u64>,
+    pub pages: Option<u64>,
+}
+
+pub service SignalStore {
+    fn put_identity(address: str, key: [u8; 32]) fails { StoreError };
+    fn load_identity(address: str) -> Option<[u8; 32]> fails { StoreError };
+    fn load_identities_batch(addresses: Vec<str>) -> Option<Vec<(str, [u8; 32])>> fails { StoreError };
+    fn delete_identity(address: str) fails { StoreError };
+    fn get_session(address: str) -> Option<Vec<u8>> fails { StoreError };
+    fn put_session(address: str, session: Vec<u8>) fails { StoreError };
+    fn delete_session(address: str) fails { StoreError };
+    fn supports_atomic_kyber_retirement() -> bool;
+    fn put_sessions_and_retire_kyber_prekeys(sessions: Vec<(str, Vec<u8>)>, consumed: Vec<u32>) fails { StoreError };
+    fn has_session(address: str) -> bool fails { StoreError };
+    fn has_signal_state_for_user(user: str) -> bool fails { StoreError };
+    fn get_signal_addresses_for_user(user: str) -> Vec<str> fails { StoreError };
+    fn store_prekey(id: u32, record: Vec<u8>, uploaded: bool) fails { StoreError };
+    fn load_prekey(id: u32) -> Option<Vec<u8>> fails { StoreError };
+    fn mark_prekeys_uploaded(ids: Vec<u32>) fails { StoreError };
+    fn remove_prekey(id: u32) fails { StoreError };
+    fn get_max_prekey_id() -> u32 fails { StoreError };
+    fn store_signed_prekey(id: u32, record: Vec<u8>) fails { StoreError };
+    fn load_signed_prekey(id: u32) -> Option<Vec<u8>> fails { StoreError };
+    fn load_all_signed_prekeys() -> Vec<(u32, Vec<u8>)> fails { StoreError };
+    fn remove_signed_prekey(id: u32) fails { StoreError };
+    fn put_sender_key(address: str, record: Vec<u8>) fails { StoreError };
+    fn get_sender_key(address: str) -> Option<Vec<u8>> fails { StoreError };
+    fn delete_sender_key(address: str) fails { StoreError };
+    fn supports_kyber_prekeys() -> bool;
+    fn store_kyber_prekeys(keys: Vec<KyberPreKeyRow>) fails { StoreError };
+    fn load_kyber_prekey(id: u32) -> Option<KyberPreKeyRow> fails { StoreError };
+    fn mark_kyber_prekeys_uploaded(ids: Vec<u32>) fails { StoreError };
+    fn remove_kyber_prekeys(ids: Vec<u32>) fails { StoreError };
+    fn load_latest_kyber_last_resort(uploaded: bool) -> Option<KyberPreKeyRow> fails { StoreError };
+    fn reserve_kyber_prekey_ids(count: u32) -> u32 fails { StoreError };
+    fn load_kyber_set_plan() -> Option<KyberSetPlan> fails { StoreError };
+    fn set_kyber_set_plan(plan: Option<KyberSetPlan>) fails { StoreError };
+    fn load_pq_migrated() -> bool fails { StoreError };
+    fn set_pq_migrated(migrated: bool) fails { StoreError };
+}
+
+pub service ProtocolStore {
+    fn get_sender_key_devices(group_jid: str) -> Vec<(str, bool)> fails { StoreError };
+    fn set_sender_key_status(group_jid: str, entries: Vec<(str, bool)>) fails { StoreError };
+    fn clear_sender_key_devices(group_jid: str) fails { StoreError };
+    fn delete_sender_key_device_rows(device_jids: Vec<str>) fails { StoreError };
+    fn clear_all_sender_key_devices() fails { StoreError };
+    fn get_lid_mapping(lid: str) -> Option<LidPnMappingEntry> fails { StoreError };
+    fn get_pn_mapping(phone: str) -> Option<LidPnMappingEntry> fails { StoreError };
+    fn put_lid_mapping(entry: LidPnMappingEntry) fails { StoreError };
+    fn get_all_lid_mappings() -> Vec<LidPnMappingEntry> fails { StoreError };
+    fn save_base_key_at(address: str, message_id: str, base_key: Vec<u8>, now_secs: i64) fails { StoreError };
+    fn has_same_base_key(address: str, message_id: str, current_base_key: Vec<u8>) -> bool fails { StoreError };
+    fn delete_base_key(address: str, message_id: str) fails { StoreError };
+    fn delete_expired_base_keys(cutoff_timestamp: i64) -> u32 fails { StoreError };
+    fn update_device_list(record: DeviceListRecord) fails { StoreError };
+    fn get_devices(user: str) -> Option<DeviceListRecord> fails { StoreError };
+    fn supports_device_account_types() -> bool;
+    fn supports_signal_address_enumeration() -> bool;
+    fn get_device_account_type(user: str) -> Option<AdvEncryptionType> fails { StoreError };
+    fn update_device_list_with_account_type(record: DeviceListRecord, update: DeviceAccountTypeUpdate) fails { StoreError };
+    fn delete_devices(user: str) fails { StoreError };
+    fn get_group_metadata(group_jid: str) -> Option<Vec<u8>> fails { StoreError };
+    fn put_group_metadata(group_jid: str, blob: Vec<u8>) fails { StoreError };
+    fn delete_group_metadata(group_jid: str) fails { StoreError };
+    fn put_group_retirement_intent(group_jid: str, token: [u8; 16]) fails { StoreError };
+    fn group_retirement_intent(group_jid: str) -> Option<[u8; 16]> fails { StoreError };
+    fn clear_group_retirement_intent(group_jid: str, token: [u8; 16]) -> bool fails { StoreError };
+    fn get_tc_token(jid: str) -> Option<TcTokenEntry> fails { StoreError };
+    fn put_tc_token(jid: str, entry: TcTokenEntry) fails { StoreError };
+    fn delete_tc_token(jid: str) fails { StoreError };
+    fn get_all_tc_token_jids() -> Vec<str> fails { StoreError };
+    fn delete_expired_tc_tokens(token_cutoff: i64, sender_cutoff: i64) -> u32 fails { StoreError };
+    fn touch_tc_token_sender_timestamp(jid: str, sender_timestamp: i64) fails { StoreError };
+    fn store_received_tc_token(jid: str, token: Vec<u8>, token_timestamp: i64) fails { StoreError };
+    fn store_sent_message_at(chat_jid: str, message_id: str, payload: Vec<u8>, now_secs: i64) fails { StoreError };
+    fn store_scheduled_sent_message_at(chat_jid: str, message_id: str, payload: Vec<u8>, scheduled_at: i64, now_secs: i64) fails { StoreError };
+    fn get_sent_message(chat_jid: str, message_id: str) -> Option<Vec<u8>> fails { StoreError };
+    fn take_sent_message(chat_jid: str, message_id: str) -> Option<Vec<u8>> fails { StoreError };
+    fn delete_expired_sent_messages(cutoff_timestamp: i64) -> u32 fails { StoreError };
+    fn store_pending_inbound_at(chat: str, sender: str, id: str, message: Vec<u8>, now_secs: i64) fails { StoreError };
+    fn get_pending_inbound(chat: str, sender: str, id: str) -> Option<Vec<u8>> fails { StoreError };
+    fn delete_pending_inbound(chat: str, sender: str, id: str) fails { StoreError };
+    fn delete_expired_pending_inbound(cutoff_timestamp: i64) -> u32 fails { StoreError };
+    fn read_pending_inbound_bounded(key: PendingInboundKey, max_bytes: u64) -> Option<PendingInboundRecord> fails { StoreError };
+    fn read_pending_inbound_group_bounded(key: PendingInboundKey, max_bytes: u64) -> Option<(str, PendingInboundRecord)> fails { StoreError };
+    fn replace_pending_inbound_if_at(key: PendingInboundKey, expected: PendingInboundRevision, replacement: PendingInboundPayload, max_bytes: u64, now_secs: i64) -> PendingInboundMutation fails { StoreError };
+    fn supports_pending_insert_batch() -> bool;
+    fn insert_pending_batch_if_missing_at(rows: Vec<(PendingInboundKey, PendingInboundPayload)>, max_bytes: u64, now_secs: i64) -> PendingInboundMutation fails { StoreError };
+    fn delete_pending_inbound_if(key: PendingInboundKey, expected: PendingInboundRevision, max_bytes: u64) -> PendingInboundMutation fails { StoreError };
+    fn delete_pending_inbound_batch_if(rows: Vec<(PendingInboundKey, PendingInboundRevision)>, max_bytes: u64) -> Option<PendingInboundMutation> fails { StoreError };
+}
+
+pub service DeviceStore {
+    fn save_device(device: Device) fails { StoreError };
+    fn initialize_mobile_device(device: Device) fails { StoreError };
+    fn load_device() -> Option<Device> fails { StoreError };
+    fn load_link_preview_settings() -> Option<StoredLinkPreviewSettings> fails { StoreError };
+    fn save_link_preview_settings(settings: StoredLinkPreviewSettings) fails { StoreError };
+    fn device_exists() -> bool fails { StoreError };
+    fn create_device_at(now_ms: i64, registration_id: u32, noise_key: DeviceKeyPair, identity_key: DeviceKeyPair, signed_pre_key: DeviceKeyPair, signed_pre_key_signature: [u8; 64], adv_secret_key: [u8; 32]) -> i32 fails { StoreError };
+    fn snapshot_db(name: str, extra_content: Option<Vec<u8>>) fails { StoreError };
+    fn resource_report() -> StorageResourceReport fails { StoreError };
+    fn maintenance() fails { StoreError };
+}
+
+pub service MsgSecretStore {
+    fn put_msg_secrets(entries: Vec<MsgSecretEntry>) -> u64 fails { StoreError };
+    fn get_stored_msg_secret(chat: str, sender: str, msg_id: str) -> Option<StoredMessageSecret> fails { StoreError };
+    fn delete_expired_msg_secrets(cutoff_timestamp: i64) -> u32 fails { StoreError };
+}
+
+pub fn kyber_unsupported_error() -> StoreError {
+    StoreError.Io("backend does not store Kyber prekeys")
+}
+
+pub fn pending_inbound_unsupported_error() -> StoreError {
+    StoreError.Validation("backend does not support the pending inbound buffer required by the durability hook")
+}
+
+pub fn signal_put_identities_batch(identities: Vec<(str, [u8; 32])>) needs { SignalStore } fails { StoreError } {
+    for i in 0..identities.len() {
+        SignalStore.put_identity(identities[i].0.clone(), identities[i].1)?
+    }
+}
+
+pub fn signal_delete_identities_batch(addresses: Vec<str>) needs { SignalStore } fails { StoreError } {
+    for i in 0..addresses.len() {
+        SignalStore.delete_identity(addresses[i].clone())?
+    }
+}
+
+pub fn signal_put_sessions_batch(sessions: Vec<(str, Vec<u8>)>) needs { SignalStore } fails { StoreError } {
+    for i in 0..sessions.len() {
+        SignalStore.put_session(sessions[i].0.clone(), sessions[i].1.clone())?
+    }
+}
+
+pub fn signal_get_sessions_batch(addresses: Vec<str>) -> Vec<(str, Vec<u8>)> needs { SignalStore } fails { StoreError } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for i in 0..addresses.len() {
+        match SignalStore.get_session(addresses[i].clone())? {
+            Option.Some(session) => out.push((addresses[i].clone(), session.clone())),
+            Option.None => {},
+        }
+    }
+    out
+}
+
+pub fn signal_delete_sessions_batch(addresses: Vec<str>) needs { SignalStore } fails { StoreError } {
+    for i in 0..addresses.len() {
+        SignalStore.delete_session(addresses[i].clone())?
+    }
+}
+
+pub fn signal_has_session(address: str) -> bool needs { SignalStore } fails { StoreError } {
+    SignalStore.get_session(address)?.is_some()
+}
+
+pub fn signal_store_prekeys_batch(keys: Vec<(u32, Vec<u8>)>, uploaded: bool) needs { SignalStore } fails { StoreError } {
+    for i in 0..keys.len() {
+        SignalStore.store_prekey(keys[i].0, keys[i].1.clone(), uploaded)?
+    }
+}
+
+pub fn signal_store_packed_prekeys(keys: PackedPreKeys, uploaded: bool) needs { SignalStore } fails { StoreError } {
+    signal_store_prekeys_batch(packed_records(keys), uploaded)?
+}
+
+pub fn signal_load_prekeys_batch(ids: Vec<u32>) -> Vec<(u32, Vec<u8>)> needs { SignalStore } fails { StoreError } {
+    let out: Vec<(u32, Vec<u8>)> = []
+    for i in 0..ids.len() {
+        match SignalStore.load_prekey(ids[i])? {
+            Option.Some(record) => out.push((ids[i], record.clone())),
+            Option.None => {},
+        }
+    }
+    out
+}
+
+pub fn signal_remove_prekeys_batch(ids: Vec<u32>) needs { SignalStore } fails { StoreError } {
+    for i in 0..ids.len() {
+        SignalStore.remove_prekey(ids[i])?
+    }
+}
+
+pub fn signal_put_sender_keys_batch(sender_keys: Vec<(str, Vec<u8>)>) needs { SignalStore } fails { StoreError } {
+    for i in 0..sender_keys.len() {
+        SignalStore.put_sender_key(sender_keys[i].0.clone(), sender_keys[i].1.clone())?
+    }
+}
+
+pub fn signal_delete_sender_keys_batch(addresses: Vec<str>) needs { SignalStore } fails { StoreError } {
+    for i in 0..addresses.len() {
+        SignalStore.delete_sender_key(addresses[i].clone())?
+    }
+}
+
+pub fn signal_default_supports_atomic_kyber_retirement() -> bool {
+    false
+}
+
+pub fn signal_default_has_signal_state_for_user(user: str) -> bool {
+    let _unused = user.clone()
+    true
+}
+
+pub fn signal_default_get_signal_addresses_for_user(user: str) -> Vec<str> fails { StoreError } {
+    let _unused = user.clone()
+    fail StoreError.Io("backend cannot enumerate orphaned device state for hosted identity recovery")
+}
+
+pub fn signal_default_load_identities_batch(addresses: Vec<str>) -> Option<Vec<(str, [u8; 32])>> {
+    let _unused = addresses.len()
+    Option.None
+}
+
+pub fn signal_default_put_sessions_and_retire_kyber_prekeys(sessions: Vec<(str, Vec<u8>)>, consumed: Vec<u32>) needs { SignalStore } fails { StoreError } {
+    if !consumed.is_empty() {
+        fail kyber_unsupported_error()
+    }
+    signal_put_sessions_batch(sessions)?
+}
+
+pub fn kyber_default_supports() -> bool {
+    false
+}
+
+pub fn kyber_default_store_prekeys(keys: Vec<KyberPreKeyRow>) fails { StoreError } {
+    let _unused = keys.len()
+    fail kyber_unsupported_error()
+}
+
+pub fn kyber_default_load_prekey(id: u32) -> Option<KyberPreKeyRow> fails { StoreError } {
+    let _unused = id
+    Option.None
+}
+
+pub fn kyber_default_mark_uploaded(ids: Vec<u32>) fails { StoreError } {
+    let _unused = ids.len()
+    fail kyber_unsupported_error()
+}
+
+pub fn kyber_default_remove(ids: Vec<u32>) fails { StoreError } {
+    let _unused = ids.len()
+    fail kyber_unsupported_error()
+}
+
+pub fn kyber_default_load_latest_last_resort(uploaded: bool) -> Option<KyberPreKeyRow> fails { StoreError } {
+    let _unused = uploaded
+    Option.None
+}
+
+pub fn kyber_default_reserve_ids(count: u32) -> u32 fails { StoreError } {
+    let _unused = count
+    fail kyber_unsupported_error()
+}
+
+pub fn kyber_default_load_set_plan() -> Option<KyberSetPlan> fails { StoreError } {
+    Option.None
+}
+
+pub fn kyber_default_set_set_plan(plan: Option<KyberSetPlan>) fails { StoreError } {
+    if plan.is_some() {
+        fail kyber_unsupported_error()
+    }
+}
+
+pub fn kyber_default_load_pq_migrated() -> bool fails { StoreError } {
+    false
+}
+
+pub fn kyber_default_set_pq_migrated(migrated: bool) fails { StoreError } {
+    let _unused = migrated
+    fail kyber_unsupported_error()
+}

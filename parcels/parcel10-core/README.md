@@ -1,6 +1,7 @@
 # parcel10-core
 
-Core types and store pure models, slice 10a of the core parcel:
+Core types, store pure models, store effects, device, commands,
+persistence, and pure backends, slices 10a and 10b of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -25,6 +26,16 @@ Std and official Blood packages only. No third-party dependencies.
 - `store_error.blood` - store error taxonomy, busy-chain rule.
 - `cache.blood` - cache service effect, memory layer, TTL core.
 - `store_models.blood` - packed prekeys and the pure store records.
+- `device.blood` - device model, props override, cert chain, expiration.
+- `device_command.blood` - device commands and pure transitions.
+- `store_effects.blood` - store services as effects, batch helpers.
+- `store_defaults.blood` - oracle trait defaults as derived helpers.
+- `persistence.blood` - persistence init, dirty, save decisions.
+- `in_memory_state.blood` - shared in-memory backend state.
+- `in_memory_signal.blood` - in-memory signal store layer.
+- `in_memory_protocol.blood` - in-memory protocol store layer.
+- `in_memory_device.blood` - in-memory device and secret layers.
+- `signal_cache.blood` - pure signal cache core and error models.
 
 ```bash
 blood check

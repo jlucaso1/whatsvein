@@ -1,0 +1,758 @@
+namespace parcel10_core
+
+priv fn pending_row_index(rows: Vec<PendingInboundStateRow>, chat: str, sender: str, id: str) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].chat == chat && rows[i].sender == sender && rows[i].id == id {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn pending_length_error(length: u64, max_bytes: u64) -> Option<StoreError> {
+    if length > max_bytes {
+        Option.Some(StoreError.Validation("pending inbound length ${length} exceeds limit ${max_bytes}"))
+    } else {
+        Option.None
+    }
+}
+
+pub layer ProtocolStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<InMemoryState>>,
+): ProtocolStore {
+    fn get_sender_key_devices(group_jid: str) -> Vec<(str, bool)> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<(str, bool)> = []
+            for i in 0..s.sender_key_devices.len() {
+                if s.sender_key_devices[i].0 == group_jid {
+                    out = s.sender_key_devices[i].1.clone()
+                }
+            }
+            out
+        }
+    }
+    fn set_sender_key_status(group_jid: str, entries: Vec<(str, bool)>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let index: Option<u64> = Option.None
+            for i in 0..s.sender_key_devices.len() {
+                if s.sender_key_devices[i].0 == group_jid {
+                    index = Option.Some(i)
+                }
+            }
+            let devices: Vec<(str, bool)> = match index {
+                Option.Some(i) => s.sender_key_devices[i].1.clone(),
+                Option.None => [],
+            }
+            for i in 0..entries.len() {
+                let found = false
+                for j in 0..devices.len() {
+                    if devices[j].0 == entries[i].0 {
+                        devices[j] = entries[i].clone()
+                        found = true
+                    }
+                }
+                if !found {
+                    devices.push(entries[i].clone())
+                }
+            }
+            match index {
+                Option.Some(i) => s.sender_key_devices[i] = (group_jid.clone(), devices),
+                Option.None => s.sender_key_devices.push((group_jid.clone(), devices)),
+            }
+        }
+    }
+    fn clear_sender_key_devices(group_jid: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<(str, Vec<(str, bool)>)> = []
+            for i in 0..s.sender_key_devices.len() {
+                if s.sender_key_devices[i].0 != group_jid {
+                    out.push(s.sender_key_devices[i].clone())
+                }
+            }
+            s.sender_key_devices = out
+        }
+    }
+    fn delete_sender_key_device_rows(device_jids: Vec<str>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            for i in 0..s.sender_key_devices.len() {
+                let kept: Vec<(str, bool)> = []
+                let devices = s.sender_key_devices[i].1.clone()
+                for j in 0..devices.len() {
+                    if !device_jids.contains(devices[j].0.clone()) {
+                        kept.push(devices[j].clone())
+                    }
+                }
+                s.sender_key_devices[i] = (s.sender_key_devices[i].0.clone(), kept)
+            }
+        }
+    }
+    fn clear_all_sender_key_devices() fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sender_key_devices = []
+        }
+    }
+    fn get_lid_mapping(lid: str) -> Option<LidPnMappingEntry> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<LidPnMappingEntry> = Option.None
+            for i in 0..s.lid_mappings.len() {
+                if s.lid_mappings[i].lid == lid {
+                    out = Option.Some(s.lid_mappings[i].clone())
+                }
+            }
+            out
+        }
+    }
+    fn get_pn_mapping(phone: str) -> Option<LidPnMappingEntry> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let lid: Option<str> = Option.None
+            for i in 0..s.pn_to_lid.len() {
+                if s.pn_to_lid[i].0 == phone {
+                    lid = Option.Some(s.pn_to_lid[i].1.clone())
+                }
+            }
+            let out: Option<LidPnMappingEntry> = Option.None
+            match lid {
+                Option.Some(value) => {
+                    for i in 0..s.lid_mappings.len() {
+                        if s.lid_mappings[i].lid == value {
+                            out = Option.Some(s.lid_mappings[i].clone())
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+            out
+        }
+    }
+    fn put_lid_mapping(entry: LidPnMappingEntry) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let old_phone: Option<str> = Option.None
+            for i in 0..s.lid_mappings.len() {
+                if s.lid_mappings[i].lid == entry.lid && s.lid_mappings[i].phone_number != entry.phone_number {
+                    old_phone = Option.Some(s.lid_mappings[i].phone_number.clone())
+                }
+            }
+            match old_phone {
+                Option.Some(phone) => {
+                    let kept: Vec<(str, str)> = []
+                    for i in 0..s.pn_to_lid.len() {
+                        if s.pn_to_lid[i].0 != phone {
+                            kept.push(s.pn_to_lid[i].clone())
+                        }
+                    }
+                    s.pn_to_lid = kept
+                },
+                Option.None => {},
+            }
+            let reverse_found = false
+            for i in 0..s.pn_to_lid.len() {
+                if s.pn_to_lid[i].0 == entry.phone_number {
+                    s.pn_to_lid[i] = (entry.phone_number.clone(), entry.lid.clone())
+                    reverse_found = true
+                }
+            }
+            if !reverse_found {
+                s.pn_to_lid.push((entry.phone_number.clone(), entry.lid.clone()))
+            }
+            let found = false
+            for i in 0..s.lid_mappings.len() {
+                if s.lid_mappings[i].lid == entry.lid {
+                    s.lid_mappings[i] = entry.clone()
+                    found = true
+                }
+            }
+            if !found {
+                s.lid_mappings.push(entry.clone())
+            }
+        }
+    }
+    fn get_all_lid_mappings() -> Vec<LidPnMappingEntry> fails { StoreError } {
+        cell.with_mutex { mut s => s.lid_mappings.clone() }
+    }
+    fn save_base_key_at(address: str, message_id: str, base_key: Vec<u8>, now_secs: i64) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let row = BaseKeyRow { address: address.clone(), message_id: message_id.clone(), key: base_key.clone(), created_at: now_secs }
+            let found = false
+            for i in 0..s.base_keys.len() {
+                if s.base_keys[i].address == address && s.base_keys[i].message_id == message_id {
+                    s.base_keys[i] = row.clone()
+                    found = true
+                }
+            }
+            if !found {
+                s.base_keys.push(row)
+            }
+        }
+    }
+    fn has_same_base_key(address: str, message_id: str, current_base_key: Vec<u8>) -> bool fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.base_keys.len() {
+                if s.base_keys[i].address == address && s.base_keys[i].message_id == message_id && bytes_eq(s.base_keys[i].key.clone(), current_base_key.clone()) {
+                    found = true
+                }
+            }
+            found
+        }
+    }
+    fn delete_base_key(address: str, message_id: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<BaseKeyRow> = []
+            for i in 0..s.base_keys.len() {
+                if !(s.base_keys[i].address == address && s.base_keys[i].message_id == message_id) {
+                    kept.push(s.base_keys[i].clone())
+                }
+            }
+            s.base_keys = kept
+        }
+    }
+    fn delete_expired_base_keys(cutoff_timestamp: i64) -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let before = s.base_keys.len()
+            let kept: Vec<BaseKeyRow> = []
+            for i in 0..s.base_keys.len() {
+                if s.base_keys[i].created_at >= cutoff_timestamp {
+                    kept.push(s.base_keys[i].clone())
+                }
+            }
+            let removed = (before - kept.len()).to_u32()
+            s.base_keys = kept
+            removed
+        }
+    }
+    fn update_device_list(record: DeviceListRecord) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.device_lists = apply_device_list(s.device_lists.clone(), record.clone(), DeviceAccountTypeUpdate.Preserve)
+        }
+    }
+    fn get_devices(user: str) -> Option<DeviceListRecord> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<DeviceListRecord> = Option.None
+            for i in 0..s.device_lists.len() {
+                if s.device_lists[i].record.user == user {
+                    out = Option.Some(s.device_lists[i].record.clone())
+                }
+            }
+            out
+        }
+    }
+    fn supports_device_account_types() -> bool {
+        true
+    }
+    fn supports_signal_address_enumeration() -> bool {
+        true
+    }
+    fn get_device_account_type(user: str) -> Option<AdvEncryptionType> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<AdvEncryptionType> = Option.None
+            for i in 0..s.device_lists.len() {
+                if s.device_lists[i].record.user == user {
+                    out = s.device_lists[i].account_type
+                }
+            }
+            out
+        }
+    }
+    fn update_device_list_with_account_type(record: DeviceListRecord, update: DeviceAccountTypeUpdate) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.device_lists = apply_device_list(s.device_lists.clone(), record.clone(), update.clone())
+        }
+    }
+    fn delete_devices(user: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<StoredDeviceList> = []
+            for i in 0..s.device_lists.len() {
+                if s.device_lists[i].record.user != user {
+                    kept.push(s.device_lists[i].clone())
+                }
+            }
+            s.device_lists = kept
+        }
+    }
+    fn get_group_metadata(group_jid: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<Vec<u8>> = Option.None
+            for i in 0..s.group_metadata.len() {
+                if s.group_metadata[i].group_jid == group_jid {
+                    out = s.group_metadata[i].blob.clone()
+                }
+            }
+            out
+        }
+    }
+    fn put_group_metadata(group_jid: str, blob: Vec<u8>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.group_metadata.len() {
+                if s.group_metadata[i].group_jid == group_jid {
+                    let row = s.group_metadata[i].clone()
+                    row.blob = Option.Some(blob.clone())
+                    s.group_metadata[i] = row
+                    found = true
+                }
+            }
+            if !found {
+                s.group_metadata.push(GroupMetadataRow { group_jid: group_jid.clone(), blob: Option.Some(blob.clone()), retirement_token: Option.None })
+            }
+        }
+    }
+    fn delete_group_metadata(group_jid: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<GroupMetadataRow> = []
+            for i in 0..s.group_metadata.len() {
+                let row = s.group_metadata[i].clone()
+                if row.group_jid == group_jid {
+                    row.blob = Option.None
+                    if row.retirement_token.is_some() {
+                        kept.push(row)
+                    }
+                } else {
+                    kept.push(row)
+                }
+            }
+            s.group_metadata = kept
+        }
+    }
+    fn put_group_retirement_intent(group_jid: str, token: [u8; 16]) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.group_metadata.len() {
+                if s.group_metadata[i].group_jid == group_jid {
+                    let row = s.group_metadata[i].clone()
+                    row.retirement_token = Option.Some(token)
+                    s.group_metadata[i] = row
+                    found = true
+                }
+            }
+            if !found {
+                s.group_metadata.push(GroupMetadataRow { group_jid: group_jid.clone(), blob: Option.None, retirement_token: Option.Some(token) })
+            }
+        }
+    }
+    fn group_retirement_intent(group_jid: str) -> Option<[u8; 16]> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<[u8; 16]> = Option.None
+            for i in 0..s.group_metadata.len() {
+                if s.group_metadata[i].group_jid == group_jid {
+                    out = s.group_metadata[i].retirement_token
+                }
+            }
+            out
+        }
+    }
+    fn clear_group_retirement_intent(group_jid: str, token: [u8; 16]) -> bool fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let cleared = false
+            let kept: Vec<GroupMetadataRow> = []
+            for i in 0..s.group_metadata.len() {
+                let row = s.group_metadata[i].clone()
+                if row.group_jid == group_jid && row.retirement_token == Option.Some(token) {
+                    cleared = true
+                    row.retirement_token = Option.None
+                    if row.blob.is_some() {
+                        kept.push(row)
+                    }
+                } else {
+                    kept.push(row)
+                }
+            }
+            s.group_metadata = kept
+            cleared
+        }
+    }
+    fn get_tc_token(jid: str) -> Option<TcTokenEntry> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<TcTokenEntry> = Option.None
+            for i in 0..s.tc_tokens.len() {
+                if s.tc_tokens[i].0 == jid {
+                    out = Option.Some(s.tc_tokens[i].1.clone())
+                }
+            }
+            out
+        }
+    }
+    fn put_tc_token(jid: str, entry: TcTokenEntry) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.tc_tokens.len() {
+                if s.tc_tokens[i].0 == jid {
+                    s.tc_tokens[i] = (jid.clone(), entry.clone())
+                    found = true
+                }
+            }
+            if !found {
+                s.tc_tokens.push((jid.clone(), entry.clone()))
+            }
+        }
+    }
+    fn delete_tc_token(jid: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<(str, TcTokenEntry)> = []
+            for i in 0..s.tc_tokens.len() {
+                if s.tc_tokens[i].0 != jid {
+                    kept.push(s.tc_tokens[i].clone())
+                }
+            }
+            s.tc_tokens = kept
+        }
+    }
+    fn get_all_tc_token_jids() -> Vec<str> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<str> = []
+            for i in 0..s.tc_tokens.len() {
+                out.push(s.tc_tokens[i].0.clone())
+            }
+            out
+        }
+    }
+    fn delete_expired_tc_tokens(token_cutoff: i64, sender_cutoff: i64) -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let before = s.tc_tokens.len()
+            let kept: Vec<(str, TcTokenEntry)> = []
+            for i in 0..s.tc_tokens.len() {
+                let entry = s.tc_tokens[i].1.clone()
+                let token_live = !entry.token.is_empty() && entry.token_timestamp >= token_cutoff
+                let sender_live = match entry.sender_timestamp {
+                    Option.Some(ts) => ts >= sender_cutoff,
+                    Option.None => false,
+                }
+                if token_live || sender_live {
+                    kept.push(s.tc_tokens[i].clone())
+                }
+            }
+            let removed = (before - kept.len()).to_u32()
+            s.tc_tokens = kept
+            removed
+        }
+    }
+    fn touch_tc_token_sender_timestamp(jid: str, sender_timestamp: i64) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.tc_tokens.len() {
+                if s.tc_tokens[i].0 == jid {
+                    let entry = s.tc_tokens[i].1.clone()
+                    let current = match entry.sender_timestamp {
+                        Option.Some(ts) => if ts > sender_timestamp { ts } else { sender_timestamp },
+                        Option.None => sender_timestamp,
+                    }
+                    entry.sender_timestamp = Option.Some(current)
+                    s.tc_tokens[i] = (jid.clone(), entry)
+                    found = true
+                }
+            }
+            if !found {
+                s.tc_tokens.push((jid.clone(), TcTokenEntry { token: [], token_timestamp: sender_timestamp, sender_timestamp: Option.Some(sender_timestamp) }))
+            }
+        }
+    }
+    fn store_received_tc_token(jid: str, token: Vec<u8>, token_timestamp: i64) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.tc_tokens.len() {
+                if s.tc_tokens[i].0 == jid {
+                    let entry = s.tc_tokens[i].1.clone()
+                    if entry.token.is_empty() || token_timestamp >= entry.token_timestamp {
+                        entry.token = token.clone()
+                        entry.token_timestamp = token_timestamp
+                    }
+                    s.tc_tokens[i] = (jid.clone(), entry)
+                    found = true
+                }
+            }
+            if !found {
+                s.tc_tokens.push((jid.clone(), TcTokenEntry { token: token.clone(), token_timestamp, sender_timestamp: Option.None }))
+            }
+        }
+    }
+    fn store_sent_message_at(chat_jid: str, message_id: str, payload: Vec<u8>, now_secs: i64) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sent_messages = insert_sent_message(s.sent_messages.clone(), chat_jid.clone(), message_id.clone(), payload.clone(), now_secs)
+        }
+    }
+    fn store_scheduled_sent_message_at(chat_jid: str, message_id: str, payload: Vec<u8>, scheduled_at: i64, now_secs: i64) fails { StoreError } {
+        let stamp = if scheduled_at > now_secs { scheduled_at } else { now_secs }
+        cell.with_mutex { mut s =>
+            s.sent_messages = insert_sent_message(s.sent_messages.clone(), chat_jid.clone(), message_id.clone(), payload.clone(), stamp)
+        }
+    }
+    fn get_sent_message(chat_jid: str, message_id: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<Vec<u8>> = Option.None
+            for i in 0..s.sent_messages.len() {
+                if s.sent_messages[i].chat_jid == chat_jid && s.sent_messages[i].message_id == message_id {
+                    out = Option.Some(s.sent_messages[i].payload.clone())
+                }
+            }
+            out
+        }
+    }
+    fn take_sent_message(chat_jid: str, message_id: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<Vec<u8>> = Option.None
+            let kept: Vec<SentMessageRow> = []
+            for i in 0..s.sent_messages.len() {
+                if s.sent_messages[i].chat_jid == chat_jid && s.sent_messages[i].message_id == message_id {
+                    out = Option.Some(s.sent_messages[i].payload.clone())
+                } else {
+                    kept.push(s.sent_messages[i].clone())
+                }
+            }
+            s.sent_messages = kept
+            out
+        }
+    }
+    fn delete_expired_sent_messages(cutoff_timestamp: i64) -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let before = s.sent_messages.len()
+            let kept: Vec<SentMessageRow> = []
+            for i in 0..s.sent_messages.len() {
+                if s.sent_messages[i].timestamp >= cutoff_timestamp {
+                    kept.push(s.sent_messages[i].clone())
+                }
+            }
+            let removed = (before - kept.len()).to_u32()
+            s.sent_messages = kept
+            removed
+        }
+    }
+    fn store_pending_inbound_at(chat: str, sender: str, id: str, message: Vec<u8>, now_secs: i64) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let row = PendingInboundStateRow { chat: chat.clone(), sender: sender.clone(), id: id.clone(), bytes: message.clone(), inserted_at: now_secs }
+            match pending_row_index(s.pending_inbound.clone(), chat.clone(), sender.clone(), id.clone()) {
+                Option.Some(i) => s.pending_inbound[i] = row,
+                Option.None => s.pending_inbound.push(row),
+            }
+        }
+    }
+    fn get_pending_inbound(chat: str, sender: str, id: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            match pending_row_index(s.pending_inbound.clone(), chat.clone(), sender.clone(), id.clone()) {
+                Option.Some(i) => Option.Some(s.pending_inbound[i].bytes.clone()),
+                Option.None => Option.None,
+            }
+        }
+    }
+    fn delete_pending_inbound(chat: str, sender: str, id: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<PendingInboundStateRow> = []
+            for i in 0..s.pending_inbound.len() {
+                if !(s.pending_inbound[i].chat == chat && s.pending_inbound[i].sender == sender && s.pending_inbound[i].id == id) {
+                    kept.push(s.pending_inbound[i].clone())
+                }
+            }
+            s.pending_inbound = kept
+        }
+    }
+    fn delete_expired_pending_inbound(cutoff_timestamp: i64) -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let before = s.pending_inbound.len()
+            let kept: Vec<PendingInboundStateRow> = []
+            for i in 0..s.pending_inbound.len() {
+                if s.pending_inbound[i].inserted_at >= cutoff_timestamp {
+                    kept.push(s.pending_inbound[i].clone())
+                }
+            }
+            let removed = (before - kept.len()).to_u32()
+            s.pending_inbound = kept
+            removed
+        }
+    }
+    fn read_pending_inbound_bounded(key: PendingInboundKey, max_bytes: u64) -> Option<PendingInboundRecord> fails { StoreError } {
+        let outcome: (Option<PendingInboundRecord>, Option<StoreError>) = cell.with_mutex { mut s =>
+            match pending_row_index(s.pending_inbound.clone(), key.chat.clone(), key.sender.clone(), key.id.clone()) {
+                Option.Some(i) => {
+                    let bytes = s.pending_inbound[i].bytes.clone()
+                    match pending_length_error(bytes.len(), max_bytes) {
+                        Option.Some(error) => (Option.None, Option.Some(error)),
+                        Option.None => (Option.Some(pending_inbound_record_new(bytes)), Option.None),
+                    }
+                },
+                Option.None => (Option.None, Option.None),
+            }
+        }
+        match outcome.1 {
+            Option.Some(error) => fail error,
+            Option.None => outcome.0.clone(),
+        }
+    }
+    fn read_pending_inbound_group_bounded(key: PendingInboundKey, max_bytes: u64) -> Option<(str, PendingInboundRecord)> fails { StoreError } {
+        let rows = cell.with_mutex { mut s => s.pending_inbound.clone() }
+        let senders: Vec<Option<str>> = []
+        for i in 0..rows.len() {
+            if rows[i].chat == key.chat && rows[i].id == key.id && senders.len() < 401 {
+                senders.push(Option.Some(rows[i].sender.clone()))
+            }
+        }
+        let selected = pending_group_sender(senders, key.sender.clone())?
+        match selected {
+            Option.None => Option.None,
+            Option.Some(sender) => {
+                let found: Option<Vec<u8>> = Option.None
+                for i in 0..rows.len() {
+                    if rows[i].chat == key.chat && rows[i].sender == sender && rows[i].id == key.id {
+                        found = Option.Some(rows[i].bytes.clone())
+                    }
+                }
+                match found {
+                    Option.None => fail StoreError.Validation("pending group row disappeared under owner"),
+                    Option.Some(bytes) => {
+                        match pending_length_error(bytes.len(), max_bytes) {
+                            Option.Some(error) => fail error,
+                            Option.None => Option.Some((sender.clone(), pending_inbound_record_new(bytes))),
+                        }
+                    },
+                }
+            },
+        }
+    }
+    fn replace_pending_inbound_if_at(key: PendingInboundKey, expected: PendingInboundRevision, replacement: PendingInboundPayload, max_bytes: u64, now_secs: i64) -> PendingInboundMutation fails { StoreError } {
+        match pending_length_error(replacement.bytes.len(), max_bytes) {
+            Option.Some(error) => fail error,
+            Option.None => {},
+        }
+        let outcome: (PendingInboundMutation, Option<StoreError>) = cell.with_mutex { mut s =>
+            let index = pending_row_index(s.pending_inbound.clone(), key.chat.clone(), key.sender.clone(), key.id.clone())
+            let current = match index {
+                Option.Some(i) => pending_revision_for_bytes(s.pending_inbound[i].bytes.clone()),
+                Option.None => pending_revision_missing(),
+            }
+            let length_error: Option<StoreError> = match index {
+                Option.Some(i) => pending_length_error(s.pending_inbound[i].bytes.len(), max_bytes),
+                Option.None => Option.None,
+            }
+            match length_error {
+                Option.Some(error) => (PendingInboundMutation.Conflict, Option.Some(error)),
+                Option.None => {
+                    if pending_revision_eq(current.clone(), replacement.revision.clone()) {
+                        (PendingInboundMutation.Applied, Option.None)
+                    } else if !pending_revision_eq(current, expected.clone()) {
+                        (PendingInboundMutation.Conflict, Option.None)
+                    } else {
+                        let row = PendingInboundStateRow { chat: key.chat.clone(), sender: key.sender.clone(), id: key.id.clone(), bytes: replacement.bytes.clone(), inserted_at: now_secs }
+                        match index {
+                            Option.Some(i) => s.pending_inbound[i] = row,
+                            Option.None => s.pending_inbound.push(row),
+                        }
+                        (PendingInboundMutation.Applied, Option.None)
+                    }
+                },
+            }
+        }
+        match outcome.1 {
+            Option.Some(error) => fail error,
+            Option.None => outcome.0,
+        }
+    }
+    fn supports_pending_insert_batch() -> bool {
+        false
+    }
+    fn insert_pending_batch_if_missing_at(rows: Vec<(PendingInboundKey, PendingInboundPayload)>, max_bytes: u64, now_secs: i64) -> PendingInboundMutation fails { StoreError } {
+        let _unused = rows.len() + max_bytes
+        let _at = now_secs
+        fail pending_inbound_unsupported_error()
+    }
+    fn delete_pending_inbound_if(key: PendingInboundKey, expected: PendingInboundRevision, max_bytes: u64) -> PendingInboundMutation fails { StoreError } {
+        let outcome: (PendingInboundMutation, Option<StoreError>) = cell.with_mutex { mut s =>
+            let index = pending_row_index(s.pending_inbound.clone(), key.chat.clone(), key.sender.clone(), key.id.clone())
+            let current = match index {
+                Option.Some(i) => pending_revision_for_bytes(s.pending_inbound[i].bytes.clone()),
+                Option.None => pending_revision_missing(),
+            }
+            let length_error: Option<StoreError> = match index {
+                Option.Some(i) => pending_length_error(s.pending_inbound[i].bytes.len(), max_bytes),
+                Option.None => Option.None,
+            }
+            match length_error {
+                Option.Some(error) => (PendingInboundMutation.Conflict, Option.Some(error)),
+                Option.None => {
+                    if !pending_revision_eq(current, expected.clone()) {
+                        (PendingInboundMutation.Conflict, Option.None)
+                    } else {
+                        match index {
+                            Option.Some(i) => {
+                                let kept: Vec<PendingInboundStateRow> = []
+                                for j in 0..s.pending_inbound.len() {
+                                    if j != i {
+                                        kept.push(s.pending_inbound[j].clone())
+                                    }
+                                }
+                                s.pending_inbound = kept
+                            },
+                            Option.None => {},
+                        }
+                        (PendingInboundMutation.Applied, Option.None)
+                    }
+                },
+            }
+        }
+        match outcome.1 {
+            Option.Some(error) => fail error,
+            Option.None => outcome.0,
+        }
+    }
+    fn delete_pending_inbound_batch_if(rows: Vec<(PendingInboundKey, PendingInboundRevision)>, max_bytes: u64) -> Option<PendingInboundMutation> fails { StoreError } {
+        let _unused = rows.len() + max_bytes
+        Option.None
+    }
+}
+
+priv fn apply_device_list(rows: Vec<StoredDeviceList>, record: DeviceListRecord, update: DeviceAccountTypeUpdate) -> Vec<StoredDeviceList> {
+    let existing: Option<AdvEncryptionType> = Option.None
+    for i in 0..rows.len() {
+        if rows[i].record.user == record.user {
+            existing = rows[i].account_type
+        }
+    }
+    let account_type: Option<AdvEncryptionType> = match update {
+        DeviceAccountTypeUpdate.Preserve => existing,
+        DeviceAccountTypeUpdate.Store(value) => Option.Some(value),
+        DeviceAccountTypeUpdate.Clear => Option.None,
+    }
+    let out = rows.clone()
+    let found = false
+    for i in 0..out.len() {
+        if out[i].record.user == record.user {
+            out[i] = StoredDeviceList { record: record.clone(), account_type }
+            found = true
+        }
+    }
+    if !found {
+        out.push(StoredDeviceList { record: record.clone(), account_type })
+    }
+    out
+}
+
+priv fn insert_sent_message(rows: Vec<SentMessageRow>, chat_jid: str, message_id: str, payload: Vec<u8>, timestamp: i64) -> Vec<SentMessageRow> {
+    let out = rows.clone()
+    match sent_message_trim_target(out.len()) {
+        Option.Some(target) => {
+            while out.len() > target {
+                let oldest: u64 = 0
+                for i in 1..out.len() {
+                    if out[i].timestamp < out[oldest].timestamp {
+                        oldest = i
+                    }
+                }
+                let kept: Vec<SentMessageRow> = []
+                for i in 0..out.len() {
+                    if i != oldest {
+                        kept.push(out[i].clone())
+                    }
+                }
+                out = kept
+            }
+        },
+        Option.None => {},
+    }
+    let found = false
+    for i in 0..out.len() {
+        if out[i].chat_jid == chat_jid && out[i].message_id == message_id {
+            out[i] = SentMessageRow { chat_jid: chat_jid.clone(), message_id: message_id.clone(), payload: payload.clone(), timestamp }
+            found = true
+        }
+    }
+    if !found {
+        out.push(SentMessageRow { chat_jid: chat_jid.clone(), message_id: message_id.clone(), payload: payload.clone(), timestamp })
+    }
+    out
+}

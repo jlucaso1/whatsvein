@@ -1,0 +1,195 @@
+namespace parcel10_core
+
+priv fn state_is_empty(s: InMemoryState) -> bool {
+    s.device.is_none()
+        && s.identities.is_empty()
+        && s.sessions.is_empty()
+        && s.prekeys.is_empty()
+        && s.signed_prekeys.is_empty()
+        && s.sender_keys.is_empty()
+        && s.kyber_keys.is_empty()
+        && !s.kyber_state_row
+        && !s.kyber_migrated
+        && s.kyber_set_plan.is_none()
+        && s.sender_key_devices.is_empty()
+        && s.lid_mappings.is_empty()
+        && s.pn_to_lid.is_empty()
+        && s.base_keys.is_empty()
+        && s.device_lists.is_empty()
+        && s.group_metadata.is_empty()
+        && s.tc_tokens.is_empty()
+        && s.sent_messages.is_empty()
+        && s.pending_inbound.is_empty()
+        && s.message_secrets.is_empty()
+        && s.link_preview_settings.is_none()
+}
+
+priv fn state_row_count(s: InMemoryState) -> u64 {
+    let rows: u64 = 0
+    rows += s.identities.len()
+    rows += s.sessions.len()
+    rows += s.prekeys.len()
+    rows += s.signed_prekeys.len()
+    rows += s.sender_keys.len()
+    rows += s.kyber_keys.len()
+    if s.kyber_state_row {
+        rows += 1
+    }
+    rows += s.sender_key_devices.len()
+    rows += s.lid_mappings.len()
+    rows += s.base_keys.len()
+    rows += s.device_lists.len()
+    rows += s.group_metadata.len()
+    rows += s.tc_tokens.len()
+    rows += s.sent_messages.len()
+    rows += s.pending_inbound.len()
+    rows += s.message_secrets.len()
+    if s.device.is_some() {
+        rows += 1
+    }
+    rows
+}
+
+pub layer DeviceStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<InMemoryState>>,
+): DeviceStore {
+    fn save_device(device: Device) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.device = Option.Some(device.clone())
+        }
+    }
+    fn initialize_mobile_device(device: Device) fails { StoreError } {
+        if device.mobile_session.is_none() {
+            fail StoreError.Validation("missing mobile binding")
+        }
+        let outcome: bool = cell.with_mutex { mut s =>
+            if state_is_empty(s.clone()) {
+                s.device = Option.Some(device.clone())
+                true
+            } else {
+                false
+            }
+        }
+        if !outcome {
+            fail StoreError.InvalidConfig("mobile initialization requires an empty namespace")
+        }
+    }
+    fn load_device() -> Option<Device> fails { StoreError } {
+        cell.with_mutex { mut s => s.device.clone() }
+    }
+    fn load_link_preview_settings() -> Option<StoredLinkPreviewSettings> fails { StoreError } {
+        cell.with_mutex { mut s => s.link_preview_settings.clone() }
+    }
+    fn save_link_preview_settings(settings: StoredLinkPreviewSettings) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.link_preview_settings = Option.Some(settings.clone())
+        }
+    }
+    fn device_exists() -> bool fails { StoreError } {
+        cell.with_mutex { mut s => s.device.is_some() }
+    }
+    fn create_device_at(now_ms: i64, registration_id: u32, noise_key: DeviceKeyPair, identity_key: DeviceKeyPair, signed_pre_key: DeviceKeyPair, signed_pre_key_signature: [u8; 64], adv_secret_key: [u8; 32]) -> i32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let id = s.next_device_id
+            s.next_device_id += 1
+            if s.device.is_none() {
+                s.device = Option.Some(device_new_at(now_ms, registration_id, noise_key.clone(), identity_key.clone(), signed_pre_key.clone(), signed_pre_key_signature, adv_secret_key))
+            }
+            id
+        }
+    }
+    fn snapshot_db(name: str, extra_content: Option<Vec<u8>>) fails { StoreError } {
+        let _unused = name.len()
+        let _extra = extra_content.is_some()
+    }
+    fn resource_report() -> StorageResourceReport fails { StoreError } {
+        cell.with_mutex { mut s =>
+            StorageResourceReport { memory_bytes: Option.None, pages: Option.Some(state_row_count(s.clone())) }
+        }
+    }
+    fn maintenance() fails { StoreError } {
+    }
+}
+
+pub layer MsgSecretStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<InMemoryState>>,
+): MsgSecretStore {
+    fn put_msg_secrets(entries: Vec<MsgSecretEntry>) -> u64 fails { StoreError } {
+        let stored = entries.len()
+        if stored == 0 {
+            return 0
+        }
+        cell.with_mutex { mut s =>
+            for i in 0..entries.len() {
+                let entry = entries[i].clone()
+                let found = false
+                for j in 0..s.message_secrets.len() {
+                    if s.message_secrets[j].chat == entry.chat && s.message_secrets[j].sender == entry.sender && s.message_secrets[j].msg_id == entry.msg_id {
+                        let row = s.message_secrets[j].clone()
+                        row.secret = entry.secret
+                        row.expires_at = merge_msg_secret_expiry(row.expires_at, entry.expires_at)
+                        row.message_ts = merge_msg_secret_message_ts(row.message_ts, entry.message_ts)
+                        s.message_secrets[j] = row
+                        found = true
+                    }
+                }
+                if !found {
+                    s.message_secrets.push(MsgSecretStateRow { chat: entry.chat.clone(), sender: entry.sender.clone(), msg_id: entry.msg_id.clone(), secret: entry.secret, expires_at: entry.expires_at, message_ts: entry.message_ts })
+                }
+            }
+            while s.message_secrets.len() > MAX_MSG_SECRETS {
+                let victim: Option<u64> = Option.None
+                for i in 0..s.message_secrets.len() {
+                    if s.message_secrets[i].expires_at != 0 {
+                        match victim {
+                            Option.None => victim = Option.Some(i),
+                            Option.Some(best) => {
+                                if s.message_secrets[i].expires_at < s.message_secrets[best].expires_at {
+                                    victim = Option.Some(i)
+                                }
+                            },
+                        }
+                    }
+                }
+                match victim {
+                    Option.None => break,
+                    Option.Some(index) => {
+                        let kept: Vec<MsgSecretStateRow> = []
+                        for i in 0..s.message_secrets.len() {
+                            if i != index {
+                                kept.push(s.message_secrets[i].clone())
+                            }
+                        }
+                        s.message_secrets = kept
+                    },
+                }
+            }
+        }
+        stored
+    }
+    fn get_stored_msg_secret(chat: str, sender: str, msg_id: str) -> Option<StoredMessageSecret> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<StoredMessageSecret> = Option.None
+            for i in 0..s.message_secrets.len() {
+                if s.message_secrets[i].chat == chat && s.message_secrets[i].sender == sender && s.message_secrets[i].msg_id == msg_id {
+                    out = Option.Some(stored_message_secret_new(message_secret_from_bytes(s.message_secrets[i].secret), Option.Some(s.message_secrets[i].message_ts)))
+                }
+            }
+            out
+        }
+    }
+    fn delete_expired_msg_secrets(cutoff_timestamp: i64) -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let before = s.message_secrets.len()
+            let kept: Vec<MsgSecretStateRow> = []
+            for i in 0..s.message_secrets.len() {
+                if s.message_secrets[i].expires_at == 0 || s.message_secrets[i].expires_at > cutoff_timestamp {
+                    kept.push(s.message_secrets[i].clone())
+                }
+            }
+            let removed = (before - kept.len()).to_u32()
+            s.message_secrets = kept
+            removed
+        }
+    }
+}

@@ -1,0 +1,350 @@
+namespace parcel10_core
+
+pub const SIGNAL_CACHE_DEFAULT_MAX_ENTRIES: u64 = 2000
+pub const SIGNAL_CACHE_RECENT_REMOVALS: u64 = 64
+pub const SIGNAL_CACHE_UNLOCKED_COLD_READ_ATTEMPTS: u64 = 2
+pub const SIGNAL_CACHE_EVICTION_SLACK_DIVISOR: u64 = 8
+pub const SIGNAL_CACHE_EVICTION_SLACK_FLOOR: u64 = 16
+pub const BOOTSTRAP_IDENTITY_BATCH_SIZE: u64 = 100
+pub const IDENTITY_CHANGE_CAPACITY: u64 = 1024
+
+pub fn signal_cache_high_watermark(max_entries: u64) -> u64 {
+    let slack = max_entries / SIGNAL_CACHE_EVICTION_SLACK_DIVISOR
+    let slack = if slack > SIGNAL_CACHE_EVICTION_SLACK_FLOOR { slack } else { SIGNAL_CACHE_EVICTION_SLACK_FLOOR }
+    max_entries + slack
+}
+
+pub fn user_of_protocol_address(address: str) -> str {
+    let base = match scoped_session_base_name(address.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => address.clone(),
+    }
+    for i in 0..base.len() {
+        let c = base.byte(i)
+        if c == 64 || c == 58 {
+            return base[0..i].clone()
+        }
+    }
+    base
+}
+
+pub fn protocol_address_matches_user(address: str, user: str) -> bool {
+    address_matches_user(address, user)
+}
+
+pub fn is_companion_identity_address(address: str, device_id: u32) -> bool {
+    if scoped_session_base_name(address.clone()).is_some() || device_id != 0 {
+        return true
+    }
+    if !address.contains("@") {
+        return false
+    }
+    let parsed = try { parse_jid(address.clone())? } catch { _ => empty_jid(Server.Pn) }
+    (parsed.server.is_pn_family() || parsed.server.is_lid_family()) && parsed.device != 0
+}
+
+pub struct UserIndexedCache {
+    pub entries: Vec<(str, Vec<u8>)>,
+    pub users: Vec<str>,
+    pub removal_seq: u64,
+    pub recent_removals: Vec<str>,
+    pub opaque_removal_seq: u64,
+}
+
+pub fn user_cache_new() -> UserIndexedCache {
+    UserIndexedCache { entries: [], users: [], removal_seq: 0, recent_removals: [], opaque_removal_seq: 0 }
+}
+
+pub fn user_cache_len(cache: UserIndexedCache) -> u64 {
+    cache.entries.len()
+}
+
+pub fn user_cache_insert(cache: UserIndexedCache, key: str, value: Vec<u8>) -> UserIndexedCache {
+    let out = cache.clone()
+    let found = false
+    for i in 0..out.entries.len() {
+        if out.entries[i].0 == key {
+            out.entries[i] = (key.clone(), value.clone())
+            found = true
+        }
+    }
+    if !found {
+        let user = user_of_protocol_address(key.clone())
+        if !out.users.contains(user.clone()) {
+            out.users.push(user)
+        }
+        out.entries.push((key.clone(), value.clone()))
+    }
+    out
+}
+
+pub fn user_cache_get(cache: UserIndexedCache, key: str) -> Option<Vec<u8>> {
+    lookup_str_bytes(cache.entries.clone(), key)
+}
+
+pub fn user_cache_has_user(cache: UserIndexedCache, user: str) -> bool {
+    cache.users.contains(user_of_protocol_address(user))
+}
+
+priv fn note_removal(cache: UserIndexedCache, key: str) -> UserIndexedCache {
+    let out = cache.clone()
+    out.removal_seq += 1
+    if out.recent_removals.len() >= SIGNAL_CACHE_RECENT_REMOVALS {
+        let kept: Vec<str> = []
+        for i in 1..out.recent_removals.len() {
+            kept.push(out.recent_removals[i].clone())
+        }
+        out.recent_removals = kept
+    }
+    out.recent_removals.push(key.clone())
+    out
+}
+
+pub fn user_cache_remove(cache: UserIndexedCache, key: str) -> (UserIndexedCache, bool) {
+    if user_cache_get(cache.clone(), key.clone()).is_none() {
+        return (cache.clone(), false)
+    }
+    let out = cache.clone()
+    out.entries = remove_str_bytes(out.entries.clone(), key.clone())
+    (note_removal(out, key), true)
+}
+
+pub fn user_cache_removed_since(cache: UserIndexedCache, key: str, since: u64) -> bool {
+    if cache.opaque_removal_seq > since {
+        return true
+    }
+    let elapsed = if cache.removal_seq > since { cache.removal_seq - since } else { 0 }
+    if elapsed > SIGNAL_CACHE_RECENT_REMOVALS {
+        return true
+    }
+    if elapsed == 0 {
+        return false
+    }
+    let start = if cache.recent_removals.len() > elapsed {
+        cache.recent_removals.len() - elapsed
+    } else {
+        0
+    }
+    for i in start..cache.recent_removals.len() {
+        if cache.recent_removals[i] == key {
+            return true
+        }
+    }
+    false
+}
+
+pub fn user_cache_compact_users(cache: UserIndexedCache) -> UserIndexedCache {
+    let out = cache.clone()
+    out.users = []
+    for i in 0..out.entries.len() {
+        let user = user_of_protocol_address(out.entries[i].0.clone())
+        if !out.users.contains(user.clone()) {
+            out.users.push(user)
+        }
+    }
+    out
+}
+
+pub fn user_cache_clear(cache: UserIndexedCache) -> UserIndexedCache {
+    let out = cache.clone()
+    if !out.entries.is_empty() {
+        out.removal_seq += 1
+        out.opaque_removal_seq = out.removal_seq
+        out.recent_removals = []
+    }
+    out.entries = []
+    out.users = []
+    out
+}
+
+pub struct PendingWireGate {
+    pub addresses: Vec<str>,
+}
+
+pub fn pending_wire_gate_new() -> PendingWireGate {
+    PendingWireGate { addresses: [] }
+}
+
+pub fn pending_wire_gate_insert(gate: PendingWireGate, address: str) -> PendingWireGate {
+    let out = gate.clone()
+    if !out.addresses.contains(address.clone()) {
+        out.addresses.push(address.clone())
+    }
+    out
+}
+
+pub fn pending_wire_gate_remove(gate: PendingWireGate, address: str) -> PendingWireGate {
+    let kept: Vec<str> = []
+    for i in 0..gate.addresses.len() {
+        if gate.addresses[i] != address {
+            kept.push(gate.addresses[i].clone())
+        }
+    }
+    PendingWireGate { addresses: kept }
+}
+
+pub fn pending_wire_gate_clear(gate: PendingWireGate) -> PendingWireGate {
+    let _unused = gate.addresses.len()
+    PendingWireGate { addresses: [] }
+}
+
+pub fn pending_wire_gate_is_empty(gate: PendingWireGate) -> bool {
+    gate.addresses.is_empty()
+}
+
+pub fn pending_wire_gate_contains(gate: PendingWireGate, address: str) -> bool {
+    gate.addresses.contains(address)
+}
+
+pub fn pending_wire_gate_flag(gate: PendingWireGate) -> bool {
+    !gate.addresses.is_empty()
+}
+
+pub struct ByteCacheState {
+    pub entries: Vec<(str, Vec<u8>)>,
+    pub dirty: Vec<str>,
+    pub deleted: Vec<str>,
+}
+
+pub fn byte_cache_new() -> ByteCacheState {
+    ByteCacheState { entries: [], dirty: [], deleted: [] }
+}
+
+pub fn byte_cache_len(state: ByteCacheState) -> u64 {
+    state.entries.len()
+}
+
+pub fn byte_cache_put(state: ByteCacheState, address: str, value: Vec<u8>) -> ByteCacheState {
+    let out = state.clone()
+    out.entries = upsert_str_bytes(out.entries.clone(), address.clone(), value.clone())
+    if !out.dirty.contains(address.clone()) {
+        out.dirty.push(address.clone())
+    }
+    out.deleted = pending_wire_gate_remove(PendingWireGate { addresses: out.deleted.clone() }, address).addresses
+    out
+}
+
+pub fn byte_cache_delete(state: ByteCacheState, address: str) -> ByteCacheState {
+    let out = state.clone()
+    out.entries = remove_str_bytes(out.entries.clone(), address.clone())
+    out.dirty = pending_wire_gate_remove(PendingWireGate { addresses: out.dirty.clone() }, address.clone()).addresses
+    if !out.deleted.contains(address.clone()) {
+        out.deleted.push(address.clone())
+    }
+    out
+}
+
+pub fn byte_cache_get(state: ByteCacheState, address: str) -> Option<Vec<u8>> {
+    lookup_str_bytes(state.entries.clone(), address)
+}
+
+pub fn byte_cache_needs_flush(state: ByteCacheState) -> bool {
+    !state.dirty.is_empty() || !state.deleted.is_empty()
+}
+
+pub fn byte_cache_flush_plan(state: ByteCacheState) -> (Vec<(str, Vec<u8>)>, Vec<str>) {
+    let writes: Vec<(str, Vec<u8>)> = []
+    for i in 0..state.dirty.len() {
+        match lookup_str_bytes(state.entries.clone(), state.dirty[i].clone()) {
+            Option.Some(value) => writes.push((state.dirty[i].clone(), value.clone())),
+            Option.None => {},
+        }
+    }
+    (writes, state.deleted.clone())
+}
+
+pub fn byte_cache_mark_flushed(state: ByteCacheState) -> ByteCacheState {
+    ByteCacheState { entries: state.entries.clone(), dirty: [], deleted: [] }
+}
+
+pub fn byte_cache_evict_clean(state: ByteCacheState, max_entries: u64) -> ByteCacheState {
+    if state.entries.len() <= signal_cache_high_watermark(max_entries) {
+        return state.clone()
+    }
+    let out = state.clone()
+    while out.entries.len() > max_entries {
+        let victim: Option<u64> = Option.None
+        for i in 0..out.entries.len() {
+            let address = out.entries[i].0.clone()
+            if victim.is_none() && !out.dirty.contains(address.clone()) && !out.deleted.contains(address) {
+                victim = Option.Some(i)
+            }
+        }
+        match victim {
+            Option.None => break,
+            Option.Some(index) => {
+                let kept: Vec<(str, Vec<u8>)> = []
+                for i in 0..out.entries.len() {
+                    if i != index {
+                        kept.push(out.entries[i].clone())
+                    }
+                }
+                out.entries = kept
+            },
+        }
+    }
+    out
+}
+
+pub enum SessionCheckoutError {
+    AlreadyCheckedOut,
+    Store(StoreError),
+}
+
+pub fn session_checkout_error_message(e: SessionCheckoutError) -> str {
+    match e {
+        SessionCheckoutError.AlreadyCheckedOut => "session is already checked out",
+        SessionCheckoutError.Store(inner) => StoreError.message(inner),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GuardedIdentityMove {
+    NotApplied,
+    Moved,
+    Discarded,
+    ProofFailed,
+}
+
+pub fn guarded_identity_move_code(v: GuardedIdentityMove) -> str {
+    match v {
+        GuardedIdentityMove.NotApplied => "NotApplied",
+        GuardedIdentityMove.Moved => "Moved",
+        GuardedIdentityMove.Discarded => "Discarded",
+        GuardedIdentityMove.ProofFailed => "ProofFailed",
+    }
+}
+
+pub enum IdentityPersistenceError {
+    InvalidBootstrapIdentity,
+    InvalidStoredBootstrapIdentity,
+    WorkerStopped,
+    BatchAdmissionClosed,
+    Store(StoreError),
+}
+
+pub fn identity_persistence_error_message(e: IdentityPersistenceError) -> str {
+    match e {
+        IdentityPersistenceError.InvalidBootstrapIdentity => "invalid bootstrap identity length",
+        IdentityPersistenceError.InvalidStoredBootstrapIdentity => "invalid stored bootstrap identity length",
+        IdentityPersistenceError.WorkerStopped => "identity persistence worker stopped",
+        IdentityPersistenceError.BatchAdmissionClosed => "batch identity persistence admission closed",
+        IdentityPersistenceError.Store(inner) => StoreError.message(inner),
+    }
+}
+
+pub enum SignalCacheFlushError {
+    Store(StoreError),
+    SenderKeyDeletion(StoreError),
+    InvalidIdentity(str, u64),
+    SenderKeySerialization(str, str),
+}
+
+pub fn signal_cache_flush_error_message(e: SignalCacheFlushError) -> str {
+    match e {
+        SignalCacheFlushError.Store(inner) => StoreError.message(inner),
+        SignalCacheFlushError.SenderKeyDeletion(inner) => "sender-key deletion failed: ${StoreError.message(inner)}",
+        SignalCacheFlushError.InvalidIdentity(address, length) => "Corrupted identity key for ${address}: expected 32 bytes, got ${length}",
+        SignalCacheFlushError.SenderKeySerialization(address, detail) => "sender key serialize for ${address}: ${detail}",
+    }
+}

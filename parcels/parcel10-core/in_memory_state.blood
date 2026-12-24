@@ -1,0 +1,193 @@
+namespace parcel10_core
+
+pub struct BaseKeyRow {
+    pub address: str,
+    pub message_id: str,
+    pub key: Vec<u8>,
+    pub created_at: i64,
+}
+
+pub struct StoredDeviceList {
+    pub record: DeviceListRecord,
+    pub account_type: Option<AdvEncryptionType>,
+}
+
+pub struct GroupMetadataRow {
+    pub group_jid: str,
+    pub blob: Option<Vec<u8>>,
+    pub retirement_token: Option<[u8; 16]>,
+}
+
+pub struct SentMessageRow {
+    pub chat_jid: str,
+    pub message_id: str,
+    pub payload: Vec<u8>,
+    pub timestamp: i64,
+}
+
+pub struct PendingInboundStateRow {
+    pub chat: str,
+    pub sender: str,
+    pub id: str,
+    pub bytes: Vec<u8>,
+    pub inserted_at: i64,
+}
+
+pub struct MsgSecretStateRow {
+    pub chat: str,
+    pub sender: str,
+    pub msg_id: str,
+    pub secret: [u8; 32],
+    pub expires_at: i64,
+    pub message_ts: i64,
+}
+
+pub struct InMemoryState {
+    pub identities: Vec<(str, [u8; 32])>,
+    pub sessions: Vec<(str, Vec<u8>)>,
+    pub prekeys: Vec<(u32, Vec<u8>)>,
+    pub signed_prekeys: Vec<(u32, Vec<u8>)>,
+    pub sender_keys: Vec<(str, Vec<u8>)>,
+    pub kyber_present: bool,
+    pub kyber_keys: Vec<KyberPreKeyRow>,
+    pub kyber_next_id: u32,
+    pub kyber_state_row: bool,
+    pub kyber_set_plan: Option<KyberSetPlan>,
+    pub kyber_migrated: bool,
+    pub sender_key_devices: Vec<(str, Vec<(str, bool)>)>,
+    pub lid_mappings: Vec<LidPnMappingEntry>,
+    pub pn_to_lid: Vec<(str, str)>,
+    pub base_keys: Vec<BaseKeyRow>,
+    pub device_lists: Vec<StoredDeviceList>,
+    pub group_metadata: Vec<GroupMetadataRow>,
+    pub tc_tokens: Vec<(str, TcTokenEntry)>,
+    pub sent_messages: Vec<SentMessageRow>,
+    pub pending_inbound: Vec<PendingInboundStateRow>,
+    pub message_secrets: Vec<MsgSecretStateRow>,
+    pub device: Option<Device>,
+    pub link_preview_settings: Option<StoredLinkPreviewSettings>,
+    pub next_device_id: i32,
+}
+
+pub fn in_memory_state_new() -> InMemoryState {
+    InMemoryState {
+        identities: [],
+        sessions: [],
+        prekeys: [],
+        signed_prekeys: [],
+        sender_keys: [],
+        kyber_present: false,
+        kyber_keys: [],
+        kyber_next_id: 0,
+        kyber_state_row: false,
+        kyber_set_plan: Option.None,
+        kyber_migrated: false,
+        sender_key_devices: [],
+        lid_mappings: [],
+        pn_to_lid: [],
+        base_keys: [],
+        device_lists: [],
+        group_metadata: [],
+        tc_tokens: [],
+        sent_messages: [],
+        pending_inbound: [],
+        message_secrets: [],
+        device: Option.None,
+        link_preview_settings: Option.None,
+        next_device_id: 1,
+    }
+}
+
+pub fn memory_backend() -> std.sync.Shared<std.sync.Mutex<InMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(in_memory_state_new()))
+}
+
+pub fn sent_message_trim_target(len: u64) -> Option<u64> {
+    if len >= MAX_SENT_MESSAGES {
+        Option.Some(MAX_SENT_MESSAGES * 3 / 4)
+    } else {
+        Option.None
+    }
+}
+
+priv fn address_matches_user(address: str, user: str) -> bool {
+    if !address.starts_with(user.clone()) {
+        return false
+    }
+    let rest = address[user.len()..address.len()]
+    rest.starts_with("@") || rest.starts_with(":")
+}
+
+priv fn upsert_str_bytes(rows: Vec<(str, Vec<u8>)>, key: str, value: Vec<u8>) -> Vec<(str, Vec<u8>)> {
+    let out = rows.clone()
+    for i in 0..out.len() {
+        if out[i].0 == key {
+            out[i] = (key.clone(), value.clone())
+            return out
+        }
+    }
+    out.push((key.clone(), value.clone()))
+    out
+}
+
+priv fn lookup_str_bytes(rows: Vec<(str, Vec<u8>)>, key: str) -> Option<Vec<u8>> {
+    for i in 0..rows.len() {
+        if rows[i].0 == key {
+            return Option.Some(rows[i].1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn remove_str_bytes(rows: Vec<(str, Vec<u8>)>, key: str) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    for i in 0..rows.len() {
+        if rows[i].0 != key {
+            out.push(rows[i].clone())
+        }
+    }
+    out
+}
+
+priv fn upsert_id_bytes(rows: Vec<(u32, Vec<u8>)>, id: u32, value: Vec<u8>) -> Vec<(u32, Vec<u8>)> {
+    let out = rows.clone()
+    for i in 0..out.len() {
+        if out[i].0 == id {
+            out[i] = (id, value.clone())
+            return out
+        }
+    }
+    out.push((id, value.clone()))
+    out
+}
+
+priv fn lookup_id_bytes(rows: Vec<(u32, Vec<u8>)>, id: u32) -> Option<Vec<u8>> {
+    for i in 0..rows.len() {
+        if rows[i].0 == id {
+            return Option.Some(rows[i].1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn remove_id_bytes(rows: Vec<(u32, Vec<u8>)>, id: u32) -> Vec<(u32, Vec<u8>)> {
+    let out: Vec<(u32, Vec<u8>)> = []
+    for i in 0..rows.len() {
+        if rows[i].0 != id {
+            out.push(rows[i].clone())
+        }
+    }
+    out
+}
+
+priv fn bytes_eq(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}

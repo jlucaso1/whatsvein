@@ -1,0 +1,344 @@
+namespace parcel10_core
+
+pub layer SignalStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<InMemoryState>>,
+): SignalStore {
+    fn put_identity(address: str, key: [u8; 32]) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.identities.len() {
+                if s.identities[i].0 == address {
+                    s.identities[i] = (address.clone(), key)
+                    found = true
+                }
+            }
+            if !found {
+                s.identities.push((address.clone(), key))
+            }
+        }
+    }
+    fn load_identity(address: str) -> Option<[u8; 32]> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<[u8; 32]> = Option.None
+            for i in 0..s.identities.len() {
+                if s.identities[i].0 == address {
+                    out = Option.Some(s.identities[i].1)
+                }
+            }
+            out
+        }
+    }
+    fn load_identities_batch(addresses: Vec<str>) -> Option<Vec<(str, [u8; 32])>> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<(str, [u8; 32])> = []
+            for i in 0..addresses.len() {
+                for j in 0..s.identities.len() {
+                    if s.identities[j].0 == addresses[i] {
+                        out.push((addresses[i].clone(), s.identities[j].1))
+                    }
+                }
+            }
+            Option.Some(out)
+        }
+    }
+    fn delete_identity(address: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<(str, [u8; 32])> = []
+            for i in 0..s.identities.len() {
+                if s.identities[i].0 != address {
+                    out.push(s.identities[i].clone())
+                }
+            }
+            s.identities = out
+        }
+    }
+    fn get_session(address: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s => lookup_str_bytes(s.sessions.clone(), address.clone()) }
+    }
+    fn put_session(address: str, session: Vec<u8>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sessions = upsert_str_bytes(s.sessions.clone(), address.clone(), session.clone())
+        }
+    }
+    fn delete_session(address: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sessions = remove_str_bytes(s.sessions.clone(), address.clone())
+        }
+    }
+    fn supports_atomic_kyber_retirement() -> bool {
+        true
+    }
+    fn put_sessions_and_retire_kyber_prekeys(sessions: Vec<(str, Vec<u8>)>, consumed: Vec<u32>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            for i in 0..sessions.len() {
+                s.sessions = upsert_str_bytes(s.sessions.clone(), sessions[i].0.clone(), sessions[i].1.clone())
+            }
+            let kept: Vec<KyberPreKeyRow> = []
+            for i in 0..s.kyber_keys.len() {
+                let row = s.kyber_keys[i].clone()
+                let retire = false
+                for j in 0..consumed.len() {
+                    if consumed[j] == row.id && !row.last_resort {
+                        retire = true
+                    }
+                }
+                if !retire {
+                    kept.push(row)
+                }
+            }
+            s.kyber_keys = kept
+        }
+    }
+    fn has_session(address: str) -> bool fails { StoreError } {
+        cell.with_mutex { mut s => lookup_str_bytes(s.sessions.clone(), address.clone()).is_some() }
+    }
+    fn has_signal_state_for_user(user: str) -> bool fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let found = false
+            for i in 0..s.sessions.len() {
+                if address_matches_user(s.sessions[i].0.clone(), user.clone()) {
+                    found = true
+                }
+            }
+            for i in 0..s.identities.len() {
+                if address_matches_user(s.identities[i].0.clone(), user.clone()) {
+                    found = true
+                }
+            }
+            found
+        }
+    }
+    fn get_signal_addresses_for_user(user: str) -> Vec<str> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Vec<str> = []
+            for i in 0..s.sessions.len() {
+                if address_matches_user(s.sessions[i].0.clone(), user.clone()) && !out.contains(s.sessions[i].0.clone()) {
+                    out.push(s.sessions[i].0.clone())
+                }
+            }
+            for i in 0..s.identities.len() {
+                if address_matches_user(s.identities[i].0.clone(), user.clone()) && !out.contains(s.identities[i].0.clone()) {
+                    out.push(s.identities[i].0.clone())
+                }
+            }
+            for i in 0..s.sender_key_devices.len() {
+                let devices = s.sender_key_devices[i].1.clone()
+                for j in 0..devices.len() {
+                    if address_matches_user(devices[j].0.clone(), user.clone()) && !out.contains(devices[j].0.clone()) {
+                        out.push(devices[j].0.clone())
+                    }
+                }
+            }
+            out
+        }
+    }
+    fn store_prekey(id: u32, record: Vec<u8>, uploaded: bool) fails { StoreError } {
+        let _uploaded = uploaded
+        cell.with_mutex { mut s =>
+            s.prekeys = upsert_id_bytes(s.prekeys.clone(), id, record.clone())
+        }
+    }
+    fn load_prekey(id: u32) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s => lookup_id_bytes(s.prekeys.clone(), id) }
+    }
+    fn mark_prekeys_uploaded(ids: Vec<u32>) fails { StoreError } {
+        let _ids = ids.len()
+    }
+    fn remove_prekey(id: u32) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.prekeys = remove_id_bytes(s.prekeys.clone(), id)
+        }
+    }
+    fn get_max_prekey_id() -> u32 fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let max_id: u32 = 0
+            for i in 0..s.prekeys.len() {
+                if s.prekeys[i].0 > max_id {
+                    max_id = s.prekeys[i].0
+                }
+            }
+            max_id
+        }
+    }
+    fn store_signed_prekey(id: u32, record: Vec<u8>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.signed_prekeys = upsert_id_bytes(s.signed_prekeys.clone(), id, record.clone())
+        }
+    }
+    fn load_signed_prekey(id: u32) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s => lookup_id_bytes(s.signed_prekeys.clone(), id) }
+    }
+    fn load_all_signed_prekeys() -> Vec<(u32, Vec<u8>)> fails { StoreError } {
+        cell.with_mutex { mut s => s.signed_prekeys.clone() }
+    }
+    fn remove_signed_prekey(id: u32) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.signed_prekeys = remove_id_bytes(s.signed_prekeys.clone(), id)
+        }
+    }
+    fn put_sender_key(address: str, record: Vec<u8>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sender_keys = upsert_str_bytes(s.sender_keys.clone(), address.clone(), record.clone())
+        }
+    }
+    fn get_sender_key(address: str) -> Option<Vec<u8>> fails { StoreError } {
+        cell.with_mutex { mut s => lookup_str_bytes(s.sender_keys.clone(), address.clone()) }
+    }
+    fn delete_sender_key(address: str) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            s.sender_keys = remove_str_bytes(s.sender_keys.clone(), address.clone())
+        }
+    }
+    fn supports_kyber_prekeys() -> bool {
+        true
+    }
+    fn store_kyber_prekeys(keys: Vec<KyberPreKeyRow>) fails { StoreError } {
+        if keys.is_empty() {
+            return
+        }
+        let conflict: Option<u32> = cell.with_mutex { mut s =>
+            let found: Option<u32> = Option.None
+            for i in 0..keys.len() {
+                for j in 0..keys.len() {
+                    if i < j && keys[i].id == keys[j].id && !bytes_eq(keys[i].record.clone(), keys[j].record.clone()) {
+                        found = Option.Some(keys[i].id)
+                    }
+                }
+                for j in 0..s.kyber_keys.len() {
+                    if s.kyber_keys[j].id == keys[i].id && !bytes_eq(s.kyber_keys[j].record.clone(), keys[i].record.clone()) {
+                        found = Option.Some(keys[i].id)
+                    }
+                }
+            }
+            found
+        }
+        match conflict {
+            Option.Some(id) => fail StoreError.Io("kyber prekey id ${id} is still in use"),
+            Option.None => {},
+        }
+        cell.with_mutex { mut s =>
+            s.kyber_present = true
+            for i in 0..keys.len() {
+                let exists = false
+                for j in 0..s.kyber_keys.len() {
+                    if s.kyber_keys[j].id == keys[i].id {
+                        exists = true
+                    }
+                }
+                if !exists {
+                    let row = keys[i].clone()
+                    row.uploaded = false
+                    s.kyber_keys.push(row)
+                }
+            }
+        }
+    }
+    fn load_kyber_prekey(id: u32) -> Option<KyberPreKeyRow> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<KyberPreKeyRow> = Option.None
+            for i in 0..s.kyber_keys.len() {
+                if s.kyber_keys[i].id == id {
+                    out = Option.Some(s.kyber_keys[i].clone())
+                }
+            }
+            out
+        }
+    }
+    fn mark_kyber_prekeys_uploaded(ids: Vec<u32>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            for i in 0..s.kyber_keys.len() {
+                for j in 0..ids.len() {
+                    if s.kyber_keys[i].id == ids[j] {
+                        let row = s.kyber_keys[i].clone()
+                        row.uploaded = true
+                        s.kyber_keys[i] = row
+                    }
+                }
+            }
+        }
+    }
+    fn remove_kyber_prekeys(ids: Vec<u32>) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<KyberPreKeyRow> = []
+            for i in 0..s.kyber_keys.len() {
+                if !ids.contains(s.kyber_keys[i].id) {
+                    kept.push(s.kyber_keys[i].clone())
+                }
+            }
+            s.kyber_keys = kept
+        }
+    }
+    fn load_latest_kyber_last_resort(uploaded: bool) -> Option<KyberPreKeyRow> fails { StoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<KyberPreKeyRow> = Option.None
+            for i in 0..s.kyber_keys.len() {
+                let row = s.kyber_keys[i].clone()
+                if row.last_resort && row.uploaded == uploaded {
+                    match out {
+                        Option.None => out = Option.Some(row),
+                        Option.Some(best) => {
+                            if row.created_at_ms > best.created_at_ms || (row.created_at_ms == best.created_at_ms && row.id > best.id) {
+                                out = Option.Some(row)
+                            }
+                        },
+                    }
+                }
+            }
+            out
+        }
+    }
+    fn reserve_kyber_prekey_ids(count: u32) -> u32 fails { StoreError } {
+        if count == 0 || count >= KYBER_PRE_KEY_ID_LIMIT {
+            fail StoreError.Io("invalid kyber prekey reservation size ${count}")
+        }
+        cell.with_mutex { mut s =>
+            s.kyber_present = true
+            s.kyber_state_row = true
+            let start = if s.kyber_next_id == 0 { 1 } else { s.kyber_next_id }
+            s.kyber_next_id = (start + count) % KYBER_PRE_KEY_ID_LIMIT
+            start
+        }
+    }
+    fn load_kyber_set_plan() -> Option<KyberSetPlan> fails { StoreError } {
+        cell.with_mutex { mut s => s.kyber_set_plan.clone() }
+    }
+    fn set_kyber_set_plan(plan: Option<KyberSetPlan>) fails { StoreError } {
+        let outcome: bool = cell.with_mutex { mut s =>
+            match plan {
+                Option.Some(value) => {
+                    if s.kyber_present && s.kyber_state_row {
+                        s.kyber_set_plan = Option.Some(value.clone())
+                        true
+                    } else {
+                        false
+                    }
+                },
+                Option.None => {
+                    s.kyber_set_plan = Option.None
+                    true
+                },
+            }
+        }
+        if !outcome {
+            fail StoreError.Io("entity not found")
+        }
+    }
+    fn load_pq_migrated() -> bool fails { StoreError } {
+        cell.with_mutex { mut s => s.kyber_present && s.kyber_migrated }
+    }
+    fn set_pq_migrated(migrated: bool) fails { StoreError } {
+        cell.with_mutex { mut s =>
+            if s.kyber_present {
+                s.kyber_migrated = migrated
+                s.kyber_set_plan = Option.None
+                if migrated {
+                    s.kyber_state_row = true
+                }
+            } else if migrated {
+                s.kyber_present = true
+                s.kyber_migrated = true
+                s.kyber_state_row = true
+            }
+        }
+    }
+}
