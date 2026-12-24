@@ -1,0 +1,365 @@
+namespace parcel9_appstate
+
+pub struct EncodedRecord {
+    pub operation: i32,
+    pub index_mac: Vec<u8>,
+    pub value_blob: Vec<u8>,
+    pub key_id: Vec<u8>,
+}
+
+pub struct EncodeOutcome {
+    pub record: EncodedRecord,
+    pub value_mac: Vec<u8>,
+}
+
+pub fn encode_record(
+    operation: i32,
+    index: [u8],
+    value_bytes: [u8],
+    version: i32,
+    keys: ExpandedKeys,
+    key_id: [u8],
+    iv: [u8],
+) -> EncodeOutcome {
+    let action = SyncActionData {
+        index: Option.Some(index.to_vec()),
+        value_present: true,
+        value_bytes: Option.Some(value_bytes.to_vec()),
+        timestamp: Option.None,
+        padding: Option.Some([]),
+        version: Option.Some(version),
+    }
+    let plaintext = try {
+        encode_sync_action_data(action)?
+    } catch {
+        _ => []
+    }
+    let cipher = aes256_cbc_encrypt(keys.value_encryption.clone(), iv, plaintext)
+    let blob = std.bytes.Bytes.new()
+    blob.push_bytes(iv)
+    blob.push_bytes(cipher)
+    let blob_head = blob.view_of().to_vec()
+    let value_mac = generate_content_mac(operation, blob_head, key_id, keys.value_mac.clone())
+    blob.push_bytes(value_mac.clone())
+    EncodeOutcome {
+        record: EncodedRecord {
+            operation,
+            index_mac: generate_index_mac(index, keys.index.clone()),
+            value_blob: std.bytes.Bytes.into_vec(move blob),
+            key_id: key_id.to_vec(),
+        },
+        value_mac,
+    }
+}
+
+pub fn encode_record_live(
+    operation: i32,
+    index: [u8],
+    value_bytes: [u8],
+    version: i32,
+    keys: ExpandedKeys,
+    key_id: [u8],
+) -> EncodeOutcome needs { std.sys.Random } fails { std.os.Errno } {
+    encode_record(operation, index, value_bytes, version, keys, key_id, std.sys.Random.bytes(16)?)
+}
+
+pub struct DecodedMutation {
+    pub operation: i32,
+    pub index: Vec<str>,
+    pub index_bytes: Option<Vec<u8>>,
+    pub value_present: bool,
+    pub value_bytes: Option<Vec<u8>>,
+    pub timestamp: Option<i64>,
+    pub padding: Option<Vec<u8>>,
+    pub version: Option<i32>,
+    pub index_mac: Vec<u8>,
+    pub value_mac: Vec<u8>,
+}
+
+pub fn decode_record(
+    operation: i32,
+    record: SyncdRecord,
+    keys: ExpandedKeys,
+    key_id: [u8],
+    validate: bool,
+) -> DecodedMutation fails { AppStateError } {
+    let blob = match record.value_blob.clone() {
+        Option.Some(b) => b,
+        Option.None => fail .MissingValueBlob,
+    }
+    if blob.len() < 48 {
+        fail .ValueBlobTooShort
+    }
+    let iv = blob[0..16].to_vec()
+    let ct_end = blob.len() - 32
+    let ct = blob[16..ct_end].to_vec()
+    let stored_mac = blob[ct_end..blob.len()].to_vec()
+    if validate {
+        let expected = generate_content_mac(
+            operation,
+            blob[0..ct_end].to_vec(),
+            key_id,
+            keys.value_mac.clone(),
+        )
+        if !ct_bytes_eq(expected, stored_mac.clone()) {
+            fail .MismatchingContentMAC
+        }
+    }
+    let plaintext = aes256_cbc_decrypt(keys.value_encryption.clone(), iv, ct)?
+    let action = try {
+        decode_sync_action_data(plaintext)?
+    } catch {
+        _ => fail .DecodeFailed
+    }
+    if validate {
+        let stored_index = match record.index_blob.clone() {
+            Option.Some(b) => b,
+            Option.None => fail .MissingIndexMAC,
+        }
+        let index_for_mac = match action.index.clone() {
+            Option.Some(b) => b,
+            Option.None => [],
+        }
+        let expected = generate_index_mac(index_for_mac, keys.index.clone())
+        if !ct_bytes_eq(expected, stored_index) {
+            fail .MismatchingIndexMAC
+        }
+    }
+    let index_mac = match record.index_blob.clone() {
+        Option.Some(b) => b,
+        Option.None => fail .MissingIndexMAC,
+    }
+    DecodedMutation {
+        operation,
+        index: parse_index_list(action.index.clone()),
+        index_bytes: action.index.clone(),
+        value_present: action.value_present,
+        value_bytes: action.value_bytes.clone(),
+        timestamp: action.timestamp,
+        padding: action.padding.clone(),
+        version: action.version,
+        index_mac,
+        value_mac: stored_mac,
+    }
+}
+
+pub fn push_codepoint_u64(mut out: std.bytes.Bytes, cp: u64) {
+    if cp < 128 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 | (cp >> 6)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else if cp < 65536 {
+        out.push_byte((224 | (cp >> 12)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    } else {
+        out.push_byte((240 | (cp >> 18)).to_u8())
+        out.push_byte((128 | ((cp >> 12) & 63)).to_u8())
+        out.push_byte((128 | ((cp >> 6) & 63)).to_u8())
+        out.push_byte((128 | (cp & 63)).to_u8())
+    }
+}
+
+pub fn hex4_value(data: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    loop (i: u64 = 0) {
+        if i < 4 {
+            let c = data[at + i]
+            let d = if c >= 48 && c <= 57 {
+                c.to_u64() - 48
+            } else if c >= 97 && c <= 102 {
+                c.to_u64() - 87
+            } else if c >= 65 && c <= 70 {
+                c.to_u64() - 55
+            } else {
+                0
+            }
+            v = v * 16 + d
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    v
+}
+
+pub fn is_hex_digit(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+}
+
+pub fn index_skip_ws(data: [u8], pos: u64) -> u64 {
+    let p = pos
+    while p < data.len() && (data[p] == 32 || data[p] == 9 || data[p] == 10 || data[p] == 13) {
+        p += 1
+    }
+    p
+}
+
+pub fn parse_index_list(index_bytes: Option<Vec<u8>>) -> Vec<str> {
+    let data = match index_bytes {
+        Option.Some(b) => b,
+        Option.None => return [],
+    }
+    let text_ok = try {
+        std.text.from_utf8_slice(data)?
+        true
+    } catch {
+        _ => false
+    }
+    if !text_ok {
+        return []
+    }
+    let pos: u64 = 0
+    let items: Vec<str> = []
+    let failed = false
+    pos = index_skip_ws(data, pos)
+    if pos >= data.len() || data[pos] != 91 {
+        return []
+    }
+    pos += 1
+    pos = index_skip_ws(data, pos)
+    if pos < data.len() && data[pos] == 93 {
+        pos += 1
+        pos = index_skip_ws(data, pos)
+        if pos == data.len() {
+            return items
+        }
+        return []
+    }
+    loop {
+        pos = index_skip_ws(data, pos)
+        if pos >= data.len() || data[pos] != 34 {
+            return []
+        }
+        pos += 1
+        let buf = std.bytes.Bytes.new()
+        let closed = false
+        while pos < data.len() && !failed {
+            let c = data[pos]
+            if c == 34 {
+                pos += 1
+                closed = true
+                break
+            }
+            if c == 92 {
+                if pos + 1 >= data.len() {
+                    failed = true
+                    break
+                }
+                let esc = data[pos + 1]
+                pos += 2
+                if esc == 34 {
+                    buf.push_byte(34)
+                } else if esc == 92 {
+                    buf.push_byte(92)
+                } else if esc == 47 {
+                    buf.push_byte(47)
+                } else if esc == 98 {
+                    buf.push_byte(8)
+                } else if esc == 102 {
+                    buf.push_byte(12)
+                } else if esc == 110 {
+                    buf.push_byte(10)
+                } else if esc == 114 {
+                    buf.push_byte(13)
+                } else if esc == 116 {
+                    buf.push_byte(9)
+                } else if esc == 117 {
+                    if pos + 4 > data.len() {
+                        failed = true
+                        break
+                    }
+                    let hex_ok = true
+                    loop (i: u64 = 0) {
+                        if i < 4 {
+                            if !is_hex_digit(data[pos + i]) {
+                                hex_ok = false
+                            }
+                            continue(i + 1)
+                        } else {
+                            break
+                        }
+                    }
+                    if !hex_ok {
+                        failed = true
+                        break
+                    }
+                    let cp = hex4_value(data, pos)
+                    pos += 4
+                    if cp >= 55296 && cp <= 56319 {
+                        if pos + 6 > data.len() || data[pos] != 92 || data[pos + 1] != 117 {
+                            failed = true
+                            break
+                        }
+                        let hex_ok2 = true
+                        loop (i: u64 = 0) {
+                            if i < 4 {
+                                if !is_hex_digit(data[pos + 2 + i]) {
+                                    hex_ok2 = false
+                                }
+                                continue(i + 1)
+                            } else {
+                                break
+                            }
+                        }
+                        if !hex_ok2 {
+                            failed = true
+                            break
+                        }
+                        let lo = hex4_value(data, pos + 2)
+                        if lo < 56320 || lo > 57343 {
+                            failed = true
+                            break
+                        }
+                        pos += 6
+                        push_codepoint_u64(mut buf, 65536 + ((cp - 55296) << 10) + (lo - 56320))
+                    } else if cp >= 56320 && cp <= 57343 {
+                        failed = true
+                        break
+                    } else {
+                        push_codepoint_u64(mut buf, cp)
+                    }
+                } else {
+                    failed = true
+                    break
+                }
+            } else if c < 32 {
+                failed = true
+                break
+            } else {
+                buf.push_byte(c)
+                pos += 1
+            }
+        }
+        if failed || !closed {
+            return []
+        }
+        let owned = std.bytes.Bytes.into_vec(move buf)
+        let s = try {
+            std.text.from_utf8(owned)?
+        } catch {
+            _ => return []
+        }
+        items.push(s)
+        pos = index_skip_ws(data, pos)
+        if pos >= data.len() {
+            return []
+        }
+        if data[pos] == 44 {
+            pos += 1
+            continue
+        }
+        if data[pos] == 93 {
+            pos += 1
+            break
+        }
+        return []
+    }
+    pos = index_skip_ws(data, pos)
+    if pos == data.len() && !failed {
+        items
+    } else {
+        []
+    }
+}

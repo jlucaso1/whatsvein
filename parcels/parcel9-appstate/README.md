@@ -13,4 +13,7 @@ lookups, sanitize), `schemas_registry*` (generated registry, regenerate
 with `codegen_schemas.py`), `schemas_unlisted` (`label_message`),
 `model` and `proto` (Syncd shapes and wire codec), `wire` (protobuf
 framing), `validation` (presence and batch validation, diagnostic
-effects).
+effects), `crypto`, `aes` and `record` (keys, MACs, LTHash, record
+encode/decode), `processor` (snapshot and patch processing, key-id
+collection, mutation summary), `node` and `patch_decode` (patch-list
+node parsing).

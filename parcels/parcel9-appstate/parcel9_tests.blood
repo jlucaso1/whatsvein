@@ -77,3 +77,76 @@ test "batch same index diagnostics" {
     }
 }
 
+test "patch list parse and collection error" {
+    let collection = parcel9_appstate.Node {
+        tag: "collection",
+        attrs: [
+            parcel9_appstate.Attr { key: "name", value: "regular" },
+            parcel9_appstate.Attr { key: "type", value: "error" },
+            parcel9_appstate.Attr { key: "has_more_patches", value: "true" },
+        ],
+        content: parcel9_appstate.NodeContent.Nodes([
+            parcel9_appstate.Node {
+                tag: "error",
+                attrs: [parcel9_appstate.Attr { key: "code", value: "409" }],
+                content: parcel9_appstate.NodeContent.Empty,
+            },
+        ]),
+    }
+    let sync = parcel9_appstate.Node {
+        tag: "sync",
+        attrs: [],
+        content: parcel9_appstate.NodeContent.Nodes([collection]),
+    }
+    let list = parcel9_appstate.parse_patch_list(parcel9_appstate.Node {
+        tag: "iq",
+        attrs: [],
+        content: parcel9_appstate.NodeContent.Nodes([sync]),
+    })?
+    assert list.name.wire() == "regular"
+    assert list.has_more_patches
+    match list.error {
+        Option.Some(e) => assert e.display() == "conflict (has_more=true)",
+        Option.None => assert false,
+    }
+}
+
+test "process patch genesis set then remove" {
+    let master = [7u8, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+    let keys = parcel9_appstate.expand_app_state_keys(master)
+    let enc = parcel9_appstate.encode_record(
+        0, std.bytes.of_str("[\"archive\",\"1@s.whatsapp.net\"]"),
+        [8, 1], 3, keys.clone(), std.bytes.of_str("kid"),
+        [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+    let record = parcel9_appstate.SyncdRecord {
+        index_present: true,
+        index_blob: Option.Some(enc.record.index_mac.clone()),
+        value_present: true,
+        value_blob: Option.Some(enc.record.value_blob.clone()),
+        key_id_present: true,
+        key_id: Option.Some(std.bytes.of_str("kid")),
+    }
+    let patch = parcel9_appstate.empty_patch()
+    patch.version_present = true
+    patch.version = Option.Some(1)
+    patch.mutations = [parcel9_appstate.SyncdMutation {
+        operation: Option.Some(0),
+        record_present: true,
+        record: record.clone(),
+    }]
+    let entries: Vec<parcel9_appstate.KeyEntry> = [parcel9_appstate.KeyEntry { key_id: std.bytes.of_str("kid"), master_key: master.to_vec() }]
+    provide {
+        parcel9_appstate.AppStateKeys.Fixed(entries),
+        parcel9_appstate.PrevValueMacs.Fixed([]),
+    } {
+        let out = parcel9_appstate.process_patch(
+            patch.clone(), parcel9_appstate.hash_state_new(), false, "regular",
+        )?
+        assert out.state.version == 1
+        assert out.mutations.len() == 1
+        assert out.mutations[0].index[0] == "archive"
+        assert out.added_macs.len() == 1
+        assert parcel9_appstate.mutation_summary(out.mutations.clone()) == "SET archive"
+    }
+}

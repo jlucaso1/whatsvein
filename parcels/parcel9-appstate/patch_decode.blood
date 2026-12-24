@@ -1,0 +1,312 @@
+namespace parcel9_appstate
+
+pub enum PatchDecodeError {
+    MissingSyncCollection,
+    MissingSyncNode,
+    MissingCollectionName,
+    Binary(str),
+    UnmarshalPatch(DecodeError),
+}
+
+pub fn PatchDecodeError.code(e: PatchDecodeError) -> str {
+    match e {
+        PatchDecodeError.MissingSyncCollection => "MissingSyncCollection",
+        PatchDecodeError.MissingSyncNode => "MissingSyncNode",
+        PatchDecodeError.MissingCollectionName => "MissingCollectionName",
+        PatchDecodeError.Binary(_) => "Binary",
+        PatchDecodeError.UnmarshalPatch(_) => "UnmarshalPatch",
+    }
+}
+
+pub fn PatchDecodeError.message(e: PatchDecodeError) -> str {
+    match e {
+        PatchDecodeError.MissingSyncCollection => "missing sync/collection",
+        PatchDecodeError.MissingSyncNode => "missing sync node in response",
+        PatchDecodeError.MissingCollectionName => "collection missing 'name' attribute",
+        PatchDecodeError.Binary(s) => "attribute error: ${s}",
+        PatchDecodeError.UnmarshalPatch(d) => "failed to unmarshal patch: ${d.message()}",
+    }
+}
+
+pub fn PatchDecodeError.debug(e: PatchDecodeError) -> str {
+    match e {
+        PatchDecodeError.Binary(s) => "Binary(${quote_debug_str(s.clone())})",
+        PatchDecodeError.UnmarshalPatch(d) => "UnmarshalPatch(${d.debug()})",
+        _ => e.code(),
+    }
+}
+
+pub enum CollectionSyncError {
+    Conflict { has_more: bool },
+    Fatal { code: u64, text: str },
+    Retry { code: u64, text: str },
+}
+
+pub fn CollectionSyncError.display(e: CollectionSyncError) -> str {
+    match e {
+        CollectionSyncError.Conflict { has_more } =>
+            "conflict (has_more=${if has_more { "true" } else { "false" }})",
+        CollectionSyncError.Fatal { code, text } => "fatal error ${code}: ${text}",
+        CollectionSyncError.Retry { code, text } => "retryable error ${code}: ${text}",
+    }
+}
+
+pub struct PatchList {
+    pub name: WAPatchName,
+    pub has_more_patches: bool,
+    pub patches: Vec<SyncdPatch>,
+    pub snapshot: Option<SyncdSnapshot>,
+    pub snapshot_ref: Option<ExternalBlobReference>,
+    pub error: Option<CollectionSyncError>,
+}
+
+pub fn patch_list_key_ids(list: PatchList) -> Vec<Vec<u8>> {
+    collect_key_ids(list.snapshot.clone(), list.patches.clone())
+}
+
+priv fn rust_parse_u64(s: str) -> Option<u64> {
+    let text = s.clone()
+    let start: u64 = 0
+    if text.len() > 0 && text.byte(0) == 43 {
+        start = 1
+    }
+    if start >= text.len() {
+        return Option.None
+    }
+    let value: u64 = 0
+    loop (i: u64 = start) {
+        if i < text.len() {
+            let c = text.byte(i)
+            if c < 48 || c > 57 {
+                return Option.None
+            }
+            let digit = (c - 48).to_u64()
+            if value > (18446744073709551615 - digit) / 10 {
+                return Option.None
+            }
+            value = value * 10 + digit
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    Option.Some(value)
+}
+
+priv fn classify_error(
+    code_attr: Option<str>,
+    text_attr: Option<str>,
+    has_more: bool,
+) -> CollectionSyncError {
+    let raw = code_attr.clone() ?? ""
+    let code: u64 = 0
+    if raw.len() == 3 && raw.byte(0) == 52 && raw.byte(1) == 48
+        && (raw.byte(2) == 48 || raw.byte(2) == 52 || raw.byte(2) == 57) {
+        code = 400 + (raw.byte(2) - 48).to_u64()
+    } else {
+        match rust_parse_u64(raw.clone()) {
+            Option.Some(v) => {
+                if v <= 65535 {
+                    code = v
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if code == 409 {
+        return CollectionSyncError.Conflict { has_more }
+    }
+    let text = text_attr.clone() ?? ""
+    if code == 400 || code == 404 {
+        CollectionSyncError.Fatal { code, text }
+    } else {
+        CollectionSyncError.Retry { code, text }
+    }
+}
+
+priv fn parse_collection_error(
+    collection: Node,
+    col_type: Option<str>,
+    has_more: bool,
+) -> Option<CollectionSyncError> {
+    match col_type.clone() {
+        Option.Some(t) => {
+            if t != "error" {
+                return Option.None
+            }
+        },
+        Option.None => return Option.None,
+    }
+    match node_first_child(collection.clone(), "error") {
+        Option.Some(node) => Option.Some(classify_error(
+            node_attr(node.clone(), "code"),
+            node_attr(node.clone(), "text"),
+            has_more,
+        )),
+        Option.None => Option.Some(CollectionSyncError.Retry {
+            code: 0,
+            text: "missing <error> child",
+        }),
+    }
+}
+
+priv fn bool_attr(collection: Node) -> (bool, Option<str>) {
+    match node_attr(collection.clone(), "has_more_patches") {
+        Option.None => (false, Option.None),
+        Option.Some(v) => {
+            if v == "1" || v == "true" || v == "True" || v == "t" || v == "T" || v == "TRUE" {
+                (true, Option.None)
+            } else if v == "0" || v == "false" || v == "False" || v == "f" || v == "F"
+                || v == "FALSE" {
+                (false, Option.None)
+            } else {
+                (false, Option.Some(v.clone()))
+            }
+        },
+    }
+}
+
+pub struct PatchListWithVersion {
+    pub list: PatchList,
+    pub version: Option<u64>,
+}
+
+priv fn parse_single_collection(collection: Node) -> PatchListWithVersion fails { PatchDecodeError } {
+    let name_str = match node_attr(collection.clone(), "name") {
+        Option.Some(n) => n,
+        Option.None => fail .MissingCollectionName,
+    }
+    let (has_more, bool_error) = bool_attr(collection.clone())
+    let server_version: Option<u64> = match node_attr(collection.clone(), "version") {
+        Option.Some(v) => rust_parse_u64(v),
+        Option.None => Option.None,
+    }
+    let col_type = node_attr(collection.clone(), "type")
+    let error = parse_collection_error(collection.clone(), col_type, has_more)
+    match bool_error {
+        Option.Some(v) => fail PatchDecodeError.Binary(
+            "Multiple attribute parsing errors: [AttrParse(\"Failed to parse bool for key other(len=16) (${v.len()} bytes)\")]",
+        ),
+        Option.None => {},
+    }
+    let snapshot_ref: Option<ExternalBlobReference> = Option.None
+    let unreadable = false
+    match node_first_child(collection.clone(), "snapshot") {
+        Option.Some(node) => {
+            match node.content.clone() {
+                NodeContent.Bytes(raw) => {
+                    snapshot_ref = try {
+                        Option.Some(decode_external_blob_reference(raw.clone())?)
+                    } catch {
+                        _ => {
+                            unreadable = true
+                            Option.None
+                        }
+                    }
+                },
+                _ => unreadable = true,
+            }
+        },
+        Option.None => {},
+    }
+    let patches: Vec<SyncdPatch> = []
+    match node_first_child(collection.clone(), "patches") {
+        Option.Some(patches_node) => {
+            for child in node_children(patches_node.clone()) {
+                if child.tag == "patch" {
+                    match child.content.clone() {
+                        NodeContent.Bytes(raw) => {
+                            let patch = try {
+                                decode_syncd_patch(raw.clone())?
+                            } catch {
+                                e => fail PatchDecodeError.UnmarshalPatch(e)
+                            }
+                            patches.push(patch)
+                        },
+                        _ => {},
+                    }
+                }
+            }
+        },
+        Option.None => {},
+    }
+    let final_error: Option<CollectionSyncError> = error.clone()
+    if final_error.is_none() && unreadable {
+        final_error = Option.Some(CollectionSyncError.Retry {
+            code: 0,
+            text: "unreadable snapshot reference",
+        })
+    }
+    PatchListWithVersion {
+        list: PatchList {
+            name: patch_name_from_wire(name_str),
+            has_more_patches: has_more,
+            patches,
+            snapshot: Option.None,
+            snapshot_ref,
+            error: final_error,
+        },
+        version: server_version,
+    }
+}
+
+pub fn parse_patch_list(node: Node) -> PatchList fails { PatchDecodeError } {
+    let sync = match node_first_child(node.clone(), "sync") {
+        Option.Some(s) => s,
+        Option.None => fail .MissingSyncCollection,
+    }
+    let collection = match node_first_child(sync.clone(), "collection") {
+        Option.Some(c) => c,
+        Option.None => fail .MissingSyncCollection,
+    }
+    parse_single_collection(collection)?.list
+}
+
+pub fn parse_sync_patch_list(node: Node) -> PatchListWithVersion fails { PatchDecodeError } {
+    let sync = match node_first_child(node.clone(), "sync") {
+        Option.Some(s) => s,
+        Option.None => fail .MissingSyncCollection,
+    }
+    let collection = match node_first_child(sync.clone(), "collection") {
+        Option.Some(c) => c,
+        Option.None => fail .MissingSyncCollection,
+    }
+    parse_single_collection(collection)?
+}
+
+priv fn sync_root(node: Node) -> Node fails { PatchDecodeError } {
+    if node.tag == "sync" {
+        return node.clone()
+    }
+    match node_first_child(node.clone(), "sync") {
+        Option.Some(s) => s,
+        Option.None => fail .MissingSyncNode,
+    }
+}
+
+pub fn parse_patch_lists(node: Node) -> Vec<PatchList> fails { PatchDecodeError } {
+    let sync = sync_root(node.clone())?
+    let out: Vec<PatchList> = []
+    if !node_has_children(sync.clone()) {
+        return out
+    }
+    for child in node_children(sync.clone()) {
+        if child.tag == "collection" {
+            out.push(parse_single_collection(child.clone())?.list.clone())
+        }
+    }
+    out
+}
+
+pub fn parse_sync_patch_lists(
+    node: Node,
+) -> Vec<PatchListWithVersion> fails { PatchDecodeError } {
+    let sync = sync_root(node.clone())?
+    let out: Vec<PatchListWithVersion> = []
+    for child in node_children(sync.clone()) {
+        if child.tag == "collection" {
+            out.push(parse_single_collection(child.clone())?)
+        }
+    }
+    out
+}

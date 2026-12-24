@@ -1,0 +1,620 @@
+namespace parcel9_appstate
+
+pub service AppStateKeys {
+    fn expanded(key_id: Vec<u8>) -> ExpandedKeys fails { AppStateError };
+}
+
+pub struct KeyEntry {
+    pub key_id: Vec<u8>,
+    pub master_key: Vec<u8>,
+}
+
+pub layer AppStateKeys.Fixed(move entries: Vec<KeyEntry>): AppStateKeys {
+    fn expanded(key_id: Vec<u8>) -> ExpandedKeys fails { AppStateError } {
+        for e in entries.clone() {
+            if e.key_id == key_id {
+                return expand_app_state_keys(e.master_key.clone())
+            }
+        }
+        fail AppStateError.KeyNotFound
+    }
+}
+
+pub service PrevValueMacs {
+    fn prev(index_mac: Vec<u8>) -> Option<Vec<u8>> fails { AppStateError };
+}
+
+pub struct PrevEntry {
+    pub index_mac: Vec<u8>,
+    pub value_mac: Vec<u8>,
+}
+
+pub layer PrevValueMacs.Fixed(move entries: Vec<PrevEntry>): PrevValueMacs {
+    fn prev(index_mac: Vec<u8>) -> Option<Vec<u8>> fails { AppStateError } {
+        for e in entries.clone() {
+            if e.index_mac == index_mac {
+                return Option.Some(e.value_mac.clone())
+            }
+        }
+        Option.None
+    }
+}
+
+pub layer PrevValueMacs.Failing: PrevValueMacs {
+    fn prev(index_mac: Vec<u8>) -> Option<Vec<u8>> fails { AppStateError } {
+        let _x = index_mac.clone()
+        fail AppStateError.KeyNotFound
+    }
+}
+
+pub struct AppStateMutationMAC {
+    pub index_mac: Vec<u8>,
+    pub value_mac: Vec<u8>,
+}
+
+pub struct ProcessedSnapshot {
+    pub state: HashState,
+    pub mutations: Vec<DecodedMutation>,
+    pub mutation_macs: Vec<AppStateMutationMAC>,
+}
+
+pub struct PatchProcessingResult {
+    pub state: HashState,
+    pub mutations: Vec<DecodedMutation>,
+    pub added_macs: Vec<AppStateMutationMAC>,
+    pub removed_index_macs: Vec<Vec<u8>>,
+}
+
+pub struct PatchMacVerdict {
+    pub snapshot_mac_diverged: bool,
+}
+
+pub fn generate_patch_mac_for_patch(
+    patch: SyncdPatch,
+    name: str,
+    key: [u8],
+    version: u64,
+) -> Vec<u8> {
+    let blobs: Vec<Option<Vec<u8>>> = []
+    for m in patch.mutations.clone() {
+        if m.record_present {
+            blobs.push(m.record.value_blob.clone())
+        }
+    }
+    generate_patch_mac(patch.snapshot_mac.clone(), blobs, name.clone(), key, version)
+}
+
+pub fn validate_snapshot_mac(
+    snapshot: SyncdSnapshot,
+    state: HashState,
+    keys: ExpandedKeys,
+    collection: str,
+) -> () fails { AppStateError } {
+    validate_snapshot_mac_parts(
+        snapshot.mac.clone(),
+        state.version,
+        state.hash.clone(),
+        keys.snapshot_mac.clone(),
+        collection.clone(),
+    )?
+    ()
+}
+
+pub fn validate_patch_macs(
+    patch: SyncdPatch,
+    state: HashState,
+    keys: ExpandedKeys,
+    collection: str,
+    has_missing_remove: bool,
+) -> PatchMacVerdict fails { AppStateError } {
+    let _missing = has_missing_remove
+    let blobs: Vec<Option<Vec<u8>>> = []
+    for m in patch.mutations.clone() {
+        if m.record_present {
+            blobs.push(m.record.value_blob.clone())
+        }
+    }
+    let diverged = validate_patch_macs_parts(
+        patch.snapshot_mac.clone(),
+        patch.patch_mac.clone(),
+        blobs,
+        patch.version.clone() ?? 0,
+        state.version,
+        state.hash.clone(),
+        state.mac_mismatch_fatal,
+        keys.patch_mac.clone(),
+        keys.snapshot_mac.clone(),
+        collection.clone(),
+    )?
+    PatchMacVerdict { snapshot_mac_diverged: diverged }
+}
+
+priv fn record_key(r: SyncdRecord) -> Vec<u8> {
+    match r.index_blob.clone() {
+        Option.Some(b) => b,
+        Option.None => [],
+    }
+}
+
+pub fn process_snapshot(
+    snapshot: SyncdSnapshot,
+    state: HashState,
+    validate_macs: bool,
+    collection: str,
+) -> ProcessedSnapshot needs { AppStateKeys } fails { AppStateError } {
+    let next = state.clone()
+    next.version = snapshot.version.clone() ?? 0
+    let valueless: u64 = 0
+    for r in snapshot.records.clone() {
+        if r.value_blob.is_none() {
+            valueless += 1
+        }
+    }
+    let winners: Vec<SyncdRecord> = []
+    let seen: Vec<Vec<u8>> = []
+    let rev: Vec<SyncdRecord> = []
+    loop (i: u64 = 0) {
+        if i < snapshot.records.len() {
+            let r = snapshot.records[snapshot.records.len() - 1 - i].clone()
+            if r.value_blob.is_some() {
+                let key = record_key(r.clone())
+                if !seen.contains(key.clone()) {
+                    seen.push(key)
+                    rev.push(r.clone())
+                }
+            }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    loop (i: u64 = 0) {
+        if i < rev.len() {
+            winners.push(rev[rev.len() - 1 - i].clone())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let operands: Vec<Vec<u8>> = []
+    for r in winners.clone() {
+        match r.value_blob.clone() {
+            Option.Some(blob) => operands.push(value_mac_tail(blob)),
+            Option.None => {},
+        }
+    }
+    next.hash = lthash_apply(next.hash.clone(), [], operands)
+    if valueless > 0 {
+        fail .MissingValueBlob
+    }
+    if validate_macs {
+        let mac = match snapshot.mac.clone() {
+            Option.Some(m) => m,
+            Option.None => fail .SnapshotMACMissing,
+        }
+        let key_id = match snapshot.key_id.clone() {
+            Option.Some(k) => k,
+            Option.None => fail .SnapshotMACMissing,
+        }
+        let keys = AppStateKeys.expanded(key_id)?
+        let computed = generate_snapshot_mac(
+            next.version,
+            next.hash.clone(),
+            collection.clone(),
+            keys.snapshot_mac.clone(),
+        )
+        if !ct_bytes_eq(computed, mac) {
+            fail .SnapshotMACMismatch
+        }
+    }
+    let mutations: Vec<DecodedMutation> = []
+    let mutation_macs: Vec<AppStateMutationMAC> = []
+    for r in winners.clone() {
+        let key_id = match r.key_id.clone() {
+            Option.Some(k) => k,
+            Option.None => fail .MissingKeyId,
+        }
+        let keys = AppStateKeys.expanded(key_id.clone())?
+        let decoded = decode_record(0, r.clone(), keys, key_id, validate_macs)?
+        mutation_macs.push(AppStateMutationMAC {
+            index_mac: decoded.index_mac.clone(),
+            value_mac: decoded.value_mac.clone(),
+        })
+        mutations.push(decoded)
+    }
+    ProcessedSnapshot { state: next, mutations, mutation_macs }
+}
+
+priv fn known_op(m: SyncdMutation) -> i32 fails { AppStateError } {
+    match m.operation {
+        Option.None => 0,
+        Option.Some(0) => 0,
+        Option.Some(1) => 1,
+        Option.Some(op) => fail AppStateError.UnsupportedSyncdOperation(op),
+    }
+}
+
+priv fn mutation_index_mac(m: SyncdMutation) -> Option<Vec<u8>> {
+    if !m.record_present {
+        return Option.None
+    }
+    m.record.index_blob.clone()
+}
+
+priv fn detect_duplicate_index(mutations: Vec<SyncdMutation>) -> () fails { AppStateError } {
+    let seen_set: Vec<Vec<u8>> = []
+    let seen_remove: Vec<Vec<u8>> = []
+    for m in mutations.clone() {
+        if !m.record_present {
+            continue
+        }
+        let index_mac = match m.record.index_blob.clone() {
+            Option.Some(b) => b,
+            Option.None => continue,
+        }
+        let op = known_op(m.clone())?
+        if op == 0 {
+            if seen_set.contains(index_mac.clone()) {
+                fail .DuplicateIndexInPatch
+            }
+            seen_set.push(index_mac)
+        } else {
+            if seen_remove.contains(index_mac.clone()) {
+                fail .DuplicateIndexInPatch
+            }
+            seen_remove.push(index_mac)
+        }
+    }
+    ()
+}
+
+pub fn process_patch(
+    patch: SyncdPatch,
+    state: HashState,
+    validate_macs: bool,
+    collection: str,
+) -> PatchProcessingResult needs { AppStateKeys, PrevValueMacs } fails { AppStateError } {
+    let original_version = state.version
+    let hash_empty = true
+    for b in state.hash.clone() {
+        if b != 0 {
+            hash_empty = false
+        }
+    }
+    let had_no_prior = original_version == 0 && hash_empty
+    let patch_version = patch.version.clone() ?? 0
+    let expected = if original_version == 18446744073709551615 {
+        original_version
+    } else {
+        original_version + 1
+    }
+    if !had_no_prior && patch_version != expected {
+        fail AppStateError.PatchVersionMismatch { expected, got: patch_version }
+    }
+    for m in patch.mutations.clone() {
+        let _op = known_op(m.clone())?
+    }
+    if validate_macs {
+        match patch.key_id.clone() {
+            Option.Some(id) => {
+                if id.is_empty() {
+                    fail .MissingKeyId
+                }
+            },
+            Option.None => fail .MissingKeyId,
+        }
+        if patch.patch_mac.is_none() {
+            fail .PatchMACMismatch
+        }
+        if patch.snapshot_mac.is_none() {
+            fail .PatchSnapshotMACMismatch
+        }
+    }
+    let next = state.clone()
+    next.version = patch_version
+    let index_mode = true
+    for m in patch.mutations.clone() {
+        if mutation_index_mac(m.clone()).is_none() {
+            index_mode = false
+        }
+    }
+    let removed_in_patch: Vec<Vec<u8>> = []
+    if index_mode {
+        for m in patch.mutations.clone() {
+            if m.operation == Option.Some(1) {
+                match mutation_index_mac(m.clone()) {
+                    Option.Some(k) => removed_in_patch.push(k),
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    let added: Vec<Vec<u8>> = []
+    let removed: Vec<Vec<u8>> = []
+    let has_missing_remove = false
+    let in_patch_keys: Vec<Vec<u8>> = []
+    let in_patch_tails: Vec<Vec<u8>> = []
+    for m in patch.mutations.clone() {
+        let op = known_op(m.clone())?
+        let is_set = op == 0
+        if is_set && m.record_present {
+            match m.record.value_blob.clone() {
+                Option.Some(blob) => added.push(value_mac_tail(blob)),
+                Option.None => {},
+            }
+        }
+        let index_mac = match mutation_index_mac(m.clone()) {
+            Option.Some(k) => k,
+            Option.None => continue,
+        }
+        if is_set && removed_in_patch.contains(index_mac.clone()) {
+            continue
+        }
+        let is_remove = m.operation == Option.Some(1)
+        let prev: Option<Vec<u8>> = Option.None
+        let from_patch = false
+        if !is_remove {
+            loop (i: u64 = 0) {
+                if i < in_patch_keys.len() {
+                    if in_patch_keys[i] == index_mac {
+                        prev = Option.Some(in_patch_tails[i].clone())
+                        from_patch = true
+                    }
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+        }
+        if !from_patch {
+            prev = try {
+                PrevValueMacs.prev(index_mac.clone())?
+            } catch {
+                _ => fail .MismatchingLTHash
+            }
+        }
+        if !is_remove && m.record_present {
+            match m.record.value_blob.clone() {
+                Option.Some(blob) => {
+                    let tail = value_mac_tail(blob)
+                    let replaced = false
+                    loop (i: u64 = 0) {
+                        if i < in_patch_keys.len() {
+                            if in_patch_keys[i] == index_mac {
+                                in_patch_tails[i] = tail.clone()
+                                replaced = true
+                            }
+                            continue(i + 1)
+                        } else {
+                            break
+                        }
+                    }
+                    if !replaced {
+                        in_patch_keys.push(index_mac.clone())
+                        in_patch_tails.push(tail)
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        match prev {
+            Option.Some(p) => removed.push(p),
+            Option.None => {
+                if op == 1 {
+                    has_missing_remove = true
+                }
+            },
+        }
+    }
+    next.hash = lthash_apply(next.hash.clone(), removed, added)
+    if validate_macs {
+        match patch.key_id.clone() {
+            Option.Some(key_id) => {
+                let keys = AppStateKeys.expanded(key_id)?
+                let verdict = validate_patch_macs(
+                    patch.clone(),
+                    next.clone(),
+                    keys,
+                    collection.clone(),
+                    has_missing_remove,
+                )?
+                if verdict.snapshot_mac_diverged && !next.mac_mismatch_fatal {
+                    next.mac_mismatch_fatal = true
+                }
+            },
+            Option.None => {},
+        }
+        detect_duplicate_index(patch.mutations.clone())?
+    }
+    let mutations: Vec<DecodedMutation> = []
+    let added_macs: Vec<AppStateMutationMAC> = []
+    let removed_index_macs: Vec<Vec<u8>> = []
+    for m in patch.mutations.clone() {
+        if !m.record_present {
+            continue
+        }
+        let op = known_op(m.clone())?
+        let key_id = match m.record.key_id.clone() {
+            Option.Some(k) => k,
+            Option.None => fail .MissingKeyId,
+        }
+        let keys = AppStateKeys.expanded(key_id.clone())?
+        let decoded = decode_record(op, m.record.clone(), keys, key_id, validate_macs)?
+        if op == 0 {
+            added_macs.push(AppStateMutationMAC {
+                index_mac: decoded.index_mac.clone(),
+                value_mac: decoded.value_mac.clone(),
+            })
+        } else {
+            removed_index_macs.push(decoded.index_mac.clone())
+        }
+        mutations.push(decoded)
+    }
+    PatchProcessingResult { state: next, mutations, added_macs, removed_index_macs }
+}
+
+pub fn collect_key_ids(
+    snapshot: Option<SyncdSnapshot>,
+    patches: Vec<SyncdPatch>,
+) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    match snapshot.clone() {
+        Option.Some(s) => {
+            match s.key_id.clone() {
+                Option.Some(k) => {
+                    if !out.contains(k.clone()) {
+                        out.push(k)
+                    }
+                },
+                Option.None => {},
+            }
+            for r in s.records.clone() {
+                match r.key_id.clone() {
+                    Option.Some(k) => {
+                        if !out.contains(k.clone()) {
+                            out.push(k)
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        },
+        Option.None => {},
+    }
+    for p in patches.clone() {
+        match p.key_id.clone() {
+            Option.Some(k) => {
+                if !out.contains(k.clone()) {
+                    out.push(k)
+                }
+            },
+            Option.None => {},
+        }
+        for m in p.mutations.clone() {
+            if m.record_present {
+                match m.record.key_id.clone() {
+                    Option.Some(k) => {
+                        if !out.contains(k.clone()) {
+                            out.push(k)
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    out
+}
+
+pub struct SummaryEntry {
+    pub operation: str,
+    pub command: str,
+    pub count: u64,
+    pub first: u64,
+}
+
+pub fn mutation_summary(mutations: Vec<DecodedMutation>) -> str {
+    let entries: Vec<SummaryEntry> = []
+    let position: u64 = 0
+    for m in mutations.clone() {
+        let op = if m.operation == 0 {
+            "SET"
+        } else if m.operation == 1 {
+            "REMOVE"
+        } else {
+            "UNKNOWN"
+        }
+        let raw = if m.index.len() > 0 { m.index[0].clone() } else { "" }
+        let command = if raw == "" {
+            "<no-command>"
+        } else if is_known_app_state_command(raw.clone()) {
+            sanitize_command(raw.clone())
+        } else {
+            "<unknown-command>"
+        }
+        let found = false
+        loop (i: u64 = 0) {
+            if i < entries.len() {
+                if entries[i].operation == op && entries[i].command == command {
+                    entries[i].count += 1
+                    found = true
+                }
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        if !found {
+            entries.push(SummaryEntry {
+                operation: op.clone(),
+                command: command.clone(),
+                count: 1,
+                first: position,
+            })
+        }
+        position += 1
+    }
+    let selected: Vec<SummaryEntry> = []
+    let hidden: u64 = 0
+    for e in entries.clone() {
+        let at = selected.len()
+        loop (i: u64 = 0) {
+            if i < selected.len() {
+                if e.count > selected[i].count
+                    || (e.count == selected[i].count && e.first < selected[i].first) {
+                    if at == selected.len() {
+                        at = i
+                    }
+                }
+                continue(i + 1)
+            } else {
+                break
+            }
+        }
+        if at < 12 {
+            if selected.len() == 12 {
+                hidden += selected[11].count
+                selected[11] = e.clone()
+                let j = 11
+                while j > at {
+                    let tmp = selected[j - 1].clone()
+                    selected[j - 1] = selected[j].clone()
+                    selected[j] = tmp
+                    j -= 1
+                }
+            } else {
+                selected.push(e.clone())
+                let j = selected.len() - 1
+                while j > at {
+                    let tmp = selected[j - 1].clone()
+                    selected[j - 1] = selected[j].clone()
+                    selected[j] = tmp
+                    j -= 1
+                }
+            }
+        } else {
+            hidden += e.count
+        }
+    }
+    let out = ""
+    let first = true
+    for e in selected.clone() {
+        if !first {
+            out.push(", ")
+        }
+        first = false
+        out.push(e.operation.clone())
+        out.push(" ")
+        out.push(e.command.clone())
+        if e.count > 1 {
+            out.push("×${e.count}")
+        }
+    }
+    if hidden > 0 {
+        if out != "" {
+            out.push(", ")
+        }
+        out.push("… +${hidden} more")
+    }
+    out
+}

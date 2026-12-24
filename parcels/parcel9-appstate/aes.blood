@@ -1,0 +1,379 @@
+namespace parcel9_appstate
+
+pub fn gf_mul(a: u64, b: u64) -> u64 {
+    let x = a & 255
+    let y = b
+    let acc: u64 = 0
+    loop (i: u64 = 0) {
+        if i < 8 {
+            if y & 1 == 1 {
+                acc ^= x
+            }
+            let hi = x & 128
+            x = (x << 1) & 255
+            if hi != 0 {
+                x ^= 27
+            }
+            y >>= 1
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    acc
+}
+
+pub fn gf_pow(a: u64, e: u64) -> u64 {
+    let result: u64 = 1
+    let base = a & 255
+    let exp = e
+    loop {
+        if exp == 0 {
+            break
+        }
+        if exp & 1 == 1 {
+            result = gf_mul(result, base)
+        }
+        base = gf_mul(base, base)
+        exp >>= 1
+    }
+    result
+}
+
+pub fn aes_sbox_value(x: u64) -> u64 {
+    let inv = if x == 0 { 0 } else { gf_pow(x, 254) }
+    let s = inv ^ 99
+    s ^= ((inv << 1) | (inv >> 7)) & 255
+    s ^= ((inv << 2) | (inv >> 6)) & 255
+    s ^= ((inv << 3) | (inv >> 5)) & 255
+    s ^= ((inv << 4) | (inv >> 4)) & 255
+    s & 255
+}
+
+pub fn aes_sbox() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    loop (i: u64 = 0) {
+        if i < 256 {
+            out.push_byte(aes_sbox_value(i).to_u8())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn aes_inv_sbox_of(sbox: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.zeroed(256)
+    loop (i: u64 = 0) {
+        if i < 256 {
+            let view = out.slice_mut(sbox[i].to_u64(), sbox[i].to_u64() + 1)
+            view[0] = i.to_u8()
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn aes_round_keys(key: [u8]) -> Vec<u8> {
+    let sbox = aes_sbox()
+    let out = std.bytes.Bytes.with_capacity(240)
+    loop (i: u64 = 0) {
+        if i < 32 {
+            out.push_byte(key[i])
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    loop (word: u64 = 8) {
+        if word < 60 {
+            let t0 = out.view_of()[out.len() - 4]
+            let t1 = out.view_of()[out.len() - 3]
+            let t2 = out.view_of()[out.len() - 2]
+            let t3 = out.view_of()[out.len() - 1]
+            if word % 8 == 0 {
+                let rc: u64 = match word / 8 {
+                    1 => 1,
+                    2 => 2,
+                    3 => 4,
+                    4 => 8,
+                    5 => 16,
+                    6 => 32,
+                    _ => 64,
+                }
+                let n0 = sbox[t1.to_u64()] ^ rc.to_u8()
+                let n1 = sbox[t2.to_u64()]
+                let n2 = sbox[t3.to_u64()]
+                let n3 = sbox[t0.to_u64()]
+                t0 = n0
+                t1 = n1
+                t2 = n2
+                t3 = n3
+            } else if word % 8 == 4 {
+                t0 = sbox[t0.to_u64()]
+                t1 = sbox[t1.to_u64()]
+                t2 = sbox[t2.to_u64()]
+                t3 = sbox[t3.to_u64()]
+            }
+            let base = (word - 8) * 4
+            out.push_byte(out.view_of()[base] ^ t0)
+            out.push_byte(out.view_of()[base + 1] ^ t1)
+            out.push_byte(out.view_of()[base + 2] ^ t2)
+            out.push_byte(out.view_of()[base + 3] ^ t3)
+            continue(word + 1)
+        } else {
+            break
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn aes_add_round_key(move state: Vec<u8>, rk: [u8], round: u64) -> Vec<u8> {
+    loop (i: u64 = 0) {
+        if i < 16 {
+            state[i] = state[i] ^ rk[round * 16 + i]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    state
+}
+
+pub fn aes_shift_rows(move state: Vec<u8>) -> Vec<u8> {
+    let orig = state.clone()
+    loop (row: u64 = 1) {
+        if row < 4 {
+            loop (col: u64 = 0) {
+                if col < 4 {
+                    state[row + 4 * col] = orig[row + 4 * ((col + row) % 4)]
+                    continue(col + 1)
+                } else {
+                    break
+                }
+            }
+            continue(row + 1)
+        } else {
+            break
+        }
+    }
+    state
+}
+
+pub fn aes_inv_shift_rows(move state: Vec<u8>) -> Vec<u8> {
+    let orig = state.clone()
+    loop (row: u64 = 1) {
+        if row < 4 {
+            loop (col: u64 = 0) {
+                if col < 4 {
+                    state[row + 4 * col] = orig[row + 4 * ((col + 4 - row) % 4)]
+                    continue(col + 1)
+                } else {
+                    break
+                }
+            }
+            continue(row + 1)
+        } else {
+            break
+        }
+    }
+    state
+}
+
+pub fn aes_mix_columns(move state: Vec<u8>) -> Vec<u8> {
+    loop (col: u64 = 0) {
+        if col < 4 {
+            let i = 4 * col
+            let a0 = state[i].to_u64()
+            let a1 = state[i + 1].to_u64()
+            let a2 = state[i + 2].to_u64()
+            let a3 = state[i + 3].to_u64()
+            state[i] = (gf_mul(a0, 2) ^ gf_mul(a1, 3) ^ a2 ^ a3).to_u8()
+            state[i + 1] = (a0 ^ gf_mul(a1, 2) ^ gf_mul(a2, 3) ^ a3).to_u8()
+            state[i + 2] = (a0 ^ a1 ^ gf_mul(a2, 2) ^ gf_mul(a3, 3)).to_u8()
+            state[i + 3] = (gf_mul(a0, 3) ^ a1 ^ a2 ^ gf_mul(a3, 2)).to_u8()
+            continue(col + 1)
+        } else {
+            break
+        }
+    }
+    state
+}
+
+pub fn aes_inv_mix_columns(move state: Vec<u8>) -> Vec<u8> {
+    loop (col: u64 = 0) {
+        if col < 4 {
+            let i = 4 * col
+            let a0 = state[i].to_u64()
+            let a1 = state[i + 1].to_u64()
+            let a2 = state[i + 2].to_u64()
+            let a3 = state[i + 3].to_u64()
+            state[i] = (gf_mul(a0, 14) ^ gf_mul(a1, 11) ^ gf_mul(a2, 13) ^ gf_mul(a3, 9)).to_u8()
+            state[i + 1] = (gf_mul(a0, 9) ^ gf_mul(a1, 14) ^ gf_mul(a2, 11) ^ gf_mul(a3, 13)).to_u8()
+            state[i + 2] = (gf_mul(a0, 13) ^ gf_mul(a1, 9) ^ gf_mul(a2, 14) ^ gf_mul(a3, 11)).to_u8()
+            state[i + 3] = (gf_mul(a0, 11) ^ gf_mul(a1, 13) ^ gf_mul(a2, 9) ^ gf_mul(a3, 14)).to_u8()
+            continue(col + 1)
+        } else {
+            break
+        }
+    }
+    state
+}
+
+pub fn aes_encrypt_block(key: [u8], block: [u8]) -> Vec<u8> {
+    let sbox = aes_sbox()
+    let rk = aes_round_keys(key)
+    let state = block.to_vec()
+    let state = aes_add_round_key(move state, rk, 0)
+    loop (round: u64 = 1) {
+        if round < 14 {
+            loop (i: u64 = 0) {
+                if i < 16 {
+                    state[i] = sbox[state[i].to_u64()]
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            state = aes_shift_rows(move state)
+            state = aes_mix_columns(move state)
+            state = aes_add_round_key(move state, rk, round)
+            continue(round + 1)
+        } else {
+            break
+        }
+    }
+    loop (i: u64 = 0) {
+        if i < 16 {
+            state[i] = sbox[state[i].to_u64()]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    state = aes_shift_rows(move state)
+    aes_add_round_key(move state, rk, 14)
+}
+
+pub fn aes_decrypt_block(key: [u8], block: [u8]) -> Vec<u8> {
+    let sbox = aes_sbox()
+    let inv = aes_inv_sbox_of(sbox)
+    let rk = aes_round_keys(key)
+    let state = block.to_vec()
+    let state = aes_add_round_key(move state, rk, 14)
+    loop (round: u64 = 13) {
+        if round >= 1 {
+            state = aes_inv_shift_rows(move state)
+            loop (i: u64 = 0) {
+                if i < 16 {
+                    state[i] = inv[state[i].to_u64()]
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            state = aes_add_round_key(move state, rk, round)
+            state = aes_inv_mix_columns(move state)
+            if round == 0 {
+                break
+            }
+            continue(round - 1)
+        } else {
+            break
+        }
+    }
+    state = aes_inv_shift_rows(move state)
+    loop (i: u64 = 0) {
+        if i < 16 {
+            state[i] = inv[state[i].to_u64()]
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    aes_add_round_key(move state, rk, 0)
+}
+
+pub fn aes256_cbc_encrypt(key: [u8], iv: [u8], plain: [u8]) -> Vec<u8> {
+    let pad_len = 16 - plain.len() % 16
+    let total = plain.len() + pad_len
+    let padded = std.bytes.Bytes.with_capacity(total)
+    padded.push_bytes(plain)
+    loop (i: u64 = 0) {
+        if i < pad_len {
+            padded.push_byte(pad_len.to_u8())
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    let data = std.bytes.Bytes.into_vec(move padded)
+    let out = std.bytes.Bytes.with_capacity(total)
+    let prev = iv.to_vec()
+    loop (off: u64 = 0) {
+        if off < total {
+            let block = std.bytes.Bytes.new()
+            loop (i: u64 = 0) {
+                if i < 16 {
+                    block.push_byte(data[off + i] ^ prev[i])
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            let block_bytes = std.bytes.Bytes.into_vec(move block)
+            let enc = aes_encrypt_block(key, block_bytes)
+            out.push_bytes(enc.clone())
+            prev = enc
+            continue(off + 16)
+        } else {
+            break
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn aes256_cbc_decrypt(key: [u8], iv: [u8], cipher: [u8]) -> Vec<u8> fails { AppStateError } {
+    if cipher.len() == 0 || cipher.len() % 16 != 0 {
+        fail .DecryptionFailed
+    }
+    let out = std.bytes.Bytes.with_capacity(cipher.len())
+    let prev = iv.to_vec()
+    loop (off: u64 = 0) {
+        if off < cipher.len() {
+            let block = cipher[off..off + 16].to_vec()
+            let dec = aes_decrypt_block(key, block.clone())
+            loop (i: u64 = 0) {
+                if i < 16 {
+                    out.push_byte(dec[i] ^ prev[i])
+                    continue(i + 1)
+                } else {
+                    break
+                }
+            }
+            prev = block
+            continue(off + 16)
+        } else {
+            break
+        }
+    }
+    let data = std.bytes.Bytes.into_vec(move out)
+    let pad_len = data[data.len() - 1].to_u64()
+    if pad_len == 0 || pad_len > 16 || pad_len > data.len() {
+        fail .DecryptionFailed
+    }
+    loop (i: u64 = 0) {
+        if i < pad_len {
+            if data[data.len() - 1 - i].to_u64() != pad_len {
+                fail .DecryptionFailed
+            }
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    data[0..data.len() - pad_len].to_vec()
+}
