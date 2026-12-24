@@ -1,0 +1,679 @@
+namespace parcel8_iq_stanza
+
+pub const CAPABILITY_OFFER: [u8; 7] = [1, 5, 247, 9, 224, 187, 19]
+pub const CAPABILITY_PREACCEPT: [u8; 7] = [1, 5, 247, 9, 224, 187, 7]
+pub const CAPABILITY_VIDEO_OFFER: [u8; 7] = [1, 5, 247, 9, 224, 187, 83]
+pub const CAPABILITY_STANDARD_OPUS_OFFER: [u8; 7] = [1, 5, 247, 9, 224, 59, 19]
+pub const CAPABILITY_STANDARD_OPUS_PREACCEPT: [u8; 7] = [1, 5, 247, 9, 224, 59, 7]
+pub const CAPABILITY_STANDARD_OPUS_VIDEO_OFFER: [u8; 7] = [1, 5, 247, 9, 224, 59, 83]
+pub const CAPABILITY_INDEX_MLOW_V1: u32 = 31
+pub const DEFAULT_AUDIO_RATES: [str; 2] = ["8000", "16000"]
+pub const TERMINATE_REASON_ACCEPTED_ELSEWHERE: str = "accepted_elsewhere"
+pub const TERMINATE_REASON_REJECTED_ELSEWHERE: str = "rejected_elsewhere"
+pub const TERMINATE_REASON_TIMEOUT: str = "timeout"
+pub const TERMINATE_REASON_GROUP_CALL_ENDED: str = "group_call_ended"
+pub const REJECT_REASON_BUSY: str = "busy"
+pub const REJECT_REASON_ENC: str = "enc"
+
+@derive(Copy, Eq)
+pub enum CapabilityBit {
+    Set,
+    Clear,
+    Unknown,
+}
+
+pub fn CapabilityBit.debug(b: CapabilityBit) -> str {
+    match b {
+        CapabilityBit.Set => "Set",
+        CapabilityBit.Clear => "Clear",
+        CapabilityBit.Unknown => "Unknown",
+    }
+}
+
+pub fn capability_bit(version: Option<u32>, bytes: Vec<u8>, index: u32) -> CapabilityBit {
+    match version {
+        Option.Some(v) => {
+            if v < 1 {
+                return CapabilityBit.Clear
+            }
+        },
+        Option.None => return CapabilityBit.Clear,
+    }
+    if bytes.len() < 2 || bytes[0] != 1 {
+        return CapabilityBit.Clear
+    }
+    let declared = bytes[1].to_u64()
+    if declared > bytes.len() - 2 {
+        return CapabilityBit.Clear
+    }
+    let byte_pos = ((index / 8) % 32).to_u64()
+    if byte_pos >= declared {
+        return CapabilityBit.Clear
+    }
+    let mask_byte = bytes[2 + byte_pos]
+    let bit = 1 << (index % 8).to_u64()
+    if mask_byte.to_u64() & bit != 0 {
+        CapabilityBit.Set
+    } else {
+        CapabilityBit.Clear
+    }
+}
+
+pub fn mlow_after_peer_capability(local: bool, peer: CapabilityBit) -> bool {
+    local && peer != CapabilityBit.Clear
+}
+
+@derive(Copy, Eq)
+pub enum ElsewhereOutcome {
+    Accepted,
+    Rejected,
+}
+
+pub fn ElsewhereOutcome.debug(o: ElsewhereOutcome) -> str {
+    match o {
+        ElsewhereOutcome.Accepted => "Accepted",
+        ElsewhereOutcome.Rejected => "Rejected",
+    }
+}
+
+pub fn elsewhere_outcome(reason: Option<str>) -> Option<ElsewhereOutcome> {
+    match reason {
+        Option.Some(r) => {
+            if r == TERMINATE_REASON_ACCEPTED_ELSEWHERE {
+                Option.Some(ElsewhereOutcome.Accepted)
+            } else if r == TERMINATE_REASON_REJECTED_ELSEWHERE {
+                Option.Some(ElsewhereOutcome.Rejected)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn encode_latency(rtt_ms: u32) -> str {
+    let wrapped = (33554432 + rtt_ms.to_u64()) % 4294967296
+    "${wrapped}"
+}
+
+pub fn standard_opus_voip_settings(enable_48khz_rtp_clock: bool) -> Vec<u8> {
+    if enable_48khz_rtp_clock {
+        std.bytes.of_str("{\"encode\":{\"use_mlow_codec_v1\":\"false\"},\"options\":{\"enable_48khz_rtp_clock\":\"true\"}}")
+    } else {
+        std.bytes.of_str("{\"encode\":{\"use_mlow_codec_v1\":\"false\"},\"options\":{\"enable_48khz_rtp_clock\":\"false\"}}")
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VideoState {
+    Disabled,
+    Enabled,
+    Paused,
+    UpgradeRequest,
+    UpgradeAccept,
+    UpgradeReject,
+    Stopped,
+    UpgradeRejectByTimeout,
+    UpgradeCancel,
+    UpgradeCancelByTimeout,
+    UnknownPeer,
+    UpgradeRequestV2,
+    Error,
+    Unknown(i32),
+}
+
+pub fn VideoState.code(s: VideoState) -> i32 {
+    match s {
+        VideoState.Disabled => 0,
+        VideoState.Enabled => 1,
+        VideoState.Paused => 2,
+        VideoState.UpgradeRequest => 3,
+        VideoState.UpgradeAccept => 4,
+        VideoState.UpgradeReject => 5,
+        VideoState.Stopped => 6,
+        VideoState.UpgradeRejectByTimeout => 7,
+        VideoState.UpgradeCancel => 8,
+        VideoState.UpgradeCancelByTimeout => 9,
+        VideoState.UnknownPeer => 10,
+        VideoState.UpgradeRequestV2 => 11,
+        VideoState.Error => 20,
+        VideoState.Unknown(n) => n,
+    }
+}
+
+pub fn video_state_from_code(n: i32) -> VideoState {
+    match n {
+        0 => VideoState.Disabled,
+        1 => VideoState.Enabled,
+        2 => VideoState.Paused,
+        3 => VideoState.UpgradeRequest,
+        4 => VideoState.UpgradeAccept,
+        5 => VideoState.UpgradeReject,
+        6 => VideoState.Stopped,
+        7 => VideoState.UpgradeRejectByTimeout,
+        8 => VideoState.UpgradeCancel,
+        9 => VideoState.UpgradeCancelByTimeout,
+        10 => VideoState.UnknownPeer,
+        11 => VideoState.UpgradeRequestV2,
+        20 => VideoState.Error,
+        _ => VideoState.Unknown(n),
+    }
+}
+
+pub fn VideoState.debug(s: VideoState) -> str {
+    match s {
+        VideoState.Disabled => "Disabled",
+        VideoState.Enabled => "Enabled",
+        VideoState.Paused => "Paused",
+        VideoState.UpgradeRequest => "UpgradeRequest",
+        VideoState.UpgradeAccept => "UpgradeAccept",
+        VideoState.UpgradeReject => "UpgradeReject",
+        VideoState.Stopped => "Stopped",
+        VideoState.UpgradeRejectByTimeout => "UpgradeRejectByTimeout",
+        VideoState.UpgradeCancel => "UpgradeCancel",
+        VideoState.UpgradeCancelByTimeout => "UpgradeCancelByTimeout",
+        VideoState.UnknownPeer => "UnknownPeer",
+        VideoState.UpgradeRequestV2 => "UpgradeRequestV2",
+        VideoState.Error => "Error",
+        VideoState.Unknown(n) => "Unknown(${n})",
+    }
+}
+
+pub fn VideoState.is_inactive_for_call_mode(s: VideoState) -> bool {
+    match s {
+        VideoState.Disabled => true,
+        VideoState.UpgradeReject => true,
+        VideoState.Stopped => true,
+        VideoState.UpgradeRejectByTimeout => true,
+        VideoState.UpgradeCancel => true,
+        VideoState.UpgradeCancelByTimeout => true,
+        VideoState.Error => true,
+        _ => false,
+    }
+}
+
+pub fn VideoState.is_upgrade_request(s: VideoState) -> bool {
+    match s {
+        VideoState.UpgradeRequest => true,
+        VideoState.UpgradeRequestV2 => true,
+        _ => false,
+    }
+}
+
+priv fn call_attr(key: str, value: str) -> Attr {
+    Attr { key: key.clone(), value: value.clone() }
+}
+
+priv fn call_wrap(to_jid: Jid, id: Option<str>, action: Node) -> Node {
+    let attrs: Vec<Attr> = [call_attr("to", to_jid.render())]
+    match id {
+        Option.Some(v) => attrs.push(call_attr("id", v.clone())),
+        Option.None => {},
+    }
+    Node { tag: "call", attrs, content: NodeContent.Nodes([action.clone()]) }
+}
+
+priv fn call_action(tag: str, call_id: str, call_creator: Jid, extra: Vec<Attr>, children: Vec<Node>) -> Node {
+    let attrs: Vec<Attr> = [call_attr("call-id", call_id.clone()), call_attr("call-creator", call_creator.render())]
+    for a in extra {
+        attrs.push(a.clone())
+    }
+    Node { tag: tag.clone(), attrs, content: NodeContent.Nodes(children.clone()) }
+}
+
+priv fn call_action_empty(tag: str, call_id: str, call_creator: Jid, extra: Vec<Attr>) -> Node {
+    let node = call_action(tag, call_id, call_creator, extra, [])
+    Node { tag: node.tag.clone(), attrs: node.attrs.clone(), content: NodeContent.Empty }
+}
+
+priv fn audio_opus(rate: str) -> Node {
+    Node {
+        tag: "audio",
+        attrs: [call_attr("enc", "opus"), call_attr("rate", rate.clone())],
+        content: NodeContent.Empty,
+    }
+}
+
+priv fn encopt_node() -> Node {
+    Node { tag: "encopt", attrs: [call_attr("keygen", "2")], content: NodeContent.Empty }
+}
+
+priv fn capability_node(blob: Vec<u8>) -> Node {
+    Node {
+        tag: "capability",
+        attrs: [call_attr("ver", "1")],
+        content: NodeContent.Bytes(blob.clone()),
+    }
+}
+
+priv fn bytes_node(tag: str, attrs: Vec<Attr>, bytes: Vec<u8>) -> Node {
+    Node { tag: tag.clone(), attrs: attrs.clone(), content: NodeContent.Bytes(bytes.clone()) }
+}
+
+priv fn destination_node(devices: Vec<Jid>) -> Node {
+    let tos: Vec<Node> = []
+    for d in devices {
+        tos.push(Node {
+            tag: "to",
+            attrs: [call_attr("jid", d.render())],
+            content: NodeContent.Empty,
+        })
+    }
+    Node { tag: "destination", attrs: [], content: NodeContent.Nodes(tos) }
+}
+
+pub struct OfferDeviceKey {
+    pub device_jid: Jid,
+    pub ciphertext: Vec<u8>,
+    pub enc_type: str,
+}
+
+pub struct OfferParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub device_keys: Vec<OfferDeviceKey>,
+    pub privacy_token: Option<Vec<u8>>,
+    pub capability: Option<Vec<u8>>,
+    pub device_identity: Option<Vec<u8>>,
+    pub id: Option<str>,
+    pub multi_device: bool,
+    pub video: bool,
+    pub audio_rates: Vec<str>,
+}
+
+priv fn enc_node(dk: OfferDeviceKey) -> Node {
+    bytes_node(
+        "enc",
+        [call_attr("v", "2"), call_attr("type", dk.enc_type.clone()), call_attr("count", "0")],
+        dk.ciphertext.clone(),
+    )
+}
+
+pub fn build_offer(p: OfferParams) -> Node {
+    let children: Vec<Node> = []
+    match p.privacy_token.clone() {
+        Option.Some(token) => children.push(bytes_node("privacy", [], token)),
+        Option.None => {},
+    }
+    for rate in p.audio_rates.clone() {
+        children.push(audio_opus(rate.clone()))
+    }
+    if p.video {
+        children.push(Node {
+            tag: "video",
+            attrs: [
+                call_attr("enc", "h.264"),
+                call_attr("dec", "H264"),
+                call_attr("screen_width", "0"),
+                call_attr("screen_height", "0"),
+                call_attr("device_orientation", "0"),
+            ],
+            content: NodeContent.Empty,
+        })
+    }
+    children.push(Node {
+        tag: "net",
+        attrs: [call_attr("medium", "3")],
+        content: NodeContent.Empty,
+    })
+    match p.capability.clone() {
+        Option.Some(cap) => children.push(capability_node(cap)),
+        Option.None => {},
+    }
+    if p.device_keys.len() > 1 || p.multi_device {
+        let tos: Vec<Node> = []
+        for dk in p.device_keys.clone() {
+            tos.push(Node {
+                tag: "to",
+                attrs: [call_attr("jid", dk.device_jid.render())],
+                content: NodeContent.Nodes([enc_node(dk.clone())]),
+            })
+        }
+        children.push(Node { tag: "destination", attrs: [], content: NodeContent.Nodes(tos) })
+    } else if p.device_keys.len() == 1 {
+        children.push(enc_node(p.device_keys[0].clone()))
+    }
+    children.push(encopt_node())
+    match p.device_identity.clone() {
+        Option.Some(di) => children.push(bytes_node("device-identity", [], di)),
+        Option.None => {},
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        p.id.clone(),
+        call_action("offer", p.call_id.clone(), p.call_creator.clone(), [], children),
+    )
+}
+
+pub struct AcceptParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub id: str,
+    pub call_creator: Jid,
+    pub audio_rates: Vec<str>,
+    pub relay_te: Option<Vec<u8>>,
+    pub rte: Option<Vec<u8>>,
+    pub voip_settings: Option<Vec<u8>>,
+    pub capability: Option<Vec<u8>>,
+    pub video: bool,
+    pub peer_abtest_bucket: Option<str>,
+    pub peer_abtest_bucket_id_list: Option<str>,
+}
+
+pub fn build_accept(p: AcceptParams) -> Node {
+    let children: Vec<Node> = []
+    for rate in p.audio_rates.clone() {
+        children.push(audio_opus(rate.clone()))
+    }
+    if p.video {
+        children.push(Node {
+            tag: "video",
+            attrs: [call_attr("dec", "H264"), call_attr("device_orientation", "0")],
+            content: NodeContent.Empty,
+        })
+    }
+    match p.relay_te.clone() {
+        Option.Some(te) => children.push(bytes_node("te", [call_attr("priority", "2")], te)),
+        Option.None => {},
+    }
+    children.push(Node {
+        tag: "net",
+        attrs: [call_attr("medium", "2")],
+        content: NodeContent.Empty,
+    })
+    children.push(encopt_node())
+    let metadata_attrs: Vec<Attr> = []
+    match p.peer_abtest_bucket.clone() {
+        Option.Some(bucket) => metadata_attrs.push(call_attr("peer_abtest_bucket", bucket)),
+        Option.None => {},
+    }
+    match p.peer_abtest_bucket_id_list.clone() {
+        Option.Some(ids) => metadata_attrs.push(call_attr("peer_abtest_bucket_id_list", ids)),
+        Option.None => {},
+    }
+    if !metadata_attrs.is_empty() {
+        children.push(Node { tag: "metadata", attrs: metadata_attrs, content: NodeContent.Empty })
+    }
+    match p.capability.clone() {
+        Option.Some(cap) => children.push(capability_node(cap)),
+        Option.None => {},
+    }
+    match p.rte.clone() {
+        Option.Some(rte) => children.push(bytes_node("rte", [], rte)),
+        Option.None => {},
+    }
+    match p.voip_settings.clone() {
+        Option.Some(vs) => children.push(bytes_node("voip_settings", [call_attr("uncompressed", "1")], vs)),
+        Option.None => {},
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        Option.Some(p.id.clone()),
+        call_action("accept", p.call_id.clone(), p.call_creator.clone(), [], children),
+    )
+}
+
+pub fn build_preaccept(
+    call_id: str,
+    to_jid: Jid,
+    call_creator: Jid,
+    wrapper_id: str,
+    audio_rates: Vec<str>,
+    video: bool,
+) -> Node {
+    let blob: Vec<u8> = if video {
+        [CAPABILITY_OFFER[0], CAPABILITY_OFFER[1], CAPABILITY_OFFER[2], CAPABILITY_OFFER[3], CAPABILITY_OFFER[4], CAPABILITY_OFFER[5], CAPABILITY_OFFER[6]]
+    } else {
+        [CAPABILITY_PREACCEPT[0], CAPABILITY_PREACCEPT[1], CAPABILITY_PREACCEPT[2], CAPABILITY_PREACCEPT[3], CAPABILITY_PREACCEPT[4], CAPABILITY_PREACCEPT[5], CAPABILITY_PREACCEPT[6]]
+    }
+    build_preaccept_with_capability(call_id, to_jid, call_creator, wrapper_id, audio_rates, blob, video)
+}
+
+pub fn build_preaccept_with_capability(
+    call_id: str,
+    to_jid: Jid,
+    call_creator: Jid,
+    wrapper_id: str,
+    audio_rates: Vec<str>,
+    capability: Vec<u8>,
+    video: bool,
+) -> Node {
+    let children: Vec<Node> = []
+    for rate in audio_rates {
+        children.push(audio_opus(rate.clone()))
+    }
+    if video {
+        children.push(Node {
+            tag: "video",
+            attrs: [
+                call_attr("dec", "H264"),
+                call_attr("device_orientation", "0"),
+                call_attr("screen_width", "0"),
+                call_attr("screen_height", "0"),
+            ],
+            content: NodeContent.Empty,
+        })
+    }
+    children.push(encopt_node())
+    children.push(capability_node(capability))
+    call_wrap(
+        to_jid,
+        Option.Some(wrapper_id.clone()),
+        call_action("preaccept", call_id, call_creator, [], children),
+    )
+}
+
+pub struct TransportParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub p2p_cand_round: Option<str>,
+    pub transport_message_type: Option<str>,
+    pub relay_te: Option<Vec<u8>>,
+}
+
+pub fn build_transport(p: TransportParams) -> Node {
+    let extra: Vec<Attr> = []
+    match p.p2p_cand_round.clone() {
+        Option.Some(round) => extra.push(call_attr("p2p-cand-round", round)),
+        Option.None => {},
+    }
+    match p.transport_message_type.clone() {
+        Option.Some(mt) => extra.push(call_attr("transport-message-type", mt)),
+        Option.None => {},
+    }
+    let children: Vec<Node> = []
+    match p.relay_te.clone() {
+        Option.Some(te) => children.push(bytes_node("te", [call_attr("priority", "1")], te)),
+        Option.None => {},
+    }
+    let net_attrs: Vec<Attr> = [call_attr("medium", "2")]
+    let is_type9 = match p.transport_message_type.clone() {
+        Option.Some(mt) => mt == "9",
+        Option.None => false,
+    }
+    if !is_type9 {
+        net_attrs.push(call_attr("protocol", "0"))
+    }
+    children.push(Node { tag: "net", attrs: net_attrs, content: NodeContent.Empty })
+    call_wrap(
+        p.to_jid.clone(),
+        Option.None,
+        call_action("transport", p.call_id.clone(), p.call_creator.clone(), extra, children),
+    )
+}
+
+pub struct RelayLatencyParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub latency_ms: u32,
+    pub relay_name: str,
+    pub address_bytes: Vec<u8>,
+    pub devices: Vec<Jid>,
+}
+
+pub fn build_relay_latency(p: RelayLatencyParams) -> Node {
+    let children: Vec<Node> = [
+        bytes_node(
+            "te",
+            [call_attr("latency", encode_latency(p.latency_ms)), call_attr("relay_name", p.relay_name.clone())],
+            p.address_bytes.clone(),
+        ),
+    ]
+    if !p.devices.is_empty() {
+        children.push(destination_node(p.devices.clone()))
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        Option.None,
+        call_action("relaylatency", p.call_id.clone(), p.call_creator.clone(), [], children),
+    )
+}
+
+pub struct RelayLatencyReportParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub call_creator: Jid,
+    pub entries: Vec<RelayLatencyEntry>,
+    pub devices: Vec<Jid>,
+}
+
+@derive(Copy, Eq)
+pub enum RelayLatencyReportError {
+    TooManyEntries,
+    InvalidAddressLength,
+}
+
+pub fn RelayLatencyReportError.code(e: RelayLatencyReportError) -> str {
+    match e {
+        RelayLatencyReportError.TooManyEntries => "TooManyEntries",
+        RelayLatencyReportError.InvalidAddressLength => "InvalidAddressLength",
+    }
+}
+
+pub fn RelayLatencyReportError.message(e: RelayLatencyReportError) -> str {
+    match e {
+        RelayLatencyReportError.TooManyEntries => "too many relay latency entries",
+        RelayLatencyReportError.InvalidAddressLength => "invalid relay latency address length",
+    }
+}
+
+pub fn RelayLatencyReportError.debug(e: RelayLatencyReportError) -> str {
+    e.code()
+}
+
+pub fn build_relay_latency_report(p: RelayLatencyReportParams) -> Node fails { RelayLatencyReportError } {
+    if p.entries.len() > MAX_RELAY_LATENCY_ENTRIES {
+        fail RelayLatencyReportError.TooManyEntries
+    }
+    let children: Vec<Node> = []
+    for entry in p.entries.clone() {
+        if entry.address.len() != 6 && entry.address.len() != 18 {
+            fail RelayLatencyReportError.InvalidAddressLength
+        }
+        let raw = entry.latency.raw()
+        let signed = if raw >= 2147483648 {
+            "${raw.to_i64() - 4294967296}"
+        } else {
+            "${raw}"
+        }
+        let attrs: Vec<Attr> = [call_attr(entry.kind.wire(), signed)]
+        match entry.relay_name.clone() {
+            Option.Some(name) => attrs.push(call_attr("relay_name", name)),
+            Option.None => {},
+        }
+        children.push(bytes_node("te", attrs, entry.address.clone()))
+    }
+    if !p.devices.is_empty() {
+        children.push(destination_node(p.devices.clone()))
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        Option.None,
+        call_action("relaylatency", p.call_id.clone(), p.call_creator.clone(), [], children),
+    )
+}
+
+pub fn build_heartbeat(call_id: str, call_creator: Jid, wrapper_id: str) -> Node {
+    Node {
+        tag: "call",
+        attrs: [call_attr("to", "${call_id}@call"), call_attr("id", wrapper_id.clone())],
+        content: NodeContent.Nodes([
+            call_action_empty("heartbeat", call_id, call_creator, []),
+        ]),
+    }
+}
+
+pub struct TerminateParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub id: Option<str>,
+    pub call_creator: Jid,
+    pub reason: Option<str>,
+}
+
+pub fn build_terminate(p: TerminateParams) -> Node {
+    let extra: Vec<Attr> = []
+    match p.reason.clone() {
+        Option.Some(reason) => extra.push(call_attr("reason", reason)),
+        Option.None => {},
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        p.id.clone(),
+        call_action_empty("terminate", p.call_id.clone(), p.call_creator.clone(), extra),
+    )
+}
+
+pub struct VideoStateParams {
+    pub call_id: str,
+    pub to_jid: Jid,
+    pub id: str,
+    pub call_creator: Jid,
+    pub state: VideoState,
+    pub dec: Option<str>,
+    pub device_orientation: Option<u8>,
+}
+
+pub fn build_video_state(p: VideoStateParams) -> Node {
+    let extra: Vec<Attr> = [call_attr("state", "${p.state.code()}")]
+    match p.dec.clone() {
+        Option.Some(dec) => extra.push(call_attr("dec", dec)),
+        Option.None => {},
+    }
+    if p.state == VideoState.UpgradeRequestV2 {
+        extra.push(call_attr("voip_settings", "video"))
+    }
+    match p.device_orientation {
+        Option.Some(o) => extra.push(call_attr("device_orientation", "${o}")),
+        Option.None => {},
+    }
+    call_wrap(
+        p.to_jid.clone(),
+        Option.Some(p.id.clone()),
+        call_action_empty("video", p.call_id.clone(), p.call_creator.clone(), extra),
+    )
+}
+
+pub fn build_mute_v2(call_id: str, to_jid: Jid, call_creator: Jid, wrapper_id: str, muted: bool) -> Node {
+    call_wrap(
+        to_jid,
+        Option.Some(wrapper_id.clone()),
+        call_action_empty(
+            "mute_v2",
+            call_id,
+            call_creator,
+            [call_attr("mute-state", if muted { "1" } else { "0" })],
+        ),
+    )
+}
+
+pub fn build_reject(call_id: str, to_jid: Jid, call_creator: Jid, wrapper_id: str) -> Node {
+    call_wrap(
+        to_jid,
+        Option.Some(wrapper_id.clone()),
+        call_action_empty("reject", call_id, call_creator, [call_attr("count", "0")]),
+    )
+}

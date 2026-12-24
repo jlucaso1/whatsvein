@@ -1,0 +1,60 @@
+namespace parcel8_iq_stanza
+
+test "call capability bit and mlow gate" {
+    assert capability_bit(Option.Some(1), [1, 5, 247, 9, 224, 187, 19], 31) == CapabilityBit.Set
+    assert capability_bit(Option.Some(1), [1, 5, 247, 9, 224, 59, 19], 31) == CapabilityBit.Clear
+    assert capability_bit(Option.None, [1, 5, 247, 9, 224, 187, 19], 31) == CapabilityBit.Clear
+    assert mlow_after_peer_capability(true, CapabilityBit.Unknown)
+    assert !mlow_after_peer_capability(true, CapabilityBit.Clear)
+    assert encode_latency(36) == "33554468"
+}
+
+test "call offer and reject build" {
+    let peer = try { parse_jid("15551234567@s.whatsapp.net")? } catch { _ => empty_jid(Server.Pn) }
+    let offer = build_offer(OfferParams {
+        call_id: "CALL1",
+        to_jid: peer.clone(),
+        call_creator: peer.clone(),
+        device_keys: [],
+        privacy_token: Option.None,
+        capability: Option.None,
+        device_identity: Option.None,
+        id: Option.Some("WRAP1"),
+        multi_device: false,
+        video: false,
+        audio_rates: ["8000", "16000"],
+    })
+    assert offer.tag == "call"
+    let kids = node_children(offer.clone())
+    assert kids[0].tag == "offer"
+    let action_kids = node_children(kids[0].clone())
+    assert action_kids[0].tag == "audio"
+    assert action_kids[2].tag == "net"
+    assert action_kids[3].tag == "encopt"
+    let reject = build_reject("CALL1", peer.clone(), peer.clone(), "WRAP2")
+    let reject_kids = node_children(reject.clone())
+    assert reject_kids[0].tag == "reject"
+    assert node_attr(reject_kids[0].clone(), "count") == Option.Some("0")
+}
+
+test "call relay report errors" {
+    let peer = try { parse_jid("15551234567@s.whatsapp.net")? } catch { _ => empty_jid(Server.Pn) }
+    let bad = try {
+        build_relay_latency_report(RelayLatencyReportParams {
+            call_id: "CALL1",
+            to_jid: peer.clone(),
+            call_creator: peer.clone(),
+            entries: [RelayLatencyEntry {
+                kind: RelayLatencyKind.Normal,
+                latency: PackedRelayLatency.new(33554468),
+                relay_name: Option.None,
+                address: [1, 2, 3],
+            }],
+            devices: [],
+        })?
+        "ok"
+    } catch { e => e.code() }
+    assert bad == "InvalidAddressLength"
+    assert video_state_from_code(11) == VideoState.UpgradeRequestV2
+    assert video_state_from_code(42).code() == 42
+}
