@@ -115,3 +115,47 @@ Async sync, key lookup callbacks and persistence stay out until the
 core parcel names their effects. Parcel 10 is the core parcel: types,
 send path and store pure cores, then mobile, history sync and media,
 and the session and sync engines.
+
+## 2026-12-24 Parcel 10 slice 10a declared: core types and store models
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin parcel 8 sealed against. Blood 0.0.22. Zero dependencies
+beyond Blood std. Every source file stays under 800 lines.
+
+Slice 10a is the pure core-types and store-models slice of parcel 10,
+disjoint from parcel 9 appstate: no appstate sync, `AppSyncStore`,
+`AppStateSyncKey`, WASA roots, or labels enter here. In scope, from
+`wacore/src/types` and `wacore/src/store` at the pin:
+
+- `types/jid.rs`: Signal and protocol address rendering (legacy `c.us`
+  mapping), status and PQ scoped session names, ADV account JID, lock
+  ordering, user and device sort-dedup, sender-key names. The JID and
+  server model itself follows `wacore/binary/src/jid.rs` as parcel 8
+  sealed it, plus `user_server`, hosting, and `identity_agent`.
+- `types/lid_pn.rs`: `LearningSource` wire table with the `other`
+  default, `LidPnEntry`, heap byte count. The live constructor needs
+  `std.sys.Clock`; the timestamped core stays pure.
+- `types/presence.rs`: `PresenceStatus`, `ChatActivity` serde names
+  and default, `ReceiptType` wire and serde names kept apart, with the
+  `Other` payload preserved verbatim.
+- `types/wire_enums.rs`: `StanzaMessageType`, `PollType`,
+  `EncMediaType`, `DecryptFailMode`, `MemberAddMode`,
+  `MemberShareHistoryMode`, `DisallowedListAction`,
+  `GroupParticipantType`, receipt mode bits. Fallback and default
+  arms keep the oracle asymmetry per enum.
+- `types/message_secret.rs`: 32 byte validated secret, redacted
+  debug form, typed length error carrying only the length.
+- `store/error.rs`: `StoreError` taxonomy and messages, and the
+  busy-or-locked classification over an explicit source chain.
+- `store/cache.rs`: `CacheStore` as a Blood service effect with an
+  in-memory layer; TTL expiry is a pure core over explicit seconds,
+  the live forms need `std.sys.Clock`.
+- `store/traits.rs` pure models only: `PackedPreKeys`, Kyber prekey
+  row and set plan, `StoredMessageSecret`, `LidPnMappingEntry`,
+  `TcTokenEntry`, `MsgSecretEntry` with its expiry and timestamp
+  merges, `DeviceInfo`, `DeviceListRecord`, `DeviceAccountTypeUpdate`,
+  pending-inbound revision, mutation and group-sender selection, and
+  `StoredLinkPreviewSettings`. The async store traits themselves,
+  `Device`, commands, persistence, in-memory and signal-cache backends
+  stay for later parcel 10 slices, as do send, mobile, history sync,
+  media, and the session and sync engines.
