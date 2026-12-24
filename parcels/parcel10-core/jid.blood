@@ -1,0 +1,724 @@
+namespace parcel10_core
+
+@derive(Copy, Eq)
+pub enum Server {
+    Pn,
+    Lid,
+    Group,
+    Broadcast,
+    Newsletter,
+    Hosted,
+    HostedLid,
+    Messenger,
+    Interop,
+    Bot,
+    Call,
+}
+
+pub fn Server.wire(s: Server) -> str {
+    match s {
+        Server.Pn => "s.whatsapp.net",
+        Server.Lid => "lid",
+        Server.Group => "g.us",
+        Server.Broadcast => "broadcast",
+        Server.Newsletter => "newsletter",
+        Server.Hosted => "hosted",
+        Server.HostedLid => "hosted.lid",
+        Server.Messenger => "msgr",
+        Server.Interop => "interop",
+        Server.Bot => "bot",
+        Server.Call => "call",
+    }
+}
+
+pub fn Server.renders_agent(s: Server) -> bool {
+    match s {
+        Server.Pn => false,
+        Server.Lid => false,
+        Server.Hosted => false,
+        Server.HostedLid => false,
+        _ => true,
+    }
+}
+
+pub fn Server.is_pn_family(s: Server) -> bool {
+    match s {
+        Server.Pn => true,
+        Server.Hosted => true,
+        _ => false,
+    }
+}
+
+pub fn Server.is_lid_family(s: Server) -> bool {
+    match s {
+        Server.Lid => true,
+        Server.HostedLid => true,
+        _ => false,
+    }
+}
+
+priv fn server_known(s: str) -> Option<Server> {
+    match s {
+        "s.whatsapp.net" => Option.Some(Server.Pn),
+        "c.us" => Option.Some(Server.Pn),
+        "lid" => Option.Some(Server.Lid),
+        "g.us" => Option.Some(Server.Group),
+        "broadcast" => Option.Some(Server.Broadcast),
+        "newsletter" => Option.Some(Server.Newsletter),
+        "hosted" => Option.Some(Server.Hosted),
+        "hosted.lid" => Option.Some(Server.HostedLid),
+        "msgr" => Option.Some(Server.Messenger),
+        "interop" => Option.Some(Server.Interop),
+        "bot" => Option.Some(Server.Bot),
+        "call" => Option.Some(Server.Call),
+        _ => Option.None,
+    }
+}
+
+pub struct Jid {
+    pub user: str,
+    pub server: Server,
+    pub agent: u8,
+    pub device: u16,
+    pub integrator: u16,
+}
+
+pub fn Jid.render(j: Jid) -> str {
+    if j.user.is_empty() {
+        return j.server.wire()
+    }
+    let out = j.user.clone()
+    if j.agent > 0 && j.server.renders_agent() {
+        out.push(".${j.agent}")
+    }
+    if j.device > 0 {
+        out.push(":${j.device}")
+    }
+    out.push("@${j.server.wire()}")
+    out
+}
+
+pub fn Jid.phash_form(j: Jid) -> str {
+    if j.user.is_empty() {
+        return j.server.wire()
+    }
+    "${j.user}.0:${j.device}@${j.server.wire()}"
+}
+
+pub fn Jid.is_pn_family(j: Jid) -> bool {
+    j.server.is_pn_family()
+}
+
+pub fn Jid.is_lid_family(j: Jid) -> bool {
+    j.server.is_lid_family()
+}
+
+pub fn Jid.is_group(j: Jid) -> bool {
+    match j.server {
+        Server.Group => true,
+        _ => false,
+    }
+}
+
+pub fn Jid.is_newsletter(j: Jid) -> bool {
+    match j.server {
+        Server.Newsletter => true,
+        _ => false,
+    }
+}
+
+pub fn Jid.is_status_broadcast(j: Jid) -> bool {
+    match j.server {
+        Server.Broadcast => j.user == "status",
+        _ => false,
+    }
+}
+
+pub fn Jid.is_bot(j: Jid) -> bool {
+    match j.server {
+        Server.Bot => true,
+        Server.Pn => j.device == 0 && (j.user.starts_with("1313555") || j.user.starts_with("131655500")),
+        _ => false,
+    }
+}
+
+pub fn jid_eq(a: Jid, b: Jid) -> bool {
+    a.user == b.user && a.server == b.server && a.device == b.device && a.integrator == b.integrator && (!a.server.renders_agent() || a.agent == b.agent)
+}
+
+pub fn jid_same_user(a: Jid, b: Jid) -> bool {
+    a.user == b.user
+}
+
+pub fn jid_matches_user_or_lid(j: Jid, own: Jid, own_lid: Option<Jid>) -> bool {
+    if jid_same_user(j, own) {
+        return true
+    }
+    match own_lid {
+        Option.Some(l) => jid_same_user(j, l),
+        Option.None => false,
+    }
+}
+
+pub fn jid_to_non_ad(j: Jid) -> Jid {
+    Jid { user: j.user.clone(), server: j.server, agent: 0, device: 0, integrator: j.integrator }
+}
+
+priv fn parse_u16_fast(s: str) -> Option<u16> {
+    let t = s
+    if t.starts_with("+") {
+        t = t[1..t.len()]
+    }
+    if t.is_empty() {
+        return Option.None
+    }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        acc = acc * 10 + (c - 48).to_u64()
+        if acc > 65535 {
+            return Option.None
+        }
+    }
+    Option.Some(acc.to_u16())
+}
+
+priv fn parse_u16_rust(s: str) -> u16 fails { JidError } {
+    if s.is_empty() {
+        fail JidError.Parse("Empty".clone())
+    }
+    let t = s
+    if t.starts_with("+") {
+        t = t[1..t.len()]
+    }
+    if t.is_empty() {
+        fail JidError.Parse("InvalidDigit".clone())
+    }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 48 || c > 57 {
+            fail JidError.Parse("InvalidDigit".clone())
+        }
+        acc = acc * 10 + (c - 48).to_u64()
+        if acc > 65535 {
+            fail JidError.Parse("PosOverflow".clone())
+        }
+    }
+    acc.to_u16()
+}
+
+priv fn rust_u16_ok(s: str) -> Option<u16> {
+    try { Option.Some(parse_u16_rust(s)?) } catch { _ => Option.None }
+}
+
+priv fn last_byte_pos(s: str, b: u8) -> Option<u64> {
+    let found: u64 = 0
+    let seen = false
+    for i in 0..s.len() {
+        if s.byte(i) == b {
+            found = i
+            seen = true
+        }
+    }
+    if seen {
+        Option.Some(found)
+    } else {
+        Option.None
+    }
+}
+
+priv fn find_at(s: str) -> Option<u64> {
+    try { Option.Some(s.find("@")?) } catch { _ => Option.None }
+}
+
+priv fn fast_device(s: str) -> u16 {
+    match parse_u16_fast(s) {
+        Option.Some(v) => v,
+        Option.None => 0,
+    }
+}
+
+priv fn unknown_server(server: str) -> JidError {
+    JidError.InvalidFormat("unknown server (${server.len()} bytes)")
+}
+
+priv fn parse_fallback(user_part: str, server_str: str) -> Jid fails { JidError } {
+    if user_part.is_empty() {
+        match server_known(server_str) {
+            Option.None => fail unknown_server(server_str),
+            Option.Some(_) => {}
+        }
+    }
+    if server_str == "lid" {
+        let user = user_part
+        let device: u16 = 0
+        match last_byte_pos(user_part, 58) {
+            Option.Some(pos) => {
+                device = parse_u16_rust(user_part[pos + 1..user_part.len()])?
+                user = user_part[0..pos]
+            },
+            Option.None => {}
+        }
+        return Jid { user: user.clone(), server: Server.Lid, agent: 0, device, integrator: 0 }
+    }
+    let user = user_part
+    let device: u16 = 0
+    let agent: u8 = 0
+    match last_byte_pos(user, 58) {
+        Option.Some(pos) => {
+            device = parse_u16_rust(user[pos + 1..user.len()])?
+            user = user[0..pos]
+        },
+        Option.None => {}
+    }
+    match last_byte_pos(user, 46) {
+        Option.Some(pos) => {
+            match rust_u16_ok(user[pos + 1..user.len()]) {
+                Option.Some(v) => {
+                    if v > 255 {
+                        fail JidError.InvalidFormat("Agent component out of range: ${v}")
+                    }
+                    user = user[0..pos]
+                    agent = v.to_u8()
+                },
+                Option.None => {}
+            }
+        },
+        Option.None => {}
+    }
+    let server = match server_known(server_str) {
+        Option.Some(sv) => sv,
+        Option.None => fail unknown_server(server_str),
+    }
+    Jid { user: user.clone(), server, agent, device, integrator: 0 }
+}
+
+pub fn parse_jid(s: str) -> Jid fails { JidError } {
+    match find_at(s) {
+        Option.None => parse_fallback("", s)?,
+        Option.Some(at) => {
+            if at == 0 {
+                return parse_fallback("", s[1..s.len()].clone())?
+            }
+            let user_part = s[0..at]
+            let server_str = s[at + 1..s.len()]
+            let server = match server_known(server_str) {
+                Option.Some(sv) => sv,
+                Option.None => return parse_fallback(user_part.clone(), server_str.clone())?,
+            }
+            if server == Server.Lid {
+                let user = user_part
+                let device: u16 = 0
+                match last_byte_pos(user_part, 58) {
+                    Option.Some(pos) => {
+                        user = user_part[0..pos]
+                        device = fast_device(user_part[pos + 1..user_part.len()])
+                    },
+                    Option.None => {}
+                }
+                return Jid { user: user.clone(), server, agent: 0, device, integrator: 0 }
+            }
+            let before_colon = user_part
+            let device: u16 = 0
+            match last_byte_pos(user_part, 58) {
+                Option.Some(pos) => {
+                    before_colon = user_part[0..pos]
+                    device = fast_device(user_part[pos + 1..user_part.len()])
+                },
+                Option.None => {}
+            }
+            let user = before_colon
+            let agent: u8 = 0
+            match last_byte_pos(before_colon, 46) {
+                Option.Some(pos) => {
+                    match parse_u16_fast(before_colon[pos + 1..before_colon.len()]) {
+                        Option.Some(v) => {
+                            if v <= 255 {
+                                user = before_colon[0..pos]
+                                agent = v.to_u8()
+                            }
+                        },
+                        Option.None => {}
+                    }
+                },
+                Option.None => {}
+            }
+            Jid { user: user.clone(), server, agent, device, integrator: 0 }
+        }
+    }
+}
+
+pub fn empty_jid(server: Server) -> Jid {
+    Jid { user: "", server, agent: 0, device: 0, integrator: 0 }
+}
+
+pub const DEFAULT_USER_SERVER: str = "s.whatsapp.net"
+pub const LEGACY_USER_SERVER: str = "c.us"
+pub const SIGNAL_ADDRESS_CAPACITY: u64 = 64
+pub const SIGNAL_DEVICE_ID: u16 = 0
+
+@derive(Eq)
+pub enum JidError {
+    InvalidFormat(str),
+    Parse(str),
+}
+
+pub fn JidError.code(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(_) => "InvalidFormat",
+        JidError.Parse(_) => "Parse",
+    }
+}
+
+pub fn JidError.message(e: JidError) -> str {
+    match e {
+        JidError.InvalidFormat(s) => "Invalid JID format: ${s}",
+        JidError.Parse(kind) => "Failed to parse component: ${kind}",
+    }
+}
+
+pub fn make_jid(user: str, server: Server, agent: u8, device: u16, integrator: u16) -> Jid {
+    Jid { user: user.clone(), server, agent, device, integrator }
+}
+
+pub fn server_parse_known(s: str) -> Option<Server> {
+    server_known(s)
+}
+
+pub fn Server.user_server(s: Server) -> Server {
+    match s {
+        Server.Hosted => Server.Pn,
+        Server.HostedLid => Server.Lid,
+        _ => s,
+    }
+}
+
+pub fn Server.with_hosting(s: Server, hosted: bool) -> Server {
+    match s {
+        Server.Pn => if hosted { Server.Hosted } else { Server.Pn },
+        Server.Hosted => if hosted { Server.Hosted } else { Server.Pn },
+        Server.Lid => if hosted { Server.HostedLid } else { Server.Lid },
+        Server.HostedLid => if hosted { Server.HostedLid } else { Server.Lid },
+        _ => s,
+    }
+}
+
+pub fn Server.carries_phone_number(s: Server) -> bool {
+    match s {
+        Server.Pn => true,
+        Server.Hosted => true,
+        Server.Messenger => true,
+        Server.Interop => true,
+        _ => false,
+    }
+}
+
+pub fn Jid.is_hosted(j: Jid) -> bool {
+    j.device == 99 || j.server == Server.Hosted || j.server == Server.HostedLid
+}
+
+pub fn Jid.is_empty(j: Jid) -> bool {
+    j.user.is_empty()
+}
+
+pub fn Jid.identity_agent(j: Jid) -> u8 {
+    if j.server.renders_agent() { j.agent } else { 0 }
+}
+
+pub fn Jid.with_device(j: Jid, device: u16) -> Jid {
+    Jid { user: j.user.clone(), server: j.server, agent: j.agent, device, integrator: j.integrator }
+}
+
+pub fn Jid.with_device_hosting(j: Jid, device: u16, hosted: bool) -> Jid {
+    let out = j.with_device(device)
+    out.server = out.server.with_hosting(hosted)
+    out
+}
+
+pub fn Jid.to_non_ad(j: Jid) -> Jid {
+    Jid { user: j.user.clone(), server: j.server, agent: 0, device: 0, integrator: j.integrator }
+}
+
+pub fn Jid.to_user_jid(j: Jid) -> Jid {
+    Jid { user: j.user.clone(), server: j.server.user_server(), agent: 0, device: 0, integrator: j.integrator }
+}
+
+pub fn Jid.non_ad_string(j: Jid) -> str {
+    j.to_non_ad().render()
+}
+
+pub fn Jid.is_same_chat_as(a: Jid, b: Jid) -> bool {
+    a.user == b.user && a.server == b.server && a.integrator == b.integrator && a.identity_agent() == b.identity_agent()
+}
+
+pub fn mapped_server(s: str) -> str {
+    if s == DEFAULT_USER_SERVER { LEGACY_USER_SERVER } else { s.clone() }
+}
+
+pub fn Jid.signal_address(j: Jid) -> str {
+    let out = j.user.clone()
+    if j.device != 0 {
+        out.push(":${j.device}")
+    }
+    out.push("@${mapped_server(j.server.wire())}")
+    out
+}
+
+pub fn Jid.protocol_address(j: Jid) -> str {
+    let out = j.signal_address()
+    out.push(".0")
+    out
+}
+
+pub fn Jid.protocol_address_len_hint(j: Jid) -> u64 {
+    j.user.len() + j.server.wire().len() + 9
+}
+
+priv fn strip_suffix(s: str, suffix: str) -> Option<str> {
+    if s.ends_with(suffix) {
+        Option.Some(s[0..s.len() - suffix.len()].clone())
+    } else {
+        Option.None
+    }
+}
+
+priv fn parse_jid_opt(s: str) -> Option<Jid> {
+    try { Option.Some(parse_jid(s)?) } catch { _ => Option.None }
+}
+
+pub fn status_session_base_name(name: str) -> Option<str> {
+    match strip_suffix(name, "_status") {
+        Option.None => Option.None,
+        Option.Some(ordinary) => {
+            match parse_jid_opt(ordinary.clone()) {
+                Option.Some(j) => {
+                    if j.server == Server.Pn || j.server == Server.Lid {
+                        Option.Some(ordinary)
+                    } else {
+                        Option.None
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+    }
+}
+
+pub fn status_session_name(name: str) -> Option<str> {
+    if name.ends_with("@hosted") || name.ends_with("@hosted.lid") {
+        Option.None
+    } else {
+        let out = name.clone()
+        out.push("_status")
+        Option.Some(out)
+    }
+}
+
+priv fn is_hosted_lid_name(name: str) -> bool {
+    match parse_jid_opt(name) {
+        Option.Some(j) => j.device == 99,
+        Option.None => false,
+    }
+}
+
+pub fn pq_session_name(name: str) -> Option<str> {
+    if !name.ends_with("@lid") || is_hosted_lid_name(name) {
+        Option.None
+    } else {
+        let out = name.clone()
+        out.push("_pq")
+        Option.Some(out)
+    }
+}
+
+pub fn pq_send_name(device: Jid) -> Option<str> {
+    if device.is_bot() || device.is_hosted() {
+        Option.None
+    } else {
+        pq_session_name(device.signal_address())
+    }
+}
+
+pub fn scoped_session_base_name(name: str) -> Option<str> {
+    match strip_suffix(name, "_pq") {
+        Option.Some(ordinary) => {
+            match parse_jid_opt(ordinary.clone()) {
+                Option.Some(j) => {
+                    if j.server == Server.Lid && !is_hosted_lid_name(ordinary.clone()) {
+                        Option.Some(ordinary)
+                    } else {
+                        Option.None
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+        Option.None => status_session_base_name(name),
+    }
+}
+
+pub fn is_pq_session_name(name: str) -> bool {
+    if !name.ends_with("_pq") {
+        return false
+    }
+    match scoped_session_base_name(name) {
+        Option.Some(base) => base.ends_with("@lid"),
+        Option.None => false,
+    }
+}
+
+pub fn scoped_session_names(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    match status_session_name(name) {
+        Option.Some(s) => out.push(s),
+        Option.None => {},
+    }
+    match pq_session_name(name) {
+        Option.Some(s) => out.push(s),
+        Option.None => {},
+    }
+    out
+}
+
+pub fn adv_account_jid(j: Jid) -> Jid {
+    j.with_device_hosting(0, false)
+}
+
+priv fn cmp_str(a: str, b: str) -> i64 {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> i64 {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn cmp_for_lock_order(a: Jid, b: Jid) -> i64 {
+    let first = cmp_str(mapped_server(a.server.user_server().wire()), mapped_server(b.server.user_server().wire()))
+    if first != 0 {
+        return first
+    }
+    let second = cmp_str(a.user.clone(), b.user.clone())
+    if second != 0 {
+        return second
+    }
+    let third = cmp_u64(a.device.to_u64(), b.device.to_u64())
+    if third != 0 {
+        return third
+    }
+    cmp_str(mapped_server(a.server.wire()), mapped_server(b.server.wire()))
+}
+
+priv fn server_rank(s: Server) -> u64 {
+    match s {
+        Server.Pn => 0,
+        Server.Lid => 1,
+        Server.Group => 2,
+        Server.Broadcast => 3,
+        Server.Newsletter => 4,
+        Server.Hosted => 5,
+        Server.HostedLid => 6,
+        Server.Messenger => 7,
+        Server.Interop => 8,
+        Server.Bot => 9,
+        Server.Call => 10,
+    }
+}
+
+priv fn cmp_user_key(a: Jid, b: Jid) -> i64 {
+    let first = cmp_str(a.user.clone(), b.user.clone())
+    if first != 0 {
+        return first
+    }
+    cmp_u64(server_rank(a.server), server_rank(b.server))
+}
+
+priv fn cmp_device_key(a: Jid, b: Jid) -> i64 {
+    let first = cmp_user_key(a.clone(), b.clone())
+    if first != 0 {
+        return first
+    }
+    let second = cmp_u64(a.device.to_u64(), b.device.to_u64())
+    if second != 0 {
+        return second
+    }
+    let third = cmp_u64(a.integrator.to_u64(), b.integrator.to_u64())
+    if third != 0 {
+        return third
+    }
+    cmp_u64(a.identity_agent().to_u64(), b.identity_agent().to_u64())
+}
+
+priv fn sort_jids(jids: Vec<Jid>, by_device: bool) -> Vec<Jid> {
+    let sorted: Vec<Jid> = []
+    for j in jids {
+        let at = sorted.len()
+        for i in 0..sorted.len() {
+            let order = if by_device { cmp_device_key(j.clone(), sorted[i].clone()) } else { cmp_user_key(j.clone(), sorted[i].clone()) }
+            if at == sorted.len() && order < 0 {
+                at = i
+            }
+        }
+        try { sorted.insert(at, j.clone())? } catch { _ => sorted.push(j.clone()) }
+    }
+    sorted
+}
+
+pub fn sort_dedup_by_user(jids: Vec<Jid>) -> Vec<Jid> {
+    let sorted = sort_jids(jids, false)
+    let out: Vec<Jid> = []
+    for j in sorted {
+        let duplicate = if out.is_empty() {
+            false
+        } else {
+            out[out.len() - 1].user == j.user && out[out.len() - 1].server == j.server
+        }
+        if !duplicate {
+            out.push(j.clone())
+        }
+    }
+    out
+}
+
+pub fn sort_dedup_by_device(jids: Vec<Jid>) -> Vec<Jid> {
+    let sorted = sort_jids(jids, true)
+    let out: Vec<Jid> = []
+    for j in sorted {
+        let duplicate = if out.is_empty() {
+            false
+        } else {
+            cmp_device_key(out[out.len() - 1].clone(), j.clone()) == 0
+        }
+        if !duplicate {
+            out.push(j.clone())
+        }
+    }
+    out
+}
+
+pub fn sender_key_name(group: Jid, sender: Jid) -> str {
+    let out = group.render()
+    out.push(":${sender.protocol_address()}")
+    out
+}
+
+pub fn sender_key_name_from_address(group: Jid, sender_address: str) -> str {
+    let out = group.render()
+    out.push(":${sender_address}")
+    out
+}

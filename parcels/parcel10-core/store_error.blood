@@ -1,0 +1,108 @@
+namespace parcel10_core
+
+@derive(Eq)
+pub enum StoreError {
+    Io(str),
+    Serialization(str),
+    Validation(str),
+    InvalidMessageSecret(u64),
+    Connection(str),
+    Database(str),
+    RetriesExhausted(str, u32, str),
+    Migration(str),
+    InvalidConfig(str),
+    DeviceNotFound(i32),
+}
+
+pub fn StoreError.code(e: StoreError) -> str {
+    match e {
+        StoreError.Io(_) => "Io",
+        StoreError.Serialization(_) => "Serialization",
+        StoreError.Validation(_) => "Validation",
+        StoreError.InvalidMessageSecret(_) => "InvalidMessageSecret",
+        StoreError.Connection(_) => "Connection",
+        StoreError.Database(_) => "Database",
+        StoreError.RetriesExhausted(_, _, _) => "RetriesExhausted",
+        StoreError.Migration(_) => "Migration",
+        StoreError.InvalidConfig(_) => "InvalidConfig",
+        StoreError.DeviceNotFound(_) => "DeviceNotFound",
+    }
+}
+
+pub fn StoreError.message(e: StoreError) -> str {
+    match e {
+        StoreError.Io(_) => "I/O error",
+        StoreError.Serialization(_) => "serialization/deserialization error",
+        StoreError.Validation(detail) => "data validation failed: ${detail}",
+        StoreError.InvalidMessageSecret(actual) => "invalid stored message secret: message secret must be 32 bytes, got ${actual}",
+        StoreError.Connection(_) => "database connection error",
+        StoreError.Database(_) => "database operation error",
+        StoreError.RetriesExhausted(op, attempts, _) => "database operation '${op}' exhausted retries after ${attempts} attempts",
+        StoreError.Migration(_) => "migration error",
+        StoreError.InvalidConfig(detail) => "store configuration is invalid: ${detail}",
+        StoreError.DeviceNotFound(id) => "device with ID ${id} not found",
+    }
+}
+
+@derive(Eq)
+pub enum ChainLayer {
+    RetriesExhausted,
+    Database(str),
+    Connection(str),
+    OtherStore(str),
+    Opaque(str),
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 {
+            bytes.push(c + 32)
+        } else {
+            bytes.push(c)
+        }
+    }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn text_indicates_contention(s: str) -> bool {
+    let lowered = ascii_lower(s)
+    lowered.contains("locked") || lowered.contains("busy")
+}
+
+pub fn store_error_is_busy_chain(layers: Vec<ChainLayer>) -> bool {
+    let text_indicates = false
+    for index in 0..layers.len() {
+        let last = index + 1 == layers.len()
+        match layers[index].clone() {
+            ChainLayer.RetriesExhausted => return true,
+            ChainLayer.Database(source) => {
+                if last && text_indicates_contention(source) {
+                    text_indicates = true
+                }
+            },
+            ChainLayer.Connection(source) => {
+                if last && text_indicates_contention(source) {
+                    text_indicates = true
+                }
+            },
+            ChainLayer.OtherStore(_) => return false,
+            ChainLayer.Opaque(message) => {
+                if text_indicates_contention(message) {
+                    text_indicates = true
+                }
+            },
+        }
+    }
+    text_indicates
+}
+
+pub fn store_error_is_busy(e: StoreError) -> bool {
+    match e {
+        StoreError.RetriesExhausted(_, _, _) => true,
+        StoreError.Database(source) => text_indicates_contention(source),
+        StoreError.Connection(source) => text_indicates_contention(source),
+        _ => false,
+    }
+}

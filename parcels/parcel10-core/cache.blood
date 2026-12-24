@@ -1,0 +1,146 @@
+namespace parcel10_core
+
+@derive(Eq)
+pub enum CacheError {
+    Message(str),
+}
+
+pub fn CacheError.message(e: CacheError) -> str {
+    match e {
+        CacheError.Message(detail) => detail.clone(),
+    }
+}
+
+pub fn cache_expiry_at(now_secs: i64, ttl_secs: Option<i64>) -> Option<i64> {
+    match ttl_secs {
+        Option.Some(ttl) => Option.Some(now_secs + ttl),
+        Option.None => Option.None,
+    }
+}
+
+pub fn cache_entry_expired(expires_at: Option<i64>, now_secs: i64) -> bool {
+    match expires_at {
+        Option.Some(at) => now_secs >= at,
+        Option.None => false,
+    }
+}
+
+pub struct CacheEntry {
+    pub value: Vec<u8>,
+    pub expires_at: Option<i64>,
+}
+
+pub service CacheStore {
+    fn get_at(ns: str, key: str, now_secs: i64) -> Option<Vec<u8>>;
+    fn set_at(ns: str, key: str, value: Vec<u8>, ttl_secs: Option<i64>, now_secs: i64);
+    fn delete(ns: str, key: str);
+    fn clear(ns: str);
+    fn entry_count(ns: str, now_secs: i64) -> u64;
+}
+
+pub fn memory_cache() -> std.sync.Shared<std.sync.Mutex<std.Map<str, CacheEntry>>> {
+    std.sync.Shared.new(std.sync.Mutex.new(std.Map.new()))
+}
+
+priv fn cache_full_key(ns: str, key: str) -> str {
+    "${ns}:${key}"
+}
+
+pub layer CacheStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<std.Map<str, CacheEntry>>>,
+): CacheStore {
+    fn get_at(ns: str, key: str, now_secs: i64) -> Option<Vec<u8>> {
+        let full = cache_full_key(ns, key)
+        cell.with_mutex { mut m =>
+            match m.lookup(full.clone()) {
+                Option.Some(entry) => {
+                    if cache_entry_expired(entry.expires_at, now_secs) {
+                        let _removed = m.remove(full)
+                        Option.None
+                    } else {
+                        Option.Some(entry.value.clone())
+                    }
+                },
+                Option.None => Option.None,
+            }
+        }
+    }
+    fn set_at(ns: str, key: str, value: Vec<u8>, ttl_secs: Option<i64>, now_secs: i64) {
+        let full = cache_full_key(ns, key)
+        let entry = CacheEntry { value: value.clone(), expires_at: cache_expiry_at(now_secs, ttl_secs) }
+        cell.with_mutex { mut m => m.insert(full, entry) }
+    }
+    fn delete(ns: str, key: str) {
+        let full = cache_full_key(ns, key)
+        cell.with_mutex { mut m =>
+            let _removed = m.remove(full)
+        }
+    }
+    fn clear(ns: str) {
+        let prefix = "${ns}:"
+        cell.with_mutex { mut m =>
+            let keys = m.keys_view()
+            let doomed: Vec<str> = []
+            for i in 0..keys.len() {
+                if keys[i].starts_with(prefix.clone()) {
+                    doomed.push(keys[i].clone())
+                }
+            }
+            for full in doomed {
+                let _removed = m.remove(full)
+            }
+        }
+    }
+    fn entry_count(ns: str, now_secs: i64) -> u64 {
+        let prefix = "${ns}:"
+        cell.with_mutex { mut m =>
+            let keys = m.keys_view()
+            let count: u64 = 0
+            for i in 0..keys.len() {
+                if keys[i].starts_with(prefix.clone()) {
+                    match m.lookup(keys[i].clone()) {
+                        Option.Some(entry) => {
+                            if !cache_entry_expired(entry.expires_at, now_secs) {
+                                count += 1
+                            }
+                        },
+                        Option.None => {},
+                    }
+                }
+            }
+            count
+        }
+    }
+}
+
+pub fn cache_get_at(ns: str, key: str, now_secs: i64) -> Option<Vec<u8>> needs { CacheStore } {
+    CacheStore.get_at(ns, key, now_secs)
+}
+
+pub fn cache_set_at(ns: str, key: str, value: Vec<u8>, ttl_secs: Option<i64>, now_secs: i64) needs { CacheStore } {
+    CacheStore.set_at(ns, key, value, ttl_secs, now_secs)
+}
+
+pub fn cache_delete(ns: str, key: str) needs { CacheStore } {
+    CacheStore.delete(ns, key)
+}
+
+pub fn cache_clear(ns: str) needs { CacheStore } {
+    CacheStore.clear(ns)
+}
+
+pub fn cache_entry_count(ns: str, now_secs: i64) -> u64 needs { CacheStore } {
+    CacheStore.entry_count(ns, now_secs)
+}
+
+priv fn wall_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000
+}
+
+pub fn cache_get(ns: str, key: str) -> Option<Vec<u8>> needs { CacheStore, std.sys.Clock } {
+    CacheStore.get_at(ns, key, wall_secs())
+}
+
+pub fn cache_set(ns: str, key: str, value: Vec<u8>, ttl_secs: Option<i64>) needs { CacheStore, std.sys.Clock } {
+    CacheStore.set_at(ns, key, value, ttl_secs, wall_secs())
+}

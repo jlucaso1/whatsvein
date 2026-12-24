@@ -1,0 +1,440 @@
+namespace parcel10_core
+
+pub struct KyberPreKeyRow {
+    pub id: u32,
+    pub record: Vec<u8>,
+    pub last_resort: bool,
+    pub uploaded: bool,
+    pub created_at_ms: i64,
+}
+
+pub fn kyber_pre_key_row_debug(row: KyberPreKeyRow) -> str {
+    "KyberPreKeyRow { id: ${row.id}, last_resort: ${row.last_resort}, uploaded: ${row.uploaded}, created_at_ms: ${row.created_at_ms}, .. }"
+}
+
+pub struct KyberSetPlan {
+    pub start: u32,
+    pub max_keys: u32,
+    pub batch: u32,
+}
+
+pub struct PackedPreKeys {
+    pub first: u32,
+    pub bytes: Vec<u8>,
+    pub ends: Vec<u32>,
+}
+
+priv const PACKED_REMOVED: u32 = 2147483648
+
+pub fn packed_pre_keys_new(first: u32, bytes: Vec<u8>, ends: Vec<u32>) -> PackedPreKeys fails { StoreError } {
+    let invalid = ends.is_empty() || ends[0] == 0
+    if !invalid {
+        if ends[ends.len() - 1].to_u64() != bytes.len() {
+            invalid = true
+        }
+        if bytes.len() >= PACKED_REMOVED.to_u64() {
+            invalid = true
+        }
+        for i in 1..ends.len() {
+            if ends[i - 1] >= ends[i] {
+                invalid = true
+            }
+        }
+        if first.to_u64() + ends.len() - 1 > 4294967295 {
+            invalid = true
+        }
+    }
+    if invalid {
+        fail StoreError.Validation("invalid packed prekey batch")
+    }
+    PackedPreKeys { first, bytes: bytes.clone(), ends: ends.clone() }
+}
+
+pub fn packed_len(batch: PackedPreKeys) -> u64 {
+    batch.ends.len()
+}
+
+priv fn packed_range(batch: PackedPreKeys, index: u64) -> Option<(u64, u64)> {
+    if index >= batch.ends.len() {
+        return Option.None
+    }
+    let end = batch.ends[index]
+    if end & PACKED_REMOVED != 0 {
+        return Option.None
+    }
+    let start = if index == 0 {
+        0
+    } else {
+        (batch.ends[index - 1] & 2147483647).to_u64()
+    }
+    Option.Some((start, end.to_u64()))
+}
+
+pub fn packed_get(batch: PackedPreKeys, index: u64) -> Option<Vec<u8>> {
+    match packed_range(batch.clone(), index) {
+        Option.Some(range) => Option.Some(batch.bytes.slice(range.0, range.1)),
+        Option.None => Option.None,
+    }
+}
+
+pub fn packed_remove(batch: PackedPreKeys, index: u64) -> (PackedPreKeys, bool) {
+    if index >= batch.ends.len() {
+        return (batch.clone(), false)
+    }
+    let was_removed = batch.ends[index] & PACKED_REMOVED != 0
+    let ends = batch.ends.clone()
+    ends[index] = ends[index] | PACKED_REMOVED
+    (PackedPreKeys { first: batch.first, bytes: batch.bytes.clone(), ends }, !was_removed)
+}
+
+pub fn packed_records(batch: PackedPreKeys) -> Vec<(u32, Vec<u8>)> {
+    let out: Vec<(u32, Vec<u8>)> = []
+    for i in 0..batch.ends.len() {
+        match packed_get(batch.clone(), i) {
+            Option.Some(record) => out.push((batch.first + i.to_u32(), record)),
+            Option.None => {},
+        }
+    }
+    out
+}
+
+pub fn packed_last_present(batch: PackedPreKeys) -> Option<u64> {
+    let found: Option<u64> = Option.None
+    for i in 0..batch.ends.len() {
+        if batch.ends[i] & PACKED_REMOVED == 0 {
+            found = Option.Some(i)
+        }
+    }
+    found
+}
+
+pub fn packed_heap_bytes(batch: PackedPreKeys) -> u64 {
+    batch.bytes.len() + batch.ends.len() * 4
+}
+
+pub fn packed_compact_sparse(batch: PackedPreKeys) -> PackedPreKeys {
+    let live_bytes: u64 = 0
+    for record in packed_records(batch.clone()) {
+        live_bytes += record.1.len()
+    }
+    if live_bytes > batch.bytes.len() / 2 {
+        return batch.clone()
+    }
+    let payload: Vec<u8> = []
+    let ends: Vec<u32> = []
+    let start: u64 = 0
+    for i in 0..batch.ends.len() {
+        let marker = batch.ends[i]
+        let end = (marker & 2147483647).to_u64()
+        let removed = marker & PACKED_REMOVED
+        if removed == 0 {
+            for k in start..end {
+                payload.push(batch.bytes[k])
+            }
+        }
+        ends.push(payload.len().to_u32() | removed)
+        start = end
+    }
+    PackedPreKeys { first: batch.first, bytes: payload, ends }
+}
+
+pub struct StoredMessageSecret {
+    pub secret: MessageSecret,
+    pub message_ts: Option<i64>,
+}
+
+pub fn stored_message_secret_new(secret: MessageSecret, message_ts: Option<i64>) -> StoredMessageSecret {
+    let filtered: Option<i64> = match message_ts {
+        Option.Some(ts) => if ts == 0 { Option.None } else { Option.Some(ts) },
+        Option.None => Option.None,
+    }
+    StoredMessageSecret { secret: secret.clone(), message_ts: filtered }
+}
+
+pub fn stored_message_secret_from_bytes(data: Vec<u8>, message_ts: i64) -> StoredMessageSecret fails { StoreError } {
+    let secret = try { message_secret_try_from(data)? } catch { e => fail StoreError.InvalidMessageSecret(e.actual()) }
+    stored_message_secret_new(secret, Option.Some(message_ts))
+}
+
+pub struct LidPnMappingEntry {
+    pub lid: str,
+    pub phone_number: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub learning_source: str,
+}
+
+pub struct TcTokenEntry {
+    pub token: Vec<u8>,
+    pub token_timestamp: i64,
+    pub sender_timestamp: Option<i64>,
+}
+
+pub struct MsgSecretEntry {
+    pub chat: str,
+    pub sender: str,
+    pub msg_id: str,
+    pub secret: [u8; 32],
+    pub expires_at: i64,
+    pub message_ts: i64,
+}
+
+pub fn msg_secret_sender_id_for(chat: Jid, chat_id: str, sender: Jid) -> str {
+    if sender.is_same_chat_as(chat) {
+        chat_id
+    } else {
+        sender.non_ad_string()
+    }
+}
+
+pub fn msg_secret_entry_new(chat: Jid, sender: Jid, msg_id: str, secret: [u8; 32], expires_at: i64, message_ts: i64) -> MsgSecretEntry {
+    let chat_id = chat.non_ad_string()
+    let sender_id = msg_secret_sender_id_for(chat, chat_id.clone(), sender)
+    MsgSecretEntry { chat: chat_id, sender: sender_id, msg_id: msg_id.clone(), secret, expires_at, message_ts }
+}
+
+pub fn merge_msg_secret_expiry(existing: i64, incoming: i64) -> i64 {
+    if existing == 0 || incoming == 0 {
+        0
+    } else if existing > incoming {
+        existing
+    } else {
+        incoming
+    }
+}
+
+pub fn merge_msg_secret_message_ts(existing: i64, incoming: i64) -> i64 {
+    if existing > incoming { existing } else { incoming }
+}
+
+pub struct DeviceInfo {
+    pub id: u16,
+    pub flags: u8,
+    pub key: u32,
+}
+
+pub fn device_info_new(device_id: u16, key_index: Option<u32>) -> DeviceInfo {
+    match key_index {
+        Option.Some(index) => DeviceInfo { id: device_id, flags: 2, key: index },
+        Option.None => DeviceInfo { id: device_id, flags: 0, key: 0 },
+    }
+}
+
+pub fn DeviceInfo.with_hosting(info: DeviceInfo, hosted: bool) -> DeviceInfo {
+    let flags = if hosted { info.flags | 1 } else { info.flags & 254 }
+    DeviceInfo { id: info.id, flags, key: info.key }
+}
+
+pub fn DeviceInfo.device_id(info: DeviceInfo) -> u16 {
+    info.id
+}
+
+pub fn DeviceInfo.key_index(info: DeviceInfo) -> Option<u32> {
+    if info.flags & 2 != 0 {
+        Option.Some(info.key)
+    } else {
+        Option.None
+    }
+}
+
+pub fn DeviceInfo.is_hosted(info: DeviceInfo) -> bool {
+    info.flags & 1 != 0
+}
+
+pub struct DeviceListRecord {
+    pub user: str,
+    pub devices: Vec<DeviceInfo>,
+    pub timestamp: i64,
+    pub phash: Option<str>,
+    pub raw_id: Option<u32>,
+}
+
+pub fn device_list_heap_bytes(record: DeviceListRecord) -> u64 {
+    let phash_len = match record.phash {
+        Option.Some(p) => p.len(),
+        Option.None => 0,
+    }
+    record.user.len() + record.devices.len() * 8 + phash_len
+}
+
+pub fn device_list_with_devices(record: DeviceListRecord, devices: Vec<DeviceInfo>) -> DeviceListRecord {
+    DeviceListRecord {
+        user: record.user.clone(),
+        devices: devices.clone(),
+        timestamp: record.timestamp,
+        phash: record.phash.clone(),
+        raw_id: record.raw_id,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AdvEncryptionType {
+    E2ee,
+    Hosted,
+    NonE2ee,
+}
+
+pub fn AdvEncryptionType.wire(t: AdvEncryptionType) -> u32 {
+    match t {
+        AdvEncryptionType.E2ee => 0,
+        AdvEncryptionType.Hosted => 1,
+        AdvEncryptionType.NonE2ee => 2,
+    }
+}
+
+pub fn AdvEncryptionType.parse_known(v: u32) -> Option<AdvEncryptionType> {
+    match v {
+        0 => Option.Some(AdvEncryptionType.E2ee),
+        1 => Option.Some(AdvEncryptionType.Hosted),
+        2 => Option.Some(AdvEncryptionType.NonE2ee),
+        _ => Option.None,
+    }
+}
+
+@derive(Eq)
+pub enum DeviceAccountTypeUpdate {
+    Preserve,
+    Store(AdvEncryptionType),
+    Clear,
+}
+
+pub fn device_account_type_update_code(update: DeviceAccountTypeUpdate) -> str {
+    match update {
+        DeviceAccountTypeUpdate.Preserve => "Preserve",
+        DeviceAccountTypeUpdate.Store(_) => "Store",
+        DeviceAccountTypeUpdate.Clear => "Clear",
+    }
+}
+
+pub struct PendingInboundRevision {
+    pub digest_value: Option<[u8; 32]>,
+}
+
+pub fn pending_revision_missing() -> PendingInboundRevision {
+    PendingInboundRevision { digest_value: Option.None }
+}
+
+pub fn pending_revision_for_bytes(data: Vec<u8>) -> PendingInboundRevision {
+    PendingInboundRevision { digest_value: Option.Some(std.crypto.sha256(data)) }
+}
+
+pub fn PendingInboundRevision.digest(revision: PendingInboundRevision) -> Option<[u8; 32]> {
+    revision.digest_value
+}
+
+pub fn pending_revision_eq(a: PendingInboundRevision, b: PendingInboundRevision) -> bool {
+    match a.digest_value {
+        Option.None => b.digest_value.is_none(),
+        Option.Some(left) => {
+            match b.digest_value {
+                Option.None => false,
+                Option.Some(right) => {
+                    let same = true
+                    for i in 0..32 {
+                        if left[i] != right[i] {
+                            same = false
+                        }
+                    }
+                    same
+                },
+            }
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PendingInboundMutation {
+    Applied,
+    Conflict,
+}
+
+pub fn PendingInboundMutation.code(m: PendingInboundMutation) -> str {
+    match m {
+        PendingInboundMutation.Applied => "Applied",
+        PendingInboundMutation.Conflict => "Conflict",
+    }
+}
+
+pub fn pending_group_sender(senders: Vec<Option<str>>, sender: str) -> Option<str> fails { StoreError } {
+    if sender.len() > 128 {
+        fail StoreError.Validation("group pending sender exceeds bound")
+    }
+    let canonical = try { parse_jid(sender.clone())?.to_non_ad() } catch { _ => fail StoreError.Validation("invalid group pending sender") }
+    let selected: Option<str> = Option.None
+    for index in 0..senders.len() {
+        if index >= 400 {
+            fail StoreError.Validation("pending group sender count exceeds bound")
+        }
+        let spelling = match senders[index].clone() {
+            Option.Some(value) => {
+                if value.len() > 128 {
+                    fail StoreError.Validation("pending group sender metadata exceeds bound")
+                }
+                value
+            },
+            Option.None => fail StoreError.Validation("pending group sender metadata exceeds bound"),
+        }
+        let physical = try { parse_jid(spelling.clone())? } catch { _ => fail StoreError.Validation("invalid pending group sender metadata") }
+        if jid_eq(physical.to_non_ad(), canonical.clone()) {
+            if selected.is_some() {
+                fail StoreError.Validation("ambiguous pending group sender aliases")
+            }
+            selected = Option.Some(spelling)
+        }
+    }
+    selected
+}
+
+pub struct StoredLinkPreviewSettings {
+    pub disabled: Option<bool>,
+    pub disabled_at_ms: i64,
+    pub flags: u8,
+    pub flags_at_ms: i64,
+}
+
+pub fn stored_link_preview_settings_default() -> StoredLinkPreviewSettings {
+    StoredLinkPreviewSettings { disabled: Option.None, disabled_at_ms: 0, flags: 0, flags_at_ms: 0 }
+}
+
+pub fn record_link_previews_disabled(settings: StoredLinkPreviewSettings, disabled: bool, at_ms: i64) -> (StoredLinkPreviewSettings, bool) {
+    if settings.disabled.is_some() && at_ms < settings.disabled_at_ms {
+        return (settings.clone(), false)
+    }
+    let out = StoredLinkPreviewSettings { disabled: Option.Some(disabled), disabled_at_ms: at_ms, flags: settings.flags, flags_at_ms: settings.flags_at_ms }
+    (out, true)
+}
+
+pub fn primary_link_preview_support(settings: StoredLinkPreviewSettings) -> Option<(bool, bool)> {
+    if settings.flags & 1 != 0 {
+        Option.Some((settings.flags & 2 != 0, settings.flags & 4 != 0))
+    } else {
+        Option.None
+    }
+}
+
+pub fn link_preview_bootstrapped(settings: StoredLinkPreviewSettings) -> bool {
+    settings.flags & 8 != 0
+}
+
+pub fn mark_link_preview_bootstrapped(settings: StoredLinkPreviewSettings) -> (StoredLinkPreviewSettings, bool) {
+    if link_preview_bootstrapped(settings.clone()) {
+        return (settings.clone(), false)
+    }
+    let out = StoredLinkPreviewSettings { disabled: settings.disabled, disabled_at_ms: settings.disabled_at_ms, flags: settings.flags | 8, flags_at_ms: settings.flags_at_ms }
+    (out, true)
+}
+
+pub fn record_primary_link_preview_flags(settings: StoredLinkPreviewSettings, link_preview: bool, hq_thumbnail: bool, at_ms: i64) -> (StoredLinkPreviewSettings, bool) {
+    if settings.flags & 1 != 0 && at_ms < settings.flags_at_ms {
+        return (settings.clone(), false)
+    }
+    let flags = (settings.flags & 8) | 1
+    if link_preview {
+        flags = flags | 2
+    }
+    if hq_thumbnail {
+        flags = flags | 4
+    }
+    let out = StoredLinkPreviewSettings { disabled: settings.disabled, disabled_at_ms: settings.disabled_at_ms, flags, flags_at_ms: at_ms }
+    (out, true)
+}

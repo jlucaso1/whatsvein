@@ -1,0 +1,85 @@
+namespace parcel10_core
+
+test "signal address maps the phone server to c.us" {
+    let jid = parse_jid("15550000001:33@s.whatsapp.net")?
+    assert jid.signal_address() == "15550000001:33@c.us"
+    assert jid.protocol_address() == "15550000001:33@c.us.0"
+    let lid = parse_jid("123456789:33@lid")?
+    assert lid.signal_address() == "123456789:33@lid"
+}
+
+test "pq sessions live beside plain lid sessions only" {
+    let lid = make_jid("100000000000180", Server.Lid, 0, 3, 0)
+    assert pq_send_name(lid) == Option.Some("100000000000180:3@lid_pq")
+    let hosted = lid.with_device_hosting(99, true)
+    assert pq_send_name(hosted).is_none()
+    assert scoped_session_base_name("12025550180@c.us_pq").is_none()
+}
+
+test "receipt wire and serde names stay apart" {
+    assert receipt_eq(ReceiptType.parse(""), ReceiptType.Delivered)
+    assert ReceiptType.parse("ReadSelf").wire() == "ReadSelf"
+    assert ReceiptType.serde_name(ReceiptType.ReadSelf) == "ReadSelf"
+    assert ReceiptType.parse_serde("read-self", Option.None).is_none()
+}
+
+test "learning source defaults unknown to other" {
+    assert LearningSource.parse("unknown") == LearningSource.Other
+    assert LearningSource.parse_known("unknown").is_none()
+    assert LearningSource.parse("usync") == LearningSource.Usync
+}
+
+test "message secret debug is redacted" {
+    let secret = message_secret_from_bytes([177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177, 177])
+    assert secret_debug(secret) == "MessageSecret([REDACTED])"
+    let bad = try { secret_debug(message_secret_try_from([1, 2])?) } catch { e => e.message() }
+    assert bad == "message secret must be 32 bytes, got 2"
+}
+
+test "busy chain classification" {
+    assert store_error_is_busy_chain([ChainLayer.Database("wrap"), ChainLayer.Opaque("database is LOCKED")])
+    assert store_error_is_busy_chain([ChainLayer.Database("locked"), ChainLayer.OtherStore("Validation")]) == false
+    assert store_error_is_busy(StoreError.RetriesExhausted("put", 3, "locked"))
+}
+
+test "packed prekeys records and removal" {
+    let batch = packed_pre_keys_new(10, [170, 187, 204], [1, 3])?
+    assert packed_len(batch) == 2
+    let removed = packed_remove(batch, 0)
+    assert removed.1
+    assert packed_records(removed.0).len() == 1
+    let bad = try { packed_len(packed_pre_keys_new(1, [1], [2])?).to_i64() } catch { e => if e.code() == "Validation" { -1 } else { -2 } }
+    assert bad == -1
+}
+
+test "device info zero key index is not absent" {
+    assert DeviceInfo.key_index(device_info_new(3, Option.Some(0))) == Option.Some(0)
+    assert DeviceInfo.key_index(device_info_new(3, Option.None)).is_none()
+}
+
+test "link preview older writes do not regress" {
+    let start = stored_link_preview_settings_default()
+    let first = record_link_previews_disabled(start, true, 100)
+    assert first.1
+    let stale = record_link_previews_disabled(first.0, false, 99)
+    assert stale.1 == false
+    assert stale.0.disabled == Option.Some(true)
+}
+
+test "cache memory layer expires by ttl" {
+    provide { CacheStore.Memory(memory_cache()) } {
+        cache_set_at("group", "a", [1], Option.Some(10), 100)
+        assert cache_get_at("group", "a", 109).is_some()
+        assert cache_get_at("group", "a", 110).is_none()
+        assert cache_entry_count("group", 110) == 0
+    }
+}
+
+test "dedup collapses inert agents only" {
+    let plain = make_jid("123456789012345", Server.Lid, 0, 33, 0)
+    let agent = make_jid("123456789012345", Server.Lid, 1, 33, 0)
+    assert sort_dedup_by_device([plain, agent]).len() == 1
+    let bot_a = make_jid("123456789", Server.Bot, 1, 0, 0)
+    let bot_b = make_jid("123456789", Server.Bot, 2, 0, 0)
+    assert sort_dedup_by_device([bot_a, bot_b]).len() == 2
+}
