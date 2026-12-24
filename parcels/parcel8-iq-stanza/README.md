@@ -9,7 +9,7 @@ group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
 prekeys, usync, AB props with the catalog and stream consume,
-MEX response parse with detailed retry hints and query build),
+MEX response parse with detailed retry hints and query build, bot list and business profile),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -78,6 +78,10 @@ Std and official Blood packages only. No third-party dependencies.
 - `mex_parse.blood` - MEX response JSON decode, data value conversion, plain and detailed parses.
 - `mex_specs.blood` - MEX query spec build and parse forms, detailed spec wrapper.
 - `mex_tests.blood` - MEX build, parse, fatal hint and direct parse tests.
+- `bot.blood` - bot list theme, entry, section, default and list nodes, get bot list spec, Muse helpers.
+- `hatch.blood` - Hatch bot profile AB prop parse, secure media and identity update decode.
+- `business.blood` - business profile read spec and parse, day and hour mode wire enums.
+- `business_update.blood` - business profile update validation and build, cover photo and catalog specs.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

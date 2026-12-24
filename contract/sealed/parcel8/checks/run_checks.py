@@ -1221,7 +1221,7 @@ class Fixtures:
         self.constants = None
         for name in ("constants", "jids", "infoquery", "specs", "mediaconn",
                      "newsletter", "chatstate", "stanza_helpers", "wire_tags",
-                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex"):
+                     "message_stanza", "errors", "tctoken", "receipt", "groups", "groupnotif", "devicenotif", "businessnotif", "privacy", "blocklist", "contacts", "prekeys", "usync", "props", "mex", "bot", "business"):
             path = self.dir / f"{name}.json"
             if not path.is_file():
                 continue
@@ -4622,6 +4622,372 @@ def gen_slice8b(fx: Fixtures, check: dict) -> list[str]:
     raise ValueError(f"unknown slice8b kind {kind}")
 
 
+S9A_HELPERS = r"""
+priv fn s9_theme_key(t: parcel8_iq_stanza.BotTheme) -> str {
+    "${t.mode.wire()}:${t.mode.debug()}:${ostr(t.background)}:${ostr(t.primary_text)}:${ostr(t.secondary_text)}"
+}
+
+priv fn s9_entry_key(e: parcel8_iq_stanza.BotListEntry) -> str {
+    let themes = ""
+    for t in e.themes.clone() {
+        if themes.len() > 0 { themes.push("#") }
+        themes.push(s9_theme_key(t.clone()))
+    }
+    "${e.jid.render()},${e.persona_id},${ostr(e.card_title)},${ou64(e.count)},${themes}"
+}
+
+priv fn s9_section_key(s: parcel8_iq_stanza.BotListSection) -> str {
+    let bots = ""
+    for b in s.bots.clone() {
+        if bots.len() > 0 { bots.push(";") }
+        bots.push(s9_entry_key(b.clone()))
+    }
+    let disp_wire = match s.display_type.clone() {
+        Option.Some(d) => d.wire(),
+        Option.None => "null",
+    }
+    let disp_debug = match s.display_type.clone() {
+        Option.Some(d) => d.debug(),
+        Option.None => "null",
+    }
+    "${ostr(s.name)}^${s.section_type.wire()}^${s.section_type.debug()}^${disp_wire}^${disp_debug}^${bots}"
+}
+
+priv fn s9_default_key(d: parcel8_iq_stanza.BotDefault) -> str {
+    "${d.jid.render()},${d.persona_id}"
+}
+
+priv fn s9_list_key(l: parcel8_iq_stanza.BotList) -> str {
+    let sections = ""
+    for s in l.sections.clone() {
+        if sections.len() > 0 { sections.push("~") }
+        sections.push(s9_section_key(s.clone()))
+    }
+    let dflt = match l.default_bot.clone() {
+        Option.Some(d) => s9_default_key(d.clone()),
+        Option.None => "null",
+    }
+    "${l.version.wire()}|${l.version.debug()}|${ostr(l.bhash)}|${dflt}|${sections}"
+}
+
+priv fn s9_flatten_key(l: parcel8_iq_stanza.BotList) -> str {
+    let entries = ""
+    for e in parcel8_iq_stanza.bot_list_flatten(l.clone()) {
+        if entries.len() > 0 { entries.push(";") }
+        entries.push(s9_entry_key(e.clone()))
+    }
+    "${entries}|${ojstr(parcel8_iq_stanza.bot_list_default_jid(l.clone()))}"
+}
+
+priv fn s9_media_key(m: parcel8_iq_stanza.HatchSecureMedia) -> str {
+    let kind = match parcel8_iq_stanza.hatch_secure_media_app_info(m.clone()) {
+        parcel8_iq_stanza.HatchMediaKind.Image => "Image",
+        parcel8_iq_stanza.HatchMediaKind.Video => "Video",
+    }
+    "${m.media_type.wire()},${m.direct_path},${hex_of(m.media_key)},${hex_of(m.file_enc_sha256)},${hex_of(m.file_sha256)},${ostr(m.mime_type)},${ostr(m.sidecar_b64)},${ou64(m.file_length)},${ostr(m.static_url)},${kind}"
+}
+
+priv fn s9_identity_key(u: Option<parcel8_iq_stanza.HatchIdentityUpdate>) -> str {
+    match u {
+        Option.Some(x) => {
+            let image = match x.secure_image.clone() {
+                Option.Some(m) => s9_media_key(m.clone()),
+                Option.None => "null",
+            }
+            let variants = ""
+            for v in x.secure_video_variants.clone() {
+                if variants.len() > 0 { variants.push(";") }
+                variants.push("${v.variant}=${s9_media_key(v.media.clone())}")
+            }
+            "${ostr(x.name)}|${image}|${variants}|${oi64(x.timestamp_ms)}|${oi64(x.seq)}|${ostr(x.session_id)}"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn s9_hatch_profile_key(p: Option<parcel8_iq_stanza.HatchBotProfile>) -> str {
+    match p {
+        Option.Some(x) => "${ostr(x.name)}|${ostr(x.profile_thumb)}",
+        Option.None => "null",
+    }
+}
+
+priv fn s9_profile_key(p: Option<parcel8_iq_stanza.BusinessProfile>) -> str {
+    match p {
+        Option.Some(x) => {
+            let cats = ""
+            for c in x.categories.clone() {
+                if cats.len() > 0 { cats.push(";") }
+                cats.push("${c.id}:${c.name}")
+            }
+            let sites = ""
+            for w in x.website.clone() {
+                if sites.len() > 0 { sites.push(";") }
+                sites.push(w.clone())
+            }
+            let configs = match x.business_hours.business_config.clone() {
+                Option.Some(list) => {
+                    let out = ""
+                    for c in list.clone() {
+                        if out.len() > 0 { out.push(";") }
+                        out.push("${c.day_of_week.wire()},${c.mode.wire()},${ou32(c.open_time)},${ou32(c.close_time)}")
+                    }
+                    out.clone()
+                },
+                Option.None => "null",
+            }
+            "${ojstr(x.wid)}|${x.description}|${ostr(x.email)}|${sites}|${cats}|${ostr(x.address)}|${ostr(x.business_hours.timezone)}|${configs}"
+        },
+        Option.None => "null",
+    }
+}
+
+priv fn s9_attrs_key(attrs: Vec<parcel8_iq_stanza.Attr>) -> str {
+    let out = ""
+    for a in attrs.clone() {
+        out.push("${a.key}=${a.value};")
+    }
+    out.clone()
+}
+
+priv fn s9_config_key(c: parcel8_iq_stanza.BusinessHoursConfig) -> str {
+    "${c.day_of_week.wire()},${c.mode.wire()},${ou32(c.open_time)},${ou32(c.close_time)}"
+}
+"""
+
+
+def _s9_f64_expr(token) -> str:
+    if token is None:
+        return "Option.None"
+    if token == "NaN":
+        return "Option.Some(0.0 / 0.0)"
+    if token == "inf":
+        return "Option.Some(1.0 / 0.0)"
+    if token == "-inf":
+        return "Option.Some(-1.0 / 0.0)"
+    text = str(token)
+    if all(ch not in text for ch in ".eE"):
+        text += ".0"
+    return f"Option.Some({text})"
+
+
+def _s9_update_expr(inp: dict) -> str:
+    def opt_str_list(v):
+        if v is None:
+            return "Option.None"
+        inner = ", ".join(blood_str(s) for s in v)
+        return f"Option.Some([{inner}])"
+
+    hours = inp["business_hours"]
+    if hours is None:
+        hours_expr = "Option.None"
+    else:
+        configs = []
+        for c in hours["config"]:
+            open_e = "Option.None" if c["open"] is None else f"Option.Some({c['open']})"
+            close_e = "Option.None" if c["close"] is None else f"Option.Some({c['close']})"
+            configs.append(
+                f"{P}.BusinessHoursConfig {{ day_of_week: {P}.day_of_week_from_wire({blood_str(c['day'])}), "
+                f"mode: {P}.business_hour_mode_from_wire({blood_str(c['mode'])}), "
+                f"open_time: {open_e}, close_time: {close_e} }}"
+            )
+        hours_expr = (
+            f"Option.Some({P}.BusinessHoursUpdate {{ timezone: {opt_blood_str(hours['timezone'])}, "
+            f"note: {opt_blood_str(hours['note'])}, config: [{', '.join(configs)}] }})"
+        )
+    return (
+        f"{P}.BusinessProfileUpdate {{ address: {opt_blood_str(inp['address'])}, "
+        f"latitude: {_s9_f64_expr(inp['latitude'])}, longitude: {_s9_f64_expr(inp['longitude'])}, "
+        f"description: {opt_blood_str(inp['description'])}, email: {opt_blood_str(inp['email'])}, "
+        f"websites: {opt_str_list(inp['websites'])}, categories: {opt_str_list(inp['categories'])}, "
+        f"business_hours: {hours_expr} }}"
+    )
+
+
+def gen_slice9a(fx: Fixtures, check: dict) -> list[str]:
+    _fixture_name, case = fx.case(check)
+    kind = check["kind"]
+    op = case["op"]
+    err_catch = 'catch { e => "ERR|${e.code()}|${e.message()}|${e.debug()}" }'
+
+    def key_lines(call: str, want: str) -> list[str]:
+        return [
+            f"let got: str = try {{ {call} }} {err_catch}",
+            f"assert got == {blood_str(want)}",
+        ]
+
+    def expect_lines(call: str) -> list[str]:
+        expect = case["expect"]
+        if expect["ok"]:
+            return key_lines(call, expect["key"])
+        err = expect["error"]
+        if err.get("diagnostic"):
+            return [
+                f"let got = try {{ {call} }} catch {{ e => e.code() }}",
+                f"assert got == {blood_str(err['code'])}",
+            ]
+        return key_lines(call, err_key(err))
+
+    if op == "constants" and kind == "bot.constants":
+        return [
+            f'assert "${{{P}.BOT_IQ_NAMESPACE}}|${{{P}.BOT_LIST_REQUEST_VERSION}}|${{{P}.MUSE_BOT_USER}}|${{{P}.muse_bot_jid().render()}}|${{bstr({P}.is_muse_bot_jid({P}.muse_bot_jid()))}}" == {blood_str(case["expect"]["key"])}'
+        ]
+    if op == "constants" and kind == "biz.constants":
+        return [f'assert "${{{P}.BUSINESS_PROFILE_MAX_WEBSITES}}" == {blood_str(case["expect"]["key"])}']
+    if op == "enum_wire":
+        table = case["input"]["table"]
+        ctor = {
+            "version": f"{P}.bot_list_version_from_wire",
+            "section_type": f"{P}.bot_section_type_from_wire",
+            "display_type": f"{P}.bot_section_display_type_from_wire",
+            "theme_mode": f"{P}.bot_theme_mode_from_wire",
+            "day_of_week": f"{P}.day_of_week_from_wire",
+            "hour_mode": f"{P}.business_hour_mode_from_wire",
+        }.get(table)
+        lines = []
+        rows = case["expect"]["key"].split(";")
+        for value, row in zip(case["input"]["values"], rows):
+            if ctor is not None:
+                lines.append(
+                    f'assert "${{{ctor}({blood_str(value)}).wire()}}|${{{ctor}({blood_str(value)}).debug()}}" == {blood_str(row)}'
+                )
+            else:
+                opt_ctor = (
+                    f"{P}.catalog_nonce_status_from_wire"
+                    if table == "catalog_status"
+                    else f"{P}.hatch_secure_media_type_from_wire"
+                )
+                lines.append(
+                    f"let row_{len(lines)}: str = match {opt_ctor}({blood_str(value)}) "
+                    f"{{ Option.Some(v) => \"${{v.wire()}}|${{v.debug()}}\", Option.None => \"null\" }}"
+                )
+                lines.append(f"assert row_{len(lines) - 1} == {blood_str(row)}")
+        return lines
+    if op in ("theme_parse", "entry_parse", "section_parse", "default_parse", "list_parse"):
+        fn, keyfn = {
+            "theme_parse": (f"{P}.parse_bot_theme", "s9_theme_key"),
+            "entry_parse": (f"{P}.parse_bot_entry", "s9_entry_key"),
+            "section_parse": (f"{P}.parse_bot_section", "s9_section_key"),
+            "default_parse": (f"{P}.parse_bot_default", "s9_default_key"),
+            "list_parse": (f"{P}.parse_bot_list", "s9_list_key"),
+        }[op]
+        return expect_lines(f"{keyfn}({fn}({blood_node(case['input'])})?)")
+    if op in ("theme_build", "entry_build", "section_build", "list_build"):
+        parse_fn, build_fn = {
+            "theme_build": (f"{P}.parse_bot_theme", f"{P}.bot_theme_to_node"),
+            "entry_build": (f"{P}.parse_bot_entry", f"{P}.bot_entry_to_node"),
+            "section_build": (f"{P}.parse_bot_section", f"{P}.bot_section_to_node"),
+            "list_build": (f"{P}.parse_bot_list", f"{P}.bot_list_to_node"),
+        }[op]
+        return [
+            f"assert node_key({build_fn}({parse_fn}({blood_node(case['input'])})?)) == {blood_str(node_key_of(case['expect']))}"
+        ]
+    if op == "default_build":
+        inp = case["input"]
+        return [
+            f"assert node_key({P}.bot_default_to_node({P}.bot_default_new(pj({blood_str(inp['jid'])}), {blood_str(inp['persona_id'])}))) == {blood_str(node_key_of(case['expect']))}"
+        ]
+    if op == "flatten":
+        return [
+            f"assert s9_flatten_key({P}.parse_bot_list({blood_node(case['input'])})?) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "spec_build":
+        return [
+            f"assert query_key({P}.get_bot_list_build({P}.get_bot_list_new())) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if op == "spec_parse":
+        return expect_lines(
+            f"s9_list_key({P}.get_bot_list_parse({P}.get_bot_list_new(), {blood_node(case['input'])})?)"
+        )
+    if op == "muse_jid":
+        return [
+            f"assert bstr({P}.is_muse_bot_jid(pj({blood_str(case['input']['jid'])}))) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "hatch_profile":
+        return [
+            f"assert s9_hatch_profile_key({P}.hatch_bot_profile_parse_ab_prop({blood_str(case['input']['raw'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "hatch_identity":
+        fallback = case["input"]["fallback"]
+        fb = "Option.None" if fallback is None else f"Option.Some({fallback})"
+        call = (
+            f"s9_identity_key({P}.parse_hatch_identity_update("
+            f"std.bytes.of_str({blood_str(case['input']['payload'])}), {fb})?)"
+        )
+        return expect_lines(call)
+    if op == "profile_build":
+        return [
+            f"assert query_key({P}.business_profile_build({P}.business_profile_new(pj({blood_str(case['input']['jid'])})))) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if op == "profile_parse":
+        return [
+            f"assert s9_profile_key({P}.business_profile_parse({P}.business_profile_new(pj({blood_str('5511999999999@s.whatsapp.net')})), {blood_node(case['input'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "hours_config":
+        if case["input"]["form"] == "new":
+            expr = f"{P}.business_hours_config_new({P}.DayOfWeek.Monday, {P}.BusinessHourMode.Open24H)"
+        else:
+            expr = f"{P}.business_hours_config_with_hours({P}.DayOfWeek.Tuesday, {P}.BusinessHourMode.SpecificHours, 480, 1080)"
+        return [f"assert s9_config_key({expr}) == {blood_str(case['expect']['key'])}"]
+    if op == "update_build":
+        return [
+            f"assert query_key({P}.business_profile_update_build({P}.business_profile_update_new({_s9_update_expr(case['input'])})?)) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if op == "update_error":
+        call = f"\"ok:${{query_key({P}.business_profile_update_build({P}.business_profile_update_new({_s9_update_expr(case['input'])})?))}}\""
+        return expect_lines(call)
+    if op == "cover_set_build":
+        inp = case["input"]
+        upload = (
+            f"{P}.CoverPhotoUpload {{ id: {blood_str(inp['id'])}, token: {blood_str(inp['token'])}, "
+            f"timestamp: {inp['timestamp']} }}"
+        )
+        return [
+            f"assert query_key({P}.set_cover_photo_build({P}.set_cover_photo_new({upload}))) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if op == "cover_remove_build":
+        return [
+            f"assert query_key({P}.remove_cover_photo_build({P}.remove_cover_photo_new({blood_str(case['input']['id'])}))) == {blood_str(query_key_of(case['expect']))}"
+        ]
+    if op == "cover_set_parse":
+        upload = f"{P}.CoverPhotoUpload {{ id: \"x\", token: \"y\", timestamp: 1 }}"
+        return [
+            f"assert bstr({P}.set_cover_photo_parse({P}.set_cover_photo_new({upload}), {blood_node(case['input'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "cover_remove_parse":
+        return [
+            f"assert bstr({P}.remove_cover_photo_parse({P}.remove_cover_photo_new(\"x\"), {blood_node(case['input'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "catalog_nonce_build":
+        attrs_key = "".join(f"{k}={v};" for k, v in case["expect"]["attrs"])
+        return [
+            f"assert query_key({P}.catalog_nonce_build({P}.catalog_nonce_new())) == {blood_str(query_key_of(case['expect']['query']))}",
+            f"assert s9_attrs_key({P}.catalog_nonce_additional_attributes({P}.catalog_nonce_new())) == {blood_str(attrs_key)}",
+        ]
+    if op == "catalog_nonce_parse":
+        return [
+            f"let got: str = match {P}.catalog_nonce_parse({P}.catalog_nonce_new(), {blood_node(case['input'])}) "
+            f"{{ Option.Some(v) => \"${{v.wire()}}|${{v.debug()}}\", Option.None => \"null\" }}",
+            f"assert got == {blood_str(case['expect']['key'])}",
+        ]
+    if op == "catalog_token_build":
+        attrs_key = "".join(f"{k}={v};" for k, v in case["expect"]["attrs"])
+        spec = f"{P}.catalog_token_exchange_new({blood_str(case['input']['code'])})"
+        return [
+            f"assert query_key({P}.catalog_token_exchange_build({spec})) == {blood_str(query_key_of(case['expect']['query']))}",
+            f"assert s9_attrs_key({P}.catalog_token_exchange_additional_attributes({spec})) == {blood_str(attrs_key)}",
+        ]
+    if op == "catalog_token_parse":
+        return [
+            f"assert ostr({P}.catalog_token_exchange_parse({P}.catalog_token_exchange_new(\"fixture-nonce\"), {blood_node(case['input'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    if op == "nonce_notification":
+        return [
+            f"assert ostr({P}.parse_catalog_nonce_notification({blood_node(case['input'])})) == {blood_str(case['expect']['key'])}"
+        ]
+    raise ValueError(f"unknown slice9a op {op}")
+
+
 def gen_check(fx: Fixtures, check: dict) -> list[str]:
     kind = check["kind"]
     if kind == "constants.table":
@@ -4662,6 +5028,8 @@ def gen_check(fx: Fixtures, check: dict) -> list[str]:
         body = gen_slice8a(fx, check)
     elif kind.startswith("mex."):
         body = gen_slice8b(fx, check)
+    elif kind.startswith("bot.") or kind.startswith("hatch.") or kind.startswith("biz."):
+        body = gen_slice9a(fx, check)
     elif kind == "errors.taxonomy":
         body = gen_errors(fx, check)
     elif kind.startswith("invariant."):
@@ -4699,7 +5067,7 @@ def main() -> int:
                   file=sys.stderr)
             return 2
     # prelude needs the host_type_of helper used by mediaconn generation
-    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + f'''
+    prelude = PRELUDE + GROUPS_HELPERS + GN_HELPERS + DN_HELPERS + BN_HELPERS + S6_HELPERS + S7A_HELPERS + S7B_HELPERS + S8A_HELPERS + S8B_HELPERS + S9A_HELPERS + f'''
 priv fn host_type_of(s: str) -> {P}.HostType {{
     {P}.host_type_from_wire(s)
 }}

@@ -1,6 +1,8 @@
 #![recursion_limit = "256"]
 
+mod bizprofile;
 mod blocklist;
+mod botlist;
 mod businessnotif;
 mod chatstate;
 mod contacts;
@@ -73,6 +75,8 @@ fn main() {
     usync::gen(&out, &mut checks);
     props::gen(&out, &mut checks);
     mex::gen(&out, &mut checks);
+    botlist::gen(&out, &mut checks);
+    bizprofile::gen(&out, &mut checks);
 
     let contract = out.parent().unwrap();
     checks.finish(contract);
