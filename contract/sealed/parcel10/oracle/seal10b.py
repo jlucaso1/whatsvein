@@ -303,10 +303,10 @@ def main() -> int:
     for i, c in enumerate(checks):
         c["id"] = f"P10-{i + 1:03d}"
     write_json(CONTRACT / "checks.json",
-               {"parcel": "parcel10", "slice": "10a+10b",
+               {"parcel": "parcel10", "slice": "10a+10b+10c",
                 "oracle_pin": ORACLE_PIN, "blood": "0.0.22",
                 "count": len(checks), "checks": checks})
-    lines = ["# Parcel 10 slices 10a and 10b sealed checks", "",
+    lines = ["# Parcel 10 slices 10a, 10b and 10c sealed checks", "",
              f"{len(checks)} checks. Oracle pin `{ORACLE_PIN}`.", ""]
     lines += [f"- {c['id']} {c['kind']} {c['case']}: {c['desc']}"
               for c in checks]
@@ -325,7 +325,7 @@ def main() -> int:
                         "bytes": path.stat().st_size,
                         "sha256": hashlib.sha256(
                             path.read_bytes()).hexdigest()})
-    manifest = {"parcel": "parcel10", "slice": "10a+10b",
+    manifest = {"parcel": "parcel10", "slice": "10a+10b+10c",
                 "blood": "0.0.22", "oracle_pin": ORACLE_PIN,
                 "checks": ["checks/run_checks.py"],
                 "file_count": len(entries), "files": entries}
@@ -338,7 +338,7 @@ def main() -> int:
         "\n".join(sorted(sha_lines,
                          key=lambda line: line.split("  ", 1)[1])) + "\n",
         encoding="utf-8")
-    print(f"sealed parcel10 slices 10a+10b: {len(checks)} checks "
+    print(f"sealed parcel10 slices 10a+10b+10c: {len(checks)} checks "
           f"({len(new)} in 10b), {len(entries)} files")
     return 0
 

@@ -1,0 +1,738 @@
+namespace parcel10_core
+
+pub const ENC_VERSION: str = "2"
+pub const MSG_TYPE_TEXT: str = "text"
+pub const MSG_TYPE_MEDIA: str = "media"
+pub const MSG_TYPE_REACTION: str = "reaction"
+pub const MSG_TYPE_POLL: str = "poll"
+pub const MSG_TYPE_EVENT: str = "event"
+pub const MSG_TYPE_PAY: str = "pay"
+pub const ENC_TYPE_MSG: str = "msg"
+pub const ENC_TYPE_PKMSG: str = "pkmsg"
+pub const ENC_TYPE_SKMSG: str = "skmsg"
+pub const PQ_SESSION_TYPE: str = "pq"
+
+@derive(Copy, Eq)
+pub enum StanzaType {
+    Text,
+    Media,
+    Reaction,
+    Poll,
+    Event,
+    Pay,
+}
+
+pub fn StanzaType.wire(t: StanzaType) -> str {
+    match t {
+        StanzaType.Text => MSG_TYPE_TEXT,
+        StanzaType.Media => MSG_TYPE_MEDIA,
+        StanzaType.Reaction => MSG_TYPE_REACTION,
+        StanzaType.Poll => MSG_TYPE_POLL,
+        StanzaType.Event => MSG_TYPE_EVENT,
+        StanzaType.Pay => MSG_TYPE_PAY,
+    }
+}
+
+pub fn StanzaType.parse_known(s: str) -> Option<StanzaType> {
+    match s {
+        "text" => Option.Some(StanzaType.Text),
+        "media" => Option.Some(StanzaType.Media),
+        "reaction" => Option.Some(StanzaType.Reaction),
+        "poll" => Option.Some(StanzaType.Poll),
+        "event" => Option.Some(StanzaType.Event),
+        "pay" => Option.Some(StanzaType.Pay),
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CiphertextKind {
+    Whisper,
+    PreKey,
+    SenderKey,
+    Plaintext,
+}
+
+pub fn enc_extract(kind: CiphertextKind) -> Option<(str, bool)> {
+    match kind {
+        CiphertextKind.Whisper => Option.Some((ENC_TYPE_MSG, false)),
+        CiphertextKind.PreKey => Option.Some((ENC_TYPE_PKMSG, true)),
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AddressingMode {
+    Pn,
+    Lid,
+}
+
+pub fn AddressingMode.wire(m: AddressingMode) -> str {
+    match m {
+        AddressingMode.Pn => "pn",
+        AddressingMode.Lid => "lid",
+    }
+}
+
+pub fn AddressingMode.parse_known(s: str) -> Option<AddressingMode> {
+    match s {
+        "pn" => Option.Some(AddressingMode.Pn),
+        "lid" => Option.Some(AddressingMode.Lid),
+        _ => Option.None,
+    }
+}
+
+pub fn AddressingMode.parse_or_default(s: str) -> AddressingMode {
+    match AddressingMode.parse_known(s) {
+        Option.Some(m) => m,
+        Option.None => AddressingMode.Pn,
+    }
+}
+
+@derive(Eq)
+pub enum MessageCategory {
+    Empty,
+    Peer,
+    Other(str),
+}
+
+pub fn MessageCategory.wire(c: MessageCategory) -> str {
+    match c {
+        MessageCategory.Empty => "",
+        MessageCategory.Peer => "peer",
+        MessageCategory.Other(s) => s.clone(),
+    }
+}
+
+pub fn MessageCategory.parse(s: str) -> MessageCategory {
+    match s {
+        "" => MessageCategory.Empty,
+        "peer" => MessageCategory.Peer,
+        _ => MessageCategory.Other(s.clone()),
+    }
+}
+
+pub fn message_category_eq(a: MessageCategory, b: MessageCategory) -> bool {
+    a.wire() == b.wire()
+}
+
+pub struct RecipientFanout {
+    pub addressed: u64,
+    pub encrypted: u64,
+    pub skipped_primary: bool,
+    pub had_unregistered_device: bool,
+}
+
+pub fn recipient_fanout_default() -> RecipientFanout {
+    RecipientFanout { addressed: 0, encrypted: 0, skipped_primary: false, had_unregistered_device: false }
+}
+
+pub fn RecipientFanout.is_partial(f: RecipientFanout) -> bool {
+    f.encrypted < f.addressed
+}
+
+@derive(Eq)
+pub enum NoRecipientDeviceError {
+    EncryptionFailed(u64, str),
+    Unresolved,
+}
+
+pub fn NoRecipientDeviceError.code(e: NoRecipientDeviceError) -> str {
+    match e {
+        NoRecipientDeviceError.EncryptionFailed(_, _) => "EncryptionFailed",
+        NoRecipientDeviceError.Unresolved => "Unresolved",
+    }
+}
+
+pub fn NoRecipientDeviceError.message(e: NoRecipientDeviceError) -> str {
+    match e {
+        NoRecipientDeviceError.EncryptionFailed(attempted, _source) => "encryption failed for all ${attempted} recipient device(s)",
+        NoRecipientDeviceError.Unresolved => "no device resolved for the recipient",
+    }
+}
+
+@derive(Eq)
+pub enum DmStanzaError {
+    DeviceIdentity(str),
+    SessionSetup(str),
+    NoRecipientEncryptionFailed(u64, str),
+    NoRecipientUnresolved,
+    NoOwnDevice(u64),
+}
+
+pub fn DmStanzaError.code(e: DmStanzaError) -> str {
+    match e {
+        DmStanzaError.DeviceIdentity(_) => "DeviceIdentity",
+        DmStanzaError.SessionSetup(_) => "SessionSetup",
+        DmStanzaError.NoRecipientEncryptionFailed(_, _) => "NoRecipientEncryptionFailed",
+        DmStanzaError.NoRecipientUnresolved => "NoRecipientUnresolved",
+        DmStanzaError.NoOwnDevice(_) => "NoOwnDevice",
+    }
+}
+
+pub fn DmStanzaError.message(e: DmStanzaError) -> str {
+    match e {
+        DmStanzaError.DeviceIdentity(detail) => detail.clone(),
+        DmStanzaError.SessionSetup(detail) => detail.clone(),
+        DmStanzaError.NoRecipientEncryptionFailed(attempted, _source) => "encryption failed for all ${attempted} recipient device(s)",
+        DmStanzaError.NoRecipientUnresolved => "no device resolved for the recipient",
+        DmStanzaError.NoOwnDevice(attempted) => "encryption failed for all ${attempted} own device(s)",
+    }
+}
+
+@derive(Eq)
+pub enum SessionPreflightError {
+    Load(str),
+    Restore(str),
+}
+
+pub fn SessionPreflightError.code(e: SessionPreflightError) -> str {
+    match e {
+        SessionPreflightError.Load(_) => "Load",
+        SessionPreflightError.Restore(_) => "Restore",
+    }
+}
+
+pub fn SessionPreflightError.message(e: SessionPreflightError) -> str {
+    match e {
+        SessionPreflightError.Load(detail) => detail.clone(),
+        SessionPreflightError.Restore(_source) => "restoring checked-out session after pairwise retry pre-flight",
+    }
+}
+
+@derive(Eq)
+pub enum PeerStanzaError {
+    DeviceIdentity(str),
+    PreflightLoad(str),
+    PreflightRestore(str),
+    Signal(str),
+    MissingDeviceIdentity,
+    UnexpectedCiphertext,
+}
+
+pub fn PeerStanzaError.code(e: PeerStanzaError) -> str {
+    match e {
+        PeerStanzaError.DeviceIdentity(_) => "DeviceIdentity",
+        PeerStanzaError.PreflightLoad(_) => "PreflightLoad",
+        PeerStanzaError.PreflightRestore(_) => "PreflightRestore",
+        PeerStanzaError.Signal(_) => "Signal",
+        PeerStanzaError.MissingDeviceIdentity => "MissingDeviceIdentity",
+        PeerStanzaError.UnexpectedCiphertext => "UnexpectedCiphertext",
+    }
+}
+
+pub fn PeerStanzaError.message(e: PeerStanzaError) -> str {
+    match e {
+        PeerStanzaError.DeviceIdentity(detail) => detail.clone(),
+        PeerStanzaError.PreflightLoad(detail) => detail.clone(),
+        PeerStanzaError.PreflightRestore(_source) => "restoring checked-out session after pairwise retry pre-flight",
+        PeerStanzaError.Signal(detail) => detail.clone(),
+        PeerStanzaError.MissingDeviceIdentity => "peer pkmsg requires <device-identity> (account is None); refusing before message_encrypt to avoid advancing the sender chain",
+        PeerStanzaError.UnexpectedCiphertext => "unexpected peer encryption message type",
+    }
+}
+
+@derive(Eq)
+pub enum GroupStanzaError {
+    DeviceIdentity(str),
+    Resolver(str),
+    MissingDistributionTargets,
+    MissingResolvedAddress,
+    SessionSetup(str),
+    RequiredDistribution(str),
+    SenderKeyCreation(str),
+    GroupEncrypt(str),
+}
+
+pub fn GroupStanzaError.code(e: GroupStanzaError) -> str {
+    match e {
+        GroupStanzaError.DeviceIdentity(_) => "DeviceIdentity",
+        GroupStanzaError.Resolver(_) => "Resolver",
+        GroupStanzaError.MissingDistributionTargets => "MissingDistributionTargets",
+        GroupStanzaError.MissingResolvedAddress => "MissingResolvedAddress",
+        GroupStanzaError.SessionSetup(_) => "SessionSetup",
+        GroupStanzaError.RequiredDistribution(_) => "RequiredDistribution",
+        GroupStanzaError.SenderKeyCreation(_) => "SenderKeyCreation",
+        GroupStanzaError.GroupEncrypt(_) => "GroupEncrypt",
+    }
+}
+
+pub fn GroupStanzaError.message(e: GroupStanzaError) -> str {
+    match e {
+        GroupStanzaError.DeviceIdentity(detail) => detail.clone(),
+        GroupStanzaError.Resolver(detail) => detail.clone(),
+        GroupStanzaError.MissingDistributionTargets => "required sender-key distribution has no targets",
+        GroupStanzaError.MissingResolvedAddress => "a pre-resolved group encryption address is missing",
+        GroupStanzaError.SessionSetup(_source) => "required sender-key session setup failed",
+        GroupStanzaError.RequiredDistribution(_source) => "required sender-key distribution failed",
+        GroupStanzaError.SenderKeyCreation(detail) => detail.clone(),
+        GroupStanzaError.GroupEncrypt(detail) => "group encrypt failed: ${detail}",
+    }
+}
+
+@derive(Eq)
+pub enum RequiredDistributionCause {
+    Device(str),
+    Incomplete(u64, u64),
+    PrimaryIncomplete(u64, u64),
+    SessionSetup(str),
+}
+
+pub fn RequiredDistributionCause.code(e: RequiredDistributionCause) -> str {
+    match e {
+        RequiredDistributionCause.Device(_) => "Device",
+        RequiredDistributionCause.Incomplete(_, _) => "Incomplete",
+        RequiredDistributionCause.PrimaryIncomplete(_, _) => "PrimaryIncomplete",
+        RequiredDistributionCause.SessionSetup(_) => "SessionSetup",
+    }
+}
+
+pub fn RequiredDistributionCause.message(e: RequiredDistributionCause) -> str {
+    match e {
+        RequiredDistributionCause.Device(detail) => detail.clone(),
+        RequiredDistributionCause.Incomplete(encrypted, required) => "sender-key distribution encrypted ${encrypted} of ${required} required targets",
+        RequiredDistributionCause.PrimaryIncomplete(encrypted, required) => "sender-key distribution encrypted ${encrypted} of ${required} primary targets;          a primary without the key cannot decrypt the message",
+        RequiredDistributionCause.SessionSetup(_source) => "required sender-key session setup failed",
+    }
+}
+
+@derive(Eq)
+pub enum PairwiseRetryError {
+    InvalidEncryptionTarget,
+    InvalidDirectDestination,
+    InvalidDirectRecipient,
+    InvalidParticipant,
+    MissingAddressingMode,
+    UnexpectedAddressingMode,
+    InvalidParticipantDestination,
+    MissingMessageId,
+    InvalidRetryCount(u8),
+    MissingDeviceIdentity,
+    UnexpectedCiphertext,
+    DeviceIdentity(str),
+    PreflightLoad(str),
+    PreflightRestore(str),
+    Signal(str),
+}
+
+pub fn PairwiseRetryError.code(e: PairwiseRetryError) -> str {
+    match e {
+        PairwiseRetryError.InvalidEncryptionTarget => "InvalidEncryptionTarget",
+        PairwiseRetryError.InvalidDirectDestination => "InvalidDirectDestination",
+        PairwiseRetryError.InvalidDirectRecipient => "InvalidDirectRecipient",
+        PairwiseRetryError.InvalidParticipant => "InvalidParticipant",
+        PairwiseRetryError.MissingAddressingMode => "MissingAddressingMode",
+        PairwiseRetryError.UnexpectedAddressingMode => "UnexpectedAddressingMode",
+        PairwiseRetryError.InvalidParticipantDestination => "InvalidParticipantDestination",
+        PairwiseRetryError.MissingMessageId => "MissingMessageId",
+        PairwiseRetryError.InvalidRetryCount(_) => "InvalidRetryCount",
+        PairwiseRetryError.MissingDeviceIdentity => "MissingDeviceIdentity",
+        PairwiseRetryError.UnexpectedCiphertext => "UnexpectedCiphertext",
+        PairwiseRetryError.DeviceIdentity(_) => "DeviceIdentity",
+        PairwiseRetryError.PreflightLoad(_) => "PreflightLoad",
+        PairwiseRetryError.PreflightRestore(_) => "PreflightRestore",
+        PairwiseRetryError.Signal(_) => "Signal",
+    }
+}
+
+pub fn PairwiseRetryError.message(e: PairwiseRetryError) -> str {
+    match e {
+        PairwiseRetryError.InvalidEncryptionTarget => "pairwise retry encryption target must be a user device JID",
+        PairwiseRetryError.InvalidDirectDestination => "direct retry destination must be a user JID",
+        PairwiseRetryError.InvalidDirectRecipient => "direct retry recipient must be a user JID",
+        PairwiseRetryError.InvalidParticipant => "participant retry target must be a user device JID",
+        PairwiseRetryError.MissingAddressingMode => "group retry requires an addressing mode",
+        PairwiseRetryError.UnexpectedAddressingMode => "broadcast retry must not carry a group addressing mode",
+        PairwiseRetryError.InvalidParticipantDestination => "participant retry destination must be a group or broadcast list",
+        PairwiseRetryError.MissingMessageId => "retry message ID must not be empty",
+        PairwiseRetryError.InvalidRetryCount(count) => "retry count ${count} must be below 5",
+        PairwiseRetryError.MissingDeviceIdentity => "pairwise retry pkmsg requires <device-identity> (account is None); refusing before message_encrypt to avoid advancing the sender chain",
+        PairwiseRetryError.UnexpectedCiphertext => "Unexpected encryption message type for pairwise retry",
+        PairwiseRetryError.DeviceIdentity(detail) => detail.clone(),
+        PairwiseRetryError.PreflightLoad(detail) => detail.clone(),
+        PairwiseRetryError.PreflightRestore(_source) => "restoring checked-out session after pairwise retry pre-flight",
+        PairwiseRetryError.Signal(detail) => detail.clone(),
+    }
+}
+
+pub struct PrimaryDeviceRejected {
+    pub code: u16,
+}
+
+pub fn primary_device_rejected_new(code: u16) -> PrimaryDeviceRejected {
+    PrimaryDeviceRejected { code }
+}
+
+pub fn PrimaryDeviceRejected.message(r: PrimaryDeviceRejected) -> str {
+    "the server rejected the primary device with code ${r.code}"
+}
+
+@derive(Copy, Eq)
+pub enum SenderKeyDistributionPolicy {
+    BestEffort,
+    Required,
+    PrimaryRequired,
+}
+
+pub fn sender_key_distribution_policy_default() -> SenderKeyDistributionPolicy {
+    SenderKeyDistributionPolicy.BestEffort
+}
+
+pub fn SenderKeyDistributionPolicy.code(p: SenderKeyDistributionPolicy) -> str {
+    match p {
+        SenderKeyDistributionPolicy.BestEffort => "BestEffort",
+        SenderKeyDistributionPolicy.Required => "Required",
+        SenderKeyDistributionPolicy.PrimaryRequired => "PrimaryRequired",
+    }
+}
+
+pub struct PartitionedDmDevices {
+    pub devices: Vec<Jid>,
+    pub recipient_count: u64,
+}
+
+priv fn is_exact_sender(device: Jid, own: Jid, own_lid: Option<Jid>) -> bool {
+    if device.user == own.user && device.device == own.device {
+        return true
+    }
+    match own_lid {
+        Option.Some(lid) => device.user == lid.user && device.device == lid.device,
+        Option.None => false,
+    }
+}
+
+pub fn partition_dm_devices(devices: Vec<Jid>, own: Jid, own_lid: Option<Jid>) -> PartitionedDmDevices {
+    let devs = devices.clone()
+    let recipient_count: u64 = 0
+    let i: u64 = 0
+    while i < devs.len() {
+        if is_exact_sender(devs[i].clone(), own.clone(), own_lid.clone()) {
+            let last = devs.len() - 1
+            devs[i] = devs[last].clone()
+            devs = devs.slice(0, last)
+            continue
+        }
+        if !jid_matches_user_or_lid(devs[i].clone(), own.clone(), own_lid.clone()) {
+            let held = devs[i].clone()
+            devs[i] = devs[recipient_count].clone()
+            devs[recipient_count] = held
+            recipient_count += 1
+        }
+        i += 1
+    }
+    PartitionedDmDevices { devices: devs, recipient_count }
+}
+
+pub fn partitioned_recipient_devices(p: PartitionedDmDevices) -> Vec<Jid> {
+    p.devices.slice(0, p.recipient_count)
+}
+
+pub fn partitioned_own_other_devices(p: PartitionedDmDevices) -> Vec<Jid> {
+    p.devices.slice(p.recipient_count, p.devices.len())
+}
+
+pub fn retain_skdm_distribution_targets(devices: Vec<Jid>, own: Jid) -> Vec<Jid> {
+    let out: Vec<Jid> = []
+    for device in devices {
+        let exact = device.user == own.user && device.device == own.device
+        if !exact && !device.is_hosted() {
+            out.push(device.clone())
+        }
+    }
+    out
+}
+
+pub fn retain_reportable_sender_key_devices(devices: Vec<Jid>, encrypted: Vec<Jid>) -> Vec<Jid> {
+    if devices.len() == encrypted.len() {
+        return devices.clone()
+    }
+    let out: Vec<Jid> = []
+    for device in devices {
+        let was_encrypted = false
+        for hit in encrypted {
+            if jid_eq(device.clone(), hit.clone()) {
+                was_encrypted = true
+            }
+        }
+        if device.device != 0 || was_encrypted {
+            out.push(device.clone())
+        }
+    }
+    out
+}
+
+pub fn build_group_phash_set(devices: Vec<Jid>, own: Jid) -> Vec<Jid> {
+    let set: Vec<Jid> = []
+    for device in devices {
+        if !device.is_hosted() {
+            set.push(device.clone())
+        }
+    }
+    let present = false
+    for device in set {
+        if device.user == own.user && device.device == own.device {
+            present = true
+        }
+    }
+    if !present {
+        set.push(own.clone())
+    }
+    sort_dedup_by_device(set)
+}
+
+@derive(Eq)
+pub enum ParticipantHashError {
+    InputTooLarge(u64),
+}
+
+pub fn ParticipantHashError.code(e: ParticipantHashError) -> str {
+    match e {
+        ParticipantHashError.InputTooLarge(_) => "InputTooLarge",
+    }
+}
+
+pub fn ParticipantHashError.message(e: ParticipantHashError) -> str {
+    match e {
+        ParticipantHashError.InputTooLarge(size) => "participant hash input too large: ${size} bytes",
+    }
+}
+
+priv fn base64_six(data: [u8; 32]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let group: u64 = 0
+    while group < 2 {
+        let at = group * 3
+        let word = data[at].to_u64() * 65536 + data[at + 1].to_u64() * 256 + data[at + 2].to_u64()
+        let shift: u64 = 18
+        while shift <= 18 {
+            let index = (word >> shift) & 63
+            out.push(alphabet[index..index + 1])
+            if shift == 0 {
+                shift = 19
+            } else {
+                shift -= 6
+            }
+        }
+        group += 1
+    }
+    out
+}
+
+pub fn participant_list_hash(devices: Vec<Jid>) -> str fails { ParticipantHashError } {
+    let forms: Vec<str> = []
+    let total: u64 = 0
+    for device in devices {
+        let form = device.phash_form()
+        total += form.len()
+        forms.push(form)
+    }
+    if total > 4294967295 {
+        fail ParticipantHashError.InputTooLarge(total)
+    }
+    forms.sort()
+    let arena = ""
+    for form in forms {
+        arena.push(form.clone())
+    }
+    let digest = std.crypto.sha256(std.bytes.of_str(arena))
+    "2:${base64_six(digest)}"
+}
+
+pub fn validate_bcl_hash(devices: Vec<Jid>, expected: str) -> bool {
+    let computed = try { participant_list_hash(devices)? } catch { _ => "" }
+    computed == expected && !computed.is_empty()
+}
+
+pub fn group_delta(old: Vec<Jid>, fresh: Vec<Jid>) -> Vec<Jid> {
+    let out: Vec<Jid> = []
+    for device in fresh {
+        let known_user = false
+        let known_device = false
+        for prior in old {
+            if prior.user == device.user && prior.server == device.server && prior.integrator == device.integrator {
+                known_user = true
+            }
+            if jid_eq(prior.clone(), device.clone()) {
+                known_device = true
+            }
+        }
+        if known_user && !known_device {
+            out.push(device.clone())
+        }
+    }
+    out
+}
+
+priv fn sort_strings(values: Vec<str>) -> Vec<str> {
+    let sorted = values.clone()
+    sorted.sort()
+    let out: Vec<str> = []
+    for value in sorted {
+        if out.is_empty() || out[out.len() - 1] != value {
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+pub fn collect_stale_device_users(distribution: Option<Vec<Jid>>, encrypted: Vec<Jid>, mode: AddressingMode, lid_to_pn: Vec<(str, str)>) -> Vec<str> {
+    let users: Vec<str> = []
+    match distribution {
+        Option.None => users,
+        Option.Some(devices) => {
+            for device in devices {
+                let was_encrypted = false
+                for hit in encrypted {
+                    if jid_eq(device.clone(), hit.clone()) {
+                        was_encrypted = true
+                    }
+                }
+                if !was_encrypted {
+                    users.push(device.user.clone())
+                    if mode == AddressingMode.Lid && device.server == Server.Lid {
+                        for pair in lid_to_pn {
+                            if pair.0 == device.user {
+                                users.push(pair.1.clone())
+                            }
+                        }
+                    }
+                }
+            }
+            sort_strings(users)
+        },
+    }
+}
+
+pub fn stale_users_for(had_unregistered: bool, rejected: Vec<Jid>, distribution: Option<Vec<Jid>>, encrypted: Vec<Jid>, mode: AddressingMode, lid_to_pn: Vec<(str, str)>) -> Vec<str> {
+    if !had_unregistered {
+        let empty: Vec<str> = []
+        return empty
+    }
+    if rejected.is_empty() {
+        return collect_stale_device_users(distribution, encrypted, mode, lid_to_pn)
+    }
+    let none_encrypted: Vec<Jid> = []
+    collect_stale_device_users(Option.Some(rejected.clone()), none_encrypted, mode, lid_to_pn)
+}
+
+@derive(Eq)
+pub enum StatusRecipientsError {
+    Empty,
+}
+
+pub fn StatusRecipientsError.code(e: StatusRecipientsError) -> str {
+    match e {
+        StatusRecipientsError.Empty => "Empty",
+    }
+}
+
+pub fn StatusRecipientsError.message(e: StatusRecipientsError) -> str {
+    match e {
+        StatusRecipientsError.Empty => "no status recipients resolved",
+    }
+}
+
+pub fn assemble_status_participants(resolved: Vec<Option<Jid>>, own_lid: Jid) -> Vec<Jid> fails { StatusRecipientsError } {
+    let out: Vec<Jid> = []
+    for entry in resolved {
+        match entry {
+            Option.Some(jid) => {
+                let seen = false
+                for prior in out {
+                    if prior.user == jid.user {
+                        seen = true
+                    }
+                }
+                if !seen {
+                    out.push(jid.clone())
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if out.is_empty() {
+        fail StatusRecipientsError.Empty
+    }
+    let anchored = false
+    for prior in out {
+        if prior.user == own_lid.user {
+            anchored = true
+        }
+    }
+    if !anchored {
+        out.push(own_lid.to_non_ad())
+    }
+    out
+}
+
+pub enum PairwiseRetryDestination {
+    Direct(Jid, Option<Jid>),
+    Participant(Jid, Jid, Option<AddressingMode>),
+}
+
+pub fn is_pairwise_user(jid: Jid) -> bool {
+    if jid.user.is_empty() {
+        return false
+    }
+    match jid.server {
+        Server.Pn => true,
+        Server.Lid => true,
+        Server.Hosted => true,
+        Server.HostedLid => true,
+        Server.Bot => true,
+        _ => false,
+    }
+}
+
+priv fn is_broadcast_list(jid: Jid) -> bool {
+    jid.server == Server.Broadcast && jid.user != "status"
+}
+
+pub fn validate_pairwise_retry_route(destination: PairwiseRetryDestination, encryption_jid: Jid) -> bool fails { PairwiseRetryError } {
+    if !is_pairwise_user(encryption_jid) {
+        fail PairwiseRetryError.InvalidEncryptionTarget
+    }
+    match destination {
+        PairwiseRetryDestination.Direct(to, recipient) => {
+            if !is_pairwise_user(to.clone()) {
+                fail PairwiseRetryError.InvalidDirectDestination
+            }
+            match recipient {
+                Option.Some(peer) => {
+                    if !is_pairwise_user(peer.clone()) {
+                        fail PairwiseRetryError.InvalidDirectRecipient
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        PairwiseRetryDestination.Participant(to, participant, mode) => {
+            if !is_pairwise_user(participant.clone()) {
+                fail PairwiseRetryError.InvalidParticipant
+            }
+            if to.is_group() {
+                if mode.is_none() {
+                    fail PairwiseRetryError.MissingAddressingMode
+                }
+            } else if is_broadcast_list(to.clone()) {
+                if mode.is_some() {
+                    fail PairwiseRetryError.UnexpectedAddressingMode
+                }
+            } else {
+                fail PairwiseRetryError.InvalidParticipantDestination
+            }
+        },
+    }
+    true
+}
+
+pub fn validate_pairwise_retry_request(destination: PairwiseRetryDestination, encryption_jid: Jid, message_id: str, retry_count: u8) -> bool fails { PairwiseRetryError } {
+    if message_id.is_empty() {
+        fail PairwiseRetryError.MissingMessageId
+    }
+    if retry_count >= 5 {
+        fail PairwiseRetryError.InvalidRetryCount(retry_count)
+    }
+    validate_pairwise_retry_route(destination, encryption_jid)?
+}

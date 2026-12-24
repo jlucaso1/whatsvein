@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slice 10a.
+"""Sealed-check runner for parcel 10 slices 10a and 10c.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -16,6 +16,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
 
@@ -161,12 +164,33 @@ class Fixtures:
         self.types = json.loads((contract / "fixtures/types.json").read_text())
         self.store = json.loads((contract / "fixtures/store.json").read_text())
         self.store10b = json.loads((contract / "fixtures/store10b.json").read_text())
+        self.send = json.loads((contract / "fixtures/send.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
+
+
+SEND_KINDS = frozenset({
+    "stanza_type", "ciphertext_kind", "addressing_mode",
+    "message_category", "message_category_other", "recipient_fanout",
+    "send_error", "primary_rejected", "distribution_policy",
+    "dm_partition", "skdm_retain", "reportable_retain",
+    "group_phash_set", "participant_hash", "bcl_hash", "group_delta",
+    "stale_users", "status_participants", "pairwise_route",
+    "pairwise_request", "retry_count", "retry_reason",
+    "retry_reason_unknown", "session_recreation", "registration",
+    "base_key_action", "include_keys", "receipt_meta_mode",
+    "audience_envelope", "audience_envelope_bad",
+    "group_retry_authorized", "receipt_visibility", "receipt_chunks",
+    "receipt_addressing", "delivery_receipt", "nack_reason",
+    "nack_unknown", "nack_gates", "ack_decision", "settlement_effect",
+    "invariant.phash_order", "invariant.retry_cap",
+})
 
 
 def gen(fx: Fixtures, check) -> list[str]:
     kind, case = check["kind"], check["case"]
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
+    if kind.startswith("send_") or kind in SEND_KINDS:
+        return gen_send(fx.send, kind, case)
     if kind == "constants":
         c = j["constants"]
         return [f"assert {P}.DEFAULT_USER_SERVER == {q(c['default_user_server'])}",

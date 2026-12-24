@@ -133,3 +133,28 @@ test "persistence dirty save retry" {
     let failed = persistence_save_decision(dirty, false)
     assert failed.0.dirty && failed.1 && failed.2 == false
 }
+
+test "retry count admission never wraps past the cap" {
+    assert parse_retry_count(Option.None) == RetryCount.Admitted(0)
+    assert parse_retry_count(Option.Some("256")) == RetryCount.Refused
+    assert parse_retry_count(Option.Some("1.5")) == RetryCount.Admitted(1)
+    assert parse_retry_count(Option.Some("abc")) == RetryCount.Refused
+    assert parse_sender_retry_count(Option.Some("abc")) == 0
+}
+
+test "group phash binds only on an agreeing ack" {
+    let base = AckInput { code: Option.None, error: Option.None, phash: Option.Some("2:x"), expected_phash: "2:x", group: true, scheduled: false, scheduled_dm: false, generation_matches: true, has_id: true, dm_devices: false }
+    assert ack_decision(base).verdict == AckVerdict.BindAudience
+    let missing = AckInput { code: Option.None, error: Option.None, phash: Option.None, expected_phash: "2:x", group: true, scheduled: false, scheduled_dm: false, generation_matches: true, has_id: true, dm_devices: false }
+    assert ack_decision(missing).verdict == AckVerdict.Nothing
+    let rejected = AckInput { code: Option.None, error: Option.Some("421"), phash: Option.Some("2:x"), expected_phash: "2:x", group: true, scheduled: false, scheduled_dm: false, generation_matches: true, has_id: true, dm_devices: false }
+    let decision = ack_decision(rejected)
+    assert decision.verdict == AckVerdict.RollbackGroup
+    assert decision.confirm_skdm == false
+}
+
+test "participant hash is order free" {
+    let a = make_jid("10001", Server.Pn, 0, 0, 0)
+    let b = make_jid("10002", Server.Pn, 0, 1, 0)
+    assert participant_list_hash([a.clone(), b.clone()])? == participant_list_hash([b, a])?
+}

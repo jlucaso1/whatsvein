@@ -21,3 +21,10 @@ checks and reseals the manifest. Run `seal.py` first, then
 `store/device.rs`, `store/commands.rs`, `store/persistence.rs`,
 `store/in_memory.rs`, and `store/signal_cache.rs` at the same pin;
 the oracle was read, not executed.
+Slice 10c adds `send_fixture.py`, transcribed from `wacore/src/send.rs`
+and `send/{classify,dm,group,peer,status}.rs`, `wacore/src/messages.rs`
+(participant hash), `wacore/src/protocol/{retry,nack}.rs`,
+`wacore/src/types/message.rs` (addressing mode, message category),
+`src/receipt.rs`, `src/retry.rs` (audience envelope, group retry
+authorization), and `src/client/node_io.rs` (ack settlement). Same
+pin, read not executed.
