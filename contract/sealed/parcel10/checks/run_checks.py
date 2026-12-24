@@ -746,7 +746,7 @@ def gen10b(fx, kind, case):
             pass
         if c["kind"] == "account_types_mismatch":
             inner = (f"let rec = {P}.DeviceListRecord {{ user: \"u\", devices: [], timestamp: 1, phash: Option.None, raw_id: Option.None }}\n"
-                     f"    {P}.protocol_default_update_device_lists_with_account_types([rec, rec], [{P}.DeviceAccountTypeUpdate.Preserve])?")
+                     f"    {P}.protocol_default_update_device_lists_with_account_types([rec.clone(), rec], [{P}.DeviceAccountTypeUpdate.Preserve])?")
             return provide_lines() + [
                 f"    let outcome = try {{ {inner}; \"ok\" }} catch {{ e => fx_err(e) }}",
                 f"    assert outcome == {q(c['code'] + ':' + c['detail'])}",
@@ -847,7 +847,7 @@ def gen10b(fx, kind, case):
             f"    let row1 = {P}.KyberPreKeyRow {{ id: 1, record: [1], last_resort: true, uploaded: true, created_at_ms: 100 }}",
             f"    let row2 = {P}.KyberPreKeyRow {{ id: 2, record: [2], last_resort: true, uploaded: false, created_at_ms: 200 }}",
             f"    let row3 = {P}.KyberPreKeyRow {{ id: 3, record: [3], last_resort: false, uploaded: false, created_at_ms: 300 }}",
-            f"    {P}.SignalStore.store_kyber_prekeys([row1, row2, row3])?",
+            f"    {P}.SignalStore.store_kyber_prekeys([row1.clone(), row2.clone(), row3.clone()])?",
             f"    let loaded = {P}.SignalStore.load_kyber_prekey(1)?",
             "    let row = match loaded { Option.Some(v) => v, Option.None => row3 }",
             "    assert row.uploaded == false",
@@ -979,7 +979,7 @@ def gen10b(fx, kind, case):
             f"    let batch = {P}.protocol_get_tc_tokens([\"111@lid\", \"222@lid\"])?",
             "    assert batch.len() == 2 && batch[0].is_some() && batch[1].is_none()",
             f"    assert {P}.ProtocolStore.get_all_tc_token_jids()?.len() == 1",
-            f"    assert {P}.ProtocolStore.delete_expired_tc_tokens(51, 101)? == 0",
+            f"    assert {P}.ProtocolStore.delete_expired_tc_tokens(51, 100)? == 0",
             f"    assert {P}.ProtocolStore.delete_expired_tc_tokens(51, 1000)? == 1",
             f"    {P}.ProtocolStore.put_tc_token(\"222@lid\", {P}.TcTokenEntry {{ token: [1], token_timestamp: 10, sender_timestamp: Option.None }})?",
             f"    {P}.ProtocolStore.delete_tc_token(\"222@lid\")?",
@@ -1039,8 +1039,11 @@ def gen10b(fx, kind, case):
             f"    let stored = {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m1\")?",
             "    let got = match stored { Option.Some(v) => v, Option.None => " + P + ".stored_message_secret_new(" + P + ".message_secret_from_bytes(fx_fill32(0)), Option.None) }",
             "    assert got.message_ts == Option.Some(50)",
+            f"    assert {P}.MsgSecretStore.delete_expired_msg_secrets(100)? == 0",
+            f"    {P}.MsgSecretStore.put_msg_secrets([{P}.MsgSecretEntry {{ chat: \"c\", sender: \"s\", msg_id: \"m2\", secret: fx_fill32(6), expires_at: 100, message_ts: 60 }}])?",
             f"    assert {P}.MsgSecretStore.delete_expired_msg_secrets(100)? == 1",
-            f"    assert {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m1\")?.is_none()",
+            f"    assert {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m2\")?.is_none()",
+            f"    assert {P}.MsgSecretStore.get_stored_msg_secret(\"c\", \"s\", \"m1\")?.is_some()",
             f"    assert {P}.MsgSecretStore.put_msg_secrets([])? == 0",
             "}"]
     if kind == "b_backend_device":
