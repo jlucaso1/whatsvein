@@ -1503,7 +1503,7 @@ def gen_10e_ab_payload(fx, check):
             "assert payload.push_name.is_none()",
             "let pairing = match payload.device_pairing_data "
             "{ Option.Some(d) => d, Option.None => "
-            f"{P}.companion_registration_data(device, fx_fill32(0)[0..16], []) }}",
+            f"{P}.companion_registration_data(device, {P}.md5_digest([]), []) }}",
             f"assert fx_vec_hex(pairing.build_hash) == "
             f"{q(fx['build_hash_hex'])}",
             f"assert fx_vec_hex(pairing.device_props) == "
