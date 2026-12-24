@@ -240,3 +240,15 @@ Declared out: `mobile/token.rs` (PBKDF2/HMAC-SHA1 token derivation),
 `mobile/primary/*`, `mobile/registration_wire/*`, history inflate
 and extraction, media HTTP and crypto streams, and the session and
 sync engines beyond the history admission models above.
+
+Slice 10d is sealed at 248 new checks (595 parcel 10 checks total
+with 10a) and the verifier passes: candidate `blood check` and
+`blood test` (16 tests) plus 595 of 595 sealed checks, 17 Blood
+files, 4705 lines, every file under 800 lines. Fixtures were
+transcribed from the oracle pin and computed in
+`oracle/seal_10d.py`; the Rust oracle was read, not executed, for
+this slice. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`. Parcel 10 stays open: send,
+async store traits, device, persistence, mobile token/primary/
+registration-wire, history extraction, media HTTP/crypto, and the
+session and sync engines are later slices.
