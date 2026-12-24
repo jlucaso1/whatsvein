@@ -249,3 +249,14 @@ WASA roots, labels, or business directory enter here. In scope, from
 
 Send, mobile, history sync, media, AB props, and the session and
 sync engines stay for later parcel 10 slices.
+
+Slice 10b is sealed at 462 checks (115 new) and the verifier
+passes: candidate `blood check` and `blood test` (16 tests) plus
+462 of 462 sealed checks, 20 Blood files, 5258 lines, every file
+under 800 lines. Fixtures were transcribed from the oracle pin and
+computed in `oracle/seal10b.py`; the Rust oracle was read, not
+executed, for this slice. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`. Parcel 10 stays open:
+send, mobile, history sync, media, AB props, client-payload
+assembly, the async signal-cache flush engine, and the session
+and sync engines are later slices.
