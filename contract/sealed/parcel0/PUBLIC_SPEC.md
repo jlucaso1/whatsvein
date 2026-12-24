@@ -5,7 +5,7 @@ Ele descreve comportamento e formatos, **sem** os vetores esperados (selados).
 Oráculo de comportamento: `oxidezap/whatsapp-rust` @ `3c7875effacf5bb2f584f55471f21f4dcb32b895`
 (crates `wacore/binary`, `wacore/noise`). Divergência Blood×Rust = bug do port
 nesta parcela, inclusive onde o Rust é assimétrico de propósito (marcado abaixo).
-Blood 0.0.19, só std, zero deps. Chaves/aleatoriedade entram por efeito
+Blood 0.0.22, só std, zero deps. Chaves/aleatoriedade entram por efeito
 injetável (teste usa chaves fixas); nada de RNG/clock escondido no caminho selado.
 
 ## Escopo do spike (e só isso)

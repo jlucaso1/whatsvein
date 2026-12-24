@@ -8,7 +8,7 @@ Signal é parcela 3), mensagens protobuf de handshake/cert de `waproto` (só
 essas — waproto é parcela 4), e a disciplina de contadores/seleção de padrão
 de `wacore` (`socket/frame_encoder`, `handshake/runner::select_pattern`).
 Divergência Blood×Rust = bug do port, inclusive assimetrias e bugs do oráculo
-marcados abaixo. Blood 0.0.19, só std + pkg oficiais, zero deps de terceiros.
+marcados abaixo. Blood 0.0.22, só std + pkg oficiais, zero deps de terceiros.
 
 **Injeção obrigatória (determinismo):** ephemeral, aleatoriedade de assinatura
 (64 bytes), relógio (`now_secs`) e raiz de certificado entram por parâmetro/

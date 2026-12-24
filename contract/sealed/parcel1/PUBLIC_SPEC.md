@@ -4,7 +4,7 @@ Entregável ao Author pelo Controller, **sem** os vetores esperados (selados).
 Oráculo de comportamento: `oxidezap/whatsapp-rust` @
 `3c7875effacf5bb2f584f55471f21f4dcb32b895`, crate `wacore/binary`
 (`wacore-binary`, feature `serde` ligada). Divergência Blood×Rust = bug do
-port, inclusive assimetrias e bugs do oráculo marcados abaixo. Blood 0.0.19,
+port, inclusive assimetrias e bugs do oráculo marcados abaixo. Blood 0.0.22,
 só std, zero deps. A tabela de tokens é dado de protocolo: o Controller
 entrega `fixtures/tokens.json` como tabela (não é vetor de teste).
 

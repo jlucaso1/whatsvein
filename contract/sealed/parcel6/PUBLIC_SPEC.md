@@ -9,7 +9,7 @@ KEM vectors come from the FIPS 203 ML-KEM-1024 deterministic algorithms
 with the NIST ACVP key generation vector (ACVP-Server
 c719d09ba78c58c8a2083f0967c23fafb2e088bc, ML-KEM-keyGen-FIPS203, group 3
 case 51) as the anchor case.
-Blood 0.0.19. Std and official Blood packages only. Zero third-party deps.
+Blood 0.0.22. Std and official Blood packages only. Zero third-party deps.
 A divergence between Blood and Rust is a port bug, including pinned oracle
 asymmetries.
 

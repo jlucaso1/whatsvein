@@ -6,7 +6,7 @@ pub fn oracle_info() -> Value {
         "repo": "oxidezap/whatsapp-rust",
         "commit": "3c7875effacf5bb2f584f55471f21f4dcb32b895",
         "crates": ["waproto", "wacore/appstate"],
-        "blood": "0.0.19"
+        "blood": "0.0.22"
     })
 }
 

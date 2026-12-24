@@ -22,7 +22,7 @@ manifest = {
     "oracle": {"repo": "oxidezap/whatsapp-rust",
                "commit": "3c7875effacf5bb2f584f55471f21f4dcb32b895",
                "crate": "wacore/libsignal (engine codec/state/wire + store helpers)"},
-    "blood": "0.0.19",
+    "blood": "0.0.22",
     "rule": "every file under this directory recursively is listed here, except MANIFEST.json and MANIFEST.sha256 themselves; an unlisted file, a missing file, or a hash mismatch fails verification before any check runs",
     "file_count": len(entries),
     "total_bytes": sum(e["bytes"] for e in entries),

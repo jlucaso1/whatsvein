@@ -3,7 +3,7 @@
 This file is the part of the contract the controller hands to the author.
 It has no expected vectors. Those stay sealed.
 Behavior oracle is `oxidezap/whatsapp-rust` at commit `3c7875effacf5bb2f584f55471f21f4dcb32b895`, crate `wacore/libsignal`, mainly `engine/codec.rs`, `engine/encode.rs`, `engine/state.rs`, `engine/wire.rs` and `store.rs`.
-Blood 0.0.19. Std and official Blood packages only. Zero third-party deps.
+Blood 0.0.22. Std and official Blood packages only. Zero third-party deps.
 A divergence between Blood and Rust is a port bug, including pinned oracle asymmetries.
 
 This parcel closes the storage work parcel 3 deferred. Parcel 3 sealed the engine transitions. This parcel seals the bytes the engine writes to a store, the burn on reload, and the archived session search the decrypt path runs before it gives up.

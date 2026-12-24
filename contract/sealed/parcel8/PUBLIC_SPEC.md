@@ -2,7 +2,7 @@
 
 This file is the part of the contract handed to the Author. It has no expected vectors. Those stay sealed.
 Behavior oracle is `oxidezap/whatsapp-rust` at commit `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, crate `wacore` (`src/iq`, `src/stanza`, plus `src/request.rs` and the small `src/types` records those files name) and `wacore/binary` for node and JID values.
-Blood 0.0.19. Std and official Blood packages only. Zero third-party deps.
+Blood 0.0.22. Std and official Blood packages only. Zero third-party deps.
 A divergence between Blood and Rust is a port bug, including pinned oracle asymmetries.
 
 This parcel seals the typed IQ layer over the binary node model from parcels 0 and 1. Parcel 7 sealed message stanza parsing. This parcel seals `InfoQuery` build and response handling, the `IqSpec` pattern in candidate form (one build function and one parse function per spec), the small specs that need no client state, and the small pure stanza parsers. The full file inventory with covered, partial and out status per oracle file is in `coverage.md`. Remaining slices are named there and in the out scope list below.

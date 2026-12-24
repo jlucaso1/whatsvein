@@ -39,7 +39,7 @@ def main() -> int:
             "commit": ORACLE_COMMIT,
             "crate": "wacore/libsignal (engine + core keys)",
         },
-        "blood": "0.0.19",
+        "blood": "0.0.22",
         "rule": (
             "every file under this directory recursively is listed here, except "
             "MANIFEST.json and MANIFEST.sha256 themselves; an unlisted file, a "

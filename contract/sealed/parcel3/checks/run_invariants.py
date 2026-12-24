@@ -659,8 +659,8 @@ def main() -> int:
     overlay = Path(os.environ.get("OVERLAY_DIR", Path.cwd())).resolve()
     blood = os.environ.get("BLOOD_BIN")
     if not blood:
-        for candidate in (contract.parents[2] / "tools/blood-0.0.19/blood",
-                          Path.cwd() / "tools/blood-0.0.19/blood"):
+        for candidate in (contract.parents[2] / "tools/blood-0.0.22/blood",
+                          Path.cwd() / "tools/blood-0.0.22/blood"):
             if candidate.is_file():
                 blood = str(candidate)
                 break

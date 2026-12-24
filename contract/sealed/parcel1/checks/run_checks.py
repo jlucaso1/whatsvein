@@ -1974,7 +1974,7 @@ def gen_stream(fx: Fixtures, check: dict) -> list[str]:
         for body in step_lines:
             lines += body
         return lines
-    # Blood 0.0.19 caps lets per block. Chunk long step lists into blocks.
+    # Blood 0.0.22 caps lets per block. Chunk long step lists into blocks.
     for start in range(0, len(step_lines), 20):
         lines.append("{")
         for body in step_lines[start:start + 20]:
@@ -3026,8 +3026,8 @@ def main() -> int:
     overlay = Path(os.environ.get("OVERLAY_DIR", Path.cwd())).resolve()
     blood = os.environ.get("BLOOD_BIN")
     if not blood:
-        for candidate in (contract.parents[2] / "tools/blood-0.0.19/blood",
-                          Path.cwd() / "tools/blood-0.0.19/blood"):
+        for candidate in (contract.parents[2] / "tools/blood-0.0.22/blood",
+                          Path.cwd() / "tools/blood-0.0.22/blood"):
             if candidate.is_file():
                 blood = str(candidate)
                 break

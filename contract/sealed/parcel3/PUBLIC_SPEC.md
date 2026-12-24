@@ -3,7 +3,7 @@
 Delivered to the author by the controller **without** expected vectors
 (sealed). Behaviour oracle: `oxidezap/whatsapp-rust` at the commit pinned in
 `MANIFEST.json`, crate `wacore/libsignal`, synchronous engine layer
-(`engine::*`) plus core key types (`core::keys`). Blood 0.0.19, std and
+(`engine::*`) plus core key types (`core::keys`). Blood 0.0.22, std and
 official Blood packages only, zero third-party dependencies. Divergence
 Blood vs Rust is a port bug, including pinned oracle asymmetries below.
 

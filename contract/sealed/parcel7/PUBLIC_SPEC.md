@@ -2,7 +2,7 @@
 
 This file is the part of the contract handed to the Author. It has no expected vectors. Those stay sealed.
 Behavior oracle is `oxidezap/whatsapp-rust` at commit `3c7875effacf5bb2f584f55471f21f4dcb32b895`, crates `wacore` and `wacore/binary`, plus the `<enc>` selection rule in `src/message.rs` of the top crate.
-Blood 0.0.19. Std and official Blood packages only. Zero third-party deps.
+Blood 0.0.22. Std and official Blood packages only. Zero third-party deps.
 A divergence between Blood and Rust is a port bug, including pinned oracle asymmetries.
 
 ## Scope

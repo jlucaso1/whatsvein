@@ -368,7 +368,7 @@ def seal_manifest() -> None:
         })
     manifest = {
         "parcel": "parcel6",
-        "blood": "0.0.19",
+        "blood": "0.0.22",
         "oracle": {
             "repo": "oxidezap/whatsapp-rust",
             "crate": "wacore/libsignal (engine/kem.rs, engine/pairwise.rs, "
