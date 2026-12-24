@@ -901,7 +901,7 @@ def gen_10e_stanza(fx, check):
             f"15550000001:1@s.whatsapp.net\"",
             f"assert {P}.jid_list_renders("
             f"{P}.resolved_dm_own_other_devices(resolved)) == "
-            f"\"15550000009:2@s.whatsapp.net,100000000000009:3@lid\"",
+            f"\"100000000000009:3@lid,15550000009:2@s.whatsapp.net\"",
             f"assert {P}.resolved_dm_devices(resolved).len() == 4",
             f"let hashed = {P}.resolved_dm_phash(resolved)",
             "assert hashed.1.is_some()",
