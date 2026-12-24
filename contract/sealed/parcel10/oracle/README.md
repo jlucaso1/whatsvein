@@ -33,3 +33,10 @@ Slice 10d tables live in `seal_10d.py` (mobile environment,
 registration, session and binding models, history-sync models,
 media models), transcribed from the same pin; `seal.py` imports it
 so one command regenerates every slice.
+Slice 10f: `seal_10f.py` appends the mobile token, primary,
+registration-wire and history inflate/extraction fixtures and
+checks after slices 10a to 10d and reseals the manifest. Run
+`seal.py`, then `seal10b.py`, then `seal_10f.py`. Tables
+transcribed from `mobile/token.rs`, `mobile/primary/*`,
+`mobile/registration_wire/*` and `history_sync.rs` at the same
+pin; the oracle was read, not executed.

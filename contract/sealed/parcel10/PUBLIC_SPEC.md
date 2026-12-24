@@ -744,3 +744,122 @@ retry HKDF info is `WhatsApp Media Retry Notification`, IV size
 else `GeneralError`; result type `SUCCESS` requires a direct path,
 `NOT_FOUND` and `DECRYPTION_ERROR` map directly, anything else is
 `GeneralError`; the returned stanza id must be present and equal.
+
+## Slice 10f: mobile token, primary, registration wire, history extraction
+
+### Mobile token (`mobile/token.rs`)
+
+`AndroidTokenError` is the single `InvalidMaterial` failure with the
+oracle message. SHA-1, MD5, HMAC-SHA1 and PBKDF2-HMAC-SHA1 are pure
+models. Material import rejects empty, more than 32, empty-entry,
+over-64KiB-entry, or over-1MiB-total certificate lists; certificate
+order is significant. Secret derivation accepts only `com.whatsapp`
+and `com.whatsapp.w4b`, logo 1 byte to 8 MiB, salt 1 to 1024 bytes,
+rounds 1 to 1,000,000, and derives 64 bytes from package bytes
+followed by logo. The token is HMAC-SHA1 over certificates, dex MD5,
+then ASCII national digits (1 to 32), base64 standard; the form form
+percent-encodes `+`, `/`, `=`. Debug redacts material. The iOS token
+validates ASCII version (1 to 128), static token (1 to 1024) and
+national digits, and is hex MD5 of static token, hex MD5 of version,
+then national digits. Base64 helpers cover standard and URL-safe
+alphabets, padded or not; decode accepts all four engines and
+rejects malformed padding.
+
+### Mobile primary (`mobile/primary/*`)
+
+`PrimaryLinkError` carries the oracle taxonomy and messages,
+including payload forms. Pairing method and challenge kind wire
+names round-trip; challenge support is a bit set (passkey 1,
+friction 2) and a response holds at most two completions, each
+supported and unique. Location is finite latitude -90 to 90 and
+longitude -180 to 180, debug redacted. Continuations validate
+timestamp, method list and challenge list shapes and carry the
+`retry-ts`, `retry-with-method`, `retry-after-challenges` tags.
+Pairing timestamp correction is positive, within a day past now,
+and within i64. Companion QR parses five comma fields from the
+right (reference may contain commas), strips the native-camera deep
+link prefix, bounds reference and platform text, decodes 32-byte
+base64 keys with any engine, and rejects zero public keys. Pairing
+codes strip dashes, uppercase, and must be eight Crockford symbols;
+Crockford encoding maps five bytes to eight symbols. PEM profile
+validates key, TTL, key id and bounded algorithm/version; the PEM
+key is HKDF-SHA256 with the oracle info string. Identity parameters
+require a unique key-index set containing zero within 4096 entries;
+the next index is one past the high-water mark and live indexes,
+failing on exhaustion. Account JIDs are one or two device-zero PN
+or LID accounts of distinct servers; a companion JID has a device,
+is not hosted, and matches an account. Pending companion binds
+reference, accounts, peer identity and signed material lengths;
+acknowledgement validates the companion; binding verification
+checks reference and device JID. Remove and hello spec models
+validate reason, reference and signed-list lengths. Code
+notification models validate reference text, wrapped lengths
+(80 and 156) and non-zero keys. ADV signing and verification,
+DH/AEAD exchange, notification node parsing and IQ stanza building
+stay out.
+
+### Registration wire (`mobile/registration_wire/*`)
+
+Endpoint paths and the wire error taxonomy carry the oracle names
+and messages; form, field and response limits are 128 KiB, 256 and
+256 KiB. The form preserves order, rejects duplicate names, invalid
+names, non-printable, `&`, `#` and malformed percent values, and
+accounts bytes as name plus value plus two. Percent encoding
+escapes every byte; RFC 3986 keeps unreserved; form text keeps
+`-._*`, maps space to `+` and escapes `~`. Base64 fields are
+URL-safe with explicit padding. Encode reorders by the declared
+order, keeps the rest after, and rejects duplicate order names.
+Birth dates validate the Gregorian calendar including leap years
+and encode `dob` as year or ISO date. App-store age status wire
+names round-trip; the signal validates bound order and bounded
+text and encodes its fields. Consent answers report their
+requirement and fields. Verification method and platform wire
+names round-trip with android/business predicates. App version is
+three or four parts with non-zero first part. The header profile
+builds the oracle user agent, rejects reserved or duplicate
+additional headers and invalid header values; request headers add
+the Android request-token UUID rules. Builder validation covers
+query mirroring, phone digits, identity bounds, business
+certificate presence rules and metadata. The common form assembles
+the oracle fields in order with signal padding, fdid case by
+platform, percent-encoded identity id and optional token. Token
+use is endpoint-scoped; verification input strips whitespace and
+dashes. Operations build exist, code (or already-requested),
+register, challenge, security and consent requests with the flash
+and consent reserved-field rules. The context fingerprint is the
+oracle domain-separated SHA-256. Flash code extraction follows the
+caller-id digit and filter rules. The HTTP finish model appends
+body attestation and authorization under policy. Material
+persistence policy validation and the 60 KiB limit are modeled;
+envelope encryption and snapshot serde stay out.
+
+Response status wire names round-trip with unknown preserved and
+redacted in debug. Wait hints answer per method and maximum over
+non-negative values; wait text parses signed decimal only.
+Delivery hints validate code length, flash timeout and bounded
+strings. Challenge blobs decode with any base64 engine, empty
+means absent. Wait-hint selection prefers a positive method wait,
+then the maximum positive known wait, then positive retry-after.
+The endpoint-scoped decision follows the oracle order: blocked,
+consent, required input, challenge, PIN, rate limited, no route,
+success by endpoint, account keys differ, rejected, unknown.
+
+### History inflate and extraction (`history_sync.rs`)
+
+Varint reading rejects truncation and 64-bit overflow including a
+tenth byte above one; tag decoding rejects zero field and tags
+above u32. Field skipping follows wire types 0, 1, 2 and 5 with
+the oracle overflow messages; other wire types are malformed.
+Inflate is bounded zlib with the decompressed ceiling; failures
+are decompression errors. The top-level walk counts conversations,
+extracts own pushname (first match, sentinel absent), NCT salt
+(last non-empty), bulk LID mappings and call-record framing under
+the 1024-record and 128 KiB budgets (exceeding either suppresses
+the whole call harvest), and conversation metadata: chat id,
+message count, TC-token candidate for non-group, non-newsletter,
+non-bot chats with token and timestamp, and PN/LID mapping from
+explicit fields or the chat JID namespace. Mappings dedupe with
+bulk outranking conversation. Malformed top-level framing is a
+malformed-protobuf error; malformed optional entries are skipped.
+Streaming windows, typed protobuf decode and message-secret fast
+extraction stay out.

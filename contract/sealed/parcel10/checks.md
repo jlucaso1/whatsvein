@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a, 10b, 10c and 10d sealed checks
+# Parcel 10 slices 10a, 10b, 10c, 10d and 10f sealed checks
 
-900 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+1151 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -902,3 +902,254 @@
 - P10-898 b_trim 3: sent message trim target
 - P10-899 invariant.b_expiration_forward_only None: expiration never extends
 - P10-900 invariant.b_command_idempotent_salt None: history salt does not resurrect
+- P10-901 10f.sha1 0: sha1 digest vector
+- P10-902 10f.sha1 1: sha1 digest vector
+- P10-903 10f.sha1 2: sha1 digest vector
+- P10-904 10f.sha1 3: sha1 digest vector
+- P10-905 10f.md5 0: md5 digest vector
+- P10-906 10f.md5 1: md5 digest vector
+- P10-907 10f.md5 2: md5 digest vector
+- P10-908 10f.md5 3: md5 digest vector
+- P10-909 10f.hmac_sha1 0: hmac sha1 vector
+- P10-910 10f.hmac_sha1 1: hmac sha1 vector
+- P10-911 10f.hmac_sha1 2: hmac sha1 vector
+- P10-912 10f.pbkdf2 0: pbkdf2 hmac sha1 vector
+- P10-913 10f.pbkdf2 1: pbkdf2 hmac sha1 vector
+- P10-914 10f.pbkdf2 2: pbkdf2 hmac sha1 vector
+- P10-915 10f.derive_secret None: android derive secret vector
+- P10-916 10f.derive_secret_invalid None: android derive secret validation
+- P10-917 10f.token_material None: android token material and token forms
+- P10-918 10f.token_material_invalid None: android token material validation
+- P10-919 10f.token_order None: android token certificate order
+- P10-920 10f.ios_token None: ios registration token vector
+- P10-921 10f.ios_token_invalid None: ios registration token validation
+- P10-922 10f.base64_encode 0: base64 encode variants
+- P10-923 10f.base64_encode 1: base64 encode variants
+- P10-924 10f.base64_encode 2: base64 encode variants
+- P10-925 10f.base64_encode 3: base64 encode variants
+- P10-926 10f.base64_encode 4: base64 encode variants
+- P10-927 10f.base64_encode 5: base64 encode variants
+- P10-928 10f.base64_decode 0: base64 decode any engine
+- P10-929 10f.base64_decode 1: base64 decode any engine
+- P10-930 10f.base64_decode 2: base64 decode any engine
+- P10-931 10f.base64_decode 3: base64 decode any engine
+- P10-932 10f.base64_decode 4: base64 decode any engine
+- P10-933 10f.base64_decode 5: base64 decode any engine
+- P10-934 10f.base64_decode 6: base64 decode any engine
+- P10-935 10f.base64_decode 7: base64 decode any engine
+- P10-936 10f.base64_decode 8: base64 decode any engine
+- P10-937 10f.base64_decode 9: base64 decode any engine
+- P10-938 10f.base64_decode 10: base64 decode any engine
+- P10-939 10f.base64_decode 11: base64 decode any engine
+- P10-940 10f.base64_decode 12: base64 decode any engine
+- P10-941 10f.base64_decode 13: base64 decode any engine
+- P10-942 10f.primary_error 0: primary link error taxonomy
+- P10-943 10f.primary_error 1: primary link error taxonomy
+- P10-944 10f.primary_error 2: primary link error taxonomy
+- P10-945 10f.primary_error 3: primary link error taxonomy
+- P10-946 10f.primary_error_payload None: primary link error payloads
+- P10-947 10f.pairing_method 0: companion pairing method wire
+- P10-948 10f.pairing_method 1: companion pairing method wire
+- P10-949 10f.challenge_kind 0: pairing challenge kind wire and bit
+- P10-950 10f.challenge_kind 1: pairing challenge kind wire and bit
+- P10-951 10f.location 0: pairing location validation
+- P10-952 10f.location 1: pairing location validation
+- P10-953 10f.location 2: pairing location validation
+- P10-954 10f.location 3: pairing location validation
+- P10-955 10f.location 4: pairing location validation
+- P10-956 10f.location 5: pairing location validation
+- P10-957 10f.challenge_models None: pairing challenge and completion models
+- P10-958 10f.challenge_support None: pairing challenge support and response
+- P10-959 10f.continuation None: pair-device continuation validation
+- P10-960 10f.pairing_timestamp 0: pairing timestamp validation
+- P10-961 10f.pairing_timestamp 1: pairing timestamp validation
+- P10-962 10f.pairing_timestamp 2: pairing timestamp validation
+- P10-963 10f.pairing_timestamp 3: pairing timestamp validation
+- P10-964 10f.pairing_timestamp 4: pairing timestamp validation
+- P10-965 10f.qr_parse None: companion qr parse
+- P10-966 10f.qr_prefix None: companion qr deep link prefix
+- P10-967 10f.qr_bad 0: companion qr rejection
+- P10-968 10f.qr_bad 1: companion qr rejection
+- P10-969 10f.qr_bad 2: companion qr rejection
+- P10-970 10f.qr_bad 3: companion qr rejection
+- P10-971 10f.qr_from_parts None: companion qr from parts
+- P10-972 10f.pairing_code 0: companion pairing code parse
+- P10-973 10f.pairing_code 1: companion pairing code parse
+- P10-974 10f.pairing_code 2: companion pairing code parse
+- P10-975 10f.pairing_code 3: companion pairing code parse
+- P10-976 10f.pairing_code 4: companion pairing code parse
+- P10-977 10f.pairing_code 5: companion pairing code parse
+- P10-978 10f.pairing_code 6: companion pairing code parse
+- P10-979 10f.pairing_code 7: companion pairing code parse
+- P10-980 10f.pairing_code 8: companion pairing code parse
+- P10-981 10f.pairing_code 9: companion pairing code parse
+- P10-982 10f.crockford 0: crockford code encoding
+- P10-983 10f.crockford 1: crockford code encoding
+- P10-984 10f.crockford 2: crockford code encoding
+- P10-985 10f.pem None: pair device pem profile and key derivation
+- P10-986 10f.identity_params None: primary identity parameter validation
+- P10-987 10f.next_index 0: next companion key index
+- P10-988 10f.next_index 1: next companion key index
+- P10-989 10f.next_index 2: next companion key index
+- P10-990 10f.next_index 3: next companion key index
+- P10-991 10f.next_index 4: next companion key index
+- P10-992 10f.accounts 0: primary account jid validation
+- P10-993 10f.accounts 1: primary account jid validation
+- P10-994 10f.accounts 2: primary account jid validation
+- P10-995 10f.accounts 3: primary account jid validation
+- P10-996 10f.accounts 4: primary account jid validation
+- P10-997 10f.accounts 5: primary account jid validation
+- P10-998 10f.accounts 6: primary account jid validation
+- P10-999 10f.companion_jid 0: primary companion jid validation
+- P10-1000 10f.companion_jid 1: primary companion jid validation
+- P10-1001 10f.companion_jid 2: primary companion jid validation
+- P10-1002 10f.companion_jid 3: primary companion jid validation
+- P10-1003 10f.companion_jid 4: primary companion jid validation
+- P10-1004 10f.pending_companion None: pending and acknowledged companion
+- P10-1005 10f.remove_models None: primary remove companion models
+- P10-1006 10f.hello_model None: primary hello spec model
+- P10-1007 10f.code_notification_models None: companion code notification models
+- P10-1008 10f.endpoint_path 0: registration endpoint path wire
+- P10-1009 10f.endpoint_path 1: registration endpoint path wire
+- P10-1010 10f.endpoint_path 2: registration endpoint path wire
+- P10-1011 10f.endpoint_path 3: registration endpoint path wire
+- P10-1012 10f.endpoint_path 4: registration endpoint path wire
+- P10-1013 10f.endpoint_path 5: registration endpoint path wire
+- P10-1014 10f.wire_error 0: registration wire error taxonomy
+- P10-1015 10f.wire_error 1: registration wire error taxonomy
+- P10-1016 10f.wire_error 2: registration wire error taxonomy
+- P10-1017 10f.wire_error 3: registration wire error taxonomy
+- P10-1018 10f.wire_error 4: registration wire error taxonomy
+- P10-1019 10f.wire_error 5: registration wire error taxonomy
+- P10-1020 10f.wire_error_payload None: registration wire error payloads
+- P10-1021 10f.form_encodings None: registration form byte encodings
+- P10-1022 10f.form_order None: registration form order and padding
+- P10-1023 10f.form_invalid None: registration form invalid fields
+- P10-1024 10f.form_limits None: registration form limits
+- P10-1025 10f.birth_date 0: registration birth date validation
+- P10-1026 10f.birth_date 1: registration birth date validation
+- P10-1027 10f.birth_date 2: registration birth date validation
+- P10-1028 10f.birth_date 3: registration birth date validation
+- P10-1029 10f.birth_date 4: registration birth date validation
+- P10-1030 10f.birth_date 5: registration birth date validation
+- P10-1031 10f.birth_date 6: registration birth date validation
+- P10-1032 10f.birth_date 7: registration birth date validation
+- P10-1033 10f.birth_date 8: registration birth date validation
+- P10-1034 10f.birth_date 9: registration birth date validation
+- P10-1035 10f.birth_date 10: registration birth date validation
+- P10-1036 10f.birth_date_form None: registration birth date form
+- P10-1037 10f.age_status 0: app store age status wire
+- P10-1038 10f.age_status 1: app store age status wire
+- P10-1039 10f.age_status 2: app store age status wire
+- P10-1040 10f.age_status 3: app store age status wire
+- P10-1041 10f.age_status 4: app store age status wire
+- P10-1042 10f.age_status 5: app store age status wire
+- P10-1043 10f.age_signal None: app store age signal form
+- P10-1044 10f.consent_answer None: registration consent answer fields
+- P10-1045 10f.method 0: verification method wire
+- P10-1046 10f.method 1: verification method wire
+- P10-1047 10f.method 2: verification method wire
+- P10-1048 10f.method 3: verification method wire
+- P10-1049 10f.method 4: verification method wire
+- P10-1050 10f.platform 0: registration platform wire
+- P10-1051 10f.platform 1: registration platform wire
+- P10-1052 10f.platform 2: registration platform wire
+- P10-1053 10f.platform 3: registration platform wire
+- P10-1054 10f.app_version 0: registration app version
+- P10-1055 10f.app_version 1: registration app version
+- P10-1056 10f.app_version 2: registration app version
+- P10-1057 10f.app_version 3: registration app version
+- P10-1058 10f.app_version 4: registration app version
+- P10-1059 10f.header_profile None: registration header profile
+- P10-1060 10f.header_profile_invalid None: registration header profile rejection
+- P10-1061 10f.request_headers None: registration request headers
+- P10-1062 10f.builder_validation None: registration builder validation
+- P10-1063 10f.common_form None: registration common form assembly
+- P10-1064 10f.common_form_variants None: registration common form variants
+- P10-1065 10f.context_fingerprint None: registration context fingerprint
+- P10-1066 10f.request_operations None: registration request operations
+- P10-1067 10f.request_consent None: registration consent operation
+- P10-1068 10f.http_finish None: registration http finish model
+- P10-1069 10f.material_policy None: registration material persistence policy
+- P10-1070 10f.flash 0: flash code from caller id
+- P10-1071 10f.flash 1: flash code from caller id
+- P10-1072 10f.flash 2: flash code from caller id
+- P10-1073 10f.flash 3: flash code from caller id
+- P10-1074 10f.flash 4: flash code from caller id
+- P10-1075 10f.flash 5: flash code from caller id
+- P10-1076 10f.flash 6: flash code from caller id
+- P10-1077 10f.flash 7: flash code from caller id
+- P10-1078 10f.response_status 0: registration response status
+- P10-1079 10f.response_status 1: registration response status
+- P10-1080 10f.response_status 2: registration response status
+- P10-1081 10f.response_status 3: registration response status
+- P10-1082 10f.response_status 4: registration response status
+- P10-1083 10f.wait_hints None: registration wait hints
+- P10-1084 10f.wait_text 0: registration wait hint text parse
+- P10-1085 10f.wait_text 1: registration wait hint text parse
+- P10-1086 10f.wait_text 2: registration wait hint text parse
+- P10-1087 10f.wait_text 3: registration wait hint text parse
+- P10-1088 10f.wait_text 4: registration wait hint text parse
+- P10-1089 10f.wait_text 5: registration wait hint text parse
+- P10-1090 10f.wait_text 6: registration wait hint text parse
+- P10-1091 10f.wait_text 7: registration wait hint text parse
+- P10-1092 10f.delivery_hints None: registration delivery hints
+- P10-1093 10f.challenge_decode None: registration challenge decode
+- P10-1094 10f.wait_hint_seconds None: registration wait hint selection
+- P10-1095 10f.decision 0: registration response decision
+- P10-1096 10f.decision 1: registration response decision
+- P10-1097 10f.decision 2: registration response decision
+- P10-1098 10f.decision 3: registration response decision
+- P10-1099 10f.decision 4: registration response decision
+- P10-1100 10f.decision 5: registration response decision
+- P10-1101 10f.decision 6: registration response decision
+- P10-1102 10f.decision 7: registration response decision
+- P10-1103 10f.decision 8: registration response decision
+- P10-1104 10f.decision 9: registration response decision
+- P10-1105 10f.decision 10: registration response decision
+- P10-1106 10f.decision 11: registration response decision
+- P10-1107 10f.decision 12: registration response decision
+- P10-1108 10f.decision 13: registration response decision
+- P10-1109 10f.decision 14: registration response decision
+- P10-1110 10f.decision 15: registration response decision
+- P10-1111 10f.decision 16: registration response decision
+- P10-1112 10f.decision 17: registration response decision
+- P10-1113 10f.decision 18: registration response decision
+- P10-1114 10f.decision 19: registration response decision
+- P10-1115 10f.decision 20: registration response decision
+- P10-1116 10f.decision 21: registration response decision
+- P10-1117 10f.decision 22: registration response decision
+- P10-1118 10f.decision 23: registration response decision
+- P10-1119 10f.decision 24: registration response decision
+- P10-1120 10f.decision 25: registration response decision
+- P10-1121 10f.decision 26: registration response decision
+- P10-1122 10f.decision 27: registration response decision
+- P10-1123 10f.decision 28: registration response decision
+- P10-1124 10f.decision 29: registration response decision
+- P10-1125 10f.varint 0: history protobuf varint
+- P10-1126 10f.varint 1: history protobuf varint
+- P10-1127 10f.varint 2: history protobuf varint
+- P10-1128 10f.varint 3: history protobuf varint
+- P10-1129 10f.varint 4: history protobuf varint
+- P10-1130 10f.varint 5: history protobuf varint
+- P10-1131 10f.varint 6: history protobuf varint
+- P10-1132 10f.varint 7: history protobuf varint
+- P10-1133 10f.varint 8: history protobuf varint
+- P10-1134 10f.tag 0: history protobuf tag
+- P10-1135 10f.tag 1: history protobuf tag
+- P10-1136 10f.tag 2: history protobuf tag
+- P10-1137 10f.tag 3: history protobuf tag
+- P10-1138 10f.tag 4: history protobuf tag
+- P10-1139 10f.skip_field None: history protobuf field skipping
+- P10-1140 10f.inflate None: history zlib inflate
+- P10-1141 10f.inflate_errors None: history inflate errors and ceiling
+- P10-1142 10f.extract_pushname None: history own pushname extraction
+- P10-1143 10f.extract_lid None: history lid mapping extraction
+- P10-1144 10f.extract_conversation None: history conversation extraction
+- P10-1145 10f.process_blob None: history process compressed blob
+- P10-1146 10f.process_retain None: history process retain blob
+- P10-1147 10f.process_call_budget None: history call record budget
+- P10-1148 10f.process_malformed None: history process malformed blob
+- P10-1149 10f.invariant.token_form None: token form encoding roundtrip shape
+- P10-1150 10f.invariant.form_encode_order None: form encode keeps declared order
+- P10-1151 10f.invariant.history_dedupe None: history extraction dedupes lid mappings
