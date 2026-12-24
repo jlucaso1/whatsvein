@@ -1,0 +1,218 @@
+namespace parcel8_iq_stanza
+
+pub struct GetCountryCodeSpec {
+    pub unused: bool,
+}
+
+pub fn get_country_code_new() -> GetCountryCodeSpec {
+    GetCountryCodeSpec { unused: false }
+}
+
+pub fn get_country_code_build(spec: GetCountryCodeSpec) -> InfoQuery {
+    let child = Node {
+        tag: "link_code_companion_reg",
+        attrs: [Attr { key: "stage", value: "get_country_code" }],
+        content: NodeContent.Empty,
+    }
+    iq_get(MD_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub struct CountryCodeSuccess {
+    pub country_code_iso: str,
+    pub response_type: str,
+}
+
+pub enum CountryCodeErrorArm {
+    IQErrorBadRequest(ContextualErrorPayload),
+    IQErrorInternalServerError(ContextualErrorPayload),
+}
+
+pub struct CountryCodeError {
+    pub response_type: str,
+    pub error_country_code_errors: Option<CountryCodeErrorArm>,
+}
+
+pub enum CountryCodeResponse {
+    Success(CountryCodeSuccess),
+    Error(CountryCodeError),
+}
+
+fn country_code_correlated(response: Node, request_id: str, request_to: str) -> CountryCodeResponse fails { IqResponseError } {
+    ctx_correlate("WASmaxMdGetCountryCodeRPC", response.clone(), request_id, request_to, true)?
+    if ctx_is_result(response.clone()) {
+        let child = match node_first_child(response.clone(), "country_code") {
+            Option.Some(c) => c,
+            Option.None => fail IqResponseError.MissingChild { tag: "country_code" },
+        }
+        let iso = match node_attr(child, "iso") {
+            Option.Some(v) => v,
+            Option.None => fail IqResponseError.MissingAttribute { name: "iso" },
+        }
+        return CountryCodeResponse.Success(CountryCodeSuccess { country_code_iso: iso, response_type: "result" })
+    }
+    match ctx_error_node(response.clone()) {
+        Option.Some(e) => {
+            if e.code == 400 && e.text == "bad-request" {
+                return CountryCodeResponse.Error(CountryCodeError { response_type: "error", error_country_code_errors: Option.Some(CountryCodeErrorArm.IQErrorBadRequest(ctx_payload(e))) })
+            }
+            if e.code == 500 && e.text == "internal-server-error" {
+                return CountryCodeResponse.Error(CountryCodeError { response_type: "error", error_country_code_errors: Option.Some(CountryCodeErrorArm.IQErrorInternalServerError(ctx_payload(e))) })
+            }
+        },
+        Option.None => {}
+    }
+    ctx_no_variant("MakeGetCountryCodeRequestResponse")?
+    CountryCodeResponse.Error(CountryCodeError { response_type: "error", error_country_code_errors: Option.None })
+}
+
+pub fn get_country_code_parse(spec: GetCountryCodeSpec, response: Node) -> CountryCodeResponse fails { IqResponseError } {
+    ctx_plain_fail("WASmaxMdGetCountryCodeRPC")?
+    country_code_correlated(response, "", "")?
+}
+
+pub fn get_country_code_parse_with_context(spec: GetCountryCodeSpec, response: Node, request: Node) -> CountryCodeResponse fails { IqResponseError } {
+    let req = ctx_request(request)?
+    country_code_correlated(response, req.id, req.to)?
+}
+
+pub fn get_country_code_parse_with_request(spec: GetCountryCodeSpec, response: Node, request_id: str, request_to: str) -> CountryCodeResponse fails { IqResponseError } {
+    country_code_correlated(response, request_id, request_to)?
+}
+
+pub fn get_country_code_uses_contextual_response(spec: GetCountryCodeSpec) -> bool {
+    true
+}
+
+pub fn get_country_code_handles_iq_errors(spec: GetCountryCodeSpec) -> bool {
+    true
+}
+
+pub struct ActiveIqSpec {
+    pub unused: bool,
+}
+
+pub fn active_iq_new() -> ActiveIqSpec {
+    ActiveIqSpec { unused: false }
+}
+
+pub fn active_iq_build(spec: ActiveIqSpec) -> InfoQuery {
+    let child = Node { tag: "active", attrs: [], content: NodeContent.Empty }
+    iq_set(PASSIVE_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub struct ActiveIqSuccess {
+    pub response_type: str,
+    pub from: Jid,
+}
+
+pub enum ActiveIqResponse {
+    Success(ActiveIqSuccess),
+}
+
+pub struct PassiveIqSpec {
+    pub unused: bool,
+}
+
+pub fn passive_iq_new() -> PassiveIqSpec {
+    PassiveIqSpec { unused: false }
+}
+
+pub fn passive_iq_build(spec: PassiveIqSpec) -> InfoQuery {
+    let child = Node { tag: "passive", attrs: [], content: NodeContent.Empty }
+    iq_set(PASSIVE_NAMESPACE, empty_jid(Server.Pn), NodeContent.Nodes([child]))
+}
+
+pub struct PassiveIqSuccess {
+    pub response_type: str,
+    pub from: Jid,
+}
+
+pub enum PassiveIqResponse {
+    Success(PassiveIqSuccess),
+}
+
+fn passive_mode_guard(response: Node, tag: str) -> bool {
+    ctx_is_result(response.clone())
+        && node_attr(response.clone(), "from") == Option.Some("s.whatsapp.net")
+        && ctx_no_bytes(response.clone())
+        && ctx_child_count(response.clone(), tag) == 1
+}
+
+fn active_iq_correlated(response: Node, request_id: str, request_to: str) -> ActiveIqResponse fails { IqResponseError } {
+    ctx_correlate("WASmaxPassiveModeActiveIQRPC", response.clone(), request_id, request_to, false)?
+    if passive_mode_guard(response.clone(), "active") {
+        return ActiveIqResponse.Success(ActiveIqSuccess { response_type: "result", from: empty_jid(Server.Pn) })
+    }
+    ctx_no_variant("MakeActiveIQRequestResponse")?
+    ActiveIqResponse.Success(ActiveIqSuccess { response_type: "result", from: empty_jid(Server.Pn) })
+}
+
+pub fn active_iq_parse(spec: ActiveIqSpec, response: Node) -> ActiveIqResponse fails { IqResponseError } {
+    ctx_plain_fail("WASmaxPassiveModeActiveIQRPC")?
+    active_iq_correlated(response, "", "")?
+}
+
+pub fn active_iq_parse_with_context(spec: ActiveIqSpec, response: Node, request: Node) -> ActiveIqResponse fails { IqResponseError } {
+    let req = ctx_request(request)?
+    active_iq_correlated(response, req.id, req.to)?
+}
+
+pub fn active_iq_parse_with_request(spec: ActiveIqSpec, response: Node, request_id: str, request_to: str) -> ActiveIqResponse fails { IqResponseError } {
+    active_iq_correlated(response, request_id, request_to)?
+}
+
+pub fn active_iq_uses_contextual_response(spec: ActiveIqSpec) -> bool {
+    true
+}
+
+pub fn active_iq_handles_iq_errors(spec: ActiveIqSpec) -> bool {
+    false
+}
+
+fn passive_iq_correlated(response: Node, request_id: str, request_to: str) -> PassiveIqResponse fails { IqResponseError } {
+    ctx_correlate("WASmaxPassiveModePassiveIQRPC", response.clone(), request_id, request_to, false)?
+    if passive_mode_guard(response.clone(), "passive") {
+        return PassiveIqResponse.Success(PassiveIqSuccess { response_type: "result", from: empty_jid(Server.Pn) })
+    }
+    ctx_no_variant("MakePassiveIQRequestResponse")?
+    PassiveIqResponse.Success(PassiveIqSuccess { response_type: "result", from: empty_jid(Server.Pn) })
+}
+
+pub fn passive_iq_parse(spec: PassiveIqSpec, response: Node) -> PassiveIqResponse fails { IqResponseError } {
+    ctx_plain_fail("WASmaxPassiveModePassiveIQRPC")?
+    passive_iq_correlated(response, "", "")?
+}
+
+pub fn passive_iq_parse_with_context(spec: PassiveIqSpec, response: Node, request: Node) -> PassiveIqResponse fails { IqResponseError } {
+    let req = ctx_request(request)?
+    passive_iq_correlated(response, req.id, req.to)?
+}
+
+pub fn passive_iq_parse_with_request(spec: PassiveIqSpec, response: Node, request_id: str, request_to: str) -> PassiveIqResponse fails { IqResponseError } {
+    passive_iq_correlated(response, request_id, request_to)?
+}
+
+pub fn passive_iq_uses_contextual_response(spec: PassiveIqSpec) -> bool {
+    true
+}
+
+pub fn passive_iq_handles_iq_errors(spec: PassiveIqSpec) -> bool {
+    false
+}
+
+pub fn passive_mode_parse_with_context(spec: PassiveModeSpec, response: Node, request: Node) -> bool fails { PassiveModeError } {
+    if spec.passive {
+        try { passive_iq_parse_with_context(passive_iq_new(), response, request)? } catch { e => fail PassiveModeError.Context(e) }
+    } else {
+        try { active_iq_parse_with_context(active_iq_new(), response, request)? } catch { e => fail PassiveModeError.Context(e) }
+    }
+    true
+}
+
+pub fn passive_mode_uses_contextual_response(spec: PassiveModeSpec) -> bool {
+    true
+}
+
+pub fn passive_mode_handles_iq_errors(spec: PassiveModeSpec) -> bool {
+    false
+}

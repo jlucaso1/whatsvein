@@ -9,7 +9,8 @@ group notifications in legacy and normalized forms with create, link,
 unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
 prekeys, usync, AB props with the catalog and stream consume,
-MEX response parse with detailed retry hints and query build, bot list and business profile),
+MEX response parse with detailed retry hints and query build, bot list and business profile, contextual
+response contracts with correlated parses and rejection forms),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -82,6 +83,10 @@ Std and official Blood packages only. No third-party dependencies.
 - `hatch.blood` - Hatch bot profile AB prop parse, secure media and identity update decode.
 - `business.blood` - business profile read spec and parse, day and hour mode wire enums.
 - `business_update.blood` - business profile update validation and build, cover photo and catalog specs.
+- `contextual_error.blood` - contextual response error taxonomy, rejection form, correlation and error code reads.
+- `contextual_specs.blood` - country code and passive mode contextual specs and adapter.
+- `contextual_groups.blood` - group accept, delete parent, join linked and set subject contextual specs and adapters.
+- `contextual_tests.blood` - contextual correlation, fallback and rejection tests.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash

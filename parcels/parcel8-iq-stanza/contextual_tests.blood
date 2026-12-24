@@ -1,0 +1,90 @@
+namespace parcel8_iq_stanza
+
+priv fn ctx_test_node(tag: str, attrs: Vec<Attr>, children: Vec<Node>) -> Node {
+    Node { tag: tag.clone(), attrs: attrs.clone(), content: NodeContent.Nodes(children.clone()) }
+}
+
+priv fn ctx_test_attr(key: str, value: str) -> Attr {
+    Attr { key: key.clone(), value: value.clone() }
+}
+
+priv fn ctx_test_request() -> Node {
+    ctx_test_node("iq", [ctx_test_attr("id", "sent-id"), ctx_test_attr("to", "123@g.us")], [])
+}
+
+priv fn ctx_test_error(code: str, text: str) -> Node {
+    ctx_test_node("iq", [ctx_test_attr("id", "sent-id"), ctx_test_attr("from", "123@g.us"), ctx_test_attr("type", "error")], [
+        ctx_test_node("error", [ctx_test_attr("code", code), ctx_test_attr("text", text)], []),
+    ])
+}
+
+test "contextual country code parse" {
+    let spec = get_country_code_new()
+    assert get_country_code_uses_contextual_response(spec.clone())
+    assert get_country_code_handles_iq_errors(spec.clone())
+    let response = ctx_test_node("iq", [ctx_test_attr("id", "sent-id"), ctx_test_attr("from", "123@g.us"), ctx_test_attr("type", "result")], [
+        ctx_test_node("country_code", [ctx_test_attr("iso", "BR")], []),
+    ])
+    match get_country_code_parse_with_context(spec.clone(), response, ctx_test_request())? {
+        CountryCodeResponse.Success(v) => assert v.country_code_iso == "BR",
+        CountryCodeResponse.Error(_) => assert false,
+    }
+    let crossed = try { get_country_code_parse_with_context(spec.clone(), ctx_test_error("400", "internal-server-error"), ctx_test_request())?; "ok" } catch { e => e.code() }
+    assert crossed == "NoResponseVariantMatched"
+}
+
+test "contextual passive correlation ignores request to" {
+    let response = ctx_test_node("iq", [ctx_test_attr("id", "sent-id"), ctx_test_attr("from", "s.whatsapp.net"), ctx_test_attr("type", "result")], [
+        ctx_test_node("passive", [], []),
+    ])
+    assert passive_mode_parse_with_context(passive_mode_new(true), response, ctx_test_request())?
+    assert passive_mode_uses_contextual_response(passive_mode_new(true))
+    assert !passive_mode_handles_iq_errors(passive_mode_new(true))
+}
+
+test "contextual delete parent has no client fallback" {
+    let target = parse_jid("123@g.us")?
+    let spec = delete_parent_group_new(target)
+    let got = try { delete_parent_group_parse_with_context(spec.clone(), ctx_test_error("418", "teapot"), ctx_test_request())?; "ok" } catch { e => e.code() }
+    assert got == "NoResponseVariantMatched"
+    match delete_parent_group_parse_with_context(spec.clone(), ctx_test_error(" 429x", "rate-overlimit"), ctx_test_request())? {
+        DeleteParentGroupResponse.ClientError(v) => {
+            match v.error_delete_parent_group_client_error.clone() {
+                Option.Some(DeleteParentGroupClientArm.IQErrorRateOverlimit(p)) => assert p.code == 429,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "contextual subject rejection and field fallthrough" {
+    let group = parse_jid("123@g.us")?
+    let spec = set_group_subject_new(group.clone(), group_subject_unchecked("Hi"))
+    let got = try { set_group_subject_parse_with_context(spec.clone(), ctx_test_error("403", "forbidden"), ctx_test_request())?; "ok" } catch { e => e.code() }
+    assert got == "Rejection"
+    let generated = set_subject_new(group.clone(), [])
+    let fieldless = ctx_test_node("iq", [ctx_test_attr("id", "sent-id"), ctx_test_attr("from", "123@g.us"), ctx_test_attr("type", "error")], [
+        ctx_test_node("error", [ctx_test_attr("code", "406"), ctx_test_attr("text", "not-acceptable")], [
+            ctx_test_node("field", [ctx_test_attr("name", "subject")], []),
+        ]),
+    ])
+    match set_subject_parse_with_context(generated, fieldless, ctx_test_request())? {
+        SetSubjectResponse.ClientError(v) => {
+            match v.error_set_subject_client_errors.clone() {
+                Option.Some(SetSubjectClientArm.IQErrorFallbackClient(p)) => assert p.code == 406,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "contextual rejection forms" {
+    let result = ctx_test_node("iq", [ctx_test_attr("type", "result")], [])
+    assert contextual_rejection(result).code() == "NotErrorStanza"
+    let rejection = contextual_rejection(ctx_test_error("403", "forbidden"))
+    assert rejection.code() == "Iq"
+    assert rejection.message() == "received a server error response: code=403, text=forbidden, class=None, backoff=None"
+    assert iq_response_error_from_parse_int_error().message() == "unknown not a number"
+}

@@ -1,0 +1,330 @@
+namespace parcel8_iq_stanza
+
+pub enum IqResponseError {
+    RequestContextNotIq,
+    RequestContextMissingId,
+    RequestContextMissingTo,
+    RequestContextRequired { module: str, guard: str }
+    CorrelationMismatch { module: str, field: str, expected: str }
+    ResponseGuardFailed { module: str }
+    MissingChild { tag: str }
+    MissingAttribute { name: str }
+    MissingContent { tag: str }
+    NotANumber { field: str }
+    NotAJid { field: str }
+    OutOfRange { field: str, value: str }
+    WrongLength { field: str, length: u64 }
+    ValueNotAccepted { field: str, value: str }
+    ValuePinnedMismatch { field: str, expected: str, value: str }
+    PayloadRejected { union_name: str, arm: str }
+    InvalidErrorCode,
+    NoErrorPayloadMatched,
+    RequiredPayloadMismatch { variant: str, field: str }
+    NoResponseVariantMatched { union_name: str }
+    NotSuccessResponse { reason: str }
+    Rejection { module: str, reason: str }
+    Other(str),
+}
+
+pub fn IqResponseError.code(e: IqResponseError) -> str {
+    match e {
+        IqResponseError.RequestContextNotIq => "RequestContextNotIq",
+        IqResponseError.RequestContextMissingId => "RequestContextMissingId",
+        IqResponseError.RequestContextMissingTo => "RequestContextMissingTo",
+        IqResponseError.RequestContextRequired { module: _, guard: _ } => "RequestContextRequired",
+        IqResponseError.CorrelationMismatch { module: _, field: _, expected: _ } => "CorrelationMismatch",
+        IqResponseError.ResponseGuardFailed { module: _ } => "ResponseGuardFailed",
+        IqResponseError.MissingChild { tag: _ } => "MissingChild",
+        IqResponseError.MissingAttribute { name: _ } => "MissingAttribute",
+        IqResponseError.MissingContent { tag: _ } => "MissingContent",
+        IqResponseError.NotANumber { field: _ } => "NotANumber",
+        IqResponseError.NotAJid { field: _ } => "NotAJid",
+        IqResponseError.OutOfRange { field: _, value: _ } => "OutOfRange",
+        IqResponseError.WrongLength { field: _, length: _ } => "WrongLength",
+        IqResponseError.ValueNotAccepted { field: _, value: _ } => "ValueNotAccepted",
+        IqResponseError.ValuePinnedMismatch { field: _, expected: _, value: _ } => "ValuePinnedMismatch",
+        IqResponseError.PayloadRejected { union_name: _, arm: _ } => "PayloadRejected",
+        IqResponseError.InvalidErrorCode => "InvalidErrorCode",
+        IqResponseError.NoErrorPayloadMatched => "NoErrorPayloadMatched",
+        IqResponseError.RequiredPayloadMismatch { variant: _, field: _ } => "RequiredPayloadMismatch",
+        IqResponseError.NoResponseVariantMatched { union_name: _ } => "NoResponseVariantMatched",
+        IqResponseError.NotSuccessResponse { reason: _ } => "NotSuccessResponse",
+        IqResponseError.Rejection { module: _, reason: _ } => "Rejection",
+        IqResponseError.Other(_) => "Other",
+    }
+}
+
+pub fn IqResponseError.message(e: IqResponseError) -> str {
+    match e {
+        IqResponseError.RequestContextNotIq => "request context is not an IQ",
+        IqResponseError.RequestContextMissingId => "request context has no id",
+        IqResponseError.RequestContextMissingTo => "request context has no to",
+        IqResponseError.RequestContextRequired { module, guard } => "${module}: guards.${guard}: use parse_response_with_request",
+        IqResponseError.CorrelationMismatch { module, field, expected } => "${module}: response.${field} does not match ${expected}",
+        IqResponseError.ResponseGuardFailed { module } => "${module}: response guard failed",
+        IqResponseError.MissingChild { tag } => "missing <${tag}>",
+        IqResponseError.MissingAttribute { name } => "missing ${name}",
+        IqResponseError.MissingContent { tag } => "<${tag}> has no content",
+        IqResponseError.NotANumber { field } => "${field} not a number",
+        IqResponseError.NotAJid { field } => "${field} not a JID",
+        IqResponseError.OutOfRange { field, value } => "${field} out of range: ${value}",
+        IqResponseError.WrongLength { field, length } => "${field} wrong length: ${length}",
+        IqResponseError.ValueNotAccepted { field, value } => "${field} not accepted: ${value}",
+        IqResponseError.ValuePinnedMismatch { field, expected, value } => "${field} is pinned to ${expected}: ${value}",
+        IqResponseError.PayloadRejected { union_name, arm } => "${union_name}: ${arm} payload rejected",
+        IqResponseError.InvalidErrorCode => "invalid error code",
+        IqResponseError.NoErrorPayloadMatched => "no error payload matched",
+        IqResponseError.RequiredPayloadMismatch { variant, field } => "${variant}: required payload ${field} did not match",
+        IqResponseError.NoResponseVariantMatched { union_name } => "${union_name}: no response variant matched",
+        IqResponseError.NotSuccessResponse { reason } => "not a success response: ${reason}",
+        IqResponseError.Rejection { module, reason } => "${module}: ${reason}",
+        IqResponseError.Other(s) => s.clone(),
+    }
+}
+
+pub fn IqResponseError.debug(e: IqResponseError) -> str {
+    e.message()
+}
+
+pub fn iq_response_error_from_parse_int_error() -> IqResponseError {
+    IqResponseError.NotANumber { field: "unknown" }
+}
+
+pub struct ContextualErrorPayload {
+    pub text: str,
+    pub code: u64,
+    pub name: str,
+    pub reason: str,
+}
+
+fn ctx_opt_plain(v: Option<str>) -> str {
+    match v {
+        Option.Some(s) => "Some(${s})",
+        Option.None => "None",
+    }
+}
+
+fn ctx_iq_message(e: IqError) -> str {
+    match e {
+        IqError.ServerError { code, text, error_type, backoff } => "received a server error response: code=${code}, text=${text}, class=${ctx_opt_plain(error_type)}, backoff=${opt_debug_u32(backoff)}",
+        IqError.UnexpectedResponseType(g) => "received unexpected IQ response type: ${ctx_opt_plain(g)}",
+        _ => e.message(),
+    }
+}
+
+fn ctx_iq_debug(e: IqError) -> str {
+    match e {
+        IqError.ServerError { code, text, error_type, backoff } => "ServerError { code: ${code}, text: ${text}, error_type: ${ctx_opt_plain(error_type)}, backoff: ${opt_debug_u32(backoff)} }",
+        IqError.UnexpectedResponseType(g) => "UnexpectedResponseType { got: ${ctx_opt_plain(g)} }",
+        _ => e.debug(),
+    }
+}
+
+pub enum ContextualRejection {
+    Iq(IqError),
+    NotErrorStanza,
+}
+
+pub fn ContextualRejection.code(e: ContextualRejection) -> str {
+    match e {
+        ContextualRejection.Iq(_) => "Iq",
+        ContextualRejection.NotErrorStanza => "NotErrorStanza",
+    }
+}
+
+pub fn ContextualRejection.message(e: ContextualRejection) -> str {
+    match e {
+        ContextualRejection.Iq(inner) => ctx_iq_message(inner),
+        ContextualRejection.NotErrorStanza => "contextual contract returned a rejection outside an error stanza",
+    }
+}
+
+pub fn ContextualRejection.debug(e: ContextualRejection) -> str {
+    match e {
+        ContextualRejection.Iq(inner) => "Iq(${ctx_iq_debug(inner)})",
+        ContextualRejection.NotErrorStanza => "NotErrorStanza",
+    }
+}
+
+pub fn contextual_rejection(node: Node) -> ContextualRejection {
+    try {
+        parse_iq_response_node(node)?
+        ContextualRejection.NotErrorStanza
+    } catch { e => ContextualRejection.Iq(e) }
+}
+
+pub struct CtxRequest {
+    pub id: str,
+    pub to: str,
+}
+
+fn ctx_request(request: Node) -> CtxRequest fails { IqResponseError } {
+    if request.tag != "iq" {
+        fail IqResponseError.RequestContextNotIq
+    }
+    let id = match node_attr(request.clone(), "id") {
+        Option.Some(v) => v,
+        Option.None => fail IqResponseError.RequestContextMissingId,
+    }
+    let to = match node_attr(request.clone(), "to") {
+        Option.Some(v) => v,
+        Option.None => fail IqResponseError.RequestContextMissingTo,
+    }
+    CtxRequest { id, to }
+}
+
+fn ctx_correlate(module: str, response: Node, request_id: str, request_to: str, check_from: bool) -> bool fails { IqResponseError } {
+    if check_from {
+        match node_attr(response.clone(), "from") {
+            Option.Some(v) => {
+                if v != request_to {
+                    fail IqResponseError.CorrelationMismatch { module: module.clone(), field: "from", expected: request_to.clone() }
+                }
+            },
+            Option.None => fail IqResponseError.CorrelationMismatch { module: module.clone(), field: "from", expected: request_to.clone() },
+        }
+    }
+    match node_attr(response.clone(), "id") {
+        Option.Some(v) => {
+            if v != request_id {
+                fail IqResponseError.CorrelationMismatch { module: module.clone(), field: "id", expected: request_id.clone() }
+            }
+        },
+        Option.None => fail IqResponseError.CorrelationMismatch { module: module.clone(), field: "id", expected: request_id.clone() },
+    }
+    true
+}
+
+fn ctx_no_bytes(n: Node) -> bool {
+    match n.content {
+        NodeContent.Bytes(_) => false,
+        _ => true,
+    }
+}
+
+fn ctx_child_count(n: Node, tag: str) -> u64 {
+    node_children_by_tag(n, tag).len()
+}
+
+fn ctx_is_result(n: Node) -> bool {
+    n.tag == "iq" && node_attr(n, "type") == Option.Some("result")
+}
+
+fn ctx_plain_fail(module: str) -> bool fails { IqResponseError } {
+    fail IqResponseError.RequestContextRequired { module: module.clone(), guard: "request_context_required" }
+}
+
+fn ctx_no_variant(union_name: str) -> bool fails { IqResponseError } {
+    fail IqResponseError.NoResponseVariantMatched { union_name: union_name.clone() }
+}
+
+// Leading JS whitespace trim, then sign and longest digit run. Only a
+// non-negative i64 read gives a code; table codes are all positive.
+fn ctx_error_code(raw: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i).to_u64()
+        let cp: u64 = 0
+        let width: u64 = 1
+        if b < 128 {
+            cp = b
+            width = 1
+        } else if b >= 194 && b <= 223 && i + 1 < raw.len() {
+            cp = (b - 192) * 64 + (raw.byte(i + 1).to_u64() - 128)
+            width = 2
+        } else if b >= 224 && b <= 239 && i + 2 < raw.len() {
+            cp = (b - 224) * 4096 + (raw.byte(i + 1).to_u64() - 128) * 64 + (raw.byte(i + 2).to_u64() - 128)
+            width = 3
+        } else {
+            break
+        }
+        let ws = (cp >= 9 && cp <= 13) || cp == 32 || cp == 160 || cp == 5760 || (cp >= 8192 && cp <= 8202) || cp == 8232 || cp == 8233 || cp == 8239 || cp == 8287 || cp == 12288 || cp == 65279
+        if !ws {
+            break
+        }
+        i = i + width
+    }
+    let neg = false
+    if i < raw.len() && (raw.byte(i) == 43 || raw.byte(i) == 45) {
+        neg = raw.byte(i) == 45
+        i = i + 1
+    }
+    let acc: u64 = 0
+    let digits: u64 = 0
+    while i < raw.len() && raw.byte(i) >= 48 && raw.byte(i) <= 57 {
+        let d = (raw.byte(i) - 48).to_u64()
+        if acc > (9223372036854775808 - d) / 10 {
+            return Option.None
+        }
+        acc = acc * 10 + d
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 {
+        return Option.None
+    }
+    if neg {
+        return Option.None
+    }
+    if acc > 9223372036854775807 {
+        return Option.None
+    }
+    Option.Some(acc)
+}
+
+pub struct CtxErrorNode {
+    pub node: Node,
+    pub text: str,
+    pub code: u64,
+}
+
+fn ctx_error_node(response: Node) -> Option<CtxErrorNode> {
+    if response.tag != "iq" || node_attr(response.clone(), "type") != Option.Some("error") || !ctx_no_bytes(response.clone()) {
+        return Option.None
+    }
+    let errors = node_children_by_tag(response.clone(), "error")
+    if errors.len() != 1 {
+        return Option.None
+    }
+    let err = errors[0].clone()
+    let text = match node_attr(err.clone(), "text") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let code = match node_attr(err.clone(), "code") {
+        Option.Some(v) => match ctx_error_code(v) {
+            Option.Some(c) => c,
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    Option.Some(CtxErrorNode { node: err, text, code })
+}
+
+fn ctx_payload(e: CtxErrorNode) -> ContextualErrorPayload {
+    ContextualErrorPayload { text: e.text.clone(), code: e.code, name: "", reason: "" }
+}
+
+// The not-acceptable payload read. None means the arm read failed and the
+// caller falls through to the next arm.
+fn ctx_field_payload(e: CtxErrorNode) -> Option<ContextualErrorPayload> {
+    if !ctx_no_bytes(e.node.clone()) {
+        return Option.None
+    }
+    let fields = node_children_by_tag(e.node.clone(), "field")
+    if fields.len() > 1 {
+        return Option.None
+    }
+    if fields.len() == 0 {
+        return Option.Some(ctx_payload(e))
+    }
+    let name = match node_attr(fields[0].clone(), "name") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let reason = match node_attr(fields[0].clone(), "reason") {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    Option.Some(ContextualErrorPayload { text: e.text.clone(), code: e.code, name, reason })
+}
