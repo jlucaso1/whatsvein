@@ -33,3 +33,12 @@ Slice 10d tables live in `seal_10d.py` (mobile environment,
 registration, session and binding models, history-sync models,
 media models), transcribed from the same pin; `seal.py` imports it
 so one command regenerates every slice.
+
+Slice 10e tables live in `seal_10e.py`, transcribed from
+`send/classify.rs`, `send/encrypt.rs`, `send/resolved_devices.rs`,
+stanza assembly in `send/{dm,group,peer,status}.rs`,
+`store/ab_props.rs`, `client_profile.rs`, client-payload assembly in
+`store/device.rs`, and `types/message.rs` edit/envelope models at the
+same pin; expected protobuf and MD5 values computed in Python.
+`seal_10e.py` runs after `seal.py` and `seal10b.py` and appends only
+`10e.` / `invariant.10e.` checks, preserving earlier checks exactly.

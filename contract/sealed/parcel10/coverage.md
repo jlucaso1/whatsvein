@@ -93,3 +93,27 @@ settlement effect records actions instead of performing them.
 Slice 10d out, declared: `mobile/token.rs`, `mobile/primary/*`,
 `mobile/registration_wire/*`, history inflate/extraction, media
 HTTP and crypto, session/sync engines beyond history admission.
+
+## Slice 10e covered
+
+| Oracle file | Status |
+|---|---|
+| `send/classify.rs` | P: proto classification over a field-presence model (stanza/media type, meta, hide rule, peer options, bot welcome, status meta, member label, chat theme). Proto decode stays out. |
+| `send/encrypt.rs` | P: preparation core (errors, sender identity, recorded errors, raw fan-out fold, participant node, summary, session plan/overrides/memo/fingerprint, addressing modes, probe-loop planning, prekey fetch decision, chunk bounds). Cipher operations and bundle processing out. |
+| `send/resolved_devices.rs` | C for the pure model: frozen prune/sort/dedup, phash, DM signal addressing memo. |
+| `send/dm.rs`, `send/group.rs`, `send/peer.rs`, `send/status.rs` stanza assembly | P: node assembly and preparation decisions over an explicit stanza node model. Engines and transport out. |
+| `store/ab_props.rs` | C for the runtime model: watched table, PQ codes, cache/snapshot state, generation/seed/revision, typed reads, service effect. Catalog and props IQ stay in parcel 8. |
+| `client_profile.rs`, `store/device.rs` payload assembly | P: profiles, base/login/registration payload, MD5 build hash, protobuf encoding of payload and device props. Handshake and transport out. |
+| `types/message.rs` | P: edit attribute, push, envelope coherence, member label and chat theme shapes. |
+
+Slice 10e divergences: proto messages are field-presence models, not
+decoded protobuf; session existence is an explicit address set;
+interest and stale-user sets return sorted; address lookup out of
+range is absent where the oracle indexes; client profile is explicit
+where the stored profile stays opaque; the stanza node model renders
+canonically for checks, not as wire bytes.
+
+Slice 10e out, declared: mobile, history, media, session/sync
+engines, libsignal cipher operations, prekey bundle processing,
+reporting tokens, plaintext padding/encoding, device resolution,
+transport, handshake.

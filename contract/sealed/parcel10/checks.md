@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a, 10b, 10c and 10d sealed checks
+# Parcel 10 slices 10a, 10b, 10c, 10d and 10e sealed checks
 
-900 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+1218 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -902,3 +902,321 @@
 - P10-898 b_trim 3: sent message trim target
 - P10-899 invariant.b_expiration_forward_only None: expiration never extends
 - P10-900 invariant.b_command_idempotent_salt None: history salt does not resurrect
+- P10-901 10e.wrapper_tables None: classified and history wrapper tables
+- P10-902 10e.history_wrapper 0: history payload through ephemeral_message
+- P10-903 10e.history_wrapper 1: history payload through view_once_message
+- P10-904 10e.history_wrapper 2: history payload through view_once_message_v2
+- P10-905 10e.history_wrapper 3: history payload through view_once_message_v2_extension
+- P10-906 10e.history_wrapper 4: history payload through document_with_caption_message
+- P10-907 10e.history_wrapper 5: history payload through group_mentioned_message
+- P10-908 10e.history_wrapper 6: history payload through bot_invoke_message
+- P10-909 10e.history_wrapper 7: history payload through associated_child_message
+- P10-910 10e.history_wrapper 8: history payload through poll_creation_option_image_message
+- P10-911 10e.history_wrapper 9: history payload through event_cover_image
+- P10-912 10e.history_wrapper 10: history payload through group_status_message
+- P10-913 10e.history_wrapper 11: history payload through group_status_message_v2
+- P10-914 10e.history_wrapper 12: history payload through group_status_mention_message
+- P10-915 10e.history_wrapper 13: history payload through status_add_yours
+- P10-916 10e.history_wrapper 14: history payload through status_mention_message
+- P10-917 10e.history_wrapper 15: history payload through question_message
+- P10-918 10e.history_wrapper 16: history payload through question_reply_message
+- P10-919 10e.history_wrapper 17: history payload through spoiler_message
+- P10-920 10e.history_wrapper 18: history payload through lottie_sticker_message
+- P10-921 10e.history_wrapper 19: history payload through audio_sticker_message
+- P10-922 10e.history_wrapper 20: history payload through limit_sharing_message
+- P10-923 10e.history_wrapper 21: history payload through newsletter_admin_profile_message
+- P10-924 10e.history_wrapper 22: history payload through newsletter_admin_profile_message_v2
+- P10-925 10e.history_wrapper 23: history payload through poll_creation_message_v4
+- P10-926 10e.history_wrapper 24: history payload through bot_forwarded_message
+- P10-927 10e.history_wrapper 25: history payload through edited_message
+- P10-928 10e.history_wrapper 26: history payload through bot_task_message
+- P10-929 10e.history_wrapper 27: history payload through newsletter_admin_profile_status_message
+- P10-930 10e.history_wrapper 28: history payload through bot_platform_registration_success_message
+- P10-931 10e.history_wrapper 29: history payload through device_sent_message
+- P10-932 10e.history_wrapper 30: history payload through comment_message
+- P10-933 10e.history_direct None: history bundle and notice direct
+- P10-934 10e.unwrap_wrapper 0: unwrap ephemeral_message
+- P10-935 10e.unwrap_wrapper 1: unwrap view_once_message
+- P10-936 10e.unwrap_wrapper 2: unwrap view_once_message_v2
+- P10-937 10e.unwrap_wrapper 3: unwrap view_once_message_v2_extension
+- P10-938 10e.unwrap_wrapper 4: unwrap document_with_caption_message
+- P10-939 10e.unwrap_wrapper 5: unwrap group_mentioned_message
+- P10-940 10e.unwrap_wrapper 6: unwrap bot_invoke_message
+- P10-941 10e.unwrap_wrapper 7: unwrap associated_child_message
+- P10-942 10e.unwrap_wrapper 8: unwrap poll_creation_option_image_message
+- P10-943 10e.unwrap_wrapper 9: unwrap event_cover_image
+- P10-944 10e.unwrap_wrapper 10: unwrap group_status_message
+- P10-945 10e.unwrap_wrapper 11: unwrap group_status_message_v2
+- P10-946 10e.unwrap_wrapper 12: unwrap group_status_mention_message
+- P10-947 10e.unwrap_wrapper 13: unwrap status_add_yours
+- P10-948 10e.unwrap_wrapper 14: unwrap status_mention_message
+- P10-949 10e.unwrap_wrapper 15: unwrap question_message
+- P10-950 10e.unwrap_wrapper 16: unwrap question_reply_message
+- P10-951 10e.unwrap_wrapper 17: unwrap spoiler_message
+- P10-952 10e.unwrap_wrapper 18: unwrap lottie_sticker_message
+- P10-953 10e.unwrap_wrapper 19: unwrap audio_sticker_message
+- P10-954 10e.unwrap_wrapper 20: unwrap limit_sharing_message
+- P10-955 10e.unwrap_wrapper 21: unwrap newsletter_admin_profile_message
+- P10-956 10e.unwrap_wrapper 22: unwrap newsletter_admin_profile_message_v2
+- P10-957 10e.unwrap_wrapper 23: unwrap poll_creation_message_v4
+- P10-958 10e.unwrap_wrapper 24: unwrap bot_forwarded_message
+- P10-959 10e.unwrap_rules None: unwrap order empty and edited rules
+- P10-960 10e.stanza_type 0: stanza type from proto message
+- P10-961 10e.stanza_type 1: stanza type from proto message
+- P10-962 10e.stanza_type 2: stanza type from proto message
+- P10-963 10e.stanza_type 3: stanza type from proto message
+- P10-964 10e.stanza_type 4: stanza type from proto message
+- P10-965 10e.stanza_type 5: stanza type from proto message
+- P10-966 10e.stanza_type 6: stanza type from proto message
+- P10-967 10e.stanza_type 7: stanza type from proto message
+- P10-968 10e.stanza_type 8: stanza type from proto message
+- P10-969 10e.stanza_type 9: stanza type from proto message
+- P10-970 10e.stanza_type 10: stanza type from proto message
+- P10-971 10e.stanza_type 11: stanza type from proto message
+- P10-972 10e.stanza_type 12: stanza type from proto message
+- P10-973 10e.stanza_type 13: stanza type from proto message
+- P10-974 10e.stanza_type 14: stanza type from proto message
+- P10-975 10e.stanza_type 15: stanza type from proto message
+- P10-976 10e.stanza_type 16: stanza type from proto message
+- P10-977 10e.stanza_type 17: stanza type from proto message
+- P10-978 10e.stanza_type 18: stanza type from proto message
+- P10-979 10e.stanza_type 19: stanza type from proto message
+- P10-980 10e.stanza_type 20: stanza type from proto message
+- P10-981 10e.stanza_type 21: stanza type from proto message
+- P10-982 10e.stanza_type 22: stanza type from proto message
+- P10-983 10e.stanza_type 23: stanza type from proto message
+- P10-984 10e.stanza_type 24: stanza type from proto message
+- P10-985 10e.stanza_type 25: stanza type from proto message
+- P10-986 10e.stanza_type 26: stanza type from proto message
+- P10-987 10e.stanza_type 27: stanza type from proto message
+- P10-988 10e.stanza_type 28: stanza type from proto message
+- P10-989 10e.stanza_type 29: stanza type from proto message
+- P10-990 10e.stanza_type 30: stanza type from proto message
+- P10-991 10e.stanza_type 31: stanza type from proto message
+- P10-992 10e.stanza_type 32: stanza type from proto message
+- P10-993 10e.stanza_type 33: stanza type from proto message
+- P10-994 10e.stanza_type 34: stanza type from proto message
+- P10-995 10e.stanza_type 35: stanza type from proto message
+- P10-996 10e.stanza_type 36: stanza type from proto message
+- P10-997 10e.stanza_type 37: stanza type from proto message
+- P10-998 10e.stanza_type 38: stanza type from proto message
+- P10-999 10e.stanza_type 39: stanza type from proto message
+- P10-1000 10e.stanza_type 40: stanza type from proto message
+- P10-1001 10e.stanza_type 41: stanza type from proto message
+- P10-1002 10e.stanza_type 42: stanza type from proto message
+- P10-1003 10e.stanza_type 43: stanza type from proto message
+- P10-1004 10e.stanza_type 44: stanza type from proto message
+- P10-1005 10e.stanza_type 45: stanza type from proto message
+- P10-1006 10e.stanza_type 46: stanza type from proto message
+- P10-1007 10e.stanza_type 47: stanza type from proto message
+- P10-1008 10e.stanza_type 48: stanza type from proto message
+- P10-1009 10e.stanza_type 49: stanza type from proto message
+- P10-1010 10e.media_type 0: media type from proto message
+- P10-1011 10e.media_type 1: media type from proto message
+- P10-1012 10e.media_type 2: media type from proto message
+- P10-1013 10e.media_type 3: media type from proto message
+- P10-1014 10e.media_type 4: media type from proto message
+- P10-1015 10e.media_type 5: media type from proto message
+- P10-1016 10e.media_type 6: media type from proto message
+- P10-1017 10e.media_type 7: media type from proto message
+- P10-1018 10e.media_type 8: media type from proto message
+- P10-1019 10e.media_type 9: media type from proto message
+- P10-1020 10e.media_type 10: media type from proto message
+- P10-1021 10e.media_type 11: media type from proto message
+- P10-1022 10e.media_type 12: media type from proto message
+- P10-1023 10e.media_type 13: media type from proto message
+- P10-1024 10e.media_type 14: media type from proto message
+- P10-1025 10e.media_type 15: media type from proto message
+- P10-1026 10e.media_type 16: media type from proto message
+- P10-1027 10e.media_type 17: media type from proto message
+- P10-1028 10e.media_type 18: media type from proto message
+- P10-1029 10e.media_type 19: media type from proto message
+- P10-1030 10e.media_type 20: media type from proto message
+- P10-1031 10e.media_type 21: media type from proto message
+- P10-1032 10e.media_type 22: media type from proto message
+- P10-1033 10e.media_type 23: media type from proto message
+- P10-1034 10e.media_type 24: media type from proto message
+- P10-1035 10e.media_type 25: media type from proto message
+- P10-1036 10e.media_type 26: media type from proto message
+- P10-1037 10e.media_type 27: media type from proto message
+- P10-1038 10e.media_type 28: media type from proto message
+- P10-1039 10e.media_type 29: media type from proto message
+- P10-1040 10e.media_type 30: media type from proto message
+- P10-1041 10e.media_type 31: media type from proto message
+- P10-1042 10e.meta 0: message meta node
+- P10-1043 10e.meta 1: message meta node
+- P10-1044 10e.meta 2: message meta node
+- P10-1045 10e.meta 3: message meta node
+- P10-1046 10e.meta 4: message meta node
+- P10-1047 10e.meta 5: message meta node
+- P10-1048 10e.meta 6: message meta node
+- P10-1049 10e.meta 7: message meta node
+- P10-1050 10e.meta 8: message meta node
+- P10-1051 10e.meta 9: message meta node
+- P10-1052 10e.meta 10: message meta node
+- P10-1053 10e.meta 11: message meta node
+- P10-1054 10e.meta 12: message meta node
+- P10-1055 10e.meta 13: message meta node
+- P10-1056 10e.meta 14: message meta node
+- P10-1057 10e.meta 15: message meta node
+- P10-1058 10e.meta 16: message meta node
+- P10-1059 10e.meta 17: message meta node
+- P10-1060 10e.meta 18: message meta node
+- P10-1061 10e.meta 19: message meta node
+- P10-1062 10e.meta 20: message meta node
+- P10-1063 10e.meta 21: message meta node
+- P10-1064 10e.meta 22: message meta node
+- P10-1065 10e.meta 23: message meta node
+- P10-1066 10e.meta_recursion None: meta recursion limit chain
+- P10-1067 10e.hide 0: decrypt fail hiding
+- P10-1068 10e.hide 1: decrypt fail hiding
+- P10-1069 10e.hide 2: decrypt fail hiding
+- P10-1070 10e.hide 3: decrypt fail hiding
+- P10-1071 10e.hide 4: decrypt fail hiding
+- P10-1072 10e.hide 5: decrypt fail hiding
+- P10-1073 10e.hide 6: decrypt fail hiding
+- P10-1074 10e.hide 7: decrypt fail hiding
+- P10-1075 10e.hide 8: decrypt fail hiding
+- P10-1076 10e.hide 9: decrypt fail hiding
+- P10-1077 10e.hide 10: decrypt fail hiding
+- P10-1078 10e.hide 11: decrypt fail hiding
+- P10-1079 10e.hide 12: decrypt fail hiding
+- P10-1080 10e.hide 13: decrypt fail hiding
+- P10-1081 10e.hide 14: decrypt fail hiding
+- P10-1082 10e.hide 15: decrypt fail hiding
+- P10-1083 10e.hide 16: decrypt fail hiding
+- P10-1084 10e.hide 17: decrypt fail hiding
+- P10-1085 10e.hide 18: decrypt fail hiding
+- P10-1086 10e.hide 19: decrypt fail hiding
+- P10-1087 10e.hide 20: decrypt fail hiding
+- P10-1088 10e.hide 21: decrypt fail hiding
+- P10-1089 10e.hide 22: decrypt fail hiding
+- P10-1090 10e.hide 23: decrypt fail hiding
+- P10-1091 10e.hide_edit None: decrypt fail hiding edit attribute
+- P10-1092 10e.peer_options 0: peer options from proto message
+- P10-1093 10e.peer_options 1: peer options from proto message
+- P10-1094 10e.peer_options 2: peer options from proto message
+- P10-1095 10e.peer_options 3: peer options from proto message
+- P10-1096 10e.peer_options 4: peer options from proto message
+- P10-1097 10e.peer_options 5: peer options from proto message
+- P10-1098 10e.edit_wire None: edit attribute wire table
+- P10-1099 10e.edit_infer 0: edit attribute inference
+- P10-1100 10e.edit_infer 1: edit attribute inference
+- P10-1101 10e.edit_infer 2: edit attribute inference
+- P10-1102 10e.edit_infer 3: edit attribute inference
+- P10-1103 10e.edit_infer 4: edit attribute inference
+- P10-1104 10e.edit_infer 5: edit attribute inference
+- P10-1105 10e.edit_infer 6: edit attribute inference
+- P10-1106 10e.edit_infer 7: edit attribute inference
+- P10-1107 10e.edit_infer 8: edit attribute inference
+- P10-1108 10e.edit_infer 9: edit attribute inference
+- P10-1109 10e.edit_infer 10: edit attribute inference
+- P10-1110 10e.edit_infer 11: edit attribute inference
+- P10-1111 10e.edit_infer 12: edit attribute inference
+- P10-1112 10e.edit_infer 13: edit attribute inference
+- P10-1113 10e.edit_infer 14: edit attribute inference
+- P10-1114 10e.edit_infer 15: edit attribute inference
+- P10-1115 10e.edit_infer 16: edit attribute inference
+- P10-1116 10e.envelope 0: envelope coherence
+- P10-1117 10e.envelope 1: envelope coherence
+- P10-1118 10e.envelope 2: envelope coherence
+- P10-1119 10e.envelope 3: envelope coherence
+- P10-1120 10e.envelope 4: envelope coherence
+- P10-1121 10e.envelope 5: envelope coherence
+- P10-1122 10e.envelope 6: envelope coherence
+- P10-1123 10e.envelope 7: envelope coherence
+- P10-1124 10e.envelope 8: envelope coherence
+- P10-1125 10e.envelope 9: envelope coherence
+- P10-1126 10e.envelope 10: envelope coherence
+- P10-1127 10e.envelope 11: envelope coherence
+- P10-1128 10e.envelope 12: envelope coherence
+- P10-1129 10e.bot_welcome None: bot request welcome forms
+- P10-1130 10e.status_meta None: status privacy meta and revoke target
+- P10-1131 10e.builders None: member label and chat theme builders
+- P10-1132 10e.node_render None: stanza node render and lookup
+- P10-1133 10e.encrypt_constants None: encrypt constants
+- P10-1134 10e.encrypt_errors None: encrypt error taxonomies
+- P10-1135 10e.identity_role None: sender identity role decision
+- P10-1136 10e.recorded_errors None: recorded error split
+- P10-1137 10e.encrypt_fold None: raw encrypt fan-out fold
+- P10-1138 10e.participant_node None: participant enc node shape
+- P10-1139 10e.fanout_summary None: encrypt fan-out summary
+- P10-1140 10e.fingerprint 0: device list fingerprint
+- P10-1141 10e.fingerprint 1: device list fingerprint
+- P10-1142 10e.fingerprint 2: device list fingerprint
+- P10-1143 10e.fingerprint 3: device list fingerprint
+- P10-1144 10e.fingerprint 4: device list fingerprint
+- P10-1145 10e.session_plan_model None: session plan overrides memo
+- P10-1146 10e.addressing_modes None: session addressing modes
+- P10-1147 10e.plan_lookup None: session planning lookup and lid first
+- P10-1148 10e.plan_pq None: session planning pq scope
+- P10-1149 10e.plan_frozen None: session planning frozen addresses
+- P10-1150 10e.plan_parallel None: session planning parallel addresses
+- P10-1151 10e.fetch_named None: prekey fetch named rejections
+- P10-1152 10e.fetch_batch None: prekey fetch batch refusal
+- P10-1153 10e.fetch_failed None: prekey fetch other failure
+- P10-1154 10e.chunks None: encrypt chunk bounds and inline
+- P10-1155 10e.resolved_group None: resolved group devices and phash
+- P10-1156 10e.resolved_dm None: resolved dm devices memo and phash
+- P10-1157 10e.dm_node None: dm stanza node assembly
+- P10-1158 10e.dm_decisions None: dm fan-out and memo decisions
+- P10-1159 10e.group_node None: group stanza node assembly
+- P10-1160 10e.group_decisions None: group distribution decisions
+- P10-1161 10e.group_required None: group required distribution gates
+- P10-1162 10e.peer_node None: peer stanza node and preflight
+- P10-1163 10e.status_participants None: status participants insertion
+- P10-1164 10e.ab_watched None: ab watched interest table
+- P10-1165 10e.ab_interest None: ab watch and interest set
+- P10-1166 10e.ab_apply None: ab apply full delta and generation
+- P10-1167 10e.ab_seed None: ab seed revision and pq interest
+- P10-1168 10e.ab_bool 0: ab snapshot and cache bool reads
+- P10-1169 10e.ab_bool 1: ab snapshot and cache bool reads
+- P10-1170 10e.ab_bool 2: ab snapshot and cache bool reads
+- P10-1171 10e.ab_bool 3: ab snapshot and cache bool reads
+- P10-1172 10e.ab_bool 4: ab snapshot and cache bool reads
+- P10-1173 10e.ab_bool 5: ab snapshot and cache bool reads
+- P10-1174 10e.ab_bool 6: ab snapshot and cache bool reads
+- P10-1175 10e.ab_bool 7: ab snapshot and cache bool reads
+- P10-1176 10e.ab_bool 8: ab snapshot and cache bool reads
+- P10-1177 10e.ab_bool 9: ab snapshot and cache bool reads
+- P10-1178 10e.ab_bool 10: ab snapshot and cache bool reads
+- P10-1179 10e.ab_int 0: ab snapshot and cache int reads
+- P10-1180 10e.ab_int 1: ab snapshot and cache int reads
+- P10-1181 10e.ab_int 2: ab snapshot and cache int reads
+- P10-1182 10e.ab_int 3: ab snapshot and cache int reads
+- P10-1183 10e.ab_int 4: ab snapshot and cache int reads
+- P10-1184 10e.ab_int 5: ab snapshot and cache int reads
+- P10-1185 10e.ab_int 6: ab snapshot and cache int reads
+- P10-1186 10e.ab_int 7: ab snapshot and cache int reads
+- P10-1187 10e.ab_int 8: ab snapshot and cache int reads
+- P10-1188 10e.ab_int 9: ab snapshot and cache int reads
+- P10-1189 10e.ab_int 10: ab snapshot and cache int reads
+- P10-1190 10e.ab_defaults None: ab default fallbacks
+- P10-1191 10e.ab_service None: ab props service effect memory layer
+- P10-1192 10e.payload_tables None: client payload enum tables
+- P10-1193 10e.profiles None: client profile constructors
+- P10-1194 10e.payload_base None: base client payload assembly
+- P10-1195 10e.payload_login None: login client payload assembly
+- P10-1196 10e.payload_registration None: registration client payload assembly
+- P10-1197 10e.payload_choice None: payload choice by registration
+- P10-1198 10e.md5 0: md5 digest vector
+- P10-1199 10e.md5 1: md5 digest vector
+- P10-1200 10e.md5 2: md5 digest vector
+- P10-1201 10e.md5 3: md5 digest vector
+- P10-1202 10e.md5 4: md5 digest vector
+- P10-1203 10e.md5 5: md5 digest vector
+- P10-1204 10e.md5 6: md5 digest vector
+- P10-1205 10e.props_encode None: device props protobuf encoding
+- P10-1206 10e.payload_encode None: client payload protobuf encoding
+- P10-1207 10e.username 0: login username u64 parse
+- P10-1208 10e.username 1: login username u64 parse
+- P10-1209 10e.username 2: login username u64 parse
+- P10-1210 10e.username 3: login username u64 parse
+- P10-1211 10e.username 4: login username u64 parse
+- P10-1212 10e.username 5: login username u64 parse
+- P10-1213 10e.username 6: login username u64 parse
+- P10-1214 10e.username 7: login username u64 parse
+- P10-1215 10e.username 8: login username u64 parse
+- P10-1216 invariant.10e.classify_wrapped None: wrapped classification follows inner message
+- P10-1217 invariant.10e.ab_delta_keeps None: ab delta never clears retained props
+- P10-1218 invariant.10e.payload_deterministic None: client payload assembly is deterministic

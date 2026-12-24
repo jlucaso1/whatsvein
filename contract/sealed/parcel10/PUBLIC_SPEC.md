@@ -744,3 +744,392 @@ retry HKDF info is `WhatsApp Media Retry Notification`, IV size
 else `GeneralError`; result type `SUCCESS` requires a direct path,
 `NOT_FOUND` and `DECRYPTION_ERROR` map directly, anything else is
 `GeneralError`; the returned stanza id must be present and equal.
+
+## Slice 10e: encryption and stanza preparation, AB props, client payload
+
+Oracle pin and rules as above. Checks append after the 900 checks
+of slices 10a to 10d, which stay byte-identical. Mobile, history
+sync, media and the session and sync engines stay out, as do
+libsignal cipher operations, prekey bundle processing,
+reporting-token generation, plaintext padding and transport.
+Proto messages, stanza nodes, account identity and device props
+bytes are explicit models; protobuf encoding of the client
+payload and device props is in scope.
+
+### Stanza node model
+
+`StanzaAttr { key, value }`, `StanzaContent` is `Bytes(Vec<u8>)`,
+`Nodes(Vec<StanzaNode>)` or `Empty`, `StanzaNode { tag, attrs,
+content }`. `stanza_node(tag, attrs, children)`,
+`stanza_bytes_node(tag, attrs, bytes)`, `stanza_empty_node(tag,
+attrs)`, `stanza_attr(node, key)`, `stanza_children(node)`.
+`stanza_render(node)` is canonical: `<tag k="v">children</tag>`,
+bytes content as lowercase hex, `Empty` as `<tag k="v"/>`, an
+empty child list as `<tag k="v"></tag>`; attribute values escape
+`&`, `<`, `>` and `"`. Attribute order is insertion order.
+
+### Proto message classification (`send/classify.rs`, `types/message.rs`)
+
+`ProtoMessage` is a field-presence model of `wa::Message`:
+`fields` holds set field names in oracle snake_case, `wrappers`
+holds `ProtoWrapper { field, inner }` for nested messages, and
+scalar slots carry the values classification reads:
+`protocol_type`, `secret_enc_type`, `matched_text`,
+`reaction_text`, `peer_request_type`, `member_label_set`,
+`member_label`, `protocol_edited_message`,
+`protocol_key_from_me`, `protocol_key_id`, `keep_key_from_me`,
+`keep_undo`, `video_gif_playback`, `audio_ptt`,
+`location_is_live`, `poll_update_vote`, the four inline
+`image/video/audio/ptv_view_once` flags, and the chat-theme and
+member-label builder slots. `proto_empty()`,
+`proto_with_fields(fields)`, `proto_wrap(field, inner)`,
+`proto_wrap_empty(field)`, `proto_has_field(msg, field)` (fields
+or wrappers), `proto_wrapper_inner(msg, field)`.
+
+`classified_wrapper_fields()` is the 25-field ordered table from
+`proto_helpers.rs`; `history_wrapper_fields()` adds
+`edited_message`, `bot_task_message`,
+`newsletter_admin_profile_status_message`,
+`bot_platform_registration_success_message`,
+`device_sent_message` and `comment_message` (31).
+`contains_group_history_payload` is true for a set
+`message_history_bundle` or `message_history_notice` at any
+history-wrapper depth. `unwrap_message` descends classified
+wrappers in table order, then `device_sent_message`, repeating;
+a wrapper without an inner stops the walk, and `edited_message`
+is never unwrapped. `is_chat_theme_setting` is a protocol
+message of type `ChatThemeSetting`.
+
+`stanza_type_from_message` unwraps, then reaction, event,
+secret-encrypted edit kinds, poll, chat theme as media, the
+oracle text field list (payment family included), poll result
+snapshots as text, extended text as media only with non-blank
+matched text, else media. `media_type_from_message` checks a
+top-level or bot-forwarded lottie sticker before unwrapping,
+then chat theme, image, video or gif, ptv, audio or ptt,
+document, sticker, sticker pack, location or live location,
+live location, vcard, contact array, url (extended text with
+non-blank matched text, group invite), list, list response,
+buttons response, order, product, native flow response, group
+history bundle, else absent. Buttons messages map to absent.
+
+`message_meta_from_message` returns an optional `meta` node.
+Metadata content peels device-sent first, then classified
+wrappers, tracking view-once wrappers; an empty wrapper or a
+chain past `PROTO_RECURSION_LIMIT` (100) yields no meta. The
+primary attribute is polltype creation or vote, event_type
+creation, response or edit, or appdata member_tag with
+tag_reason user_delete for an absent or empty label and
+user_update otherwise. `view_once="true"` needs a media leaf
+(image, video, audio or ptv) plus a view-once wrapper or the
+inline flag, image taking precedence over video over audio
+over ptv. No primary and no view-once means no node.
+
+`PushPriority` is `high` or `high_force`;
+`PrivacySensitiveType` is `1` for on-demand.
+`PeerMessageOptions { push_priority, privacy_sensitive }` with
+`peer_options_default` and `peer_options_high` (high, absent),
+`peer_options_high_force`, `peer_options_high_force_on_demand`.
+`peer_message_options_from_message` reads the unwrapped
+protocol peer-data request type: history sync on demand is
+high-force on-demand; link preview, placeholder resend and
+companion nonce fetch are high-force; anything else defaults.
+
+`should_hide_decrypt_fail` unwraps and covers reaction, enc
+reaction, pin, edited, keep, enc event response, poll vote,
+history notice, conditional reveal, secret event and poll
+edits, bot request welcome, and protocol ephemeral sync
+response, group member label change, chat theme setting,
+message unschedule or an edited protocol message.
+`should_hide_decrypt_fail_for_send(edit, msg)` also hides for
+any edit attribute except empty, admin revoke and sender
+revoke. `is_bot_request_welcome_message` follows the oracle
+bot-invoke and direct protocol forms.
+`status_carries_privacy_meta` is false only for an unwrapped
+revoke or reaction; `status_revoke_target_id` is the protocol
+key id of an unwrapped revoke.
+
+`EditAttribute` wire values are empty, `1` message edit, `2`
+pin, `3` admin edit, `7` sender revoke, `8` admin revoke, and
+unknown values verbatim. `edit_attribute_infer(msg)` unwraps,
+then pin, edited, protocol unschedule as sender revoke,
+protocol revoke by key from-me, protocol message edit or
+edited protocol message, secret message or event edit, empty
+reaction text as sender revoke, and keep undo from self as
+sender revoke, else absent. `envelope_is_coherent` needs a
+known stanza type: hide coheres only with reaction or a poll
+vote, show only with text, media, media-notify or poll.
+
+`build_member_label_message(label, ts_secs)` is a protocol
+message of type `GroupMemberLabelChange` carrying the label
+and second timestamp. `build_clear_chat_theme_message(ts_ms)`
+and `build_chat_theme_setting_message(color_scheme, clear,
+ts_ms)` are protocol chat-theme settings with a millisecond
+timestamp; theme validation stays with the chat-theme types.
+
+### Encryption preparation (`send/encrypt.rs`)
+
+Constants: `UNREGISTERED_DEVICE_CODE` 406,
+`ENCRYPT_FANOUT_CONCURRENCY` 16, `INLINE_ENCRYPT_DEVICES` 5.
+`ServerErrorInfo { code, text, error_type, backoff }`.
+`SessionSetupError` is `Signal(message)` or
+`Resolver(message, Option<ServerErrorInfo>)` with code, message
+and `session_setup_server_error`. `DeviceEncryptionError` is
+`Encrypt(address, source)`, `SessionSetup(address, source)`,
+`Resolver(message, Option<ServerErrorInfo>)`, `TaskCanceled` or
+`NoCiphertext`, with the oracle messages; source summaries are
+the source strings as given.
+
+`PrimaryDeviceIdentityPolicy` is `Omit` (default) or
+`AttachWhenAvailable`. `SenderIdentityRole` is `Companion`
+(default), `MobilePrimary(policy)` or `Unknown`.
+`DeviceIdentityError` is `UnknownRole` or `MissingAccount` with
+the oracle messages. Validation rejects `Unknown` before any
+other rule. `needs_device_identity_for_role(includes_prekey,
+account_bytes, role)` fails typed: no prekey or primary-omit
+yields absent, primary-attach yields the account bytes when
+present, companion requires them. `needs_device_identity` is
+the companion form. Account bytes are the encoded ADV identity
+as given; encoding stays with the proto parcel.
+
+`EncryptOneResult { enc_type, is_prekey, pq_session,
+ciphertext }`, `EncryptedDevice { device_jid, enc_type,
+is_prekey, pq_session, ciphertext }`. `RecordedErrors { first,
+first_is_primary, primary }`: recording keeps the first failure
+overall and the first later primary failure when the first was
+not primary; `recorded_errors_record_primary` fills only the
+primary slot; `recorded_errors_primary_source` prefers the
+primary slot, else the first error when it was primary.
+`EncryptOutcome` is `Encrypted(one)`, `Skipped` or
+`Failed(error)`. `encrypt_fold(devices, outcomes,
+already_counted, had_unregistered, rejected)` zips devices with
+outcomes into `EncryptForDevicesRaw { devices,
+includes_prekey_message, had_unregistered_device,
+rejected_devices, unkeyed_at_encrypt }` plus the recorded
+errors: skipped outcomes produce nothing and count nothing,
+failures count as unkeyed unless the device was already
+counted, and primary means device 0.
+`encrypted_device_to_participant_node(one, mediatype, hide)`
+is `<to jid><enc v="2" type mediatype? decrypt-fail="hide"?
+session_type="pq"?>ciphertext</enc></to>` in that attribute
+order; the pq marker follows the session scope, never the
+ciphertext bytes. `encrypt_fanout_summary(devices, raw,
+first_error)` reports includes-prekey, had-unregistered,
+encrypted count, dropped devices in input order (only computed
+when counts disagree), skipped primary, and the first error.
+`encrypt_drops_to_report(unkeyed)` is the count to report, 0
+when none.
+
+`SessionPlan { device_count, encryption_overrides,
+effective_addresses, device_fingerprint,
+had_unregistered_device, rejected_devices, recorded,
+unkeyed_devices }`; `session_plan_assume_ready(count)` is the
+empty plan. `encryption_override_at` tolerates an empty or
+short map. `record_encryption_override` materializes the map
+on first use at the device count and replaces in place.
+`device_list_fingerprint` is FNV-1a 64 over each device user
+bytes, server discriminant (call is 11, leaving the legacy gap)
+and device id. `encrypt_address_at(effective, overrides,
+devices, index)` prefers the memoized render, then the
+override, then the device protocol address; an index past the
+devices is absent here where the oracle indexes.
+
+`SessionSignalAddressing` is `Lookup`, `Parallel(addresses)` or
+`Frozen(pairs)`. Normalization degrades a non-parallel
+`Parallel` list to `Lookup` and keeps `Frozen`.
+`frozen_signal_for_pairs` looks a wire device up by canonical
+device key. `plan_sessions(devices, addressing, lid_map,
+has_session, pq_fanout)` is the probe-loop decision:
+`lid_map` maps a phone user to its LID user, `has_session`
+holds protocol-address strings that already have sessions. A
+frozen entry wins without lookup; a parallel address equal to
+the device is no upgrade; otherwise a PN device upgrades
+through the map keeping its device id. With PQ fan-out, an
+existing PQ session of the encryption JID wins first and
+records the LID override when one applied. Then an existing
+LID session wins over the wire session; a frozen device never
+falls back to its wire session; otherwise the device needs a
+prekey fetch, named by its frozen address when frozen and by
+its wire JID otherwise, encrypting under the LID upgrade when
+one exists. The result carries the plan, the prekey indices
+and the fetch JIDs in device order.
+
+`PrekeyFetchOutcome` is `Fetched(rejected, bundle_jids)`,
+`BatchRefused(message, server)` or `Failed(message, server)`,
+with `RejectedDevice { jid, code }` naming fetch identities.
+`prekey_fetch_decision(devices, indices, fetch_jids, outcome)`
+maps named 406 rejections back to wire devices, sets
+had-unregistered only from 406s, records a named primary 406
+without a bundle in the primary slot, and keeps the rejected
+list as server-named. A batch 406 refuses the whole batch:
+had-unregistered, batch-refused, every fetch counted, and the
+resolver error recorded with primary set when any fetch JID is
+a primary. Any other failure is a session-setup failure
+decision. `encrypt_chunk_bounds(total, concurrency)` partitions
+indices into at most `concurrency` contiguous chunks by the
+oracle index formula; `encrypt_inline(count)` is count at most
+5. Spawn, locks and cipher operations stay out.
+
+### Resolved devices and stanza assembly
+
+`ResolvedGroupDevices { devices, frozen }`:
+`resolved_group_devices_new` keeps the list as given;
+`resolved_group_devices_with_frozen` sorts and deduplicates
+devices by canonical device key, sorts frozen pairs by wire
+key, deduplicates by wire device, and prunes pairs whose wire
+device is absent or whose frozen address equals it.
+`resolved_group_frozen_for` and `resolved_group_phash(devices,
+own)` (hosted-filtered set plus sender, absent on hash error).
+`DmSignalAddressing { encryption, lock_keys }`.
+`ResolvedDmDevices { partitioned, phash_memo, signal }` built
+by `resolved_dm_devices_new(all, own, own_lid)` over the slice
+10c partition; device, recipient and own-other projections,
+`resolved_dm_phash` returning the updated memo and value, and
+`resolved_dm_signal_or_init` refusing a non-parallel addressing
+and handing it back, else keeping the first installed memo.
+Debug summaries count devices, recipients, frozen pairs and
+phash warmth.
+
+DM assembly: `dm_stanza_node(to, id, stanza_type,
+peer_recipient_pn, edit, participant_nodes, device_identity,
+reporting_node, extra_nodes)` is `<message to id type
+peer_recipient_pn? edit?>` with children participants,
+device-identity, reporting, then extras; an empty edit adds no
+attribute. `dm_device_identity_lenient` maps the identity
+decision error to omission. `dm_fanout_decision` applies the
+oracle order: recipient nodes empty with addressed recipients
+fails encryption-failed; no recipients and a non-self
+destination fails unresolved unless an own-only resend has own
+devices; no nodes at all with addressed devices fails
+no-own-device. `dm_recipient_address_split` splits a parallel
+memo at the recipient count and ignores any other length.
+`dm_message_secret_decision` drops the secret when a recipient
+plaintext override was used.
+
+Group assembly: `group_own_sending_jid(mode, own, own_lid)`,
+`group_enc_node(ciphertext, mediatype, hide)` is the skmsg enc
+node, and `group_stanza_node(to, id, stanza_type, mode, edit,
+phash, children)` omits `addressing_mode` for status broadcast
+and carries `phash` last. `group_distribution_decision(targets,
+force, policy)` is absent for no or empty targets without
+force, the target list when given, resolution-required when
+forced without targets, and a missing-targets failure when the
+required policy has no list. `group_session_setup_failure`
+decides by policy: primary-required with a primary target and
+required turn setup failure into typed failures, best-effort
+continues and marks had-unregistered on a 406.
+`group_required_distribution_check` applies the primary and
+required completeness gates over encrypted and distribution
+lists, naming stale users and the primary source.
+`group_device_identity` is strict only under the required
+policy. `group_skdm_report_devices` reports encrypted devices
+for status and the reportable target set otherwise.
+
+Peer assembly: `PeerStanzaError` carries the oracle taxonomy
+and messages. `peer_preflight(role, account_present,
+pkmsg_would)` validates the role, then refuses a companion
+pkmsg without an account before encrypting.
+`peer_stanza_node(to, id, enc_type, ciphertext,
+device_identity, options)` is `<message to id type="text"
+category="peer" push_priority privacy_sensitive?>` with meta
+appdata default, the enc node, then device-identity.
+`ensure_status_participants(node, participants)` inserts bare
+user `<to>` entries into the first participants child for
+users not already represented, creates participants first when
+absent, and replaces non-node participants content only when
+additions exist.
+
+### AB props (`store/ab_props.rs`)
+
+`AbPropType` is `Bool`, `Int`, `Float` or `Str`; `AbDefault` is
+`Bool(bool)`, `Int(i64)`, `Float(f64)` or `Str(str)`;
+`AbProp { name, code, value_type, default }`.
+`ab_watched_props()` is the 40-prop interest table with names,
+codes, types and defaults; `ab_pq_codes()` is the four PQ gate
+codes, which are also watched. `ab_is_builtin(code)` tests the
+table.
+
+`AbPropsState { props, seeded, generation,
+applied_in_generation, extra_interest, pq_interest,
+pq_reads_admitted, interest_revision, seeded_flag }` keeps both
+seeded records: the state record snapshots read and the flag
+`ab_is_seeded` reads. `ab_watch` and `ab_watch_many` register
+only non-builtin codes. `ab_interest` is the watched codes plus
+extras plus PQ codes under PQ interest, sorted and
+deduplicated here where the oracle returns a set.
+`ab_begin_generation` keeps props and clears applied.
+`ab_apply_props(state, delta, props)` and
+`ab_apply_props_for_generation(state, generation, revision,
+delta, props)` retain only builtin, extra-interest or
+PQ-interest codes; a full apply clears first and seeds both
+records only when the revision still matches; a stale
+generation applies nothing and returns no snapshot.
+`ab_invalidate_seed` clears only the flag and bumps the
+interest revision. `ab_set_pq_interest`,
+`ab_admit_pq_read` and `ab_end_pq_read` track the admitted
+count; `ab_watch_eligible(state, prop)` is the debug guard as
+a predicate: builtin, extra, or a PQ code under interest or an
+admitted read.
+
+`AbPropsSnapshot { props, seeded, applied_in_generation }`
+reads strictly: bool accepts `1`, `true`, `enabled` as true
+and `0`, `false`, `disabled` as false case-insensitively,
+anything else unknown, absent falls back to a bool default;
+int parses a Rust i64, invalid is unknown, absent falls back
+to an int default; `ab_snapshot_is_enabled` substitutes the
+bool default for unknown. Cache reads differ: `ab_get` is the
+raw value, `ab_get_bool` has no default and reads any
+non-truthy value as false, `ab_is_enabled` falls back to the
+bool default, and `ab_get_int` falls back to the int default
+or 0 on absence or parse failure. `AbPropsStore` is the
+service effect (snapshot, get, is-enabled, get-bool, get-int,
+watch, begin generation, apply) with a memory layer over
+shared state; helpers need it.
+
+### Client payload (`client_profile.rs`, `store/device.rs`)
+
+`UserAgentPlatform`, `WebSubPlatform`, `ReleaseChannel`,
+`ConnectType`, `ConnectReason` and `DevicePropsPlatformType`
+carry the proto name and code tables with parse by name and by
+code. `ClientProfileModel { platform, device, os_version,
+manufacturer, include_web_info, web_sub_platform,
+passive_login, phone_id, locale_language, locale_country }`
+with `client_profile_web`, `client_profile_web_with_sub_platform`,
+`client_profile_android`, `client_profile_smb_android`,
+`client_profile_ios`, `client_profile_macos`,
+`client_profile_windows` and `client_profile_default` (web).
+Native profiles drop web info; desktop web keeps the web
+platform and selects the sub-platform.
+
+`UserAgentModel`, `WebInfoModel` and `ClientPayloadModel
+{ username, passive, user_agent, web_info, push_name,
+connect_type, connect_reason, device, device_pairing_data, lc,
+pull, lid_db_migrated }`. `build_base_client_payload(version,
+profile)` sets release channel, mcc and mnc `000`, os version
+as os build number, phone id as given (never generated), web
+info only when included, wifi-unknown connect type and
+user-activated connect reason. `login_client_payload(device,
+profile, jid)` parses the username as a Rust u64, sets device,
+passive from the profile, pull true, lc from the login
+counter and lid-db-migrated false, with no pairing data or
+push name. `registration_client_payload(device, profile)`
+encodes device props, hashes the dotted version string with
+MD5 as the build hash, carries companion registration data,
+passive and pull false, and push name only when non-empty.
+`client_payload_for_device(device, profile)` chooses login
+when a PN is present, registration otherwise. The profile is
+explicit because the device model still carries its name.
+
+`md5_digest(bytes)` is RFC 1321 MD5.
+`device_props_encode(props)` and `client_payload_encode(payload)`
+are protobuf encodings in field-number order, present optional
+fields encoded even at default values, absent fields omitted,
+history-sync booleans at their proto field numbers, and
+pairing data as its eight byte fields.
+
+Helpers: `jid_renders(jid)` is `Jid.render`; `jid_list_renders(list)`
+joins renders with commas. `primary_device_identity_policy_default()`
+is `Omit` and `sender_identity_role_default()` is `Unknown`.
+`session_addressing_code(addressing)` names the variant (`Lookup`,
+`Frozen`, `Parallel`). `login_username_parse(user)` parses a decimal
+u64 username, absent on empty, non-digit, or overflow input.
