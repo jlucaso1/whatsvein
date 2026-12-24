@@ -10,7 +10,8 @@ unlink and suggestion projections, device notifications, business
 notifications, privacy settings, blocklist, contacts profile picture,
 prekeys, usync, AB props with the catalog and stream consume,
 MEX response parse with detailed retry hints and query build, bot list and business profile, contextual
-response contracts with correlated parses and rejection forms),
+response contracts with correlated parses and rejection forms, call stanza
+builders and helpers),
 chatstate parse, and the small pure stanza parsers (notification
 helpers, connect failure, relay latency, wire vocabularies, message
 stanza attributes).
@@ -87,6 +88,8 @@ Std and official Blood packages only. No third-party dependencies.
 - `contextual_specs.blood` - country code and passive mode contextual specs and adapter.
 - `contextual_groups.blood` - group accept, delete parent, join linked and set subject contextual specs and adapters.
 - `contextual_tests.blood` - contextual correlation, fallback and rejection tests.
+- `call_builders.blood` - call capability blobs and bits, elsewhere outcome, latency encoding, opus settings, video state, and offer, accept, preaccept, transport, relay latency, heartbeat, terminate, mute and reject builders.
+- `call_tests.blood` - call builder and helper tests.
 - `constants.blood` - namespaces and relay entry limit.
 
 ```bash
