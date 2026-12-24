@@ -85,3 +85,14 @@ The same timeouts reproduce on the unmodified 9d58e2e trees, with 260 of 261 par
 CI on x86_64 is the oracle for those two invariants.
 CI run for the code head c382258 is https://github.com/jlucaso1/whatsvein/actions/runs/51250755434.
 That run passed every parcel job. This file is the only change after that head, so the parcel trees are unchanged.
+
+## 2026-12-24 Blood 0.0.22 upgrade
+
+Blood moved from 0.0.19 to 0.0.22. Release assets were verified against the
+official SHA256SUMS.txt; the pinned hashes are in `tools/SHA256SUMS.txt`.
+Sealed contracts were resealed with only the Blood version string changed.
+No parcel source changed: no parcel uses `Mutex.with_try`, `derive_dispatch`,
+`std.sys.Fs` layers, `Stat`, or `pkg/quic`, and no cross-package `priv`
+field read or stricter ownership error appeared.
+Local `tools/ci_parcels.py` passes check, test, and verifier for parcels 0
+to 8, and `verifier/selftest.py` passes 7 of 7 cases.
