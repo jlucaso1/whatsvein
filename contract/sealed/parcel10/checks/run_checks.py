@@ -68,55 +68,55 @@ priv fn fx_jid_render(o: Option<{P}.Jid>) -> str {{
 }}
 
 
-priv fn fx_vec_hex(v: Vec<u8>) -> str {
+priv fn fx_vec_hex(v: Vec<u8>) -> str {{
     let digits = "0123456789abcdef"
     let out = ""
     let i: u64 = 0
-    while i < v.len() {
+    while i < v.len() {{
         let hi = (v[i] >> 4).to_u64()
         let lo = (v[i] & 15).to_u64()
         out.push(digits[hi..hi + 1])
         out.push(digits[lo..lo + 1])
         i += 1
-    }
+    }}
     out
-}
+}}
 
-priv fn fx_opt_vec_hex(o: Option<Vec<u8>>) -> str {
-    match o {
+priv fn fx_opt_vec_hex(o: Option<Vec<u8>>) -> str {{
+    match o {{
         Option.Some(v) => fx_vec_hex(v),
         Option.None => "<none>",
-    }
-}
+    }}
+}}
 
-priv fn fx_opt_key_hex(o: Option<[u8; 32]>) -> str {
-    match o {
+priv fn fx_opt_key_hex(o: Option<[u8; 32]>) -> str {{
+    match o {{
         Option.Some(v) => fx_to_hex(v),
         Option.None => "<none>",
-    }
-}
+    }}
+}}
 
-priv fn fx_kp(byte: u8) -> parcel10_core.DeviceKeyPair {
-    parcel10_core.DeviceKeyPair { public_key: fx_fill32(byte), private_key: fx_fill32(byte + 1) }
-}
+priv fn fx_kp(byte: u8) -> parcel10_core.DeviceKeyPair {{
+    parcel10_core.DeviceKeyPair {{ public_key: fx_fill32(byte), private_key: fx_fill32(byte + 1) }}
+}}
 
-priv fn fx_sig() -> [u8; 64] {
+priv fn fx_sig() -> [u8; 64] {{
     let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let i: u64 = 0
-    while i < 64 {
+    while i < 64 {{
         out[i] = 0x5a
         i += 1
-    }
+    }}
     out
-}
+}}
 
-priv fn fx_device() -> parcel10_core.Device {
+priv fn fx_device() -> parcel10_core.Device {{
     parcel10_core.device_new_at(1000, 424242, fx_kp(0x22), fx_kp(0x11), fx_kp(0x33), fx_sig(), fx_fill32(0x44))
-}
+}}
 
-priv fn fx_err(e: parcel10_core.StoreError) -> str {
-    "${parcel10_core.StoreError.code(e)}:${parcel10_core.store_error_detail(e)}"
-}
+priv fn fx_err(e: parcel10_core.StoreError) -> str {{
+    parcel10_core.StoreError.code(e) + ":" + parcel10_core.store_error_detail(e)
+}}
 
 """
 
