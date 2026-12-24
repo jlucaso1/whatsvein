@@ -1,6 +1,6 @@
 # Parcel 10 slices 10a, 10b, 10c, 10d and 10e sealed checks
 
-1218 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+1219 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -1067,156 +1067,157 @@
 - P10-1063 10e.meta 21: message meta node
 - P10-1064 10e.meta 22: message meta node
 - P10-1065 10e.meta 23: message meta node
-- P10-1066 10e.meta_recursion None: meta recursion limit chain
-- P10-1067 10e.hide 0: decrypt fail hiding
-- P10-1068 10e.hide 1: decrypt fail hiding
-- P10-1069 10e.hide 2: decrypt fail hiding
-- P10-1070 10e.hide 3: decrypt fail hiding
-- P10-1071 10e.hide 4: decrypt fail hiding
-- P10-1072 10e.hide 5: decrypt fail hiding
-- P10-1073 10e.hide 6: decrypt fail hiding
-- P10-1074 10e.hide 7: decrypt fail hiding
-- P10-1075 10e.hide 8: decrypt fail hiding
-- P10-1076 10e.hide 9: decrypt fail hiding
-- P10-1077 10e.hide 10: decrypt fail hiding
-- P10-1078 10e.hide 11: decrypt fail hiding
-- P10-1079 10e.hide 12: decrypt fail hiding
-- P10-1080 10e.hide 13: decrypt fail hiding
-- P10-1081 10e.hide 14: decrypt fail hiding
-- P10-1082 10e.hide 15: decrypt fail hiding
-- P10-1083 10e.hide 16: decrypt fail hiding
-- P10-1084 10e.hide 17: decrypt fail hiding
-- P10-1085 10e.hide 18: decrypt fail hiding
-- P10-1086 10e.hide 19: decrypt fail hiding
-- P10-1087 10e.hide 20: decrypt fail hiding
-- P10-1088 10e.hide 21: decrypt fail hiding
-- P10-1089 10e.hide 22: decrypt fail hiding
-- P10-1090 10e.hide 23: decrypt fail hiding
-- P10-1091 10e.hide_edit None: decrypt fail hiding edit attribute
-- P10-1092 10e.peer_options 0: peer options from proto message
-- P10-1093 10e.peer_options 1: peer options from proto message
-- P10-1094 10e.peer_options 2: peer options from proto message
-- P10-1095 10e.peer_options 3: peer options from proto message
-- P10-1096 10e.peer_options 4: peer options from proto message
-- P10-1097 10e.peer_options 5: peer options from proto message
-- P10-1098 10e.edit_wire None: edit attribute wire table
-- P10-1099 10e.edit_infer 0: edit attribute inference
-- P10-1100 10e.edit_infer 1: edit attribute inference
-- P10-1101 10e.edit_infer 2: edit attribute inference
-- P10-1102 10e.edit_infer 3: edit attribute inference
-- P10-1103 10e.edit_infer 4: edit attribute inference
-- P10-1104 10e.edit_infer 5: edit attribute inference
-- P10-1105 10e.edit_infer 6: edit attribute inference
-- P10-1106 10e.edit_infer 7: edit attribute inference
-- P10-1107 10e.edit_infer 8: edit attribute inference
-- P10-1108 10e.edit_infer 9: edit attribute inference
-- P10-1109 10e.edit_infer 10: edit attribute inference
-- P10-1110 10e.edit_infer 11: edit attribute inference
-- P10-1111 10e.edit_infer 12: edit attribute inference
-- P10-1112 10e.edit_infer 13: edit attribute inference
-- P10-1113 10e.edit_infer 14: edit attribute inference
-- P10-1114 10e.edit_infer 15: edit attribute inference
-- P10-1115 10e.edit_infer 16: edit attribute inference
-- P10-1116 10e.envelope 0: envelope coherence
-- P10-1117 10e.envelope 1: envelope coherence
-- P10-1118 10e.envelope 2: envelope coherence
-- P10-1119 10e.envelope 3: envelope coherence
-- P10-1120 10e.envelope 4: envelope coherence
-- P10-1121 10e.envelope 5: envelope coherence
-- P10-1122 10e.envelope 6: envelope coherence
-- P10-1123 10e.envelope 7: envelope coherence
-- P10-1124 10e.envelope 8: envelope coherence
-- P10-1125 10e.envelope 9: envelope coherence
-- P10-1126 10e.envelope 10: envelope coherence
-- P10-1127 10e.envelope 11: envelope coherence
-- P10-1128 10e.envelope 12: envelope coherence
-- P10-1129 10e.bot_welcome None: bot request welcome forms
-- P10-1130 10e.status_meta None: status privacy meta and revoke target
-- P10-1131 10e.builders None: member label and chat theme builders
-- P10-1132 10e.node_render None: stanza node render and lookup
-- P10-1133 10e.encrypt_constants None: encrypt constants
-- P10-1134 10e.encrypt_errors None: encrypt error taxonomies
-- P10-1135 10e.identity_role None: sender identity role decision
-- P10-1136 10e.recorded_errors None: recorded error split
-- P10-1137 10e.encrypt_fold None: raw encrypt fan-out fold
-- P10-1138 10e.participant_node None: participant enc node shape
-- P10-1139 10e.fanout_summary None: encrypt fan-out summary
-- P10-1140 10e.fingerprint 0: device list fingerprint
-- P10-1141 10e.fingerprint 1: device list fingerprint
-- P10-1142 10e.fingerprint 2: device list fingerprint
-- P10-1143 10e.fingerprint 3: device list fingerprint
-- P10-1144 10e.fingerprint 4: device list fingerprint
-- P10-1145 10e.session_plan_model None: session plan overrides memo
-- P10-1146 10e.addressing_modes None: session addressing modes
-- P10-1147 10e.plan_lookup None: session planning lookup and lid first
-- P10-1148 10e.plan_pq None: session planning pq scope
-- P10-1149 10e.plan_frozen None: session planning frozen addresses
-- P10-1150 10e.plan_parallel None: session planning parallel addresses
-- P10-1151 10e.fetch_named None: prekey fetch named rejections
-- P10-1152 10e.fetch_batch None: prekey fetch batch refusal
-- P10-1153 10e.fetch_failed None: prekey fetch other failure
-- P10-1154 10e.chunks None: encrypt chunk bounds and inline
-- P10-1155 10e.resolved_group None: resolved group devices and phash
-- P10-1156 10e.resolved_dm None: resolved dm devices memo and phash
-- P10-1157 10e.dm_node None: dm stanza node assembly
-- P10-1158 10e.dm_decisions None: dm fan-out and memo decisions
-- P10-1159 10e.group_node None: group stanza node assembly
-- P10-1160 10e.group_decisions None: group distribution decisions
-- P10-1161 10e.group_required None: group required distribution gates
-- P10-1162 10e.peer_node None: peer stanza node and preflight
-- P10-1163 10e.status_participants None: status participants insertion
-- P10-1164 10e.ab_watched None: ab watched interest table
-- P10-1165 10e.ab_interest None: ab watch and interest set
-- P10-1166 10e.ab_apply None: ab apply full delta and generation
-- P10-1167 10e.ab_seed None: ab seed revision and pq interest
-- P10-1168 10e.ab_bool 0: ab snapshot and cache bool reads
-- P10-1169 10e.ab_bool 1: ab snapshot and cache bool reads
-- P10-1170 10e.ab_bool 2: ab snapshot and cache bool reads
-- P10-1171 10e.ab_bool 3: ab snapshot and cache bool reads
-- P10-1172 10e.ab_bool 4: ab snapshot and cache bool reads
-- P10-1173 10e.ab_bool 5: ab snapshot and cache bool reads
-- P10-1174 10e.ab_bool 6: ab snapshot and cache bool reads
-- P10-1175 10e.ab_bool 7: ab snapshot and cache bool reads
-- P10-1176 10e.ab_bool 8: ab snapshot and cache bool reads
-- P10-1177 10e.ab_bool 9: ab snapshot and cache bool reads
-- P10-1178 10e.ab_bool 10: ab snapshot and cache bool reads
-- P10-1179 10e.ab_int 0: ab snapshot and cache int reads
-- P10-1180 10e.ab_int 1: ab snapshot and cache int reads
-- P10-1181 10e.ab_int 2: ab snapshot and cache int reads
-- P10-1182 10e.ab_int 3: ab snapshot and cache int reads
-- P10-1183 10e.ab_int 4: ab snapshot and cache int reads
-- P10-1184 10e.ab_int 5: ab snapshot and cache int reads
-- P10-1185 10e.ab_int 6: ab snapshot and cache int reads
-- P10-1186 10e.ab_int 7: ab snapshot and cache int reads
-- P10-1187 10e.ab_int 8: ab snapshot and cache int reads
-- P10-1188 10e.ab_int 9: ab snapshot and cache int reads
-- P10-1189 10e.ab_int 10: ab snapshot and cache int reads
-- P10-1190 10e.ab_defaults None: ab default fallbacks
-- P10-1191 10e.ab_service None: ab props service effect memory layer
-- P10-1192 10e.payload_tables None: client payload enum tables
-- P10-1193 10e.profiles None: client profile constructors
-- P10-1194 10e.payload_base None: base client payload assembly
-- P10-1195 10e.payload_login None: login client payload assembly
-- P10-1196 10e.payload_registration None: registration client payload assembly
-- P10-1197 10e.payload_choice None: payload choice by registration
-- P10-1198 10e.md5 0: md5 digest vector
-- P10-1199 10e.md5 1: md5 digest vector
-- P10-1200 10e.md5 2: md5 digest vector
-- P10-1201 10e.md5 3: md5 digest vector
-- P10-1202 10e.md5 4: md5 digest vector
-- P10-1203 10e.md5 5: md5 digest vector
-- P10-1204 10e.md5 6: md5 digest vector
-- P10-1205 10e.props_encode None: device props protobuf encoding
-- P10-1206 10e.payload_encode None: client payload protobuf encoding
-- P10-1207 10e.username 0: login username u64 parse
-- P10-1208 10e.username 1: login username u64 parse
-- P10-1209 10e.username 2: login username u64 parse
-- P10-1210 10e.username 3: login username u64 parse
-- P10-1211 10e.username 4: login username u64 parse
-- P10-1212 10e.username 5: login username u64 parse
-- P10-1213 10e.username 6: login username u64 parse
-- P10-1214 10e.username 7: login username u64 parse
-- P10-1215 10e.username 8: login username u64 parse
-- P10-1216 invariant.10e.classify_wrapped None: wrapped classification follows inner message
-- P10-1217 invariant.10e.ab_delta_keeps None: ab delta never clears retained props
-- P10-1218 invariant.10e.payload_deterministic None: client payload assembly is deterministic
+- P10-1066 10e.meta 24: message meta node
+- P10-1067 10e.meta_recursion None: meta recursion limit chain
+- P10-1068 10e.hide 0: decrypt fail hiding
+- P10-1069 10e.hide 1: decrypt fail hiding
+- P10-1070 10e.hide 2: decrypt fail hiding
+- P10-1071 10e.hide 3: decrypt fail hiding
+- P10-1072 10e.hide 4: decrypt fail hiding
+- P10-1073 10e.hide 5: decrypt fail hiding
+- P10-1074 10e.hide 6: decrypt fail hiding
+- P10-1075 10e.hide 7: decrypt fail hiding
+- P10-1076 10e.hide 8: decrypt fail hiding
+- P10-1077 10e.hide 9: decrypt fail hiding
+- P10-1078 10e.hide 10: decrypt fail hiding
+- P10-1079 10e.hide 11: decrypt fail hiding
+- P10-1080 10e.hide 12: decrypt fail hiding
+- P10-1081 10e.hide 13: decrypt fail hiding
+- P10-1082 10e.hide 14: decrypt fail hiding
+- P10-1083 10e.hide 15: decrypt fail hiding
+- P10-1084 10e.hide 16: decrypt fail hiding
+- P10-1085 10e.hide 17: decrypt fail hiding
+- P10-1086 10e.hide 18: decrypt fail hiding
+- P10-1087 10e.hide 19: decrypt fail hiding
+- P10-1088 10e.hide 20: decrypt fail hiding
+- P10-1089 10e.hide 21: decrypt fail hiding
+- P10-1090 10e.hide 22: decrypt fail hiding
+- P10-1091 10e.hide 23: decrypt fail hiding
+- P10-1092 10e.hide_edit None: decrypt fail hiding edit attribute
+- P10-1093 10e.peer_options 0: peer options from proto message
+- P10-1094 10e.peer_options 1: peer options from proto message
+- P10-1095 10e.peer_options 2: peer options from proto message
+- P10-1096 10e.peer_options 3: peer options from proto message
+- P10-1097 10e.peer_options 4: peer options from proto message
+- P10-1098 10e.peer_options 5: peer options from proto message
+- P10-1099 10e.edit_wire None: edit attribute wire table
+- P10-1100 10e.edit_infer 0: edit attribute inference
+- P10-1101 10e.edit_infer 1: edit attribute inference
+- P10-1102 10e.edit_infer 2: edit attribute inference
+- P10-1103 10e.edit_infer 3: edit attribute inference
+- P10-1104 10e.edit_infer 4: edit attribute inference
+- P10-1105 10e.edit_infer 5: edit attribute inference
+- P10-1106 10e.edit_infer 6: edit attribute inference
+- P10-1107 10e.edit_infer 7: edit attribute inference
+- P10-1108 10e.edit_infer 8: edit attribute inference
+- P10-1109 10e.edit_infer 9: edit attribute inference
+- P10-1110 10e.edit_infer 10: edit attribute inference
+- P10-1111 10e.edit_infer 11: edit attribute inference
+- P10-1112 10e.edit_infer 12: edit attribute inference
+- P10-1113 10e.edit_infer 13: edit attribute inference
+- P10-1114 10e.edit_infer 14: edit attribute inference
+- P10-1115 10e.edit_infer 15: edit attribute inference
+- P10-1116 10e.edit_infer 16: edit attribute inference
+- P10-1117 10e.envelope 0: envelope coherence
+- P10-1118 10e.envelope 1: envelope coherence
+- P10-1119 10e.envelope 2: envelope coherence
+- P10-1120 10e.envelope 3: envelope coherence
+- P10-1121 10e.envelope 4: envelope coherence
+- P10-1122 10e.envelope 5: envelope coherence
+- P10-1123 10e.envelope 6: envelope coherence
+- P10-1124 10e.envelope 7: envelope coherence
+- P10-1125 10e.envelope 8: envelope coherence
+- P10-1126 10e.envelope 9: envelope coherence
+- P10-1127 10e.envelope 10: envelope coherence
+- P10-1128 10e.envelope 11: envelope coherence
+- P10-1129 10e.envelope 12: envelope coherence
+- P10-1130 10e.bot_welcome None: bot request welcome forms
+- P10-1131 10e.status_meta None: status privacy meta and revoke target
+- P10-1132 10e.builders None: member label and chat theme builders
+- P10-1133 10e.node_render None: stanza node render and lookup
+- P10-1134 10e.encrypt_constants None: encrypt constants
+- P10-1135 10e.encrypt_errors None: encrypt error taxonomies
+- P10-1136 10e.identity_role None: sender identity role decision
+- P10-1137 10e.recorded_errors None: recorded error split
+- P10-1138 10e.encrypt_fold None: raw encrypt fan-out fold
+- P10-1139 10e.participant_node None: participant enc node shape
+- P10-1140 10e.fanout_summary None: encrypt fan-out summary
+- P10-1141 10e.fingerprint 0: device list fingerprint
+- P10-1142 10e.fingerprint 1: device list fingerprint
+- P10-1143 10e.fingerprint 2: device list fingerprint
+- P10-1144 10e.fingerprint 3: device list fingerprint
+- P10-1145 10e.fingerprint 4: device list fingerprint
+- P10-1146 10e.session_plan_model None: session plan overrides memo
+- P10-1147 10e.addressing_modes None: session addressing modes
+- P10-1148 10e.plan_lookup None: session planning lookup and lid first
+- P10-1149 10e.plan_pq None: session planning pq scope
+- P10-1150 10e.plan_frozen None: session planning frozen addresses
+- P10-1151 10e.plan_parallel None: session planning parallel addresses
+- P10-1152 10e.fetch_named None: prekey fetch named rejections
+- P10-1153 10e.fetch_batch None: prekey fetch batch refusal
+- P10-1154 10e.fetch_failed None: prekey fetch other failure
+- P10-1155 10e.chunks None: encrypt chunk bounds and inline
+- P10-1156 10e.resolved_group None: resolved group devices and phash
+- P10-1157 10e.resolved_dm None: resolved dm devices memo and phash
+- P10-1158 10e.dm_node None: dm stanza node assembly
+- P10-1159 10e.dm_decisions None: dm fan-out and memo decisions
+- P10-1160 10e.group_node None: group stanza node assembly
+- P10-1161 10e.group_decisions None: group distribution decisions
+- P10-1162 10e.group_required None: group required distribution gates
+- P10-1163 10e.peer_node None: peer stanza node and preflight
+- P10-1164 10e.status_participants None: status participants insertion
+- P10-1165 10e.ab_watched None: ab watched interest table
+- P10-1166 10e.ab_interest None: ab watch and interest set
+- P10-1167 10e.ab_apply None: ab apply full delta and generation
+- P10-1168 10e.ab_seed None: ab seed revision and pq interest
+- P10-1169 10e.ab_bool 0: ab snapshot and cache bool reads
+- P10-1170 10e.ab_bool 1: ab snapshot and cache bool reads
+- P10-1171 10e.ab_bool 2: ab snapshot and cache bool reads
+- P10-1172 10e.ab_bool 3: ab snapshot and cache bool reads
+- P10-1173 10e.ab_bool 4: ab snapshot and cache bool reads
+- P10-1174 10e.ab_bool 5: ab snapshot and cache bool reads
+- P10-1175 10e.ab_bool 6: ab snapshot and cache bool reads
+- P10-1176 10e.ab_bool 7: ab snapshot and cache bool reads
+- P10-1177 10e.ab_bool 8: ab snapshot and cache bool reads
+- P10-1178 10e.ab_bool 9: ab snapshot and cache bool reads
+- P10-1179 10e.ab_bool 10: ab snapshot and cache bool reads
+- P10-1180 10e.ab_int 0: ab snapshot and cache int reads
+- P10-1181 10e.ab_int 1: ab snapshot and cache int reads
+- P10-1182 10e.ab_int 2: ab snapshot and cache int reads
+- P10-1183 10e.ab_int 3: ab snapshot and cache int reads
+- P10-1184 10e.ab_int 4: ab snapshot and cache int reads
+- P10-1185 10e.ab_int 5: ab snapshot and cache int reads
+- P10-1186 10e.ab_int 6: ab snapshot and cache int reads
+- P10-1187 10e.ab_int 7: ab snapshot and cache int reads
+- P10-1188 10e.ab_int 8: ab snapshot and cache int reads
+- P10-1189 10e.ab_int 9: ab snapshot and cache int reads
+- P10-1190 10e.ab_int 10: ab snapshot and cache int reads
+- P10-1191 10e.ab_defaults None: ab default fallbacks
+- P10-1192 10e.ab_service None: ab props service effect memory layer
+- P10-1193 10e.payload_tables None: client payload enum tables
+- P10-1194 10e.profiles None: client profile constructors
+- P10-1195 10e.payload_base None: base client payload assembly
+- P10-1196 10e.payload_login None: login client payload assembly
+- P10-1197 10e.payload_registration None: registration client payload assembly
+- P10-1198 10e.payload_choice None: payload choice by registration
+- P10-1199 10e.md5 0: md5 digest vector
+- P10-1200 10e.md5 1: md5 digest vector
+- P10-1201 10e.md5 2: md5 digest vector
+- P10-1202 10e.md5 3: md5 digest vector
+- P10-1203 10e.md5 4: md5 digest vector
+- P10-1204 10e.md5 5: md5 digest vector
+- P10-1205 10e.md5 6: md5 digest vector
+- P10-1206 10e.props_encode None: device props protobuf encoding
+- P10-1207 10e.payload_encode None: client payload protobuf encoding
+- P10-1208 10e.username 0: login username u64 parse
+- P10-1209 10e.username 1: login username u64 parse
+- P10-1210 10e.username 2: login username u64 parse
+- P10-1211 10e.username 3: login username u64 parse
+- P10-1212 10e.username 4: login username u64 parse
+- P10-1213 10e.username 5: login username u64 parse
+- P10-1214 10e.username 6: login username u64 parse
+- P10-1215 10e.username 7: login username u64 parse
+- P10-1216 10e.username 8: login username u64 parse
+- P10-1217 invariant.10e.classify_wrapped None: wrapped classification follows inner message
+- P10-1218 invariant.10e.ab_delta_keeps None: ab delta never clears retained props
+- P10-1219 invariant.10e.payload_deterministic None: client payload assembly is deterministic

@@ -217,8 +217,11 @@ def meta_cases():
         # Inline precedence: image false beats video true.
         (proto(["image_message", "video_message"],
                image_view_once=False, video_view_once=True), None),
+        # Video present without the flag beats audio true.
         (proto(["video_message", "audio_message"],
-               audio_view_once=True), '<meta view_once="true"/>'),
+               audio_view_once=True), None),
+        (proto(["audio_message"], audio_view_once=True),
+         '<meta view_once="true"/>'),
         (proto(["conversation"]), None),
         (proto([]), None),
         # First unwrapped decides primary; leaf decides media.
