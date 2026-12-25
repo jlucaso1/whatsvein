@@ -1909,3 +1909,44 @@ Declared out: interop proof against an external DTLS
 peer, other suites/curves, certificate chains, session
 resumption, renegotiation, and live relay proof, named in
 the sealed coverage.
+
+## 2026-12-25 Parcel 11 slice 11i declared: ICE gathering and TURN, SCTP congestion and RTO
+
+Slice 11i appends to parcel 11 after the 11h seal (3230
+checks, P11-0001..P11-3230), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This closes the remaining transport
+gaps declared out in 11d:
+- TURN (RFC 8656): long-term credential key (local MD5),
+  Allocate with the 401 realm/nonce retry, Refresh
+  including lifetime-zero delete, CreatePermission,
+  ChannelBind, Send/Data indications, ChannelData framing,
+  XOR address codec for IPv4 and IPv6, and allocation,
+  permission and channel expiry/refresh timing over
+  explicit state.
+- ICE gathering and nomination (RFC 8445): host, server-
+  reflexive and relay candidate gathering with deduplication
+  and priority ordering, gathering completion, connectivity
+  check pacing over the existing checklist, regular
+  nomination by the controlling agent, selected-pair
+  completion, and 487 role-conflict handling on check
+  errors.
+- SCTP congestion control and retransmission (RFC 4960):
+  initial window, slow start and congestion avoidance with
+  partial bytes acked, SACK processing with gap blocks and
+  miss indications, fast retransmit on four miss
+  indications, RTO estimation with Karn's algorithm and
+  clamping, and timeout retransmission with window
+  collapse and RTO backoff, over explicit outstanding-data
+  state.
+
+Declared out, honestly: live TURN server, STUN server or
+peer connectivity proof (wire and state machines are
+sealed against independent models, not a third party),
+multihoming and alternate-path retransmission, SCTP
+bundling policy beyond the flight-size accounting here,
+and any live relay or real-account proof. The oracle
+delegates SCTP to `rtc-sctp` and has no ICE agent; these
+are support models named as such. This slice does not
+close parcel 11.
