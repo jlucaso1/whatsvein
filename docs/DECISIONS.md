@@ -2455,3 +2455,29 @@ with a named 1e-9 float tolerance; lag indices and wire
 bytes are exact. Pitch tables are explicit inputs. The
 rest of the MLow body and live-call proof stay declared
 out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11v declared: MLow perceptual model
+
+Slice 11v appends to parcel 11 after the 11u seal (3663
+checks, P11-0001..P11-3663), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines (the file splits across three). One
+complete oracle file:
+- Perceptual model (`smpl_perc.rs`, complete): leaf vector
+  helpers, MA2 filter, Levinson ac2rc/rc2a, the mixed-radix
+  FFT with precomputed twiddle plans and half-length real
+  forward/backward transforms in ordered layout (plus the
+  full-length reference twin), sin/cos windows, perc
+  windowing, bidirectional masking smooth, the stateful
+  perceptual autocorrelation model, perc ac2a response, and
+  the bitrate controller (rate model tables, FEC pulse
+  compensation, pulse budget and subframe importance over
+  explicit state). Float paths ride in f64 where the oracle
+  uses f32, so sealed float checks carry a named tolerance;
+  pulse budgets and indices are exact.
+Synthetic signals seal the FFT, model and controller edges.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation search, analysis front end, decoder/encoder
+orchestration) and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
