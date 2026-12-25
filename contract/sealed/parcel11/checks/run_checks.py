@@ -21,10 +21,10 @@ def main() -> int:
         sub = dict(data, count=445, total=445, checks=checks[:445])
         (view / "checks.json").write_text(json.dumps(sub, indent=1, sort_keys=True) + "\n")
         env = dict(os.environ, CONTRACT_DIR=str(view))
-        r = subprocess.run([sys.executable, str(here / "run_11a.py", "run_11tb.py")], env=env)
+        r = subprocess.run([sys.executable, str(here / "run_11a.py")], env=env)
         if r.returncode != 0:
             return r.returncode
-    for runner in ("run_11b.py", "run_11c.py", "run_11d.py", "run_11e.py", "run_11f.py", "run_11g.py", "run_11h.py", "run_11i.py", "run_11j.py", "run_11k.py", "run_11l.py", "run_11m.py", "run_11n.py", "run_11o.py", "run_11p.py", "run_11q.py", "run_11r.py", "run_11s.py", "run_11t.py", "run_11u.py", "run_11v.py", "run_11w.py", "run_11x.py", "run_11y.py", "run_11z.py", "run_11aa.py", "run_11ab.py", "run_11ac.py", "run_11ad.py", "run_11ae.py", "run_11af.py"):
+    for runner in ("run_11b.py", "run_11c.py", "run_11d.py", "run_11e.py", "run_11f.py", "run_11g.py", "run_11h.py", "run_11i.py", "run_11j.py", "run_11k.py", "run_11l.py", "run_11m.py", "run_11n.py", "run_11o.py", "run_11p.py", "run_11q.py", "run_11r.py", "run_11s.py", "run_11t.py", "run_11u.py", "run_11v.py", "run_11w.py", "run_11x.py", "run_11y.py", "run_11z.py", "run_11aa.py", "run_11ab.py", "run_11ac.py", "run_11ad.py", "run_11ae.py", "run_11af.py", "run_11tb.py"):
         r = subprocess.run([sys.executable, str(here / runner)], env=dict(os.environ))
         if r.returncode != 0:
             return r.returncode
