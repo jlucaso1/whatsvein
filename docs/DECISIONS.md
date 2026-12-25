@@ -1495,3 +1495,83 @@ HTTP/2.
   SQLite runs through official pkg/bsqlite pinned in
   package.lock; socket reuse, handler bodies, the full
   SQLite store and live orchestration remain host-side.
+## 2026-12-24 Parcel 11 slice 11c declared: client VoIP facade and group control
+
+Slice 11c extends the parcel 11 sealed contract append-only after
+P11-0989 (989 checks from slices 11a and 11b stay byte-identical)
+and the `parcel11-voip` package with pure models and service
+effects; no socket, timer, task, or file I/O enters here. The
+oracle is read, not executed, for this slice. Blood 0.0.22, zero
+dependencies, std only, every file under 800 lines.
+
+In scope, from the oracle pin:
+
+- Facade builders (`src/voip/facade.rs`, `src/client/voip.rs`):
+  the `CallError` taxonomy and messages, audio endpoint kinds and
+  their config/signaling rate, the five builders (accept,
+  outgoing, outgoing group, group-bound, call-link) as explicit
+  builder state with replace semantics and missing-audio refusal,
+  start preflight validation order for direct accept, group
+  accept, outgoing group roster bounds, and call-link media
+  matching, negotiated audio plan and peer codec selection,
+  offer/preaccept/accept capability blobs and answer signaling
+  plan, hosted/pkmsg device filtering, group offer/link media
+  and identity guards, and the epoch fan-out claim decision.
+- Call handle controls: `CallTermination` classification, mute
+  and reaction guards, group invite/ring capacity and target
+  decisions, video orientation bounds, video upgrade timeout and
+  channel caps, and reject/terminate/timeout guard decisions
+  (`src/voip/direct_control.rs`).
+- Group roster and epoch (`wacore/src/voip_control/group.rs`,
+  `control.rs`): `GroupCallState` snapshot admission (strict and
+  initial-offer-ack), transaction ordering, relay carry and
+  independent relay transaction, PID inheritance and same-
+  transaction completion, roster validation, waiting-room
+  application, raised-hand and screen-share retention across
+  rosters, owed/deferred/claimed rekey, group control kinds and
+  normalization, raw epoch redaction, and the group-control
+  mailbox force-send preserving the newest epoch.
+- Video negotiation (`wacore/src/voip_control/registry.rs`):
+  self/peer video states with request epochs, peer transition
+  table, begin/re-request/rollback/complete/end/abort/resume/
+  stop/reset local transitions, orientation retention and
+  capability retention with the peer codec gate.
+- Pending control: the pre-offer initial group control buffer
+  (admission, dedupe, byte and count bounds with matching-only
+  eviction, TTL expiry with enc-rekey discards, take and restore
+  in wire order) over explicit millisecond inputs.
+- Group control (`src/voip/group_control.rs`): waiting-room
+  admin guard, approval/admit/deny/hand/screen-share guard
+  order and replaced-generation outcomes, heartbeat failure
+  counting, and the call-service request ACK race decision, with
+  a call-host service effect and memory layer. Host, socket and
+  timer stay effects or explicit inputs.
+
+Declared out: transport DTLS/SCTP/ICE and relay sockets, codecs,
+Signal encrypt/decrypt of call keys and epochs (host effect),
+stanza node building and parsing (parcel 8), media engine and
+driver internals (slices 11a and 11b), call ingress dispatch,
+and real timers, tasks and sockets.
+
+## 2026-12-24 Parcel 11 slice 11c sealed: 511 new checks, 1500 total
+
+Slice 11c is sealed append-only after P11-0989: 511 new checks
+(P11-0990..P11-1500), 1500 total, the first 989 checks
+byte-identical. Seven new Blood files (`facade.blood`,
+`facade_handle.blood`, `group_roster.blood`,
+`group_state.blood`, `video_negotiation.blood`,
+`pending_control.blood`, `group_control.blood`) plus tests, all
+under 800 lines, zero dependencies, a `CallHost` service effect
+with memory layer. Candidate `blood test` passes 27 tests; the
+511 slice checks pass against fixtures computed by
+`oracle/seal_11c.py` independently of the candidate.
+Delivered: facade builders/start/accept/reject/end/video/link
+decisions, negotiated audio and capability, group
+roster/epoch/video negotiation/pending-control, waiting-room
+and screen-share control, heartbeat and ACK race.
+Declared gaps stay: transport DTLS/SCTP/ICE and relay sockets,
+codecs, Signal encrypt/decrypt of call keys and epochs (host
+effect), stanza building/parsing (parcel 8), call ingress
+dispatch, SSRC collision derivation in roster validation, and
+real timers, tasks and sockets. Remaining parcel 11 work:
+transport and codecs, plus live call proof.

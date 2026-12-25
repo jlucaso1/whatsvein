@@ -1,0 +1,258 @@
+namespace parcel11_voip
+
+// Call handle control decisions, slice 11c: termination
+// classification, reject/timeout guards, mute and reaction,
+// group invite capacity and target, video stanza shape.
+
+// --- Handle controls ---
+
+pub fn video_upgrade_timeout_ms() -> u64 {
+    5000
+}
+
+pub fn video_in_channel_cap() -> u64 {
+    4
+}
+
+pub fn video_out_channel_cap() -> u64 {
+    8
+}
+
+pub fn offer_ack_relay_timeout_ms() -> u64 {
+    10000
+}
+
+pub fn caller_signal_ack_watch_ms() -> u64 {
+    5000
+}
+
+@derive(Eq)
+pub enum CallTermination {
+    PeerNotified,
+    PartlyNotified(u64, u64),
+    LocalOnly(str),
+    AlreadyEnded,
+}
+
+pub fn CallTermination.code(t: CallTermination) -> str {
+    match t {
+        CallTermination.PeerNotified => "PeerNotified",
+        CallTermination.PartlyNotified(_, _) =>
+            "PartlyNotified",
+        CallTermination.LocalOnly(_) => "LocalOnly",
+        CallTermination.AlreadyEnded => "AlreadyEnded",
+    }
+}
+
+pub fn call_termination_peer_notified(
+    t: CallTermination) -> bool {
+    match t {
+        CallTermination.PeerNotified => true,
+        _ => false,
+    }
+}
+
+// Terminate outcome from fan-out counts: all confirmed is
+// PeerNotified, some is PartlyNotified, none is LocalOnly,
+// and an already-ended call sends nothing.
+pub fn call_termination_classify(
+    already_ended: bool, notified: u64, unconfirmed: u64,
+    error: str) -> CallTermination {
+    if already_ended {
+        return CallTermination.AlreadyEnded
+    }
+    if unconfirmed == 0 {
+        return CallTermination.PeerNotified
+    }
+    if notified > 0 {
+        return CallTermination.PartlyNotified(
+            notified, unconfirmed)
+    }
+    CallTermination.LocalOnly(error.clone())
+}
+
+// Reject guard order: empty call id, then a superseded ringing
+// generation is CallEndedDuringSetup.
+pub fn reject_preflight(
+    call_id: str, ringing_current: bool,
+    has_ringing_generation: bool) -> str {
+    if call_id == "" {
+        return "EmptyCallId"
+    }
+    if has_ringing_generation && !ringing_current {
+        return "CallEndedDuringSetup"
+    }
+    ""
+}
+
+pub fn answer_group_invite_preflight(
+    is_offer: bool, is_group_invite: bool,
+    ringing_current: bool) -> str {
+    if !is_offer {
+        return "NotAnOffer"
+    }
+    if !is_group_invite {
+        return "Media:offer is not an active group invitation"
+    }
+    if !ringing_current {
+        return "CallEndedDuringSetup"
+    }
+    ""
+}
+
+pub fn timeout_preflight(
+    is_offer: bool, direct_offer: bool, call_id: str,
+    ringing_current: bool) -> str {
+    if !is_offer {
+        return "NotAnOffer"
+    }
+    if !direct_offer {
+        return "Media:timeout requires a direct offer"
+    }
+    if call_id == "" {
+        return "EmptyCallId"
+    }
+    if !ringing_current {
+        return "CallEndedDuringSetup"
+    }
+    ""
+}
+
+// Mute announcement target: call scope for group/link, peer
+// device for direct. Generation must still be current.
+pub fn mute_announce_decision(
+    current: bool, call_id: str, is_group: bool) -> str {
+    if !current {
+        return "Media:call is no longer active"
+    }
+    if call_id == "" {
+        return "EmptyCallId"
+    }
+    if is_group {
+        "CallScope"
+    } else {
+        "PeerDevice"
+    }
+}
+
+// Handle mute target: group is the call scope; incoming direct
+// is the caller device; outgoing direct needs the answering
+// device, else the mute is local only until media connects.
+pub fn mute_target_decision(
+    is_group: bool, incoming: bool, has_answering: bool)
+    -> str {
+    if is_group {
+        return "CallScope"
+    }
+    if incoming || has_answering {
+        return "PeerDevice"
+    }
+    "LocalOnly"
+}
+
+// Muting commits locally before the announcement; unmuting
+// commits only after it, so the mic is never live while the
+// peer still shows it muted.
+pub fn mute_commit_order(muted: bool) -> str {
+    if muted {
+        "LocalThenAnnounce"
+    } else {
+        "AnnounceThenLocal"
+    }
+}
+
+// An empty reaction removes the previous one; a missing group
+// app-data stream is the only refusal besides a stale handle.
+pub fn reaction_decision(
+    current: bool, stream_available: bool, emoji: str) -> str {
+    if !current {
+        return "Media:call is no longer active"
+    }
+    if !stream_available {
+        return "Media:group app-data stream is unavailable"
+    }
+    if emoji == "" {
+        return "Remove"
+    }
+    "Send"
+}
+
+pub fn video_dec_for_state(state: str) -> str {
+    match state {
+        "UpgradeAccept" => "H264,AV1",
+        "UpgradeRequestV2" => "H264",
+        "Enabled" => "H264",
+        _ => "",
+    }
+}
+
+// Orientation rides only stanzas that carry a dec value.
+pub fn video_stanza_carries_orientation(state: str) -> bool {
+    video_dec_for_state(state) != ""
+}
+
+// Group invite/ring capacity: participant cap only for new
+// invites; connected cap whenever a limit is declared.
+pub fn group_invite_capacity_error(
+    participants: u64, connected: u64, connected_limit: u64,
+    existing_only: bool) -> str {
+    if !existing_only
+        && participants >= group_call_max_participants() {
+        return "Media:group participant limit reached"
+    }
+    if connected_limit != 0 && connected >= connected_limit {
+        return "Media:group connected-participant limit reached"
+    }
+    ""
+}
+
+pub fn group_invite_target_decision(
+    has_snapshot: bool, existing_only: bool, member_found: bool,
+    member_connected: bool, current: bool,
+    fallback_ready: bool) -> str {
+    if has_snapshot {
+        if existing_only {
+            if !member_found {
+                return "Media:ring target does not belong to the call"
+            }
+            if member_connected {
+                return "Media:ring target is already connected"
+            }
+            return "RingExisting"
+        }
+        if member_found {
+            return "Media:invite target already belongs to the call"
+        }
+        return "InviteNew"
+    }
+    if existing_only {
+        return "Media:ring target does not belong to an authoritative group roster"
+    }
+    if !current {
+        return "Media:call is no longer active"
+    }
+    if !fallback_ready {
+        return "Media:active device capabilities are not ready for group promotion"
+    }
+    "InviteFallback"
+}
+
+// Group video upgrade needs a video roster and no audio-only
+// waiting room.
+pub fn group_video_upgrade_allowed(
+    has_snapshot: bool, snapshot_media: str,
+    waiting_room_media: Option<str>) -> bool {
+    match waiting_room_media {
+        Option.Some(m) => {
+            if m == "audio" {
+                return false
+            }
+        },
+        Option.None => {},
+    }
+    has_snapshot && snapshot_media == "video"
+}
+
+pub fn orientation_valid(orientation: u64) -> bool {
+    orientation <= 3
+}

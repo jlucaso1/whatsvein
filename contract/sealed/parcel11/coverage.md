@@ -76,3 +76,26 @@ codecs, real sockets, timers and tasks.
   order; supersession records a local close.
 - Fixtures are computed by `oracle/seal_11b.py` independently
   of the candidate; the Rust oracle was not executed.
+
+# Parcel 11 slice 11c coverage
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`. Slice
+11c appends 511 checks after P11-0989 (1500 total); it does not
+close parcel 11.
+| `src/voip/facade.rs` | P: builders, endpoint config, start preflight order, negotiated plan and capability use, answer signaling plan, device filtering, epoch claim, handle guard decisions. Async orchestration, media attach, teardown tasks and stanza sends stay host-side. |
+| `src/client/voip.rs` | P: `CallError` taxonomy/messages, builder entry points, reject and group-control guard order. Client state and transport stay out. |
+| `src/voip/group_control.rs` | P: waiting-room/hand/screen-share guards, heartbeat counting, call-service ACK race, late-ack handover. Stanza building is parcel 8; timers are explicit inputs. |
+| `src/voip/direct_control.rs` | P: reject, group-invite answer and timeout guard decisions. |
+| `wacore/src/voip_control/group.rs` | P: snapshot admission, ordering, relay carry, PID continuity, validation, waiting room, controls, rekey parking. SSRC collision derivation stays with the media engine; PID/device uniqueness is checked. |
+| `wacore/src/voip_control/control.rs` | P: group control kinds/normalization, raw epoch redaction, mailbox acceptance and force-send preserving epoch, video control vocabulary, keyframe urgency slots. |
+| `wacore/src/voip_control/registry.rs` | P: video negotiation transitions and epochs, orientation and capability retention, pending initial group control buffer. Entry storage and locks stay with slice 11b/host. |
+| `wacore/src/voip_control/signaling_plan.rs` | C for capability selection, negotiated audio plan, peer codec selection and answer plan decisions; node building stays parcel 8. |
+| `wacore/src/types/group_call.rs` | P: participant/device/roster models, caps, screen-share and waiting-room shapes. |
+Transport DTLS/SCTP/ICE, relay sockets, codecs, Signal crypto
+for call keys/epochs, stanza nodes, ingress dispatch, real
+timers, tasks and sockets stay out, as declared.
+- Host objects become presence flags, ids and explicit
+  millisecond inputs; JIDs are wire strings.
+- Retained-byte accounting takes explicit byte inputs instead
+  of Rust `size_of`/heap walks.
+- Fixtures are computed by `oracle/seal_11c.py` independently
+  of the candidate; the Rust oracle was not executed.

@@ -1,0 +1,400 @@
+namespace parcel11_voip
+
+// Group roster and epoch state, slice 11c: authoritative
+// snapshot admission, transaction ordering, relay carry, PID
+// continuity, waiting-room application, participant controls,
+// and rekey parking. JIDs are explicit strings in wire form
+// (user[:device]@server); state transitions return next state.
+
+pub fn jid_server(jid: str) -> str {
+    let parts = jid.split("@")
+    if parts.len() < 2 {
+        return ""
+    }
+    parts[parts.len() - 1].clone()
+}
+
+pub fn jid_user_part(jid: str) -> str {
+    let parts = jid.split("@")
+    parts[0].clone()
+}
+
+pub fn jid_user(jid: str) -> str {
+    let parts = jid_user_part(jid).split(":")
+    parts[0].clone()
+}
+
+pub fn parse_u64(text: str) -> Option<u64> {
+    if text == "" {
+        return Option.None
+    }
+    let value: u64 = 0
+    for c in text.chars() {
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    Option.Some(value)
+}
+
+pub fn jid_device(jid: str) -> Option<u64> {
+    let parts = jid_user_part(jid).split(":")
+    if parts.len() < 2 {
+        return Option.None
+    }
+    parse_u64(parts[1].clone())
+}
+
+pub fn jid_non_ad(jid: str) -> str {
+    let server = jid_server(jid)
+    if server == "" {
+        return jid.clone()
+    }
+    "${jid_user(jid)}@${server}"
+}
+
+pub fn jid_same_user(a: str, b: str) -> bool {
+    jid_non_ad(a) == jid_non_ad(b)
+}
+
+pub fn jid_with_user_server(
+    device_jid: str, user: str, server: str) -> str {
+    match jid_device(device_jid) {
+        Option.Some(d) => "${user}:${d}@${server}",
+        Option.None => "${user}@${server}",
+    }
+}
+
+// PID continuity alias: only an explicit LID owner with a PN
+// alias maps a device between namespaces, suffix preserved.
+pub fn mapped_group_device(
+    owner: str, pn: Option<str>, device: str) -> Option<str> {
+    match pn {
+        Option.None => Option.None,
+        Option.Some(pn_jid) => {
+            if jid_server(owner) != "lid"
+                || jid_server(pn_jid) != "s.whatsapp.net" {
+                return Option.None
+            }
+            let user = jid_non_ad(device)
+            if user == jid_non_ad(owner) {
+                Option.Some(jid_with_user_server(
+                    device, jid_user(pn_jid), "s.whatsapp.net"))
+            } else if user == jid_non_ad(pn_jid) {
+                Option.Some(jid_with_user_server(
+                    device, jid_user(owner), "lid"))
+            } else {
+                Option.None
+            }
+        },
+    }
+}
+
+pub struct GroupDevice {
+    pub jid: str,
+    pub pid: Option<u64>,
+    pub platform: Option<str>,
+    pub capability_version: Option<u64>,
+}
+
+pub fn group_device_new(jid: str) -> GroupDevice {
+    GroupDevice {
+        jid: jid.clone(), pid: Option.None,
+        platform: Option.None, capability_version: Option.None,
+    }
+}
+
+pub struct GroupParticipant {
+    pub jid: str,
+    pub pn: Option<str>,
+    pub state: Option<str>,
+    pub participant_type: Option<str>,
+    pub error: Option<u64>,
+    pub devices: Vec<GroupDevice>,
+}
+
+pub fn group_participant_connected(p: GroupParticipant) -> bool {
+    match p.state {
+        Option.Some(s) => s == "connected",
+        Option.None => false,
+    }
+}
+
+pub struct GroupRelay {
+    pub transaction_id: Option<u64>,
+    pub key_len: u64,
+    pub warp_mi_tag_len: Option<u64>,
+    pub token_lens: Vec<u64>,
+    pub endpoints: Vec<GroupRelayEndpoint>,
+}
+
+pub struct GroupRelayEndpoint {
+    pub token_id: u64,
+    pub ipv4: Option<str>,
+    pub port: Option<u64>,
+    pub is_fna: bool,
+}
+
+pub struct GroupSnapshot {
+    pub call_id: str,
+    pub call_creator: str,
+    pub group_jid: Option<str>,
+    pub transaction_id: u64,
+    pub media: str,
+    pub connected_limit: u64,
+    pub joinable: bool,
+    pub av_upgradable: bool,
+    pub rekey_requested: bool,
+    pub participants: Vec<GroupParticipant>,
+    pub relay: Option<GroupRelay>,
+}
+
+pub fn group_snapshot_connected_count(s: GroupSnapshot) -> u64 {
+    let n: u64 = 0
+    for p in s.participants {
+        if group_participant_connected(p) {
+            n = n + 1
+        }
+    }
+    n
+}
+
+pub fn group_snapshot_active_devices(s: GroupSnapshot) -> u64 {
+    let n: u64 = 0
+    for p in s.participants {
+        if group_participant_connected(p) {
+            for d in p.devices {
+                match d.pid {
+                    Option.Some(_) => n = n + 1,
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    n
+}
+
+pub fn group_snapshot_pids_complete(s: GroupSnapshot) -> bool {
+    for p in s.participants {
+        if group_participant_connected(p) {
+            for d in p.devices {
+                match d.pid {
+                    Option.None => return false,
+                    Option.Some(_) => {},
+                }
+            }
+        }
+    }
+    true
+}
+
+fn str_in(items: Vec<str>, value: str) -> bool {
+    for item in items {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+fn u64_in(items: Vec<u64>, value: u64) -> bool {
+    for item in items {
+        if item == value {
+            return true
+        }
+    }
+    false
+}
+
+// Roster validation. Partial (initial ack) admission allows a
+// zero transaction or connected limit; every other bound holds
+// in both forms. SSRC collision derivation stays with the
+// media engine; PID and device uniqueness are checked here.
+pub fn valid_group_snapshot(
+    s: GroupSnapshot, partial: bool) -> bool {
+    let connected = group_snapshot_connected_count(s)
+    let active = group_snapshot_active_devices(s)
+    if !partial
+        && (s.transaction_id == 0 || s.connected_limit == 0) {
+        return false
+    }
+    if s.connected_limit > group_call_max_participants()
+        || s.participants.len() > group_call_max_participants()
+        || active > group_call_max_participants() {
+        return false
+    }
+    if s.connected_limit != 0 && connected > s.connected_limit {
+        return false
+    }
+    if s.media != "audio" && s.media != "video" {
+        return false
+    }
+    let users: Vec<str> = []
+    let pids: Vec<u64> = []
+    let devices: Vec<str> = []
+    for p in s.participants {
+        let user = jid_non_ad(p.jid)
+        if str_in(users, user) {
+            return false
+        }
+        users.push(user)
+        match p.pn {
+            Option.Some(pn) => {
+                let pn_user = jid_non_ad(pn)
+                if str_in(users, pn_user) {
+                    return false
+                }
+                users.push(pn_user)
+            },
+            Option.None => {},
+        }
+        for d in p.devices {
+            let device_user = jid_non_ad(d.jid)
+            let belongs = device_user == jid_non_ad(p.jid)
+                || match p.pn {
+                    Option.Some(pn) =>
+                        device_user == jid_non_ad(pn),
+                    Option.None => false,
+                }
+            if !belongs || str_in(devices, d.jid) {
+                return false
+            }
+            devices.push(d.jid.clone())
+            match d.pid {
+                Option.Some(pid) => {
+                    if u64_in(pids, pid) {
+                        return false
+                    }
+                    pids.push(pid)
+                },
+                Option.None => {},
+            }
+        }
+    }
+    true
+}
+
+// Relay usability: warp tag width 1..=20 (default 4), non-empty
+// key, and a usable endpoint (not FNA, IPv4 present, non-zero
+// port, non-empty token), preferring the web client port.
+pub fn web_client_relay_port() -> u64 {
+    3478
+}
+
+pub fn valid_group_relay(s: GroupSnapshot) -> bool {
+    match s.relay {
+        Option.None => true,
+        Option.Some(relay) => {
+            let tag = match relay.warp_mi_tag_len {
+                Option.Some(n) => n,
+                Option.None => 4,
+            }
+            if tag < 1 || tag > 20 || relay.key_len == 0 {
+                return false
+            }
+            let chosen: Option<GroupRelayEndpoint> = Option.None
+            let fallback: Option<GroupRelayEndpoint> = Option.None
+            for e in relay.endpoints {
+                let usable = !e.is_fna
+                    && match e.ipv4 {
+                        Option.Some(_) => true,
+                        Option.None => false,
+                    }
+                    && match e.port {
+                        Option.Some(port) => port != 0,
+                        Option.None => false,
+                    }
+                    && e.token_id < relay.token_lens.len()
+                    && relay.token_lens[e.token_id] > 0
+                if usable {
+                    match fallback {
+                        Option.None => fallback = Option.Some(e.clone()),
+                        Option.Some(_) => {},
+                    }
+                    match e.port {
+                        Option.Some(port) => {
+                            if port == web_client_relay_port() {
+                                match chosen {
+                                    Option.None =>
+                                        chosen = Option.Some(e.clone()),
+                                    Option.Some(_) => {},
+                                }
+                            }
+                        },
+                        Option.None => {},
+                    }
+                }
+            }
+            let endpoint = match chosen {
+                Option.Some(e) => Option.Some(e.clone()),
+                Option.None => fallback,
+            }
+            match endpoint {
+                Option.None => false,
+                Option.Some(e) => match e.ipv4 {
+                    Option.Some(ip) => ipv4_valid(ip),
+                    Option.None => false,
+                },
+            }
+        },
+    }
+}
+
+pub fn ipv4_valid(ip: str) -> bool {
+    let parts = ip.split(".")
+    if parts.len() != 4 {
+        return false
+    }
+    for part in parts {
+        match parse_u64(part) {
+            Option.None => return false,
+            Option.Some(n) => {
+                if n > 255 || part == "" {
+                    return false
+                }
+            },
+        }
+    }
+    true
+}
+
+pub struct ScreenShareEntry {
+    pub participant: str,
+    pub state: str,
+    pub version: u64,
+    pub screen_share_id: Option<u64>,
+}
+
+pub fn screen_share_new(
+    state: str, id: Option<u64>) -> ScreenShareEntry {
+    ScreenShareEntry {
+        participant: "", state: state.clone(), version: 2,
+        screen_share_id: id,
+    }
+}
+
+pub fn screen_share_wire(state: str) -> u64 {
+    match state {
+        "Started" => 1,
+        "Stopped" => 2,
+        _ => 0,
+    }
+}
+
+pub struct WaitingRoomUser {
+    pub jid: str,
+    pub pn: Option<str>,
+    pub state: str,
+}
+
+pub struct WaitingRoom {
+    pub call_id: str,
+    pub call_creator: str,
+    pub link_token: str,
+    pub media: str,
+    pub enabled: bool,
+    pub is_admin: bool,
+    pub transaction_id: Option<u64>,
+    pub users: Vec<WaitingRoomUser>,
+}

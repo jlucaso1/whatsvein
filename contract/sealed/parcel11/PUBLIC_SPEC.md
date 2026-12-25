@@ -241,3 +241,71 @@ Required behaviour:
   without native build or provider, cleanup clears all calls.
 - Effects: transaction-id source and media backend service
   effects with memory layers; reserve precedes registration.
+
+# Parcel 11 slice 11c public spec: client VoIP facade and group control
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std only, zero dependencies. Package
+`parcel11_voip`, every file under 800 lines. Checks append after
+P11-0989; slices 11a and 11b are unchanged.
+Scope: `src/voip/{facade,group_control}.rs` and the client VoIP
+surface (`src/client/voip.rs`), with the neutral control types
+they drive (`wacore/src/voip_control/{group,control,registry,
+signaling_plan}.rs`, `wacore/src/types/group_call.rs`). Out:
+transport DTLS/SCTP/ICE and relay sockets, codecs, Signal
+encrypt/decrypt of call keys and epochs (host effect), stanza
+building/parsing (parcel 8), media engine/driver internals
+(11a/11b), call ingress dispatch, real timers/tasks/sockets.
+Required behaviour:
+- `CallError` taxonomy and messages exactly as the oracle,
+  including rate and codec payloads.
+- Builders: audio endpoints PCM=MLOW, PCM-Opus=standard Opus,
+  encoded keeps its format; endpoints replace until start;
+  every start refuses missing audio first; local-only-on-cancel
+  only on accept, group binding only on outgoing group, link
+  media only on call-link.
+- Start preflight order for direct accept, group accept,
+  direct spec assembly, group roster bounds (31 remote cap,
+  minimum 2 ad-hoc / 1 group-bound), and call-link media
+  matching; call-link admission opens only on a relay snapshot
+  outside the waiting room, alone-in-Connecting waits.
+- Negotiated audio plan: no selection or no sibling keeps the
+  configured format; encoded endpoints refuse a codec change
+  but may change container with an engine switch; peer codec
+  selection is 1:1 only and gates the MLOW container.
+- Capability blobs byte-exact; standard Opus clears index 31;
+  a video callee preaccepts with the offer blob; video accepts
+  carry no capability and mirror metadata; capability bit reads
+  Clear on missing/low version or bad header, Unknown only for
+  an absent node.
+- Epoch claim: unrequested or transaction-zero never claims, a
+  retained epoch at/past the request suppresses, incomplete
+  PIDs defer.
+- Handle: termination classification by fan-out counts, reject/
+  invite-answer/timeout guard order, mute target and commit
+  order, empty reaction removes, invite capacity and target
+  decisions, group video upgrade gate, video dec values.
+- Group roster: snapshot admission strict vs initial-ack
+  partial, transaction ordering with same-transaction PID
+  completion, PID inheritance exact-before-alias, relay carry
+  on its independent transaction, roster validation bounds and
+  uniqueness, waiting-room identity/transaction order, hands
+  and screen shares canonicalized across rosters (audio clears
+  shares), owed/deferred/claimed rekey exactly once.
+- Video negotiation: peer transition table with duplicate
+  request token reissue and simultaneous-upgrade answer, local
+  begin/re-request/rollback/complete/end/abort/resume/stop/
+  reset, request epochs floored at 1, orientation retention
+  upsert with sequence, capability retention cap 8 with
+  Unknown never recorded.
+- Pending control: creator-authenticated group update/enc-rekey
+  only, stanza dedupe, 64 entries / 1 MiB with matching-only
+  eviction, 10 s TTL with enc-rekey discards returned, take and
+  restore in wire order with deadlines unchanged; group mailbox
+  force-send preserves the newest epoch and latest roster.
+- Group control: waiting-room admin, approval/admit/deny/hand/
+  screen-share guard order with replaced-generation outcomes,
+  screen-share started gate, heartbeat failure counting to the
+  third failure, call-service ACK race (ACK outranks write
+  error, timeout hands the waiter over), and a `CallHost`
+  service effect with memory layer.

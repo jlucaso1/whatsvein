@@ -1,0 +1,529 @@
+namespace parcel11_voip
+
+// Video negotiation, slice 11c: self/peer video states with
+// request epochs, the peer transition table, local upgrade
+// lifecycle, orientation retention, and capability retention.
+// States are the wire code strings from session.blood.
+
+pub struct VideoNegotiation {
+    pub self_state: str,
+    pub peer_state: str,
+    pub peer_request_epoch: u64,
+    pub pending_peer_request: Option<u64>,
+    pub self_request_epoch: u64,
+    pub pending_self_request: Option<u64>,
+    pub is_group: bool,
+    pub self_orientation: u64,
+    pub peer_orientations: Vec<PeerOrientation>,
+    pub peer_orientation_seq: u64,
+    pub peer_capabilities: Vec<PeerCapability>,
+}
+
+pub struct PeerOrientation {
+    pub announcer: str,
+    pub orientation: u64,
+    pub announced_at: u64,
+}
+
+pub struct PeerCapability {
+    pub device: str,
+    pub bit: str,
+}
+
+pub fn video_negotiation_new(
+    is_video: bool, is_group: bool) -> VideoNegotiation {
+    let state = if is_video { "Enabled" } else { "Disabled" }
+    VideoNegotiation {
+        self_state: state.clone(), peer_state: state.clone(),
+        peer_request_epoch: 0, pending_peer_request: Option.None,
+        self_request_epoch: 0, pending_self_request: Option.None,
+        is_group: is_group, self_orientation: 0,
+        peer_orientations: [], peer_orientation_seq: 0,
+        peer_capabilities: [],
+    }
+}
+
+pub fn video_negotiation_is_video(n: VideoNegotiation) -> bool {
+    !video_state_inactive(n.self_state)
+        || !video_state_inactive(n.peer_state)
+}
+
+fn next_epoch(epoch: u64) -> u64 {
+    // Wrapping add, floored at 1: epoch zero never names a
+    // request.
+    let next = epoch + 1
+    if next == 0 {
+        1
+    } else {
+        next
+    }
+}
+
+pub struct VideoOutcome {
+    pub state: VideoNegotiation,
+    pub ok: bool,
+    pub epoch: Option<u64>,
+    pub previous_epoch: Option<u64>,
+    pub previous_state: Option<str>,
+    pub transition: str,
+    pub enable_plane: bool,
+    pub teardown_local: bool,
+    pub answer_upgrade: bool,
+}
+
+fn video_outcome(
+    state: VideoNegotiation, ok: bool) -> VideoOutcome {
+    VideoOutcome {
+        state: state.clone(), ok: ok, epoch: Option.None,
+        previous_epoch: Option.None,
+        previous_state: Option.None, transition: "",
+        enable_plane: false, teardown_local: false,
+        answer_upgrade: false,
+    }
+}
+
+fn applied(
+    state: VideoNegotiation, enable: bool, teardown: bool,
+    answer: bool) -> VideoOutcome {
+    let out = video_outcome(state, true)
+    out.transition = "Applied"
+    out.enable_plane = enable
+    out.teardown_local = teardown
+    out.answer_upgrade = answer
+    out
+}
+
+// Peer video-state transition table. A duplicate upgrade
+// request reissues the same token; simultaneous requests
+// enable both directions and answer; unknown states ignore.
+pub fn apply_peer_video_state(
+    n: VideoNegotiation, state: str) -> VideoOutcome {
+    let out = n.clone()
+    if video_state_is_upgrade_request(state) {
+        if video_state_is_upgrade_request(out.peer_state) {
+            match out.pending_peer_request {
+                Option.Some(epoch) => {
+                    let result = video_outcome(out, true)
+                    result.transition = "UpgradeRequested"
+                    result.epoch = Option.Some(epoch)
+                    return result
+                },
+                Option.None => {},
+            }
+        }
+        if video_state_is_upgrade_request(out.self_state) {
+            match out.pending_self_request {
+                Option.Some(_) => {
+                    out.self_state = "Enabled"
+                    out.peer_state = "Enabled"
+                    out.pending_self_request = Option.None
+                    out.pending_peer_request = Option.None
+                    return applied(out, true, false, true)
+                },
+                Option.None => {},
+            }
+        }
+        if !video_state_inactive(out.self_state) {
+            let result = video_outcome(out, false)
+            result.transition = "Ignored"
+            return result
+        }
+        out.peer_state = state.clone()
+        out.peer_request_epoch =
+            next_epoch(out.peer_request_epoch)
+        out.pending_peer_request =
+            Option.Some(out.peer_request_epoch)
+        let result = video_outcome(out, true)
+        result.transition = "UpgradeRequested"
+        result.epoch = Option.Some(out.peer_request_epoch)
+        return result
+    }
+    match state {
+        "UpgradeAccept" => {
+            if video_state_is_upgrade_request(out.self_state)
+                && match out.pending_self_request {
+                    Option.Some(_) => true,
+                    Option.None => false,
+                } {
+                out.self_state = "Enabled"
+                out.peer_state = "Enabled"
+                out.pending_self_request = Option.None
+                applied(out, true, false, false)
+            } else {
+                let result = video_outcome(out, false)
+                result.transition = "Ignored"
+                result
+            }
+        },
+        "Enabled" => {
+            if video_state_is_upgrade_request(out.self_state) {
+                out.self_state = "Enabled"
+                out.pending_self_request = Option.None
+            }
+            out.peer_state = "Enabled"
+            out.pending_peer_request = Option.None
+            applied(out, true, false, false)
+        },
+        "UpgradeReject" => peer_reject(out, state),
+        "UpgradeRejectByTimeout" => peer_reject(out, state),
+        "Disabled" => peer_disable(out, state),
+        "UpgradeCancel" => peer_disable(out, state),
+        "UpgradeCancelByTimeout" => peer_disable(out, state),
+        "Error" => peer_disable(out, state),
+        "Stopped" => {
+            out.peer_state = "Stopped"
+            out.pending_peer_request = Option.None
+            applied(out, false, false, false)
+        },
+        "Paused" => {
+            out.peer_state = state.clone()
+            applied(out, false, false, false)
+        },
+        "UnknownPeer" => {
+            out.peer_state = state.clone()
+            applied(out, false, false, false)
+        },
+        _ => {
+            let result = video_outcome(out, false)
+            result.transition = "Ignored"
+            result
+        },
+    }
+}
+
+fn peer_reject(
+    out_in: VideoNegotiation, state: str) -> VideoOutcome {
+    let out = out_in.clone()
+    if video_state_is_upgrade_request(out.self_state)
+        && match out.pending_self_request {
+            Option.Some(_) => true,
+            Option.None => false,
+        } {
+        out.self_state = "Disabled"
+        out.peer_state = state.clone()
+        out.pending_self_request = Option.None
+        applied(out, false, true, false)
+    } else {
+        let result = video_outcome(out, false)
+        result.transition = "Ignored"
+        result
+    }
+}
+
+fn peer_disable(
+    out_in: VideoNegotiation, state: str) -> VideoOutcome {
+    let out = out_in.clone()
+    out.self_state = "Disabled"
+    out.peer_state = state.clone()
+    out.pending_self_request = Option.None
+    out.pending_peer_request = Option.None
+    applied(out, false, true, false)
+}
+
+// Begin a local upgrade: only from inactive self, no pending
+// peer request, and an inactive peer direction.
+pub fn begin_local_video_request(
+    n: VideoNegotiation) -> VideoOutcome {
+    let out = n.clone()
+    if !video_state_inactive(out.self_state)
+        || match out.pending_peer_request {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
+        || !video_state_inactive(out.peer_state) {
+        return video_outcome(out, false)
+    }
+    out.self_state = "UpgradeRequestV2"
+    out.self_request_epoch = next_epoch(out.self_request_epoch)
+    out.pending_self_request = Option.Some(out.self_request_epoch)
+    let result = video_outcome(out, true)
+    result.epoch = Option.Some(out.self_request_epoch)
+    result
+}
+
+// Re-issue an outstanding local upgrade with a fresh epoch;
+// the previous timeout goes inert.
+pub fn re_request_local_video(
+    n: VideoNegotiation) -> VideoOutcome {
+    let out = n.clone()
+    if video_state_inactive(out.self_state)
+        || match out.pending_self_request {
+            Option.None => true,
+            Option.Some(_) => false,
+        }
+        || !video_state_inactive(out.peer_state) {
+        return video_outcome(out, false)
+    }
+    let previous = out.pending_self_request
+    out.self_request_epoch = next_epoch(out.self_request_epoch)
+    out.pending_self_request = Option.Some(out.self_request_epoch)
+    let result = video_outcome(out, true)
+    result.previous_epoch = previous
+    result.epoch = Option.Some(out.self_request_epoch)
+    result
+}
+
+pub fn rollback_re_request(
+    n: VideoNegotiation, previous: Option<u64>, current: u64)
+    -> VideoOutcome {
+    let out = n.clone()
+    match out.pending_self_request {
+        Option.Some(epoch) => {
+            if epoch != current {
+                return video_outcome(out, false)
+            }
+        },
+        Option.None => return video_outcome(out, false),
+    }
+    out.pending_self_request = previous
+    video_outcome(out, true)
+}
+
+pub fn complete_peer_video_request(
+    n: VideoNegotiation, epoch: u64) -> VideoOutcome {
+    let out = n.clone()
+    match out.pending_peer_request {
+        Option.Some(pending) => {
+            if pending != epoch
+                || !video_state_is_upgrade_request(
+                    out.peer_state) {
+                return video_outcome(out, false)
+            }
+        },
+        Option.None => return video_outcome(out, false),
+    }
+    out.self_state = "Enabled"
+    out.peer_state = "Enabled"
+    out.pending_peer_request = Option.None
+    video_outcome(out, true)
+}
+
+pub fn peer_video_request_is_current(
+    n: VideoNegotiation, epoch: u64) -> bool {
+    match n.pending_peer_request {
+        Option.Some(pending) => pending == epoch
+            && video_state_is_upgrade_request(n.peer_state),
+        Option.None => false,
+    }
+}
+
+// Roll back or expire one local request, both directions.
+pub fn end_local_video_request(
+    n: VideoNegotiation, epoch: u64) -> VideoOutcome {
+    let out = n.clone()
+    match out.pending_self_request {
+        Option.Some(pending) => {
+            if pending != epoch
+                || !video_state_is_upgrade_request(
+                    out.self_state) {
+                return video_outcome(out, false)
+            }
+        },
+        Option.None => return video_outcome(out, false),
+    }
+    out.self_state = "Disabled"
+    out.peer_state = "Disabled"
+    out.pending_self_request = Option.None
+    out.pending_peer_request = Option.None
+    video_outcome(out, true)
+}
+
+// Stand an unanswered upgrade down against an active peer:
+// self reads Stopped and stays re-addable.
+pub fn abort_local_video_request(
+    n: VideoNegotiation, epoch: u64) -> VideoOutcome {
+    let out = n.clone()
+    match out.pending_self_request {
+        Option.Some(pending) => {
+            if pending != epoch
+                || !video_state_is_upgrade_request(
+                    out.self_state)
+                || video_state_inactive(out.peer_state) {
+                return video_outcome(out, false)
+            }
+        },
+        Option.None => return video_outcome(out, false),
+    }
+    out.self_state = "Stopped"
+    out.pending_self_request = Option.None
+    video_outcome(out, true)
+}
+
+pub fn reset_video(n: VideoNegotiation) -> VideoNegotiation {
+    let out = n.clone()
+    out.self_state = "Disabled"
+    out.peer_state = "Disabled"
+    out.pending_self_request = Option.None
+    out.pending_peer_request = Option.None
+    out
+}
+
+pub fn stop_local_video(n: VideoNegotiation) -> VideoNegotiation {
+    let out = n.clone()
+    out.self_state = "Stopped"
+    out.pending_self_request = Option.None
+    out
+}
+
+// Re-add our direction inside an already-video call. Group
+// entries need no active peer; the roster check is the
+// caller's.
+pub fn resume_local_video(n: VideoNegotiation) -> VideoOutcome {
+    let out = n.clone()
+    if match out.pending_self_request {
+            Option.Some(_) => true,
+            Option.None => false,
+        }
+        || match out.pending_peer_request {
+            Option.Some(_) => true,
+            Option.None => false,
+        } {
+        return video_outcome(out, false)
+    }
+    let resumable = out.self_state == "Stopped"
+        || (video_state_inactive(out.self_state)
+            && (out.is_group
+                || !video_state_inactive(out.peer_state)))
+    if !resumable {
+        return video_outcome(out, false)
+    }
+    let previous = out.self_state.clone()
+    out.self_state = "Enabled"
+    let result = video_outcome(out, true)
+    result.previous_state = Option.Some(previous)
+    result
+}
+
+pub fn restore_self_video_state(
+    n: VideoNegotiation, state: str) -> VideoNegotiation {
+    let out = n.clone()
+    out.self_state = state.clone()
+    out
+}
+
+pub fn set_is_video(
+    n: VideoNegotiation, is_video: bool) -> VideoNegotiation {
+    let out = video_negotiation_new(is_video, n.is_group)
+    out.self_orientation = n.self_orientation
+    out.peer_orientations = n.peer_orientations.clone()
+    out.peer_orientation_seq = n.peer_orientation_seq
+    out.peer_capabilities = n.peer_capabilities.clone()
+    out
+}
+
+// --- Orientation retention ---
+
+pub fn set_local_video_orientation(
+    n: VideoNegotiation, orientation: u64) -> VideoOutcome {
+    let out = n.clone()
+    if orientation > 3 {
+        return video_outcome(out, false)
+    }
+    out.self_orientation = orientation
+    video_outcome(out, true)
+}
+
+// Retain a peer orientation, upserting by announcer; values
+// past 3 are refused. Sequence stamps order announcements.
+pub fn retain_peer_orientation(
+    n: VideoNegotiation, announcer: str, orientation: u64)
+    -> VideoOutcome {
+    let out = n.clone()
+    if orientation > 3 {
+        return video_outcome(out, false)
+    }
+    out.peer_orientation_seq = out.peer_orientation_seq + 1
+    let seq = out.peer_orientation_seq
+    let found = false
+    for i in 0..out.peer_orientations.len() {
+        if out.peer_orientations[i].announcer == announcer {
+            out.peer_orientations[i].orientation = orientation
+            out.peer_orientations[i].announced_at = seq
+            found = true
+        }
+    }
+    if !found {
+        out.peer_orientations.push(PeerOrientation {
+            announcer: announcer.clone(),
+            orientation: orientation, announced_at: seq,
+        })
+    }
+    video_outcome(out, true)
+}
+
+// Group orientation control names the participant; direct
+// control is the bare orientation.
+pub fn peer_orientation_control(
+    is_group: bool, participant: str, orientation: u64) -> str {
+    if is_group {
+        "SetParticipantOrientation:${participant}:${orientation}"
+    } else {
+        "SetOrientation:${orientation}"
+    }
+}
+
+// --- Capability retention ---
+
+pub fn peer_capability_device_cap() -> u64 {
+    8
+}
+
+// Unknown is never recorded and never overwrites; a restated
+// device keeps its latest statement; new devices cap at 8.
+pub fn note_peer_capability(
+    n: VideoNegotiation, device: str, bit: str)
+    -> VideoNegotiation {
+    let out = n.clone()
+    if bit == "Unknown" {
+        return out
+    }
+    for i in 0..out.peer_capabilities.len() {
+        if out.peer_capabilities[i].device == device {
+            out.peer_capabilities[i].bit = bit.clone()
+            return out
+        }
+    }
+    if out.peer_capabilities.len()
+        < peer_capability_device_cap() {
+        out.peer_capabilities.push(PeerCapability {
+            device: device.clone(), bit: bit.clone(),
+        })
+    }
+    out
+}
+
+// A stated bit wins; an absent one falls back to the same
+// device's retained statement only.
+pub fn resolve_peer_capability(
+    n: VideoNegotiation, device: str, stated: str) -> str {
+    if stated != "Unknown" {
+        return stated.clone()
+    }
+    for entry in n.peer_capabilities {
+        if entry.device == device {
+            return entry.bit.clone()
+        }
+    }
+    "Unknown"
+}
+
+// The codec a peer capability selects for a live format, or
+// none when the negotiated choice stands.
+pub fn peer_selected_audio_codec(
+    format: AudioFormat, peer_bit: str) -> Option<AudioCodec> {
+    let local_mlow =
+        format.rtp_profile == AudioRtpProfile.Mlow
+    let bit = match peer_bit {
+        "Set" => CapabilityBit.Set,
+        "Clear" => CapabilityBit.Clear,
+        _ => CapabilityBit.Unknown,
+    }
+    let effective = mlow_after_peer_capability(local_mlow, bit)
+    if effective == local_mlow {
+        Option.None
+    } else if effective {
+        Option.Some(AudioCodec.Mlow)
+    } else {
+        Option.Some(AudioCodec.Opus)
+    }
+}

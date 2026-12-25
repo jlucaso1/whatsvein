@@ -1,0 +1,338 @@
+namespace parcel11_voip
+
+// Group control, slice 11c: waiting-room, raise-hand and
+// screen-share guard decisions, heartbeat failure counting,
+// the call-service ACK race, and the call-host service effect
+// with a memory layer. Stanza building stays parcel 8.
+
+pub fn call_service_request_timeout_ms() -> u64 {
+    10000
+}
+
+pub fn waiting_room_heartbeat_interval_ms() -> u64 {
+    10000
+}
+
+pub fn waiting_room_heartbeat_max_failures() -> u64 {
+    3
+}
+
+// Waiting-room admin guard: state must exist and be admin.
+pub fn waiting_room_admin_error(
+    has_room: bool, is_admin: bool) -> str {
+    if !has_room {
+        return "Media:call has no waiting-room state"
+    }
+    if !is_admin {
+        return "Media:waiting-room control requires an administrator"
+    }
+    ""
+}
+
+// Approval toggle order: transition lock (active generation),
+// admin guard, service request, then apply only if current.
+pub fn approval_toggle_decision(
+    has_transition: bool, has_room: bool, is_admin: bool,
+    request_ok: bool, still_current: bool) -> str {
+    if !has_transition {
+        return "Media:call is no longer active"
+    }
+    let admin = waiting_room_admin_error(has_room, is_admin)
+    if admin != "" {
+        return admin
+    }
+    if !request_ok {
+        return "RequestFailed"
+    }
+    if !still_current {
+        return "Media:call was replaced while applying group control"
+    }
+    "Applied"
+}
+
+// Admit/deny order: admin guard, service request, current.
+pub fn waiting_room_user_decision(
+    has_room: bool, is_admin: bool, request_ok: bool,
+    still_current: bool) -> str {
+    let admin = waiting_room_admin_error(has_room, is_admin)
+    if admin != "" {
+        return admin
+    }
+    if !request_ok {
+        return "RequestFailed"
+    }
+    if !still_current {
+        return "Media:call was replaced while applying group control"
+    }
+    "Applied"
+}
+
+// Raise-hand order: transition, creator match, own LID, send,
+// apply and publish only if current.
+pub fn raise_hand_decision(
+    has_transition: bool, creator_matches: bool,
+    has_own_lid: bool, send_ok: bool, still_current: bool)
+    -> str {
+    if !has_transition {
+        return "Media:call is no longer active"
+    }
+    if !creator_matches {
+        return "Media:call creator does not match the active group call"
+    }
+    if !has_own_lid {
+        return "Media:no own LID"
+    }
+    if !send_ok {
+        return "SendFailed"
+    }
+    if !still_current {
+        return "Media:call was replaced while applying group control"
+    }
+    "Applied"
+}
+
+// Screen-share order: transition, creator, group state, the
+// started gate (video roster and enabled local video), own
+// LID, send, apply; both directions require a keyframe after.
+pub fn screen_share_decision(
+    has_transition: bool, creator_matches: bool,
+    has_group: bool, started: bool, snapshot_media: str,
+    has_snapshot: bool, local_video_state: str,
+    has_own_lid: bool, send_ok: bool, still_current: bool)
+    -> str {
+    if !has_transition {
+        return "Media:call is no longer active"
+    }
+    if !creator_matches {
+        return "Media:call creator does not match the active group call"
+    }
+    if !has_group {
+        return "Media:call is not an active group call"
+    }
+    if started
+        && (!has_snapshot || snapshot_media != "video"
+            || local_video_state != "Enabled") {
+        return "Media:screen sharing requires an active local video plane"
+    }
+    if !has_own_lid {
+        return "Media:no own LID"
+    }
+    if !send_ok {
+        return "SendFailed"
+    }
+    if !still_current {
+        return "Media:call was replaced while applying group control"
+    }
+    "AppliedRequireKeyframe"
+}
+
+pub fn group_control_send_decision(call_id: str) -> str {
+    if call_id == "" {
+        "EmptyCallId"
+    } else {
+        "Send"
+    }
+}
+
+// Heartbeat loop decision per tick: stop when the host is gone
+// or the phase left WaitingRoom; a build failure stops; send
+// failures count, success resets, and the third consecutive
+// failure ends a still-waiting generation.
+pub struct HeartbeatState {
+    pub consecutive_failures: u64,
+    pub running: bool,
+}
+
+pub fn heartbeat_new() -> HeartbeatState {
+    HeartbeatState { consecutive_failures: 0, running: true }
+}
+
+pub struct HeartbeatOutcome {
+    pub state: HeartbeatState,
+    pub decision: str,
+}
+
+pub fn heartbeat_tick(
+    state: HeartbeatState, host_alive: bool, phase: str,
+    build_ok: bool, send_ok: bool) -> HeartbeatOutcome {
+    let out = state.clone()
+    if !out.running || !host_alive || phase != "WaitingRoom" {
+        out.running = false
+        return HeartbeatOutcome {
+            state: out, decision: "Stop" }
+    }
+    if !build_ok {
+        out.running = false
+        return HeartbeatOutcome {
+            state: out, decision: "StopInvalid" }
+    }
+    if send_ok {
+        out.consecutive_failures = 0
+        return HeartbeatOutcome {
+            state: out, decision: "Continue" }
+    }
+    out.consecutive_failures = out.consecutive_failures + 1
+    if out.consecutive_failures
+        >= waiting_room_heartbeat_max_failures() {
+        out.running = false
+        return HeartbeatOutcome {
+            state: out, decision: "EndWaitingRoom" }
+    }
+    HeartbeatOutcome { state: out, decision: "Continue" }
+}
+
+// Call-service ACK race: the ACK proves the service took the
+// request even while the write is pending or failed; a write
+// error without an ACK is the error; timeout hands the waiter
+// to the late owner and reports ResponseTimeout.
+pub fn call_service_race_decision(
+    ack_arrived: bool, send_ok: bool, timed_out: bool,
+    parse_ok: bool) -> str {
+    if timed_out && !ack_arrived {
+        return "ResponseTimeoutLateAck"
+    }
+    if ack_arrived {
+        if parse_ok {
+            return "Parsed"
+        }
+        return "Response"
+    }
+    if !send_ok {
+        return "SendFailed"
+    }
+    "WaitAck"
+}
+
+pub struct LateAckState {
+    pub has_waiter: bool,
+    pub has_owner: bool,
+    pub handed_over: bool,
+}
+
+pub fn late_ack_new() -> LateAckState {
+    LateAckState {
+        has_waiter: true, has_owner: true, handed_over: false }
+}
+
+pub fn late_ack_settle(state: LateAckState) -> LateAckState {
+    let out = state.clone()
+    out.has_owner = false
+    out
+}
+
+// Dropping an unsettled guard hands the waiter to its owner.
+pub fn late_ack_drop(state: LateAckState) -> LateAckState {
+    let out = state.clone()
+    if out.has_waiter && out.has_owner {
+        out.handed_over = true
+        out.has_waiter = false
+        out.has_owner = false
+    }
+    out
+}
+
+// --- Call host effect ---
+
+// The host seam group control and the facade drive: send a
+// stanza by kind, watch an ACK, resolve identity. Failures are
+// typed CallError codes carried as detail strings.
+pub service CallHost {
+    fn send_control(call_id: str, kind: str, detail: str)
+        -> bool fails { VoipError };
+    fn watch_ack(request_id: str) -> bool fails { VoipError };
+    fn own_lid() -> Option<str> fails { VoipError };
+}
+
+pub struct CallHostScript {
+    pub sent: Vec<str>,
+    pub watched: Vec<str>,
+    pub own_lid: Option<str>,
+    pub failure: Option<str>,
+    pub calls: u64,
+}
+
+pub fn call_host_memory(
+    own_lid: Option<str>, failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<CallHostScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(CallHostScript {
+        sent: [], watched: [], own_lid: own_lid.clone(),
+        failure: failure.clone(), calls: 0,
+    }))
+}
+
+pub fn call_host_sent(
+    cell: std.sync.Shared<std.sync.Mutex<CallHostScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.sent.clone() }
+}
+
+pub fn call_host_calls(
+    cell: std.sync.Shared<std.sync.Mutex<CallHostScript>>)
+    -> u64 {
+    cell.with_mutex { mut script => script.calls }
+}
+
+pub layer CallHost.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<CallHostScript>>,
+): CallHost {
+    fn send_control(call_id: str, kind: str, detail: str)
+        -> bool fails { VoipError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls = script.calls + 1
+            script.sent.push("${call_id}:${kind}:${detail}")
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => true,
+        }
+    }
+    fn watch_ack(request_id: str) -> bool fails { VoipError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls = script.calls + 1
+            script.watched.push(request_id.clone())
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => true,
+        }
+    }
+    fn own_lid() -> Option<str> fails { VoipError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls = script.calls + 1
+            (script.own_lid.clone(), script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => outcome.0.clone(),
+        }
+    }
+}
+
+// Send one group control through the host effect. Empty call
+// id refuses before the host is touched.
+pub fn send_group_control_run(
+    call_id: str, kind: str, detail: str) -> bool
+    needs { CallHost } fails { VoipError } {
+    if call_id == "" {
+        return false
+    }
+    CallHost.send_control(call_id, kind, detail)?
+}
+
+pub fn waiting_room_heartbeat_run(
+    call_id: str, request_id: str) -> bool
+    needs { CallHost } fails { VoipError } {
+    if call_id == "" {
+        return false
+    }
+    let watched = CallHost.watch_ack(request_id)?
+    if !watched {
+        return false
+    }
+    CallHost.send_control(call_id, "WaitingRoomHeartbeat", "")?
+}
