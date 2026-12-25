@@ -2734,3 +2734,32 @@ in `oracle/models_11ab.py` with the named tolerance
 LPC_TOL (1e-9); the Q15 NLSF is exact. `analysis.rs`,
 orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11ac declared: MLow analysis shapes and leaf helpers
+
+Slice 11ac appends to parcel 11 after the 11ab seal (3761
+checks, P11-0001..P11-3761), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the first tier of
+`analysis.rs`:
+- Shapes: analysis constants, `Candidate`,
+  `FrontEndLsf`, `VoicedDecision`, pitch-synth shape and
+  the unvoiced pitch value, over the sealed params.
+- Leaf helpers: `smpl_autocorr`,
+  `smpl_build_pulse_params` (subframe counts, magnitude
+  runs, sign raw symbols), `smpl_rate_control_gains`
+  over explicit CC tables, `smpl_silent_internal` over
+  explicit synth/CC tables,
+  `smpl_analysis_residual_subfr`,
+  `smpl_lsf_interpol_search`, and
+  `perc_corrs_to_wght`.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; pulse
+counts, runs, symbols and indices are exact.
+
+Declared out, honestly: the CELP frame context and
+subframe runner, voiced/unvoiced candidates,
+`smpl_analyze_internal`, `smpl_analyze_frame_st`,
+decoder/encoder orchestration, the tables blob load,
+and bit-exact MLow encode/decode of real frames. This
+slice does not close parcel 11.
