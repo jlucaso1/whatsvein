@@ -154,3 +154,25 @@ typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
 are an ordered list where the oracle uses a map (replacement by
 exact name); upload progress JSON extraction reads the three
 string fields only.
+
+## Slice 10j covered
+
+| Oracle file | Status |
+|---|---|
+| `mobile/registration_wire/response.rs` | C: size limit, unique top-level keys, status/reason/login extraction, challenge decode, wait keys, retry_after, delivery hints, blocked screen, unknown retention, endpoint decision over the parsed model. JSON value parsing is a pure Blood model with serde_json value semantics (sorted object keys, nested duplicates last-wins, surrogate pairs, strict numbers, depth limit). |
+| `src/upload.rs` response parsing | C: raw upload response (serde struct semantics, duplicate known field fails, unknown ignored) and progress JSON (status gate, resume complete/offset with Rust u64 parsing, every failure is NotFound). HTTP transport stays out. |
+| `history_sync.rs` typed decode | P: HistorySync, Conversation (all scalar/string/bytes fields), HistorySyncMsg framing, Pushname, PhoneNumberToLIDMapping, CallLogRecord with participants, enum name tables with unknown values retained numerically, compressed entry over the existing inflate, stream split/drain with lenient per-conversation skip and strict remainder, unread-conversation remainder error. Nested message payloads (WebMessageInfo, protocol messages, ephemeral settings, thread additions, call guest info) stay opaque bytes/counts; visitor sink and message-secret extraction stay out. |
+| `src/mediaconn.rs` refresh | P: cached model with auth-redacting debug, effective TTL and expiry over explicit milliseconds, invalidate fencing, single-flight claim/join, leader recheck, fetch sequence publication guard, finish/drop lease, waiter outcome and takeover, failure classification and shared-attempt rebuild, source service effect with memory layer. IQ fetch, timers and client orchestration stay out. |
+| `wacore/src/store/signal_cache.rs` checkout/eviction | P: session entry states, checkout token allocation (wrapping, never zero, busy allocates), wire snapshot retention, eviction candidate selection and byte-cache eviction, put/delete/clear/discard, loaded install/peek, restore/cancel validation with pending-restore drain, cold checkout decision, backend service effect with memory layer. Identity journal, chaos, flush (slice 10g) and real store I/O stay out. |
+
+Slice 10j divergences: JSON numbers keep raw text and convert only
+integer forms (fraction/exponent and -0 never convert, matching
+serde_json as_i64/as_u64); the JSON depth limit is a declared model
+bound where serde_json recurses; nested history payloads are opaque
+where the oracle decodes typed protos; mediaconn flight identity is
+an explicit id and waiter counts are explicit where the oracle uses
+shared futures; signal entry iteration is input order where the
+oracle iterates hash maps; the mediaconn refresh runner collapses a
+fetch failure to the shared-attempt class without the original
+message; lock availability and timestamps are explicit inputs where
+the oracle reads mutexes and clocks.

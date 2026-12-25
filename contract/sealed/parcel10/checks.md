@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10j sealed checks
 
-1883 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+2187 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -1885,3 +1885,307 @@
 - P10-1881 10g.rollout 7: recovery rollout gate
 - P10-1882 10g.rollout 8: recovery rollout gate
 - P10-1883 10g.pagination None: sync pagination bound
+- P10-1884 10j.constants None: response history mediaconn checkout constants
+- P10-1885 10j.json_render 0: json value parse and render
+- P10-1886 10j.json_render 1: json value parse and render
+- P10-1887 10j.json_render 2: json value parse and render
+- P10-1888 10j.json_render 3: json value parse and render
+- P10-1889 10j.json_render 4: json value parse and render
+- P10-1890 10j.json_render 5: json value parse and render
+- P10-1891 10j.json_render 6: json value parse and render
+- P10-1892 10j.json_render 7: json value parse and render
+- P10-1893 10j.json_render 8: json value parse and render
+- P10-1894 10j.json_render 9: json value parse and render
+- P10-1895 10j.json_render 10: json value parse and render
+- P10-1896 10j.json_render 11: json value parse and render
+- P10-1897 10j.json_render 12: json value parse and render
+- P10-1898 10j.json_render 13: json value parse and render
+- P10-1899 10j.json_render 14: json value parse and render
+- P10-1900 10j.json_render 15: json value parse and render
+- P10-1901 10j.json_render 16: json value parse and render
+- P10-1902 10j.json_render 17: json value parse and render
+- P10-1903 10j.json_render 18: json value parse and render
+- P10-1904 10j.json_render 19: json value parse and render
+- P10-1905 10j.json_render 20: json value parse and render
+- P10-1906 10j.json_render 21: json value parse and render
+- P10-1907 10j.json_render 22: json value parse and render
+- P10-1908 10j.json_render 23: json value parse and render
+- P10-1909 10j.json_render 24: json value parse and render
+- P10-1910 10j.json_render 25: json value parse and render
+- P10-1911 10j.json_render 26: json value parse and render
+- P10-1912 10j.json_render 27: json value parse and render
+- P10-1913 10j.json_render 28: json value parse and render
+- P10-1914 10j.json_render 29: json value parse and render
+- P10-1915 10j.json_render 30: json value parse and render
+- P10-1916 10j.json_invalid 0: json invalid input rejected
+- P10-1917 10j.json_invalid 1: json invalid input rejected
+- P10-1918 10j.json_invalid 2: json invalid input rejected
+- P10-1919 10j.json_invalid 3: json invalid input rejected
+- P10-1920 10j.json_invalid 4: json invalid input rejected
+- P10-1921 10j.json_invalid 5: json invalid input rejected
+- P10-1922 10j.json_invalid 6: json invalid input rejected
+- P10-1923 10j.json_invalid 7: json invalid input rejected
+- P10-1924 10j.json_invalid 8: json invalid input rejected
+- P10-1925 10j.json_invalid 9: json invalid input rejected
+- P10-1926 10j.json_invalid 10: json invalid input rejected
+- P10-1927 10j.json_invalid 11: json invalid input rejected
+- P10-1928 10j.json_invalid 12: json invalid input rejected
+- P10-1929 10j.json_invalid 13: json invalid input rejected
+- P10-1930 10j.json_invalid 14: json invalid input rejected
+- P10-1931 10j.json_invalid 15: json invalid input rejected
+- P10-1932 10j.json_invalid 16: json invalid input rejected
+- P10-1933 10j.json_invalid 17: json invalid input rejected
+- P10-1934 10j.json_invalid 18: json invalid input rejected
+- P10-1935 10j.json_invalid 19: json invalid input rejected
+- P10-1936 10j.json_invalid 20: json invalid input rejected
+- P10-1937 10j.json_invalid 21: json invalid input rejected
+- P10-1938 10j.json_invalid 22: json invalid input rejected
+- P10-1939 10j.json_invalid 23: json invalid input rejected
+- P10-1940 10j.json_invalid 24: json invalid input rejected
+- P10-1941 10j.json_invalid 25: json invalid input rejected
+- P10-1942 10j.json_invalid 26: json invalid input rejected
+- P10-1943 10j.json_invalid 27: json invalid input rejected
+- P10-1944 10j.json_invalid 28: json invalid input rejected
+- P10-1945 10j.json_invalid 29: json invalid input rejected
+- P10-1946 10j.json_invalid 30: json invalid input rejected
+- P10-1947 10j.json_invalid 31: json invalid input rejected
+- P10-1948 10j.json_invalid 32: json invalid input rejected
+- P10-1949 10j.json_invalid 33: json invalid input rejected
+- P10-1950 10j.json_invalid 34: json invalid input rejected
+- P10-1951 10j.json_number 0: json number classification
+- P10-1952 10j.json_number 1: json number classification
+- P10-1953 10j.json_number 2: json number classification
+- P10-1954 10j.json_number 3: json number classification
+- P10-1955 10j.json_number 4: json number classification
+- P10-1956 10j.json_number 5: json number classification
+- P10-1957 10j.json_number 6: json number classification
+- P10-1958 10j.json_number 7: json number classification
+- P10-1959 10j.json_number 8: json number classification
+- P10-1960 10j.json_number 9: json number classification
+- P10-1961 10j.json_number 10: json number classification
+- P10-1962 10j.json_number 11: json number classification
+- P10-1963 10j.json_number 12: json number classification
+- P10-1964 invariant.10j.json_roundtrip None: json render roundtrip
+- P10-1965 10j.reg_parse 0: registration response json extraction
+- P10-1966 10j.reg_parse 1: registration response json extraction
+- P10-1967 10j.reg_parse 2: registration response json extraction
+- P10-1968 10j.reg_parse 3: registration response json extraction
+- P10-1969 10j.reg_parse 4: registration response json extraction
+- P10-1970 10j.reg_parse 5: registration response json extraction
+- P10-1971 10j.reg_parse 6: registration response json extraction
+- P10-1972 10j.reg_parse 7: registration response json extraction
+- P10-1973 10j.reg_parse 8: registration response json extraction
+- P10-1974 10j.reg_parse 9: registration response json extraction
+- P10-1975 10j.reg_parse 10: registration response json extraction
+- P10-1976 10j.reg_parse 11: registration response json extraction
+- P10-1977 10j.reg_parse 12: registration response json extraction
+- P10-1978 10j.reg_parse 13: registration response json extraction
+- P10-1979 10j.reg_parse 14: registration response json extraction
+- P10-1980 10j.reg_parse 15: registration response json extraction
+- P10-1981 10j.reg_parse 16: registration response json extraction
+- P10-1982 10j.reg_parse 17: registration response json extraction
+- P10-1983 10j.reg_parse 18: registration response json extraction
+- P10-1984 10j.reg_parse 19: registration response json extraction
+- P10-1985 10j.reg_parse 20: registration response json extraction
+- P10-1986 10j.reg_parse 21: registration response json extraction
+- P10-1987 10j.reg_parse 22: registration response json extraction
+- P10-1988 10j.reg_parse 23: registration response json extraction
+- P10-1989 10j.reg_parse 24: registration response json extraction
+- P10-1990 10j.reg_parse 25: registration response json extraction
+- P10-1991 10j.reg_parse 26: registration response json extraction
+- P10-1992 10j.reg_parse 27: registration response json extraction
+- P10-1993 10j.reg_parse 28: registration response json extraction
+- P10-1994 10j.reg_parse 29: registration response json extraction
+- P10-1995 10j.reg_parse 30: registration response json extraction
+- P10-1996 10j.reg_parse 31: registration response json extraction
+- P10-1997 10j.reg_parse 32: registration response json extraction
+- P10-1998 10j.reg_parse 33: registration response json extraction
+- P10-1999 10j.reg_parse 34: registration response json extraction
+- P10-2000 10j.reg_parse 35: registration response json extraction
+- P10-2001 10j.reg_parse 36: registration response json extraction
+- P10-2002 10j.reg_parse 37: registration response json extraction
+- P10-2003 10j.reg_parse 38: registration response json extraction
+- P10-2004 10j.reg_parse 39: registration response json extraction
+- P10-2005 10j.reg_parse 40: registration response json extraction
+- P10-2006 10j.reg_parse 41: registration response json extraction
+- P10-2007 10j.reg_parse 42: registration response json extraction
+- P10-2008 10j.reg_parse 43: registration response json extraction
+- P10-2009 10j.reg_error 0: registration response json error
+- P10-2010 10j.reg_error 1: registration response json error
+- P10-2011 10j.reg_error 2: registration response json error
+- P10-2012 10j.reg_error 3: registration response json error
+- P10-2013 10j.reg_error 4: registration response json error
+- P10-2014 10j.reg_error 5: registration response json error
+- P10-2015 10j.reg_error 6: registration response json error
+- P10-2016 10j.reg_error 7: registration response json error
+- P10-2017 10j.reg_error 8: registration response json error
+- P10-2018 10j.reg_error 9: registration response json error
+- P10-2019 10j.reg_error 10: registration response json error
+- P10-2020 10j.reg_error 11: registration response json error
+- P10-2021 10j.reg_error 12: registration response json error
+- P10-2022 10j.reg_error 13: registration response json error
+- P10-2023 10j.reg_error 14: registration response json error
+- P10-2024 10j.reg_error 15: registration response json error
+- P10-2025 10j.reg_error 16: registration response json error
+- P10-2026 10j.reg_error 17: registration response json error
+- P10-2027 10j.reg_error 18: registration response json error
+- P10-2028 10j.reg_error 19: registration response json error
+- P10-2029 10j.reg_error 20: registration response json error
+- P10-2030 10j.reg_error 21: registration response json error
+- P10-2031 10j.reg_error 22: registration response json error
+- P10-2032 10j.upload_raw 0: raw upload response json
+- P10-2033 10j.upload_raw 1: raw upload response json
+- P10-2034 10j.upload_raw 2: raw upload response json
+- P10-2035 10j.upload_raw_error 0: raw upload response json error
+- P10-2036 10j.upload_raw_error 1: raw upload response json error
+- P10-2037 10j.upload_raw_error 2: raw upload response json error
+- P10-2038 10j.upload_raw_error 3: raw upload response json error
+- P10-2039 10j.upload_raw_error 4: raw upload response json error
+- P10-2040 10j.upload_raw_error 5: raw upload response json error
+- P10-2041 10j.upload_raw_error 6: raw upload response json error
+- P10-2042 10j.upload_raw_error 7: raw upload response json error
+- P10-2043 10j.upload_raw_error 8: raw upload response json error
+- P10-2044 10j.upload_progress 0: upload progress json parsing
+- P10-2045 10j.upload_progress 1: upload progress json parsing
+- P10-2046 10j.upload_progress 2: upload progress json parsing
+- P10-2047 10j.upload_progress 3: upload progress json parsing
+- P10-2048 10j.upload_progress 4: upload progress json parsing
+- P10-2049 10j.upload_progress 5: upload progress json parsing
+- P10-2050 10j.upload_progress 6: upload progress json parsing
+- P10-2051 10j.upload_progress 7: upload progress json parsing
+- P10-2052 10j.upload_progress 8: upload progress json parsing
+- P10-2053 10j.upload_progress 9: upload progress json parsing
+- P10-2054 10j.upload_progress 10: upload progress json parsing
+- P10-2055 10j.upload_progress 11: upload progress json parsing
+- P10-2056 10j.upload_progress 12: upload progress json parsing
+- P10-2057 10j.upload_progress 13: upload progress json parsing
+- P10-2058 10j.upload_progress 14: upload progress json parsing
+- P10-2059 10j.upload_progress 15: upload progress json parsing
+- P10-2060 10j.upload_progress 16: upload progress json parsing
+- P10-2061 10j.upload_progress 17: upload progress json parsing
+- P10-2062 10j.upload_progress 18: upload progress json parsing
+- P10-2063 10j.upload_progress 19: upload progress json parsing
+- P10-2064 10j.upload_progress 20: upload progress json parsing
+- P10-2065 10j.upload_progress 21: upload progress json parsing
+- P10-2066 10j.upload_progress 22: upload progress json parsing
+- P10-2067 10j.upload_progress 23: upload progress json parsing
+- P10-2068 10j.upload_progress 24: upload progress json parsing
+- P10-2069 10j.history_conversation 0: typed conversation decode
+- P10-2070 10j.history_conversation 1: typed conversation decode
+- P10-2071 10j.history_conversation 2: typed conversation decode
+- P10-2072 10j.history_conversation 3: typed conversation decode
+- P10-2073 10j.history_conversation 4: typed conversation decode
+- P10-2074 10j.history_call 0: typed call log decode
+- P10-2075 10j.history_call 1: typed call log decode
+- P10-2076 10j.history_call 2: typed call log decode
+- P10-2077 10j.history_call 3: typed call log decode
+- P10-2078 10j.history_call 4: typed call log decode
+- P10-2079 10j.history_typed 0: typed history sync decode
+- P10-2080 10j.history_typed 1: typed history sync decode
+- P10-2081 10j.history_typed 2: typed history sync decode
+- P10-2082 10j.history_typed 3: typed history sync decode
+- P10-2083 10j.history_typed 4: typed history sync decode
+- P10-2084 10j.history_typed 5: typed history sync decode
+- P10-2085 10j.history_error 0: typed history decode error
+- P10-2086 10j.history_error 1: typed history decode error
+- P10-2087 10j.history_error 2: typed history decode error
+- P10-2088 10j.history_error 3: typed history decode error
+- P10-2089 10j.history_error 4: typed history decode error
+- P10-2090 10j.history_error 5: typed history decode error
+- P10-2091 10j.history_error 6: typed history decode error
+- P10-2092 10j.history_error 7: typed history decode error
+- P10-2093 10j.history_error 8: typed history decode error
+- P10-2094 10j.history_stream 0: history stream drain and remainder
+- P10-2095 10j.history_stream 1: history stream drain and remainder
+- P10-2096 10j.history_stream 2: history stream drain and remainder
+- P10-2097 10j.history_stream 3: history stream drain and remainder
+- P10-2098 10j.history_stream 4: history stream drain and remainder
+- P10-2099 10j.history_stream 5: history stream drain and remainder
+- P10-2100 10j.history_sync_name 0: history sync type name
+- P10-2101 10j.history_sync_name 1: history sync type name
+- P10-2102 10j.history_sync_name 2: history sync type name
+- P10-2103 10j.history_sync_name 3: history sync type name
+- P10-2104 10j.history_sync_name 4: history sync type name
+- P10-2105 10j.history_sync_name 5: history sync type name
+- P10-2106 10j.history_sync_name 6: history sync type name
+- P10-2107 10j.history_sync_name 7: history sync type name
+- P10-2108 10j.history_sync_name 8: history sync type name
+- P10-2109 10j.history_sync_name 9: history sync type name
+- P10-2110 10j.mediaconn_expiry 0: mediaconn expiry
+- P10-2111 10j.mediaconn_expiry 1: mediaconn expiry
+- P10-2112 10j.mediaconn_expiry 2: mediaconn expiry
+- P10-2113 10j.mediaconn_expiry 3: mediaconn expiry
+- P10-2114 10j.mediaconn_expiry 4: mediaconn expiry
+- P10-2115 10j.mediaconn_expiry 5: mediaconn expiry
+- P10-2116 10j.mediaconn_expiry 6: mediaconn expiry
+- P10-2117 10j.mediaconn_expiry 7: mediaconn expiry
+- P10-2118 10j.mediaconn_expiry 8: mediaconn expiry
+- P10-2119 10j.mediaconn_expiry 9: mediaconn expiry
+- P10-2120 10j.mediaconn_expiry 10: mediaconn expiry
+- P10-2121 10j.mediaconn_scenario 0: mediaconn refresh scenario
+- P10-2122 10j.mediaconn_scenario 1: mediaconn refresh scenario
+- P10-2123 10j.mediaconn_scenario 2: mediaconn refresh scenario
+- P10-2124 10j.mediaconn_scenario 3: mediaconn refresh scenario
+- P10-2125 10j.mediaconn_scenario 4: mediaconn refresh scenario
+- P10-2126 10j.mediaconn_scenario 5: mediaconn refresh scenario
+- P10-2127 10j.mediaconn_scenario 6: mediaconn refresh scenario
+- P10-2128 10j.mediaconn_scenario 7: mediaconn refresh scenario
+- P10-2129 10j.mediaconn_scenario 8: mediaconn refresh scenario
+- P10-2130 10j.mediaconn_scenario 9: mediaconn refresh scenario
+- P10-2131 10j.mediaconn_scenario 10: mediaconn refresh scenario
+- P10-2132 10j.mediaconn_scenario 11: mediaconn refresh scenario
+- P10-2133 10j.mediaconn_scenario 12: mediaconn refresh scenario
+- P10-2134 10j.mediaconn_scenario 13: mediaconn refresh scenario
+- P10-2135 10j.mediaconn_failure 0: mediaconn failure class
+- P10-2136 10j.mediaconn_failure 1: mediaconn failure class
+- P10-2137 10j.mediaconn_failure 2: mediaconn failure class
+- P10-2138 10j.mediaconn_failure 3: mediaconn failure class
+- P10-2139 10j.mediaconn_effect None: mediaconn source effect run
+- P10-2140 10j.signal_scenario 0: signal checkout scenario
+- P10-2141 10j.signal_scenario 1: signal checkout scenario
+- P10-2142 10j.signal_scenario 2: signal checkout scenario
+- P10-2143 10j.signal_scenario 3: signal checkout scenario
+- P10-2144 10j.signal_scenario 4: signal checkout scenario
+- P10-2145 10j.signal_scenario 5: signal checkout scenario
+- P10-2146 10j.signal_scenario 6: signal checkout scenario
+- P10-2147 10j.signal_scenario 7: signal checkout scenario
+- P10-2148 10j.signal_scenario 8: signal checkout scenario
+- P10-2149 10j.signal_scenario 9: signal checkout scenario
+- P10-2150 10j.signal_scenario 10: signal checkout scenario
+- P10-2151 10j.signal_scenario 11: signal checkout scenario
+- P10-2152 10j.signal_scenario 12: signal checkout scenario
+- P10-2153 10j.signal_scenario 13: signal checkout scenario
+- P10-2154 10j.signal_eviction 0: signal eviction candidates
+- P10-2155 10j.signal_eviction 1: signal eviction candidates
+- P10-2156 10j.signal_eviction 2: signal eviction candidates
+- P10-2157 10j.signal_eviction 3: signal eviction candidates
+- P10-2158 10j.signal_eviction 4: signal eviction candidates
+- P10-2159 10j.signal_eviction 5: signal eviction candidates
+- P10-2160 10j.signal_eviction 6: signal eviction candidates
+- P10-2161 10j.signal_eviction 7: signal eviction candidates
+- P10-2162 10j.signal_eviction 8: signal eviction candidates
+- P10-2163 10j.signal_eviction 9: signal eviction candidates
+- P10-2164 10j.signal_byte_evict 0: byte cache eviction model
+- P10-2165 10j.signal_byte_evict 1: byte cache eviction model
+- P10-2166 10j.signal_byte_evict 2: byte cache eviction model
+- P10-2167 10j.signal_byte_evict 3: byte cache eviction model
+- P10-2168 10j.signal_byte_evict 4: byte cache eviction model
+- P10-2169 10j.signal_byte_evict 5: byte cache eviction model
+- P10-2170 10j.signal_byte_evict 6: byte cache eviction model
+- P10-2171 10j.signal_byte_evict 7: byte cache eviction model
+- P10-2172 10j.signal_byte_evict 8: byte cache eviction model
+- P10-2173 10j.signal_byte_evict 9: byte cache eviction model
+- P10-2174 10j.signal_cold 0: cold checkout decision
+- P10-2175 10j.signal_cold 1: cold checkout decision
+- P10-2176 10j.signal_cold 2: cold checkout decision
+- P10-2177 10j.signal_cold 3: cold checkout decision
+- P10-2178 10j.signal_cold 4: cold checkout decision
+- P10-2179 10j.signal_cold 5: cold checkout decision
+- P10-2180 10j.signal_compact 0: user index compaction admission
+- P10-2181 10j.signal_compact 1: user index compaction admission
+- P10-2182 10j.signal_compact 2: user index compaction admission
+- P10-2183 10j.signal_compact 3: user index compaction admission
+- P10-2184 10j.signal_compact 4: user index compaction admission
+- P10-2185 10j.signal_compact 5: user index compaction admission
+- P10-2186 10j.signal_effect None: session checkout backend effect
+- P10-2187 invariant.10j.checkout_restore None: checkout restore roundtrip invariant

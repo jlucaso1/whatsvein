@@ -760,3 +760,29 @@ these models, libsignal cipher operations, prekey bundle
 processing, reporting tokens, plaintext padding, device
 resolution, proto decode beyond the history shapes above, ADV
 signing and envelope encryption.
+
+## 2026-12-24 Parcel 10 slice 10j sealed: 2187 checks
+
+Slice 10j is sealed append-only after P10-1883: 304 new checks
+(P10-1884..P10-2187), 2187 total, first 1883 byte-identical.
+Verifier PASS (8/8, manifest 33 entries), blood check ok, blood
+test 51 passed, check_sizes PASS. Eight new Blood files, all under
+800 lines, zero dependencies, effects needs/fails for the mediaconn
+source and signal checkout backend.
+
+Delivered: pure JSON value model with serde_json semantics,
+registration response parsing in oracle order, raw upload and
+progress JSON parsing, typed history-sync decode with stream
+split/drain/remainder, mediaconn refresh single-flight model, and
+signal-cache checkout/restore/eviction model.
+
+Divergences are recorded in the sealed coverage: raw-text JSON
+numbers with integer-only conversion, a declared JSON depth bound,
+opaque nested history payloads, explicit flight ids and waiter
+counts, input-order entry iteration, collapsed fetch-failure detail
+in the refresh runner, and explicit lock/timestamp inputs.
+
+Remaining parcel 10 gaps: libsignal cipher operations, prekey
+bundle processing, reporting tokens, plaintext padding, device
+resolution, ADV signing, DH/AEAD exchange, envelope encryption,
+real HTTP transport, and client orchestration.
