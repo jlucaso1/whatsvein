@@ -1,0 +1,103 @@
+namespace parcel11_voip
+
+priv fn pitch_cdf(n: u64, step: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n + 1 {
+        out.push(i * step)
+    }
+    out
+}
+
+priv fn pitch_test_tables() -> SmplPitchTables {
+    let delta_cmfs: Vec<Vec<u64>> = []
+    for _i in 0..201 {
+        delta_cmfs.push(pitch_cdf(9, 3276))
+    }
+    let delta_bounds: Vec<Vec<i64>> = []
+    for di in 0..10 {
+        delta_bounds.push([di.to_i64(), di.to_i64() + 8])
+    }
+    let contour_map: Vec<i64> = []
+    for i in 0..217 {
+        contour_map.push((i % 16).to_i64() + 1)
+    }
+    let contours: Vec<SmplContour> = []
+    for c in 0..16 {
+        let lags: Vec<i64> = []
+        for s in 0..8 {
+            lags.push(40 + c.to_i64() + 2 * s.to_i64())
+        }
+        contours.push(SmplContour {
+            lags: lags,
+            seglens: [2, 2, 2, 2, 0, 0, 0, 0],
+            seg_count: 4,
+        })
+    }
+    let frac: Vec<Vec<u64>> = []
+    for _s in 0..3 {
+        frac.push(pitch_cdf(8191, 4))
+    }
+    SmplPitchTables {
+        num_contours: 16,
+        lag_cdf: pitch_cdf(16, 2048),
+        delta_cmfs: delta_cmfs,
+        delta_bounds: delta_bounds,
+        contour_map: contour_map,
+        contours: contours,
+        frac: frac,
+    }
+}
+
+priv fn cc_gain_test_tables() -> SmplCcGainTables {
+    let rows_hr: Vec<Vec<u64>> = []
+    let rows_lr: Vec<Vec<u64>> = []
+    for _i in 0..17 {
+        rows_hr.push(pitch_cdf(16, 2048))
+        rows_lr.push(pitch_cdf(16, 1024))
+    }
+    let weights_hr: Vec<Vec<i64>> = []
+    let weights_lr: Vec<Vec<i64>> = []
+    for gi in 0..17 {
+        weights_hr.push([gi.to_i64() * 1000, gi.to_i64() * 500])
+        weights_lr.push([gi.to_i64() * 100, gi.to_i64() * 50])
+    }
+    SmplCcGainTables {
+        acbgain_hr: rows_hr,
+        acbgain_lr: rows_lr,
+        weights_hr: weights_hr,
+        weights_lr: weights_lr,
+        fcbgain_v: pitch_cdf(34, 512),
+        fcbgain_v_delta: pitch_cdf(127, 256),
+    }
+}
+
+priv fn pitch_test_frame(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = seed
+    for _i in 0..64 {
+        s = (s * 1664525 + 1013904223) & 4294967295
+        out.push(((s >> 16) & 255).to_u8())
+    }
+    out
+}
+
+test "mlow pitch decode" {
+    let dec = range_decoder_new(pitch_test_frame(7))
+    let st = smpl_lsf_state_default()
+    st.prev_gain_idx = -1
+    st.prev_filt_idx = -1
+    st.prev_lag = -1
+    st.prev_frac_lag = -1
+    let r = smpl_decode_pitch(
+        mut dec, pitch_test_tables(), cc_gain_test_tables(),
+        move st, 4, 0, [3, 0, 5, 2],
+    )
+    assert r.gain_idx.len() == 4
+    assert r.contour >= 0 && r.contour < 16
+    assert r.num_seg == 4
+    let r2 = smpl_decode_pitch(
+        mut dec, pitch_test_tables(), cc_gain_test_tables(),
+        move r.state, 4, 1, [1, 1, 1, 1],
+    )
+    assert r2.gain_idx.len() == 4
+}

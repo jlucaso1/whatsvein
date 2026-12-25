@@ -1,0 +1,256 @@
+namespace parcel11_voip
+
+// MLow pitch/LTP decode (slice 11o): smpl_pitch.rs
+// complete. ACB/FCB gain indices, primary lag absolute and
+// delta forms, contour-map search, 64-symbol fine lag and
+// fractional per-segment loop over explicit LSF state. The
+// contour heap window and CC gain tables are explicit
+// inputs in logical form.
+
+pub struct SmplContour {
+    pub lags: Vec<i64>,
+    pub seglens: Vec<i64>,
+    pub seg_count: i64,
+}
+
+pub struct SmplPitchTables {
+    pub num_contours: i64,
+    pub lag_cdf: Vec<u64>,
+    pub delta_cmfs: Vec<Vec<u64>>,
+    pub delta_bounds: Vec<Vec<i64>>,
+    pub contour_map: Vec<i64>,
+    pub contours: Vec<SmplContour>,
+    pub frac: Vec<Vec<u64>>,
+}
+
+pub struct SmplCcGainTables {
+    pub acbgain_hr: Vec<Vec<u64>>,
+    pub acbgain_lr: Vec<Vec<u64>>,
+    pub weights_hr: Vec<Vec<i64>>,
+    pub weights_lr: Vec<Vec<i64>>,
+    pub fcbgain_v: Vec<u64>,
+    pub fcbgain_v_delta: Vec<u64>,
+}
+
+pub struct SmplPitchResult {
+    pub state: SmplLsfState,
+    pub gain_idx: Vec<i64>,
+    pub filt_idx: Vec<i64>,
+    pub lag: i64,
+    pub contour: i64,
+    pub sample_lag_q6: Vec<i64>,
+    pub num_seg: i64,
+    pub int_lag_q6: Vec<i64>,
+    pub block_lags: Vec<i64>,
+    pub num_subfr: i64,
+}
+
+// Decode LTP/pitch parameters for one internal frame.
+pub fn smpl_decode_pitch(
+    mut dec: RangeDecoder,
+    tables: SmplPitchTables,
+    cc: SmplCcGainTables,
+    move st: SmplLsfState,
+    p3: i64,
+    p6: i64,
+    subfr_counts: Vec<i64>,
+) -> SmplPitchResult {
+    let gain_idx: Vec<i64> = [0, 0, 0, 0]
+    let filt_idx: Vec<i64> = [-1, -1, -1, -1]
+    let sample_lag_q6: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let int_lag_q6: Vec<i64> = [0, 0, 0, 0]
+    let block_lags: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let gain_accum: i64 = 0
+    let sf_limit = if p3 < 4 { p3 } else { 4 }
+    let sf: i64 = 0
+    while sf < sf_limit {
+        let cnt = subfr_counts[sf.to_u64()]
+        let row: Vec<u64> = []
+        if p6 != 0 {
+            row = cc.acbgain_lr[(st.prev_gain_idx + 1).to_u64()].clone()
+        } else {
+            row = cc.acbgain_hr[(st.prev_gain_idx + 1).to_u64()].clone()
+        }
+        let gi = range_decoder_decode_cdf(mut dec, row)
+        gain_idx[sf.to_u64()] = gi
+        st.prev_gain_idx = gi
+        let w: Vec<i64> = []
+        if p6 != 0 {
+            w = cc.weights_lr[gi.to_u64()].clone()
+        } else {
+            w = cc.weights_hr[gi.to_u64()].clone()
+        }
+        gain_accum = gain_accum + w[0] + 2 * w[1]
+        if cnt > 0 {
+            let fi: i64 = 0
+            if st.prev_filt_idx == -1 {
+                fi = range_decoder_decode_cdf(
+                    mut dec,
+                    cc.fcbgain_v.clone(),
+                )
+            } else {
+                let start = (33 - st.prev_filt_idx).to_u64()
+                let window: Vec<u64> = []
+                for i in 0..35 {
+                    window.push(cc.fcbgain_v_delta[start + i])
+                }
+                fi = range_decoder_decode_cdf(mut dec, window)
+            }
+            filt_idx[sf.to_u64()] = fi
+            st.prev_filt_idx = fi
+        }
+        sf = sf + 1
+    }
+    let avg_gain = gain_accum / p3
+    let lag: i64 = 0
+    if st.prev_lag < 0 {
+        let n = if tables.num_contours + 1 > 0 {
+            (tables.num_contours + 1).to_u64()
+        } else {
+            0
+        }
+        let cdf: Vec<u64> = []
+        for i in 0..n {
+            cdf.push(tables.lag_cdf[i])
+        }
+        lag = range_decoder_decode_cdf(mut dec, cdf)
+    } else {
+        let di = range_decoder_decode_cdf(
+            mut dec,
+            tables.delta_cmfs[st.prev_lag.to_u64()].clone(),
+        )
+        let lo = tables.delta_bounds[di.to_u64()][0]
+        let hi = tables.delta_bounds[di.to_u64()][1]
+        let r_n = (hi - lo) + 2
+        if r_n < 2 {
+            return SmplPitchResult {
+                state: st,
+                gain_idx: gain_idx,
+                filt_idx: filt_idx,
+                lag: -1,
+                contour: 0,
+                sample_lag_q6: sample_lag_q6,
+                num_seg: 0,
+                int_lag_q6: int_lag_q6,
+                block_lags: block_lags,
+                num_subfr: 0,
+            }
+        }
+        let sym = range_decoder_decode_cdf_window(
+            mut dec,
+            tables.lag_cdf.clone(),
+            lo.to_u64(),
+            r_n.to_u64(),
+        )
+        lag = sym + lo
+    }
+    let target = lag + 1
+    let contour: i64 = -1
+    for i in 0..217 {
+        if contour < 0 && tables.contour_map[i] == target {
+            contour = i.to_i64()
+        }
+    }
+    if contour < 0 || contour >= tables.num_contours {
+        return SmplPitchResult {
+            state: st,
+            gain_idx: gain_idx,
+            filt_idx: filt_idx,
+            lag: lag,
+            contour: contour,
+            sample_lag_q6: sample_lag_q6,
+            num_seg: 0,
+            int_lag_q6: int_lag_q6,
+            block_lags: block_lags,
+            num_subfr: 0,
+        }
+    }
+    let ctr = tables.contours[contour.to_u64()]
+    let base_lag = ctr.lags[0]
+    let cur_lag2 = base_lag
+    let read_fine = true
+    if st.prev_lag >= 0 {
+        let delta = base_lag - st.prev_lag
+        if delta >= -1 && delta < 3 {
+            read_fine = false
+        }
+    }
+    let subfr_w: i64 = 0
+    if read_fine {
+        let sym = range_decoder_decode_64_fine_sym(mut dec)
+        cur_lag2 = (base_lag << 6) + sym
+        st.prev_frac_lag = cur_lag2
+        st.prev_lag = base_lag
+        let n: i64 = 0
+        while n < ctr.seglens[0] {
+            if subfr_w < 4 {
+                int_lag_q6[subfr_w.to_u64()] = cur_lag2
+            }
+            if subfr_w < 8 {
+                block_lags[subfr_w.to_u64()] = cur_lag2
+            }
+            subfr_w = subfr_w + 1
+            n = n + 1
+        }
+        if subfr_w < 4 {
+            int_lag_q6[subfr_w.to_u64()] = cur_lag2
+        }
+        if subfr_w < 8 {
+            block_lags[subfr_w.to_u64()] = cur_lag2
+        }
+    }
+    let cnt2 = ctr.seg_count
+    let seg_sel: u64 = 0
+    if avg_gain >= 10007 {
+        if avg_gain < 14085 {
+            seg_sel = 1
+        } else {
+            seg_sel = 2
+        }
+    }
+    let l3 = st.prev_frac_lag
+    let l2 = cur_lag2
+    let start_seg: i64 = if read_fine { 1 } else { 0 }
+    let seg = start_seg
+    while seg < cnt2 {
+        let seg_lag = ctr.lags[seg.to_u64()]
+        let nl2 = ((l2 << 6) - l3) + ((seg_lag - l2) << 6)
+        let sym = range_decoder_decode_cdf_window(
+            mut dec,
+            tables.frac[seg_sel].clone(),
+            (nl2 + 127).to_u64(),
+            65,
+        )
+        l3 = sym + st.prev_frac_lag + nl2
+        if seg < 8 {
+            sample_lag_q6[seg.to_u64()] = l3
+        }
+        let n: i64 = 0
+        while n < ctr.seglens[seg.to_u64()] {
+            if subfr_w < 4 {
+                int_lag_q6[subfr_w.to_u64()] = l3
+            }
+            if subfr_w < 8 {
+                block_lags[subfr_w.to_u64()] = l3
+            }
+            subfr_w = subfr_w + 1
+            n = n + 1
+        }
+        l2 = seg_lag
+        st.prev_frac_lag = l3
+        st.prev_lag = seg_lag
+        seg = seg + 1
+    }
+    SmplPitchResult {
+        state: st,
+        gain_idx: gain_idx,
+        filt_idx: filt_idx,
+        lag: lag,
+        contour: contour,
+        sample_lag_q6: sample_lag_q6,
+        num_seg: cnt2,
+        int_lag_q6: int_lag_q6,
+        block_lags: block_lags,
+        num_subfr: subfr_w,
+    }
+}
