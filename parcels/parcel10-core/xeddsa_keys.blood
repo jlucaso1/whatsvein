@@ -1,0 +1,393 @@
+namespace parcel10_core
+
+// Curve25519 key model, XEdDSA sign/verify, and the AEAD/HKDF/HMAC
+// helpers the ADV, DH/AEAD exchange and envelope slices share.
+// X25519 and AES-256-GCM come from Blood std; the Edwards arithmetic
+// is curve25519_core.blood (parcel 3 model). Raw scalars are stored
+// as given; clamping happens inside derivation, agreement and
+// signing, never at parse time, matching the oracle key model.
+
+pub enum CurveKeyError {
+    NoKeyTypeIdentifier,
+    InvalidKey,
+    Crypto,
+}
+
+pub fn CurveKeyError.code(e: CurveKeyError) -> str {
+    match e {
+        CurveKeyError.NoKeyTypeIdentifier => "NoKeyTypeIdentifier",
+        CurveKeyError.InvalidKey => "InvalidKey",
+        CurveKeyError.Crypto => "Crypto",
+    }
+}
+
+pub fn CurveKeyError.message(e: CurveKeyError) -> str {
+    match e {
+        CurveKeyError.NoKeyTypeIdentifier =>
+            "missing public key type identifier",
+        CurveKeyError.InvalidKey => "invalid Curve25519 key encoding",
+        CurveKeyError.Crypto =>
+            "Curve25519 cryptographic operation failed",
+    }
+}
+
+pub const CURVE_PUBLIC_KEY_LEN: u64 = 32
+pub const CURVE_SERIALIZED_KEY_LEN: u64 = 33
+pub const CURVE_KEY_TYPE_DJB: u8 = 5
+
+pub fn curve_clamp(key: [u8; 32]) -> [u8; 32] {
+    let out = key
+    out[0] &= 248
+    out[31] = (out[31] & 127) | 64
+    out
+}
+
+pub fn curve_bytes32(data: [u8]) -> [u8; 32] fails { CurveKeyError } {
+    if data.len() != 32 {
+        fail CurveKeyError.InvalidKey
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = data[i]
+    }
+    out
+}
+
+pub fn curve_slice32(data: [u8], start: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = data[start + i]
+    }
+    out
+}
+
+pub fn curve_concat(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts {
+        for i in 0..part.len() {
+            out.push(part[i])
+        }
+    }
+    out
+}
+
+pub fn curve_ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u64 = 0
+    for i in 0..a.len() {
+        diff |= (a[i] ^ b[i]).to_u64()
+    }
+    diff == 0
+}
+
+pub fn curve_is_zero32(data: [u8; 32]) -> bool {
+    curve_ct_eq(data, [0u8; 32])
+}
+
+// Public key parsing: raw DJB bytes are exactly 32; the serialized
+// form is the 0x05 type byte plus the raw key.
+pub fn curve_public_from_djb(data: [u8]) -> [u8; 32]
+    fails { CurveKeyError } {
+    curve_bytes32(data)?
+}
+
+pub fn curve_public_deserialize(data: [u8]) -> [u8; 32]
+    fails { CurveKeyError } {
+    if data.is_empty() {
+        fail CurveKeyError.NoKeyTypeIdentifier
+    }
+    if data.len() != 33 || data[0] != CURVE_KEY_TYPE_DJB {
+        fail CurveKeyError.InvalidKey
+    }
+    curve_bytes32(data[1..33])?
+}
+
+pub fn curve_public_serialize(public: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = [CURVE_KEY_TYPE_DJB]
+    for i in 0..32 {
+        out.push(public[i])
+    }
+    out
+}
+
+pub fn curve_private_deserialize(data: [u8]) -> [u8; 32]
+    fails { CurveKeyError } {
+    curve_bytes32(data)?
+}
+
+pub fn curve_public_key(secret: [u8; 32]) -> [u8; 32] {
+    std.crypto.x25519_public(secret)
+}
+
+// Agreement rejects an all-zero shared secret (low-order peer), as
+// the oracle engine does; callers map the failure to their taxonomy.
+pub fn curve_agreement(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32]
+    fails { CurveKeyError } {
+    let shared = try {
+        std.crypto.x25519_shared(secret, peer)?
+    } catch {
+        _ => fail CurveKeyError.Crypto
+    }
+    if curve_is_zero32(shared) {
+        fail CurveKeyError.Crypto
+    }
+    shared
+}
+
+@derive(Copy, Eq)
+pub struct CurveKeyPair {
+    pub secret: [u8; 32],
+    pub public: [u8; 32],
+}
+
+pub fn curve_key_pair_from_secret(secret: [u8; 32]) -> CurveKeyPair {
+    CurveKeyPair { secret, public: curve_public_key(secret) }
+}
+
+pub fn curve_key_pair_new(public: [u8; 32], secret: [u8; 32])
+    -> CurveKeyPair {
+    CurveKeyPair { secret, public }
+}
+
+// Generation clamps the injected fill before storing, so the clamp
+// bits are observable in the stored secret.
+pub fn curve_key_pair_generate(random32: [u8; 32]) -> CurveKeyPair {
+    curve_key_pair_from_secret(curve_clamp(random32))
+}
+
+pub fn curve_key_pair_generate_live() -> CurveKeyPair
+    needs { std.sys.Random } fails { CurveKeyError, std.os.Errno } {
+    let data = std.sys.Random.bytes(32)?
+    curve_key_pair_generate(curve_bytes32(data)?)
+}
+
+pub fn curve_key_pair_matches(pair: CurveKeyPair) -> bool {
+    curve_ct_eq(curve_public_key(pair.secret), pair.public)
+}
+
+pub fn curve_key_pair_debug(pair: CurveKeyPair) -> str {
+    let _ = pair
+    "CurveKeyPair([redacted])"
+}
+
+// XEdDSA signing over the Montgomery key, explicit randomness.
+priv fn curve_sc_from_clamped(secret: [u8; 32]) -> CurveSc {
+    curve_sc_reduce_wide(curve_clamp(secret))
+}
+
+@derive(Copy, Eq)
+pub struct CurvePreparedSigning {
+    pub scalar: CurveSc,
+    pub public: [u8; 32],
+}
+
+pub fn curve_prepare_signing(secret: [u8; 32]) -> CurvePreparedSigning {
+    let reduced = curve_sc_from_clamped(secret)
+    let point = curve_ed_mul_base(reduced)
+    let public = curve_ed_encode(point)
+    let sign = public[31] >> 7
+    let scalar = if sign == 1 {
+        curve_sc_neg(reduced)
+    } else {
+        reduced
+    }
+    public[31] &= 127
+    CurvePreparedSigning { scalar, public }
+}
+
+pub fn curve_sign_prepared(prep: CurvePreparedSigning, message: [u8],
+                           randomness: [u8; 64]) -> [u8; 64] {
+    let domain: [u8; 32] = [255u8; 32]
+    domain[0] = 254
+    let scalar_bytes = curve_sc_to_bytes(prep.scalar)
+    let nonce_input = curve_concat(
+        [domain.to_vec(), scalar_bytes.to_vec(), message.to_vec(),
+         randomness.to_vec()])
+    let nonce = curve_sc_reduce_wide(std.crypto.sha512(nonce_input))
+    let r_enc = curve_ed_encode(curve_ed_mul_base(nonce))
+    let challenge_input = curve_concat(
+        [r_enc.to_vec(), prep.public.to_vec(), message.to_vec()])
+    let challenge = curve_sc_reduce_wide(
+        std.crypto.sha512(challenge_input))
+    let s = curve_sc_addmod(
+        nonce, curve_sc_mulmod(challenge, prep.scalar))
+    let s_bytes = curve_sc_to_bytes(s)
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..32 {
+        out[i] = r_enc[i]
+        out[32 + i] = s_bytes[i]
+    }
+    out
+}
+
+pub fn xeddsa_sign(secret: [u8; 32], message: [u8],
+                   randomness: [u8; 64]) -> [u8; 64] {
+    curve_sign_prepared(curve_prepare_signing(secret), message,
+                        randomness)
+}
+
+pub fn xeddsa_sign_live(secret: [u8; 32], message: [u8]) -> [u8; 64]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = std.sys.Random.bytes(64)?
+    let randomness: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        randomness[i] = data[i]
+    }
+    xeddsa_sign(secret, message, randomness)
+}
+
+priv fn curve_parse_signature_scalar(signature: [u8; 64])
+    -> Option<CurveSc> {
+    let masked = curve_slice32(signature, 32)
+    masked[31] &= 127
+    if masked[31] & 224 != 0 {
+        return Option.None
+    }
+    let value = curve_sc_from_bytes32(masked)
+    let l = curve_sc_l()
+    if curve_sc_cmp(value, l) >= 0 {
+        return Option.Some(curve_sc_sub_raw(value, l))
+    }
+    Option.Some(value)
+}
+
+priv fn curve_verify_with_point(point: CurveEdPoint,
+                                encoding: [u8; 32], message: [u8],
+                                signature: [u8; 64]) -> bool {
+    let scalar = match curve_parse_signature_scalar(signature) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let challenge_input = curve_concat(
+        [curve_slice32(signature, 0).to_vec(), encoding.to_vec(),
+         message.to_vec()])
+    let challenge = curve_sc_reduce_wide(
+        std.crypto.sha512(challenge_input))
+    let neg_challenge = curve_sc_neg(challenge)
+    let r_point = curve_ed_add(
+        curve_ed_scalar_mul(point, neg_challenge),
+        curve_ed_mul_base(scalar))
+    curve_ct_eq(curve_ed_encode(r_point), curve_slice32(signature, 0))
+}
+
+pub fn xeddsa_verify(public: [u8; 32], message: [u8],
+                     signature: [u8]) -> bool {
+    if signature.len() != 64 {
+        return false
+    }
+    if !curve_below_field_prime(public) {
+        return false
+    }
+    let sig: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        sig[i] = signature[i]
+    }
+    let sign = sig[63] >> 7
+    let point = match curve_mont_to_edwards(public, sign) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    if curve_ed_is_small_order(point) {
+        return false
+    }
+    let encoding = curve_ed_encode(point)
+    curve_verify_with_point(point, encoding, message, sig)
+}
+
+// Shared AEAD and derivation helpers.
+pub fn aes256_gcm_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8],
+                       plaintext: [u8]) -> Vec<u8>
+    fails { CurveKeyError } {
+    let out = std.bytes.Bytes.with_capacity(plaintext.len() + 16)
+    try {
+        std.crypto.aes_gcm_seal(key, nonce, aad, plaintext, mut out)?
+    } catch {
+        _ => fail CurveKeyError.Crypto
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn aes256_gcm_open(key: [u8; 32], nonce: [u8; 12], aad: [u8],
+                       sealed: [u8]) -> Vec<u8>
+    fails { CurveKeyError } {
+    if sealed.len() < 16 {
+        fail CurveKeyError.Crypto
+    }
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16)
+    try {
+        std.crypto.aes_gcm_open(key, nonce, aad, sealed, mut out)?
+    } catch {
+        _ => fail CurveKeyError.Crypto
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// AES-256-CTR with a big-endian 128-bit counter, over the slice 10g
+// AES block.
+pub fn aes256_ctr_apply(key: [u8; 32], iv: [u8; 16], data: [u8])
+    -> Vec<u8> {
+    let out: Vec<u8> = []
+    let counter = iv
+    let offset: u64 = 0
+    while offset < data.len() {
+        let keystream = media_aes256_encrypt_block(key, counter)
+        let take = if data.len() - offset < 16 {
+            data.len() - offset
+        } else {
+            16
+        }
+        for i in 0..take {
+            out.push(data[offset + i] ^ keystream[i])
+        }
+        let pos: u64 = 16
+        while pos > 0 {
+            pos -= 1
+            counter[pos] += 1
+            if counter[pos] != 0 {
+                break
+            }
+        }
+        offset += take
+    }
+    out
+}
+
+pub fn hkdf_sha256(ikm: [u8], salt: Option<Vec<u8>>, info: [u8],
+                   length: u64) -> Vec<u8> fails { CurveKeyError } {
+    let salt_bytes = match salt {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            let empty: Vec<u8> = []
+            empty
+        },
+    }
+    let prk = std.crypto.hkdf_sha256_extract(salt_bytes, ikm)
+    let okm = std.bytes.Bytes.zeroed(length)
+    let view = okm.slice_mut(0, length)
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, info, mut view)?
+    } catch {
+        _ => fail CurveKeyError.Crypto
+    }
+    okm.view_of().to_vec()
+}
+
+pub fn hkdf_sha256_32(ikm: [u8], salt: Option<Vec<u8>>, info: [u8])
+    -> [u8; 32] fails { CurveKeyError } {
+    curve_bytes32(hkdf_sha256(ikm, salt, info, 32)?)?
+}
+
+pub fn hmac_sha256_parts(key: [u8], parts: Vec<Vec<u8>>) -> [u8; 32] {
+    let mac = std.crypto.HmacSha256.new(key)
+    for part in parts {
+        mac.update(part)
+    }
+    mac.finish()
+}
+
+pub fn hmac_sha256_two_part(key: [u8], first: [u8], second: [u8])
+    -> [u8; 32] {
+    hmac_sha256_parts(key, [first.to_vec(), second.to_vec()])
+}

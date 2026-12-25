@@ -1,0 +1,600 @@
+namespace parcel10_core
+
+// Curve25519 field arithmetic for XEdDSA (ADV signing and identity
+// proofs), reusing the parcel 3 libsignal model. Field arithmetic mod p = 2^255 - 19 in radix 2^29 (9 limbs), scalars
+// mod l, and extended twisted-Edwards point operations. Implemented
+// locally: Blood std exposes Ed25519 sign/verify over Edwards encodings
+// only, which does not match XEdDSA's Montgomery-key semantics.
+
+
+priv fn curve_hex_nibble(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        (c - 48).to_u64()
+    } else if c >= 97 && c <= 102 {
+        (c - 87).to_u64()
+    } else {
+        (c - 55).to_u64()
+    }
+}
+
+priv fn curve_hex32(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((curve_hex_nibble(s.byte(i)) * 16
+            + curve_hex_nibble(s.byte(i + 1))).to_u8())
+        i += 2
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub struct CurveFe {
+    pub v: [u64; 9]
+}
+
+pub fn curve_fe_p() -> CurveFe {
+    CurveFe { v: [536870893, 536870911, 536870911, 536870911, 536870911, 536870911, 536870911, 536870911, 8388607] }
+}
+
+pub fn curve_fe_d() -> CurveFe {
+    CurveFe { v: [324630691, 257584720, 276179677, 1350274, 512327687, 3980220, 432943901, 499478015, 5374828] }
+}
+
+pub fn curve_fe_by() -> CurveFe {
+    CurveFe { v: [107374168, 322122547, 429496729, 214748364, 107374182, 322122547, 429496729, 214748364, 6710886] }
+}
+
+pub fn curve_fe_zero() -> CurveFe {
+    CurveFe { v: [0, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+pub fn curve_fe_one() -> CurveFe {
+    CurveFe { v: [1, 0, 0, 0, 0, 0, 0, 0, 0] }
+}
+
+pub fn curve_fe_is_zero(a: CurveFe) -> bool {
+    let i: u64 = 0
+    while i < 9 {
+        if a.v[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn curve_fe_ge_p(v: [u64; 9]) -> bool {
+    let p = curve_fe_p()
+    let i = 8
+    while true {
+        if v[i] != p.v[i] {
+            return v[i] > p.v[i]
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    true
+}
+
+pub fn curve_fe_reduce9(input: [u64; 9]) -> CurveFe {
+    let v = input
+    let round: u64 = 0
+    while round < 4 {
+        let i: u64 = 0
+        while i < 8 {
+            let carry = v[i] >> 29
+            v[i] &= 536870911
+            v[i + 1] += carry
+            i += 1
+        }
+        let hi = v[8] >> 23
+        v[8] &= 8388607
+        v[0] += hi * 19
+        round += 1
+    }
+    let i: u64 = 0
+    while i < 8 {
+        let carry = v[i] >> 29
+        v[i] &= 536870911
+        v[i + 1] += carry
+        i += 1
+    }
+    if curve_fe_ge_p(v) {
+        let p = curve_fe_p()
+        let borrow: i64 = 0
+        let j: u64 = 0
+        while j < 9 {
+            let diff = v[j].to_i64() - p.v[j].to_i64() - borrow
+            if diff < 0 {
+                diff += 536870912
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            v[j] = diff.to_u64()
+            j += 1
+        }
+    }
+    CurveFe { v }
+}
+
+pub fn curve_fe_from_bytes(data: [u8]) -> CurveFe {
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let li: u64 = 0
+    while li < 9 {
+        let bitpos = 29 * li
+        let bytepos = bitpos / 8
+        let shift = bitpos % 8
+        let window = 0u64
+        let k: u64 = 0
+        while k < 8 {
+            let idx = bytepos + k
+            if idx < data.len() && idx < 32 {
+                window |= data[idx].to_u64() << (8 * k)
+            }
+            k += 1
+        }
+        limbs[li] = (window >> shift) & 536870911
+        li += 1
+    }
+    curve_fe_reduce9(limbs)
+}
+
+pub fn curve_fe_to_bytes(a: CurveFe) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let acc = 0u64
+    let accbits = 0u64
+    let pos = 0u64
+    let li: u64 = 0
+    while li < 9 {
+        acc |= a.v[li] << accbits
+        accbits += 29
+        while accbits >= 8 {
+            out[pos] = (acc & 255).to_u8()
+            acc >>= 8
+            accbits -= 8
+            pos += 1
+        }
+        li += 1
+    }
+    if pos < 32 {
+        out[pos] = acc.to_u8()
+    }
+    out
+}
+
+pub fn curve_fe_add(a: CurveFe, b: CurveFe) -> CurveFe {
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 9 {
+        limbs[i] = a.v[i] + b.v[i]
+        i += 1
+    }
+    curve_fe_reduce9(limbs)
+}
+
+pub fn curve_fe_sub(a: CurveFe, b: CurveFe) -> CurveFe {
+    let p = curve_fe_p()
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let borrow: i64 = 0
+    let i: u64 = 0
+    while i < 9 {
+        let diff = a.v[i].to_i64() + 2 * p.v[i].to_i64() - b.v[i].to_i64() - borrow
+        if diff < 0 {
+            diff += 536870912
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        limbs[i] = diff.to_u64()
+        i += 1
+    }
+    curve_fe_reduce9(limbs)
+}
+
+pub fn curve_fe_neg(a: CurveFe) -> CurveFe {
+    curve_fe_sub(curve_fe_zero(), a)
+}
+
+pub fn curve_fe_mul(a: CurveFe, b: CurveFe) -> CurveFe {
+    let c: [u64; 17] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 9 {
+        let j: u64 = 0
+        while j < 9 {
+            c[i + j] += a.v[i] * b.v[j]
+            j += 1
+        }
+        i += 1
+    }
+    let k: u64 = 0
+    while k < 16 {
+        let carry = c[k] >> 29
+        c[k] &= 536870911
+        c[k + 1] += carry
+        k += 1
+    }
+    let f: u64 = 9
+    while f < 17 {
+        c[f - 9] += c[f] * 1216
+        f += 1
+    }
+    let limbs: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let m: u64 = 0
+    while m < 9 {
+        limbs[m] = c[m]
+        m += 1
+    }
+    curve_fe_reduce9(limbs)
+}
+
+pub fn curve_fe_sq(a: CurveFe) -> CurveFe {
+    curve_fe_mul(a, a)
+}
+
+pub fn curve_fe_pow_exp(a: CurveFe, exp: [u8; 32], nbits: u64) -> CurveFe {
+    let result = curve_fe_one()
+    let i = nbits
+    while true {
+        result = curve_fe_sq(result)
+        let byte = exp[i / 8].to_u64()
+        if (byte >> (i % 8)) & 1 == 1 {
+            result = curve_fe_mul(result, a)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn curve_fe_invert(a: CurveFe) -> CurveFe {
+    let exp: [u8; 32] = [235, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    curve_fe_pow_exp(a, exp, 255)
+}
+
+pub fn curve_fe_sqrt_ratio(num: CurveFe, den: CurveFe) -> Option<CurveFe> {
+    if curve_fe_is_zero(den) {
+        return .None
+    }
+    let xx = curve_fe_mul(num, curve_fe_invert(den))
+    let exp: [u8; 32] = [254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 15]
+    let x = curve_fe_pow_exp(xx, exp, 253)
+    if curve_fe_sq(x) != xx {
+        let exp_i: [u8; 32] = [251, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 31]
+        let i_const = curve_fe_pow_exp(CurveFe { v: [2, 0, 0, 0, 0, 0, 0, 0, 0] }, exp_i, 253)
+        x = curve_fe_mul(x, i_const)
+    }
+    if curve_fe_sq(x) != xx {
+        return .None
+    }
+    .Some(x)
+}
+
+pub fn curve_fe_is_odd(a: CurveFe) -> bool {
+    curve_fe_to_bytes(a)[0] & 1 == 1
+}
+
+// Scalars mod l (radix 2^64, canonical limbs < l).
+
+@derive(Copy, Eq)
+pub struct CurveSc {
+    pub v: [u64; 4]
+}
+
+pub fn curve_sc_l() -> CurveSc {
+    let bytes = curve_hex32("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        limbs[i] = curve_sc_read_u64(bytes, 8 * i)
+        i += 1
+    }
+    CurveSc { v: limbs }
+}
+
+pub fn curve_sc_read_u64(data: [u8], start: u64) -> u64 {
+    let value = 0u64
+    let i: u64 = 0
+    while i < 8 {
+        let idx = start + i
+        if idx < data.len() {
+            value |= data[idx].to_u64() << (8 * i)
+        }
+        i += 1
+    }
+    value
+}
+
+pub fn curve_sc_cmp(a: CurveSc, b: CurveSc) -> i64 {
+    let i = 3
+    while true {
+        if a.v[i] > b.v[i] {
+            return 1
+        }
+        if a.v[i] < b.v[i] {
+            return -1
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn curve_sc_sub_raw(a: CurveSc, b: CurveSc) -> CurveSc {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let borrow = 0u64
+    let i: u64 = 0
+    while i < 4 {
+        let ai = a.v[i]
+        let bi = b.v[i]
+        limbs[i] = ai - bi - borrow
+        if borrow == 1 {
+            borrow = if ai <= bi { 1 } else { 0 }
+        } else {
+            borrow = if ai < bi { 1 } else { 0 }
+        }
+        i += 1
+    }
+    CurveSc { v: limbs }
+}
+
+@overflow(wrap)
+pub fn curve_sc_add_raw(a: CurveSc, b: CurveSc) -> (CurveSc, u64) {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let carry = 0u64
+    let i: u64 = 0
+    while i < 4 {
+        let s1 = a.v[i] + carry
+        let c1 = if s1 < a.v[i] { 1 } else { 0 }
+        let s2 = s1 + b.v[i]
+        let c2 = if s2 < s1 { 1 } else { 0 }
+        limbs[i] = s2
+        carry = c1 | c2
+        i += 1
+    }
+    (CurveSc { v: limbs }, carry)
+}
+
+pub fn curve_sc_addmod(a: CurveSc, b: CurveSc) -> CurveSc {
+    let (sum, carry) = curve_sc_add_raw(a, b)
+    let l = curve_sc_l()
+    if carry == 1 || curve_sc_cmp(sum, l) >= 0 {
+        return curve_sc_sub_raw(sum, l)
+    }
+    sum
+}
+
+pub fn curve_sc_submod(a: CurveSc, b: CurveSc) -> CurveSc {
+    if curve_sc_cmp(a, b) >= 0 {
+        return curve_sc_sub_raw(a, b)
+    }
+    let diff = curve_sc_sub_raw(b, a)
+    curve_sc_sub_raw(curve_sc_l(), diff)
+}
+
+pub fn curve_sc_neg(a: CurveSc) -> CurveSc {
+    let zero = CurveSc { v: [0, 0, 0, 0] }
+    if a == zero {
+        return zero
+    }
+    curve_sc_sub_raw(curve_sc_l(), a)
+}
+
+pub fn curve_sc_bit(a: CurveSc, i: u64) -> bool {
+    (a.v[i / 64] >> (i % 64)) & 1 == 1
+}
+
+pub fn curve_sc_mulmod(a: CurveSc, b: CurveSc) -> CurveSc {
+    let result = CurveSc { v: [0, 0, 0, 0] }
+    let i = 252
+    while true {
+        result = curve_sc_addmod(result, result)
+        if curve_sc_bit(b, i) {
+            result = curve_sc_addmod(result, a)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn curve_sc_reduce_wide(data: [u8]) -> CurveSc {
+    let result = CurveSc { v: [0, 0, 0, 0] }
+    let one = CurveSc { v: [1, 0, 0, 0] }
+    let bit = data.len() * 8
+    while bit > 0 {
+        bit -= 1
+        result = curve_sc_addmod(result, result)
+        let byte = data[bit / 8].to_u64()
+        if (byte >> (bit % 8)) & 1 == 1 {
+            result = curve_sc_addmod(result, one)
+        }
+    }
+    result
+}
+
+pub fn curve_sc_to_bytes(a: CurveSc) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        let limb = a.v[i]
+        let j: u64 = 0
+        while j < 8 {
+            out[8 * i + j] = ((limb >> (8 * j)) & 255).to_u8()
+            j += 1
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn curve_sc_from_bytes32(data: [u8]) -> CurveSc {
+    let limbs: [u64; 4] = [0, 0, 0, 0]
+    let i: u64 = 0
+    while i < 4 {
+        limbs[i] = curve_sc_read_u64(data, 8 * i)
+        i += 1
+    }
+    CurveSc { v: limbs }
+}
+
+@derive(Copy, Eq)
+pub struct CurveEdPoint {
+    pub x: CurveFe
+    pub y: CurveFe
+    pub z: CurveFe
+    pub t: CurveFe
+}
+
+pub fn curve_ed_identity() -> CurveEdPoint {
+    CurveEdPoint { x: curve_fe_zero(), y: curve_fe_one(), z: curve_fe_one(), t: curve_fe_zero() }
+}
+
+pub fn curve_ed_add(p: CurveEdPoint, q: CurveEdPoint) -> CurveEdPoint {
+    let a = curve_fe_mul(curve_fe_sub(p.y, p.x), curve_fe_sub(q.y, q.x))
+    let b = curve_fe_mul(curve_fe_add(p.y, p.x), curve_fe_add(q.y, q.x))
+    let dt = curve_fe_mul(curve_fe_mul(curve_fe_d(), p.t), q.t)
+    let c = curve_fe_add(dt, dt)
+    let zz = curve_fe_mul(p.z, q.z)
+    let d = curve_fe_add(zz, zz)
+    let e = curve_fe_sub(b, a)
+    let f = curve_fe_sub(d, c)
+    let g = curve_fe_add(d, c)
+    let h = curve_fe_add(b, a)
+    CurveEdPoint { x: curve_fe_mul(e, f), y: curve_fe_mul(g, h), z: curve_fe_mul(f, g), t: curve_fe_mul(e, h) }
+}
+
+pub fn curve_ed_double(p: CurveEdPoint) -> CurveEdPoint {
+    let a = curve_fe_sq(p.x)
+    let b = curve_fe_sq(p.y)
+    let c = curve_fe_add(curve_fe_sq(p.z), curve_fe_sq(p.z))
+    let e = curve_fe_sub(curve_fe_sub(curve_fe_sq(curve_fe_add(p.x, p.y)), a), b)
+    let g = curve_fe_add(curve_fe_neg(a), b)
+    let f = curve_fe_sub(g, c)
+    let h = curve_fe_sub(curve_fe_neg(a), b)
+    CurveEdPoint { x: curve_fe_mul(e, f), y: curve_fe_mul(g, h), z: curve_fe_mul(f, g), t: curve_fe_mul(e, h) }
+}
+
+pub fn curve_ed_neg(p: CurveEdPoint) -> CurveEdPoint {
+    CurveEdPoint { x: curve_fe_neg(p.x), y: p.y, z: p.z, t: curve_fe_neg(p.t) }
+}
+
+pub fn curve_ed_scalar_mul(p: CurveEdPoint, scalar: CurveSc) -> CurveEdPoint {
+    let result = curve_ed_identity()
+    let i = 252u64
+    while true {
+        result = curve_ed_double(result)
+        if curve_sc_bit(scalar, i) {
+            result = curve_ed_add(result, p)
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    result
+}
+
+pub fn curve_ed_encode(p: CurveEdPoint) -> [u8; 32] {
+    let zinv = curve_fe_invert(p.z)
+    let x = curve_fe_mul(p.x, zinv)
+    let y = curve_fe_mul(p.y, zinv)
+    let out = curve_fe_to_bytes(y)
+    if curve_fe_to_bytes(x)[0] & 1 == 1 {
+        out[31] |= 128
+    }
+    out
+}
+
+pub fn curve_ed_from_affine(x: CurveFe, y: CurveFe) -> CurveEdPoint {
+    CurveEdPoint { x, y, z: curve_fe_one(), t: curve_fe_mul(x, y) }
+}
+
+pub fn curve_ed_base_point() -> CurveEdPoint {
+    let y = curve_fe_by()
+    let num = curve_fe_sub(curve_fe_sq(y), curve_fe_one())
+    let den = curve_fe_add(curve_fe_mul(curve_fe_d(), curve_fe_sq(y)), curve_fe_one())
+    match curve_fe_sqrt_ratio(num, den) {
+        .Some(root) => {
+            let x = if curve_fe_is_odd(root) { curve_fe_neg(root) } else { root }
+            curve_ed_from_affine(x, y)
+        }
+        .None => curve_ed_identity(),
+    }
+}
+
+pub fn curve_ed_mul_base(scalar: CurveSc) -> CurveEdPoint {
+    curve_ed_scalar_mul(curve_ed_base_point(), scalar)
+}
+
+pub fn curve_ed_decode(enc: [u8; 32]) -> Option<CurveEdPoint> {
+    let sign = enc[31] >> 7
+    let yb = enc
+    yb[31] &= 127
+    let y = curve_fe_from_bytes(yb)
+    let num = curve_fe_sub(curve_fe_sq(y), curve_fe_one())
+    let den = curve_fe_add(curve_fe_mul(curve_fe_d(), curve_fe_sq(y)), curve_fe_one())
+    let root = curve_fe_sqrt_ratio(num, den)?
+    let want_odd = sign == 1
+    let x = if curve_fe_is_odd(root) != want_odd { curve_fe_neg(root) } else { root }
+    .Some(curve_ed_from_affine(x, y))
+}
+
+pub fn curve_ed_is_small_order(p: CurveEdPoint) -> bool {
+    let q = curve_ed_double(curve_ed_double(curve_ed_double(p)))
+    curve_fe_is_zero(q.x) && q.y == q.z
+}
+
+pub fn curve_mont_to_edwards(u_bytes: [u8; 32], sign: u8) -> Option<CurveEdPoint> {
+    let u = curve_fe_from_bytes(u_bytes)
+    if u == curve_fe_neg(curve_fe_one()) {
+        return .None
+    }
+    let yn = curve_fe_sub(u, curve_fe_one())
+    let yd = curve_fe_add(u, curve_fe_one())
+    let num = curve_fe_sub(curve_fe_sq(yn), curve_fe_sq(yd))
+    let den = curve_fe_add(curve_fe_mul(curve_fe_d(), curve_fe_sq(yn)), curve_fe_sq(yd))
+    let root = curve_fe_sqrt_ratio(num, den)?
+    let want_odd = sign & 1 == 1
+    let x = if curve_fe_is_odd(root) != want_odd { curve_fe_neg(root) } else { root }
+    let y = curve_fe_mul(yn, curve_fe_invert(yd))
+    .Some(curve_ed_from_affine(x, y))
+}
+
+pub fn curve_below_field_prime(u: [u8; 32]) -> bool {
+    let p: [u8; 32] = [237, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127]
+    let i = 31
+    while true {
+        if u[i] != p[i] {
+            return u[i] < p[i]
+        }
+        if i == 0 {
+            break
+        }
+        i -= 1
+    }
+    false
+}
+
+pub fn curve_is_canonical_public_key(u: [u8; 32]) -> bool {
+    if !curve_below_field_prime(u) {
+        return false
+    }
+    match curve_mont_to_edwards(u, 0) {
+        .Some(point) => {
+            let multiple = curve_ed_scalar_mul(point, curve_sc_l())
+            curve_fe_is_zero(multiple.x) && multiple.y == multiple.z
+        }
+        .None => false,
+    }
+}
