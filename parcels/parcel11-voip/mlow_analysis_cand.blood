@@ -1,0 +1,217 @@
+namespace parcel11_voip
+
+// MLow analysis candidates (slice 11ae): tier 3 of
+// analysis.rs. Unvoiced candidate (silent advance, LSF
+// quantize, interpolation search, CELP, pulse unpack,
+// nrgres level) and voiced candidate (voiced quantize,
+// LPC interpolation, voiced CELP, ACB/FCB mapping).
+// Analyze entry points stay out. Float paths ride in
+// f64 where the oracle uses f32; pulse positions,
+// counts and indices are exact.
+
+priv fn ana_unpack_pulses(
+    celp_out: Vec<SmplCelpSubframeOut>) -> Vec<i64> {
+    let pulse_vec: Vec<i64> = []
+    for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+        pulse_vec.push(0)
+    }
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let out = celp_out[sf].clone()
+        let n = out.n_pulses[1]
+        if n > 0 {
+            for k in 0..n.to_u64() {
+                let v = out.pulses[k]
+                let sign = 1 + 2 * (v >> 15)
+                let pos = v * sign - 1
+                if pos >= 0 && pos < 80 {
+                    pulse_vec[sf
+                        * SMPL_ANALYSIS_SUBFR_LEN
+                        + pos.to_u64()] += sign
+                }
+            }
+        }
+    }
+    pulse_vec
+}
+
+pub fn smpl_unvoiced_candidate(
+    cb: SmplLsfCbBuilt,
+    synth: SmplSynthTables,
+    cc: SmplCcTables,
+    celp_tbl: SmplCelpTables,
+    win: Vec<f64>,
+    win_n: Vec<f64>,
+    prev_nlsf: Vec<f64>,
+    fe: SmplFrontEndLsf,
+    mut cs: SmplCelpFrameCtx,
+) -> SmplCandidate {
+    let frame: Vec<f64> = []
+    for i in SMPL_ANALYSIS_ORDER..win.len() {
+        frame.push(win[i])
+    }
+    let r0 = smpl_analysis_autocorr(frame, 0)[0]
+    if r0 <= 0.0 {
+        let flat: Vec<Vec<f64>> = []
+        for _sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+            let row: Vec<f64> = [1.0]
+            for _i in 0..16 {
+                row.push(0.0)
+            }
+            flat.push(row)
+        }
+        let zeros: Vec<f64> = []
+        for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+            zeros.push(0.0)
+        }
+        let _outs = smpl_run_celp_subframes(
+            mut cs, celp_tbl.clone(), flat, zeros,
+            [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0],
+             [0.0, 0.0]],
+            cs.perc_corrs.clone(), [-0.55, -0.6], 0)
+        let lens: Vec<u64> = []
+        for k in 0..16 {
+            lens.push(synth.val[k].len())
+        }
+        return smpl_silent_internal(lens, cc)
+    }
+    let q = smpl_front_end_quantize(
+        cb, synth.clone(), fe.clone(), 0,
+        prev_nlsf.clone())
+    let search = smpl_lsf_interpol_search(
+        q.committed.clone(), fe.prev_lsfq.clone(),
+        win_n.clone(), cs.coded_as_active_voice)
+    let celp_out = smpl_run_celp_subframes(
+        mut cs, celp_tbl.clone(), search.predcoefs,
+        search.res_lpc.clone(),
+        [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0],
+         [0.0, 0.0]],
+        cs.perc_corrs.clone(), [-0.55, -0.6], 0)
+    let pulse_vec = ana_unpack_pulses(celp_out.clone())
+    let nrgres: Vec<f64> = []
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let e: f64 = 0.0
+        for n in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            let v = search.res_lpc[sf
+                * SMPL_ANALYSIS_SUBFR_LEN + n]
+            e += v * v
+        }
+        nrgres.push(e / 80.0)
+    }
+    let nq = smpl_quant_nrg_res_4(nrgres)
+    let pp = smpl_build_pulse_params(pulse_vec.clone())
+    let nrg_res: Vec<i64> = []
+    for sf in 0..4 {
+        if pp.subfr[sf] > 0 {
+            nrg_res.push(celp_out[sf].gain_idx[1])
+        } else {
+            nrg_res.push(-1)
+        }
+    }
+    SmplCandidate {
+        ip: SmplInternalParams {
+            lsf: SmplLsfParams {
+                stage1: 0,
+                grid: q.grid,
+                stage2: q.stage2.clone(),
+                extra: search.interpol_idx,
+            },
+            pulses: pp,
+            pitch: smpl_pitch_params_default(),
+            gains: SmplGainParams {
+                gain_main: nq.frame_qi,
+                gain_delta: nq.shape_qi,
+                nrg_res: nrg_res,
+            },
+        },
+        stage1: 0,
+        grid: q.grid,
+        qsym: q.stage2,
+        pulse_vec: pulse_vec,
+        gain_q: nq.dbq_q14,
+        pitch: smpl_unvoiced_pitch(),
+        silent: false,
+    }
+}
+
+pub fn smpl_voiced_candidate(
+    cb: SmplLsfCbBuilt,
+    synth: SmplSynthTables,
+    celp_tbl: SmplCelpTables,
+    win_n: Vec<f64>,
+    prev_nlsf: Vec<f64>,
+    fe: SmplFrontEndLsf,
+    mut cs: SmplCelpFrameCtx,
+    vd: SmplVoicedDecision,
+) -> SmplCandidate {
+    let q = smpl_front_end_quantize(
+        cb, synth.clone(), fe.clone(), 1,
+        prev_nlsf.clone())
+    let interpol = smpl_lpc_interpol(
+        q.committed.clone(), fe.prev_lsfq.clone())
+    let res_lpc: Vec<f64> = []
+    for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+        res_lpc.push(0.0)
+    }
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let r = smpl_analysis_residual_subfr(
+            interpol.predcoefs[sf].clone(),
+            win_n.clone(), sf)
+        for n in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            res_lpc[sf * SMPL_ANALYSIS_SUBFR_LEN + n]
+                = r[n]
+        }
+    }
+    let celp_out = smpl_run_celp_subframes(
+        mut cs, celp_tbl.clone(), interpol.predcoefs,
+        res_lpc, cs.block_lags.clone(),
+        cs.perc_corrs.clone(), [-0.72, -0.77], 1)
+    let pulse_vec = ana_unpack_pulses(celp_out.clone())
+    let pp_pulses = smpl_build_pulse_params(
+        pulse_vec.clone())
+    let gain_idx: Vec<i64> = []
+    let filt_idx: Vec<i64> = []
+    for sf in 0..4 {
+        let acb = celp_out[sf].acb_idx[1]
+        if acb < 0 {
+            acb = 0
+        }
+        if acb > 15 {
+            acb = 15
+        }
+        gain_idx.push(acb)
+        if pp_pulses.subfr[sf] > 0 {
+            let fcb = celp_out[sf].gain_idx[1]
+            if fcb < 0 {
+                fcb = 0
+            }
+            filt_idx.push(fcb)
+        } else {
+            filt_idx.push(-1)
+        }
+    }
+    SmplCandidate {
+        ip: SmplInternalParams {
+            lsf: SmplLsfParams {
+                stage1: 1,
+                grid: q.grid,
+                stage2: q.stage2.clone(),
+                extra: 0,
+            },
+            pulses: pp_pulses,
+            pitch: SmplPitchParams {
+                gain_idx: gain_idx,
+                filt_idx: filt_idx,
+                blockseg_idx: vd.pp.blockseg_idx,
+                laginds: vd.pp.laginds.clone(),
+            },
+            gains: smpl_gain_params_default(),
+        },
+        stage1: 1,
+        grid: q.grid,
+        qsym: q.stage2,
+        pulse_vec: pulse_vec,
+        gain_q: [0, 0, 0, 0],
+        pitch: vd.pitch.clone(),
+        silent: false,
+    }
+}
