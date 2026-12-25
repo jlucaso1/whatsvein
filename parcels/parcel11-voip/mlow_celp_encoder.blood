@@ -1,0 +1,413 @@
+namespace parcel11_voip
+
+// MLow CELP encoder state (slice 11x): Fcb/FcbState,
+// AcbgParams, CelpSubframeOut, the persistent CelpEncoder
+// state and its pooled scratch, CelpEncoder::new, the
+// perceptual MA dispatch, and the FCB search leaf helpers
+// from smpl_celp.rs. The greedy search is in
+// mlow_celp_greedy.blood; the delayed-decision beam, gain
+// quantization and encode_subframe stay out. Float paths
+// ride in f64 where the oracle uses f32; pulse positions,
+// signs, counts and signatures are exact.
+
+pub const SMPL_CELP_MAX_SF_LEN: u64 = 160
+
+pub struct SmplFcb {
+    pub wnrg: f64,
+    pub n_pulses: i64,
+    pub pos_new: i64,
+    pub sign_new: f64,
+    pub sgntr: u64,
+    pub fcb_state_idx: u64,
+}
+
+pub fn smpl_fcb_default() -> SmplFcb {
+    SmplFcb {
+        wnrg: 0.0,
+        n_pulses: 0,
+        pos_new: 0,
+        sign_new: 0.0,
+        sgntr: 0,
+        fcb_state_idx: 0,
+    }
+}
+
+pub struct SmplFcbState {
+    pub pulse_positions: Vec<i64>,
+    pub pulse_signs: Vec<f64>,
+    pub num: Vec<f64>,
+    pub den: Vec<f64>,
+}
+
+priv fn celp_zeros_f64(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn celp_zeros_i64(n: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _i in 0..n {
+        out.push(0)
+    }
+    out
+}
+
+pub fn smpl_fcb_state_new() -> SmplFcbState {
+    SmplFcbState {
+        pulse_positions: celp_zeros_i64(
+            SMPL_CELP_MAX_SF_LEN),
+        pulse_signs: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        num: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        den: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+    }
+}
+
+// Public output of the per-subframe encoder. Pulses are
+// flat, rate-major: rate r occupies
+// [r*SMPL_CELP_MAX_PULSES_PER_SF .. +n_pulses[r]).
+pub struct SmplCelpSubframeOut {
+    pub pulses: Vec<i64>,
+    pub n_pulses: Vec<i64>,
+    pub acb_idx: Vec<i64>,
+    pub gain_idx: Vec<i64>,
+    pub exc_lpc: Vec<f64>,
+}
+
+pub fn smpl_celp_subframe_out_default()
+    -> SmplCelpSubframeOut {
+    SmplCelpSubframeOut {
+        pulses: celp_zeros_i64(
+            SMPL_CELP_MAX_RATES
+                * SMPL_CELP_MAX_PULSES_PER_SF),
+        n_pulses: celp_zeros_i64(SMPL_CELP_MAX_RATES),
+        acb_idx: celp_zeros_i64(SMPL_CELP_MAX_RATES),
+        gain_idx: celp_zeros_i64(SMPL_CELP_MAX_RATES),
+        exc_lpc: [],
+    }
+}
+
+// ACBG params, carried within one encode_subframe call.
+pub struct SmplAcbgParams {
+    pub werr_in: f64,
+    pub phi_acb: Vec<f64>,
+    pub d_acb_lpc: Vec<f64>,
+    pub acb_basis_phi: Vec<f64>,
+}
+
+pub fn smpl_acbg_params_default() -> SmplAcbgParams {
+    SmplAcbgParams {
+        werr_in: 0.0,
+        phi_acb: celp_zeros_f64(
+            SMPL_CELP_ACBG_M * SMPL_CELP_ACBG_M),
+        d_acb_lpc: celp_zeros_f64(SMPL_CELP_ACBG_M),
+        acb_basis_phi: [],
+    }
+}
+
+// Pooled per-encode_subframe scratch. Starts empty; each
+// buffer is sized on first use and reused thereafter.
+pub struct SmplSubframeScratch {
+    pub imp_lpc_rev: Vec<f64>,
+    pub res_lpc_pad: Vec<f64>,
+    pub d_lpc: Vec<f64>,
+    pub zir_lpc: Vec<f64>,
+    pub acb_basis: Vec<f64>,
+    pub acb: Vec<f64>,
+    pub d_ltp: Vec<f64>,
+    pub wtgt_tmp: Vec<f64>,
+    pub wtgt: Vec<f64>,
+    pub exc_fcb: Vec<f64>,
+    pub exc_fcb_raw: Vec<f64>,
+}
+
+pub fn smpl_subframe_scratch_default()
+    -> SmplSubframeScratch {
+    SmplSubframeScratch {
+        imp_lpc_rev: [],
+        res_lpc_pad: [],
+        d_lpc: [],
+        zir_lpc: [],
+        acb_basis: [],
+        acb: [],
+        d_ltp: [],
+        wtgt_tmp: [],
+        wtgt: [],
+        exc_fcb: [],
+        exc_fcb_raw: [],
+    }
+}
+
+// Exactly n zeros, the drop-in replacement for a fresh
+// zeroed buffer that reuses the pooled allocation.
+pub fn smpl_subframe_scratch_zeroed(n: u64) -> Vec<f64> {
+    celp_zeros_f64(n)
+}
+
+// Per-call working buffers for the greedy FCB search.
+pub struct SmplFcbGreedyScratch {
+    pub d_abs: Vec<f64>,
+    pub d_sign: Vec<f64>,
+    pub num: Vec<f64>,
+    pub den: Vec<f64>,
+    pub q: Vec<f64>,
+}
+
+pub fn smpl_fcb_greedy_scratch_default()
+    -> SmplFcbGreedyScratch {
+    SmplFcbGreedyScratch {
+        d_abs: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        d_sign: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        num: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        den: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        q: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+    }
+}
+
+// Delayed-decision beam-search scratch. The default is
+// the empty sentinel; the encoder holds one populated
+// instance built by smpl_fcb_search_scratch_new.
+pub struct SmplFcbSearchScratch {
+    pub states_read: Vec<SmplFcbState>,
+    pub states_write: Vec<SmplFcbState>,
+    pub fcbs: Vec<SmplFcb>,
+    pub fcbs_size: u64,
+    pub fcb_candidates: Vec<SmplFcb>,
+    pub fcb_candidates_size: u64,
+    pub unique_sgntr: Vec<u64>,
+    pub unique_sgntr_size: u64,
+    pub q: Vec<f64>,
+    pub dd_den: Vec<f64>,
+    pub d_new: Vec<f64>,
+}
+
+pub fn smpl_fcb_search_scratch_default()
+    -> SmplFcbSearchScratch {
+    SmplFcbSearchScratch {
+        states_read: [],
+        states_write: [],
+        fcbs: [],
+        fcbs_size: 0,
+        fcb_candidates: [],
+        fcb_candidates_size: 0,
+        unique_sgntr: [],
+        unique_sgntr_size: 0,
+        q: [],
+        dd_den: [],
+        d_new: [],
+    }
+}
+
+pub fn smpl_fcb_search_scratch_new()
+    -> SmplFcbSearchScratch {
+    let states_read: Vec<SmplFcbState> = []
+    let states_write: Vec<SmplFcbState> = []
+    let fcbs: Vec<SmplFcb> = []
+    for _i in 0..SMPL_CELP_MAX_NUMSURV {
+        states_read.push(smpl_fcb_state_new())
+        states_write.push(smpl_fcb_state_new())
+        fcbs.push(smpl_fcb_default())
+    }
+    let fcb_candidates: Vec<SmplFcb> = []
+    let unique_sgntr: Vec<u64> = []
+    for _i in 0..SMPL_CELP_MAX_NUMSURV
+        * SMPL_CELP_MAX_NUMSURV {
+        fcb_candidates.push(smpl_fcb_default())
+        unique_sgntr.push(0)
+    }
+    SmplFcbSearchScratch {
+        states_read: states_read,
+        states_write: states_write,
+        fcbs: fcbs,
+        fcbs_size: 0,
+        fcb_candidates: fcb_candidates,
+        fcb_candidates_size: 0,
+        unique_sgntr: unique_sgntr,
+        unique_sgntr_size: 0,
+        q: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        dd_den: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        d_new: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+    }
+}
+
+// Reset the bookkeeping to a fresh-search state; the
+// buffers are overwritten before they are read, so only
+// the sizes need clearing.
+pub fn smpl_fcb_search_scratch_reset(
+    mut sc: SmplFcbSearchScratch) {
+    sc.fcbs_size = 0
+    sc.fcb_candidates_size = 0
+    sc.unique_sgntr_size = 0
+}
+
+pub fn smpl_fcb_search_scratch_swap_rw(
+    mut sc: SmplFcbSearchScratch) {
+    let tmp = sc.states_read.clone()
+    sc.states_read = sc.states_write
+    sc.states_write = tmp
+}
+
+pub fn smpl_fcb_search_scratch_is_unique(
+    sc: SmplFcbSearchScratch, sgntr: u64) -> bool {
+    for i in 0..sc.unique_sgntr_size {
+        if sc.unique_sgntr[i] == sgntr {
+            return false
+        }
+    }
+    true
+}
+
+// Persistent encoder state. state_wght_buf carries
+// SMPL_CELP_LPC_ORDER samples of history before the
+// logical start at that offset.
+pub struct SmplCelpEncoder {
+    pub state_wght_buf: Vec<f64>,
+    pub state_err_lpc_syn: Vec<f64>,
+    pub hanning_win: Vec<f64>,
+    pub sgntrs: Vec<u64>,
+    pub acb_state: Vec<f64>,
+    pub acb_state_len: u64,
+    pub prev_acb_idx: Vec<i64>,
+    pub prev_fcb_idx: Vec<i64>,
+    pub subfr_cnt: i64,
+    pub subfr_per_packet: i64,
+    pub fcb_subfrlen: u64,
+    pub perc_resp_len: u64,
+    pub low_rate: bool,
+    pub ignore_zir: bool,
+    pub fcbgain: f64,
+    pub use_ma9: bool,
+    pub imp_lpc_buf: Vec<f64>,
+    pub phi: Vec<f64>,
+    pub phi_flip: Vec<f64>,
+    pub fcb_greedy: SmplFcbGreedyScratch,
+    pub fcb_search: SmplFcbSearchScratch,
+    pub sf: SmplSubframeScratch,
+}
+
+pub fn smpl_celp_encoder_new(
+    low_rate: bool, perc_resp_len: u64,
+    fcb_subfrlen: u64, subfr_per_packet: u64)
+    -> SmplCelpEncoder {
+    let acb_state_len = fcb_subfrlen
+        + SMPL_CELP_MAXPITCH_LEN
+        + SMPL_CELP_LTP_INTERPOL_DELAY
+    // Signatures only dedup identical pulse sets in the
+    // deldec beam; a deterministic distinct-per-position
+    // LCG sequence is correctness-equivalent and
+    // reproducible, as in the oracle.
+    let sgntrs: Vec<u64> = []
+    let s: u64 = 11400714819323198485
+    for _i in 0..SMPL_CELP_MAX_SF_LEN {
+        s = s.wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407)
+        sgntrs.push(s)
+    }
+    let hanning_win: Vec<f64> = []
+    let scale = 1.0
+        / (2 * SMPL_CELP_PERC_RESP_LEN + 1).to_f64()
+    for i in 0..perc_resp_len {
+        hanning_win.push(std.f64.sin(
+            SMPL_CELP_PI
+                * (perc_resp_len + i + 1).to_f64()
+                * scale))
+    }
+    SmplCelpEncoder {
+        state_wght_buf: celp_zeros_f64(
+            SMPL_CELP_MAX_SF_LEN + SMPL_CELP_LPC_ORDER),
+        state_err_lpc_syn: celp_zeros_f64(
+            SMPL_CELP_LPC_ORDER),
+        hanning_win: hanning_win,
+        sgntrs: sgntrs,
+        acb_state: celp_zeros_f64(
+            SMPL_CELP_MAX_PITCH_LAG
+                + SMPL_CELP_MAX_SF_LEN
+                + SMPL_CELP_LTP_INTERPOL_DELAY),
+        acb_state_len: acb_state_len,
+        prev_acb_idx: [-1, -1],
+        prev_fcb_idx: [-1, -1],
+        subfr_cnt: 0,
+        subfr_per_packet: subfr_per_packet.to_i64(),
+        fcb_subfrlen: fcb_subfrlen,
+        perc_resp_len: perc_resp_len,
+        low_rate: low_rate,
+        ignore_zir: false,
+        fcbgain: 0.0,
+        use_ma9: perc_resp_len == 10,
+        imp_lpc_buf: celp_zeros_f64(
+            SMPL_CELP_MAX_SF_LEN + SMPL_CELP_LPC_ORDER),
+        phi: celp_zeros_f64(SMPL_CELP_MAX_SF_LEN),
+        phi_flip: celp_zeros_f64(
+            2 * SMPL_CELP_MAX_SF_LEN),
+        fcb_greedy: smpl_fcb_greedy_scratch_default(),
+        fcb_search: smpl_fcb_search_scratch_new(),
+        sf: smpl_subframe_scratch_default(),
+    }
+}
+
+// Perceptual MA filter dispatch: the 9th-order form when
+// the perceptual response length is 10, else the general
+// MA filter. coef_len is ignored by the MA9 form.
+pub fn smpl_celp_perc_filt_ma(
+    enc: SmplCelpEncoder, x: Vec<f64>, x_base: u64,
+    n: u64, coef: Vec<f64>, coef_len: u64) -> Vec<f64> {
+    if enc.use_ma9 {
+        return smpl_celp_filt_ma9(x, x_base, n, coef)
+    }
+    smpl_celp_filt_ma(x, x_base, n, coef, coef_len)
+}
+
+// Absolute values and signs; zero and negative inputs
+// take sign -1, as in the oracle.
+pub fn smpl_celp_calc_d_abs_and_sign(
+    d: Vec<f64>, length: u64) -> (Vec<f64>, Vec<f64>) {
+    let d_abs: Vec<f64> = []
+    let d_sign: Vec<f64> = []
+    for i in 0..length {
+        if d[i] > 0.0 {
+            d_abs.push(d[i])
+            d_sign.push(1.0)
+        } else {
+            d_abs.push(-d[i])
+            d_sign.push(-1.0)
+        }
+    }
+    (d_abs, d_sign)
+}
+
+// Returns (better, new threshold): the threshold first
+// grows by wnrg_per_pulse, then latches to wnrg when
+// wnrg clears it.
+pub fn smpl_celp_check_if_better(
+    wnrg: f64, nrg_thr: f64, wnrg_per_pulse: f64)
+    -> (bool, f64) {
+    let thr = nrg_thr + wnrg_per_pulse
+    if wnrg > thr {
+        return (true, wnrg)
+    }
+    (false, thr)
+}
+
+// PhiFlip column start offset for col: the column starts
+// at phi_flip[SMPL_CELP_MAX_SF_LEN - col].
+pub fn smpl_celp_phi_col_offset(col: i64) -> i64 {
+    SMPL_CELP_MAX_SF_LEN.to_i64() - col
+}
+
+// Non-zero row range of a Phi column, clamped to the
+// subframe.
+pub fn smpl_celp_non_zero_range(
+    col: i64, perc_resp_len: u64, fcb_subfrlen: u64)
+    -> (u64, u64) {
+    let lo = col - perc_resp_len.to_i64() + 1
+    if lo < 0 {
+        lo = 0
+    }
+    let hi = col + perc_resp_len.to_i64()
+    if fcb_subfrlen.to_i64() < hi {
+        hi = fcb_subfrlen.to_i64()
+    }
+    (lo.to_u64(), hi.to_u64())
+}

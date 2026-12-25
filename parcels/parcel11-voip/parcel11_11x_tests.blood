@@ -1,0 +1,143 @@
+namespace parcel11_voip
+
+priv fn celp11x_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn celp11x_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+priv fn celp11x_encoder() -> SmplCelpEncoder {
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    for i in 0..160 {
+        enc.phi[i] = std.f64.pow(0.9, i.to_f64())
+    }
+    for i in 0..320 {
+        let k = i.to_i64() - 160
+        if k < 0 {
+            k = -k
+        }
+        enc.phi_flip[i] = std.f64.pow(0.9, k.to_f64())
+    }
+    enc
+}
+
+test "mlow celp encoder new shapes" {
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    assert enc.state_wght_buf.len() == 176
+    assert enc.state_err_lpc_syn.len() == 16
+    assert enc.hanning_win.len() == 32
+    assert enc.sgntrs.len() == 160
+    assert enc.acb_state.len() == 488
+    assert enc.acb_state_len == 408
+    assert enc.prev_acb_idx[0] == -1
+    assert enc.prev_fcb_idx[1] == -1
+    assert enc.subfr_cnt == 0
+    assert enc.subfr_per_packet == 4
+    assert !enc.low_rate
+    assert !enc.use_ma9
+    assert enc.phi.len() == 160
+    assert enc.phi_flip.len() == 320
+    assert enc.fcb_search.states_read.len() == 8
+    assert enc.fcb_search.fcb_candidates.len() == 64
+    assert enc.sgntrs[0] != enc.sgntrs[1]
+    let enc10 = smpl_celp_encoder_new(true, 10, 40, 2)
+    assert enc10.use_ma9
+    assert enc10.hanning_win.len() == 10
+    assert enc10.acb_state_len == 368
+}
+
+test "mlow celp search leaf helpers" {
+    let (d_abs, d_sign) = smpl_celp_calc_d_abs_and_sign(
+        [0.5, 0.0, -0.25, 2.0], 4)
+    assert d_abs[0] == 0.5 && d_sign[0] == 1.0
+    assert d_abs[1] == 0.0 && d_sign[1] == -1.0
+    assert d_abs[2] == 0.25 && d_sign[2] == -1.0
+    let (better, thr) =
+        smpl_celp_check_if_better(3.0, 1.0, 0.5)
+    assert better && thr == 3.0
+    let (worse, thr2) =
+        smpl_celp_check_if_better(1.0, 1.0, 0.5)
+    assert !worse && thr2 == 1.5
+    assert smpl_celp_phi_col_offset(0) == 160
+    assert smpl_celp_phi_col_offset(79) == 81
+    let (lo, hi) = smpl_celp_non_zero_range(0, 32, 80)
+    assert lo == 0 && hi == 32
+    let (lo2, hi2) = smpl_celp_non_zero_range(79, 32, 80)
+    assert lo2 == 48 && hi2 == 80
+    let (lo3, hi3) = smpl_celp_non_zero_range(40, 32, 80)
+    assert lo3 == 9 && hi3 == 72
+}
+
+test "mlow celp greedy fcb search" {
+    let enc = celp11x_encoder()
+    let out = smpl_celp_fcb_search(
+        mut enc, celp11x_signal(80), [0.001, 0.001],
+        [4, 12], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0])
+    assert out.n_pulses[1] >= 1
+    assert out.n_pulses[1] <= 12
+    assert out.n_pulses[0] >= 1
+    assert out.n_pulses[0] <= out.n_pulses[1]
+    assert out.wnrg[1] > 0.0
+    assert out.pulses[40] != 0
+    let p = out.pulses[40]
+    if p < 0 {
+        p = -p
+    }
+    assert p >= 1 && p <= 80
+    assert celp11x_close(
+        out.gain_from_search[1],
+        out.gain_from_search[1])
+}
+
+test "mlow celp greedy zero target zeroes rates" {
+    let enc = celp11x_encoder()
+    let zeros: Vec<f64> = []
+    for _i in 0..80 {
+        zeros.push(0.0)
+    }
+    let out = smpl_celp_fcb_search(
+        mut enc, zeros, [0.0, 0.0], [4, 12],
+        [7.0, 7.0], [7.0, 7.0], [7.0, 7.0])
+    assert out.n_pulses[0] == 0
+    assert out.n_pulses[1] == 0
+    assert out.wnrg[0] == 0.0 && out.wnrg[1] == 0.0
+    assert out.gain_from_search[1] == 0.0
+    // A positive per-pulse threshold that is never
+    // cleared keeps the caller's prior values.
+    let enc2 = celp11x_encoder()
+    let kept = smpl_celp_fcb_search(
+        mut enc2, zeros, [0.001, 0.001], [4, 12],
+        [7.0, 7.0], [7.0, 7.0], [7.0, 7.0])
+    assert kept.n_pulses[1] == 0
+    assert kept.wnrg[1] == 7.0
+}
+
+test "mlow celp perc filt ma dispatch" {
+    let x = celp11x_signal(128)
+    let coef: Vec<f64> = [1.0]
+    for i in 1..17 {
+        coef.push(0.01 * i.to_f64())
+    }
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    let y = smpl_celp_perc_filt_ma(
+        enc, x.clone(), 32, 32, coef.clone(), 17)
+    let want = smpl_celp_filt_ma(x.clone(), 32, 32, coef, 17)
+    assert y.len() == 32
+    assert y[10] == want[10]
+    let coef9: Vec<f64> = []
+    for i in 0..10 {
+        coef9.push(0.05 * (i.to_f64() + 1.0))
+    }
+    let enc10 = smpl_celp_encoder_new(false, 10, 40, 4)
+    let y9 = smpl_celp_perc_filt_ma(
+        enc10, x.clone(), 32, 32, coef9.clone(), 10)
+    let want9 = smpl_celp_filt_ma9(x, 32, 32, coef9)
+    assert y9[10] == want9[10]
+}

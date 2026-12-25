@@ -1,0 +1,197 @@
+namespace parcel11_voip
+
+// MLow CELP greedy FCB pulse search (slice 11x):
+// smpl_fcb_search from smpl_celp.rs, complete. Runs over
+// the encoder's phi/phi_flip impulse response and pooled
+// greedy scratch. The delayed-decision beam search, gain
+// quantization and encode_subframe stay out. Float paths
+// ride in f64 where the oracle uses f32; pulse positions,
+// signs and counts are exact.
+
+// Search outcome. pulses is flat, rate-major (FEC then
+// main), SMPL_CELP_MAX_PULSES_PER_SF entries per rate;
+// only the prefix selected by n_pulses belongs to the
+// subframe.
+pub struct SmplFcbSearchOutcome {
+    pub pulses: Vec<i64>,
+    pub n_pulses: Vec<i64>,
+    pub wnrg: Vec<f64>,
+    pub gain_from_search: Vec<f64>,
+    pub fcb_wnrg: Vec<f64>,
+}
+
+// Greedy FCB search. wnrg/gain_from_search/fcb_wnrg
+// carry the caller's prior values in, as in the oracle:
+// a rate whose threshold never turns positive is zeroed,
+// a rate that clears it keeps the latched values, and a
+// rate in between keeps the prior values. The first
+// pulse is always evaluated, even when the main pulse
+// budget is zero.
+pub fn smpl_celp_fcb_search(
+    mut enc: SmplCelpEncoder, d: Vec<f64>,
+    wnrg_per_pulse: Vec<f64>,
+    fcb_pulses_max: Vec<i64>, wnrg_in: Vec<f64>,
+    gain_in: Vec<f64>, fcb_wnrg_in: Vec<f64>)
+    -> SmplFcbSearchOutcome {
+    let fcb_subfrlen = enc.fcb_subfrlen
+    let perc_resp_len = enc.perc_resp_len
+    let pulses: Vec<i64> = []
+    for _i in 0..SMPL_CELP_MAX_RATES
+        * SMPL_CELP_MAX_PULSES_PER_SF {
+        pulses.push(0)
+    }
+    let n_pulses: Vec<i64> = [0, 0]
+    let wnrg = wnrg_in.clone()
+    let gain_from_search = gain_in.clone()
+    let fcb_wnrg = fcb_wnrg_in.clone()
+    let positions: Vec<i64> = []
+    for _i in 0..SMPL_CELP_MAX_PULSES_PER_SF {
+        positions.push(0)
+    }
+    let phi0 = enc.phi[0]
+    let (d_abs, d_sign) =
+        smpl_celp_calc_d_abs_and_sign(d, fcb_subfrlen)
+    for i in 0..fcb_subfrlen {
+        enc.fcb_greedy.d_abs[i] = d_abs[i]
+        enc.fcb_greedy.d_sign[i] = d_sign[i]
+        enc.fcb_greedy.den[i] = phi0 + 0.0000000000000001
+        enc.fcb_greedy.num[i] = d_abs[i]
+    }
+    positions[0] = smpl_celp_get_maxi(
+        enc.fcb_greedy.num.clone(), fcb_subfrlen)
+        .to_i64()
+    let nrg_thr: Vec<f64> = [0.0, 0.0]
+    let p0 = positions[0].to_u64()
+    let ratio = enc.fcb_greedy.num[p0]
+        / enc.fcb_greedy.den[p0]
+    let wnrg_first = enc.fcb_greedy.num[p0] * ratio
+    let (better, thr) = smpl_celp_check_if_better(
+        wnrg_first, nrg_thr[SMPL_CELP_IDX_MAIN],
+        wnrg_per_pulse[SMPL_CELP_IDX_MAIN])
+    nrg_thr[SMPL_CELP_IDX_MAIN] = thr
+    if better {
+        n_pulses[SMPL_CELP_IDX_MAIN] = 1
+        wnrg[SMPL_CELP_IDX_MAIN] = wnrg_first
+        wnrg[SMPL_CELP_IDX_FEC] = wnrg_first
+        gain_from_search[SMPL_CELP_IDX_MAIN] = ratio
+        gain_from_search[SMPL_CELP_IDX_FEC] = ratio
+        fcb_wnrg[SMPL_CELP_IDX_MAIN] =
+            enc.fcb_greedy.den[p0]
+        fcb_wnrg[SMPL_CELP_IDX_FEC] =
+            enc.fcb_greedy.den[p0]
+        if fcb_pulses_max[SMPL_CELP_IDX_FEC] > 0 {
+            n_pulses[SMPL_CELP_IDX_FEC] =
+                n_pulses[SMPL_CELP_IDX_MAIN]
+            wnrg[SMPL_CELP_IDX_FEC] =
+                wnrg[SMPL_CELP_IDX_MAIN]
+            gain_from_search[SMPL_CELP_IDX_FEC] =
+                gain_from_search[SMPL_CELP_IDX_MAIN]
+            fcb_wnrg[SMPL_CELP_IDX_FEC] =
+                fcb_wnrg[SMPL_CELP_IDX_MAIN]
+        }
+    }
+    let pulse_nr: i64 = 1
+    while pulse_nr < fcb_pulses_max[SMPL_CELP_IDX_MAIN] {
+        let position = positions[(pulse_nr - 1).to_u64()]
+        let sgn = enc.fcb_greedy.d_sign[position.to_u64()]
+        for i in 0..fcb_subfrlen {
+            enc.fcb_greedy.num[i] +=
+                enc.fcb_greedy.d_abs[position.to_u64()]
+        }
+        let (nz0, nz1) = smpl_celp_non_zero_range(
+            position, perc_resp_len, fcb_subfrlen)
+        let col_off = smpl_celp_phi_col_offset(position)
+        let d_den: f64 = 0.0
+        let i: i64 = 0
+        while i < pulse_nr - 1 {
+            let pi = positions[i.to_u64()]
+            d_den += enc.phi_flip[(col_off + pi).to_u64()]
+                * enc.fcb_greedy.d_sign[pi.to_u64()]
+            i += 1
+        }
+        d_den *= 2.0 * sgn
+        d_den += enc.phi_flip[(col_off + position).to_u64()]
+        for j in 0..fcb_subfrlen {
+            enc.fcb_greedy.den[j] += d_den
+        }
+        for j in nz0..nz1 {
+            enc.fcb_greedy.den[j] += 2.0 * sgn
+                * enc.fcb_greedy.d_sign[j]
+                * enc.phi_flip[
+                    (col_off + j.to_i64()).to_u64()]
+        }
+        let q = smpl_celp_q(
+            enc.fcb_greedy.num.clone(),
+            enc.fcb_greedy.den.clone(), fcb_subfrlen)
+        for j in 0..fcb_subfrlen {
+            enc.fcb_greedy.q[j] = q[j]
+        }
+        positions[pulse_nr.to_u64()] = smpl_celp_get_maxi(
+            enc.fcb_greedy.q.clone(), fcb_subfrlen)
+            .to_i64()
+        let pp = positions[pulse_nr.to_u64()].to_u64()
+        let (better_main, thr_main) =
+            smpl_celp_check_if_better(
+                enc.fcb_greedy.q[pp],
+                nrg_thr[SMPL_CELP_IDX_MAIN],
+                wnrg_per_pulse[SMPL_CELP_IDX_MAIN])
+        nrg_thr[SMPL_CELP_IDX_MAIN] = thr_main
+        if better_main {
+            n_pulses[SMPL_CELP_IDX_MAIN] = pulse_nr + 1
+            wnrg[SMPL_CELP_IDX_MAIN] = enc.fcb_greedy.q[pp]
+            gain_from_search[SMPL_CELP_IDX_MAIN] =
+                enc.fcb_greedy.num[pp]
+                    / enc.fcb_greedy.den[pp]
+            fcb_wnrg[SMPL_CELP_IDX_MAIN] =
+                enc.fcb_greedy.den[pp]
+        }
+        if fcb_pulses_max[SMPL_CELP_IDX_FEC] >= pulse_nr {
+            let (better_fec, thr_fec) =
+                smpl_celp_check_if_better(
+                    enc.fcb_greedy.q[pp],
+                    nrg_thr[SMPL_CELP_IDX_FEC],
+                    wnrg_per_pulse[SMPL_CELP_IDX_FEC])
+            nrg_thr[SMPL_CELP_IDX_FEC] = thr_fec
+            if better_fec {
+                n_pulses[SMPL_CELP_IDX_FEC] = pulse_nr + 1
+                wnrg[SMPL_CELP_IDX_FEC] =
+                    enc.fcb_greedy.q[pp]
+                gain_from_search[SMPL_CELP_IDX_FEC] =
+                    enc.fcb_greedy.num[pp]
+                        / enc.fcb_greedy.den[pp]
+                fcb_wnrg[SMPL_CELP_IDX_FEC] =
+                    enc.fcb_greedy.den[pp]
+            }
+        }
+        pulse_nr += 1
+    }
+    for r in SMPL_CELP_IDX_FEC..SMPL_CELP_IDX_MAIN + 1 {
+        if nrg_thr[r] > 0.0 {
+            let i: i64 = 0
+            while i < n_pulses[r] {
+                let position = positions[i.to_u64()]
+                if enc.fcb_greedy.d_sign[
+                    position.to_u64()] > 0.0 {
+                    pulses[r * SMPL_CELP_MAX_PULSES_PER_SF
+                        + i.to_u64()] = 1 + position
+                } else {
+                    pulses[r * SMPL_CELP_MAX_PULSES_PER_SF
+                        + i.to_u64()] = -(1 + position)
+                }
+                i += 1
+            }
+        } else {
+            wnrg[r] = 0.0
+            gain_from_search[r] = 0.0
+            fcb_wnrg[r] = 0.0
+            n_pulses[r] = 0
+        }
+    }
+    SmplFcbSearchOutcome {
+        pulses: pulses,
+        n_pulses: n_pulses,
+        wnrg: wnrg,
+        gain_from_search: gain_from_search,
+        fcb_wnrg: fcb_wnrg,
+    }
+}
