@@ -292,3 +292,10 @@ orchestration stay out; the sealed coverage names it.
 - `mlow_lpc_front.blood` - windows, DCT tables/brute_dct,
   BWE, analyze_with_f2, stabilize, LPC interpolation,
   a2nlsf_16.
+VoIP codec body, slice 11ac: MLow analysis shapes and
+leaf helpers. Frame context, candidates and analyze
+entry points stay out; the sealed coverage names it.
+- `mlow_analysis_leaf.blood` - Candidate/FrontEndLsf/
+  VoicedDecision shapes, autocorr, pulse params,
+  rate-control gains, silent candidate, residual,
+  LSF interpolation search, perc weighting.

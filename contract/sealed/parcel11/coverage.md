@@ -920,3 +920,31 @@ real frames.
 - Fixtures are computed by `oracle/seal_11ab.py` from
   `oracle/models_11ab.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ac coverage (appended after P11-3761)
+
+14 checks appended (P11-3762..P11-3775); parcel 11 total
+3775. Analysis tier 1: shapes and leaf helpers.
+
+| Area | Coverage |
+|---|---|
+| Pulse params | C: fixture, empty, sign batches over 15 bits, magnitude runs. |
+| Autocorr/residual | C: order-16 autocorr, residual subframe. |
+| Rate gains/silent | C: zero/small/unit targets over synthetic CC table, silent candidate lens variants. |
+| Interpol search/perc | C: active and inactive voice, UV/V weighting responses. |
+
+## Out, declared
+
+Frame context/subframe runner, voiced/unvoiced
+candidates, analyze internal/frame, orchestration, blob
+load, bit-exact real frames.
+
+## Divergences
+
+- CC/synth tables are explicit inputs. Float paths ride
+  in f64 where the oracle uses f32, so sealed float
+  checks carry the named tolerance ANALYSIS_TOL (1e-9);
+  counts, runs, symbols and indices are exact.
+- Fixtures are computed by `oracle/seal_11ac.py` from
+  `oracle/models_11ac.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
