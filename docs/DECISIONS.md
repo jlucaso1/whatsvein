@@ -2617,3 +2617,33 @@ named tolerance CELP_TOL (1e-9); pulse positions, signs,
 counts and signatures are exact. Gain quantization,
 `encode_subframe`, analysis front end, orchestration and
 live-call proof stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11z declared: MLow CELP gain quantization
+
+Slice 11z appends to parcel 11 after the 11y seal (3719
+checks, P11-0001..P11-3719), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is tiers 5 and 7 of
+`smpl_celp.rs` (the CELP excitation encoder):
+- `smpl_wnrg2`/`smpl_wnrg3` quadratic forms,
+  `quant_gain_uv`, and `fcb_synthesize` signed-pulse
+  expansion.
+- `calc_acb_gain`: ACB basis Phi projection, phi_acb and
+  d_acb_lpc build, rate-distortion codebook search over
+  the LR/HR inv-probability transition row, and the FCB
+  target `d_ltp` build.
+- `calc_gains_v`: joint ACB/FCB voiced gain search over
+  the 3x3 Phi form, gain-step window around the search
+  gain, delta inv-probabilities from the previous FCB
+  index, and the clamped FCB gain return.
+- `smpl_distribute_fcb_surv`: survivor distribution over
+  pulse counts. The ACB codebook accessors already exist
+  as the raw tables sealed in 11w.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; indices,
+pulse positions and survivor counts are exact.
+
+Declared out, honestly: `encode_subframe` (tier 6), the
+analysis front end, decoder/encoder orchestration, and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
