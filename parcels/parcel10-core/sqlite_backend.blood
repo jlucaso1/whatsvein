@@ -7,8 +7,9 @@ namespace parcel10_core
 // 30 s, synchronous NORMAL, 512 KiB page cache, foreign
 // keys on, one writer and one reader). The full multi-table
 // store, migrations and reader pool stay out; this layer
-// carries identities, sessions, sender_keys and
-// group_metadata for one device id.
+// carries identities, sessions, sender_keys, group_metadata
+// and, since slice 10o, prekeys and signed_prekeys for one
+// device id.
 
 pub const SQLITE_BUSY_TIMEOUT_MS: u64 = 30000
 pub const SQLITE_CACHE_SIZE_KIB: u64 = 512
@@ -70,6 +71,8 @@ pub fn sqlite_schema_statements() -> Vec<str> {
         "CREATE TABLE IF NOT EXISTS sessions (address TEXT NOT NULL, record BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (address, device_id))",
         "CREATE TABLE IF NOT EXISTS sender_keys (address TEXT NOT NULL, record BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (address, device_id))",
         "CREATE TABLE IF NOT EXISTS group_metadata (group_jid TEXT NOT NULL, info BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), PRIMARY KEY (group_jid, device_id))",
+        "CREATE TABLE IF NOT EXISTS prekeys (id INTEGER NOT NULL, key BLOB NOT NULL, uploaded BOOLEAN NOT NULL DEFAULT FALSE, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (id, device_id))",
+        "CREATE TABLE IF NOT EXISTS signed_prekeys (id INTEGER NOT NULL, record BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (id, device_id))",
     ]
 }
 
@@ -342,4 +345,323 @@ pub fn sqlite_backend_roundtrip(
     needs { std.sys.Fs } fails { StoreError } {
     sqlite_put_batch(config.clone(), table.clone(), items)?
     sqlite_get_batch(config.clone(), table.clone(), keys)?
+}
+
+// --- Slice 10o: prekey store ---
+
+// The oracle stores prekey ids as `id as i32`, so ids past
+// the i32 range wrap negative in the table and wrap back
+// on read. Mirror the wrap exactly.
+pub fn sqlite_prekey_sql_id(id: u32) -> i64 {
+    if id.to_i64() > 2147483647 {
+        id.to_i64() - 4294967296
+    } else {
+        id.to_i64()
+    }
+}
+
+pub fn sqlite_prekey_id_from_sql(value: i64) -> u32 {
+    if value < 0 {
+        (value + 4294967296).to_u32()
+    } else {
+        value.to_u32()
+    }
+}
+
+// One statement repeated over parameter rows in a single
+// transaction: all or nothing.
+priv fn sqlite_write_rows(
+    config: SqliteConfig, sql: str,
+    rows: Vec<Vec<bsqlite.OwnedVal>>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for row in rows {
+        if failure.is_none() {
+            failure = try {
+                let _ = db.exec_params(sql.clone(), row.clone())?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_store_error(e))
+            }
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+
+priv fn sqlite_blob_cell(
+    value: Option<view bsqlite.OwnedVal>) -> Option<Vec<u8>> {
+    match value {
+        Option.Some(cell) => match cell.as_blob() {
+            Option.Some(bytes) => {
+                let owned: Vec<u8> = []
+                for i in 0..bytes.len {
+                    owned.push(bytes[i])
+                }
+                Option.Some(owned.clone())
+            },
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Store a prekey batch transactionally; duplicate ids in
+// one batch apply in order, so the last write wins, and
+// the uploaded flag lands with the record. An empty batch
+// never touches the file, like the oracle.
+pub fn sqlite_store_prekeys_batch(
+    config: SqliteConfig, keys: Vec<(u32, Vec<u8>)>,
+    uploaded: bool)
+    needs { std.sys.Fs } fails { StoreError } {
+    if keys.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for key in keys {
+        rows.push([
+            bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(key.0)),
+            bsqlite.OwnedVal.blob(key.1.clone()),
+            bsqlite.OwnedVal.Int(if uploaded { 1 } else { 0 }),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "INSERT INTO prekeys (id, key, uploaded, device_id) VALUES (?, ?, ?, ?) ON CONFLICT(id, device_id) DO UPDATE SET key = excluded.key, uploaded = excluded.uploaded",
+        rows)?
+}
+
+pub fn sqlite_load_prekey(
+    config: SqliteConfig, id: u32) -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT key FROM prekeys WHERE id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        sqlite_blob_cell(rows.cell(0, 0))
+    }
+}
+
+// Present-only loads in request order, duplicates included
+// as asked, like the 10m batch model.
+pub fn sqlite_load_prekeys_batch(
+    config: SqliteConfig, ids: Vec<u32>)
+    -> Vec<(u32, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    if ids.is_empty() {
+        return []
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<(u32, Vec<u8>)> = []
+    for id in ids {
+        let rows = try {
+            db.query_params(
+                "SELECT key FROM prekeys WHERE id = ? AND device_id = ?",
+                [bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+                 bsqlite.OwnedVal.Int(config.device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if !rows.rows.is_empty() {
+            match sqlite_blob_cell(rows.cell(0, 0)) {
+                Option.Some(bytes) => out.push((id, bytes.clone())),
+                Option.None => {},
+            }
+        }
+    }
+    out.clone()
+}
+
+// Mark uploaded is update-only: a key consumed between the
+// upload snapshot and this call stays deleted.
+pub fn sqlite_mark_prekeys_uploaded(
+    config: SqliteConfig, ids: Vec<u32>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if ids.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for id in ids {
+        rows.push([
+            bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "UPDATE prekeys SET uploaded = 1 WHERE id = ? AND device_id = ?",
+        rows)?
+}
+
+// Support reader: the oracle writes the uploaded flag but
+// never reads it back for regular prekeys.
+pub fn sqlite_prekey_uploaded(
+    config: SqliteConfig, id: u32) -> Option<bool>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT uploaded FROM prekeys WHERE id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        match rows.cell(0, 0) {
+            Option.Some(cell) => cell.as_bool(),
+            Option.None => Option.None,
+        }
+    }
+}
+
+pub fn sqlite_remove_prekeys_batch(
+    config: SqliteConfig, ids: Vec<u32>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if ids.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for id in ids {
+        rows.push([
+            bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "DELETE FROM prekeys WHERE id = ? AND device_id = ?",
+        rows)?
+}
+
+// Maximum stored prekey id over the wrapped i32 column, or
+// zero when none exist, like the oracle.
+pub fn sqlite_max_prekey_id(
+    config: SqliteConfig) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT MAX(id) FROM prekeys WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    match rows.cell(0, 0) {
+        Option.Some(cell) => match cell.as_i64() {
+            Option.Some(value) => sqlite_prekey_id_from_sql(value),
+            Option.None => 0,
+        },
+        Option.None => 0,
+    }
+}
+
+pub fn sqlite_store_signed_prekey(
+    config: SqliteConfig, id: u32, record: Vec<u8>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config,
+        "INSERT INTO signed_prekeys (id, record, device_id) VALUES (?, ?, ?) ON CONFLICT(id, device_id) DO UPDATE SET record = excluded.record",
+        [[bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+          bsqlite.OwnedVal.blob(record.clone()),
+          bsqlite.OwnedVal.Int(config.device_id)]])?
+}
+
+pub fn sqlite_load_signed_prekey(
+    config: SqliteConfig, id: u32) -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT record FROM signed_prekeys WHERE id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        sqlite_blob_cell(rows.cell(0, 0))
+    }
+}
+
+// Every signed prekey for the device, ordered by the
+// stored (wrapped) id; the oracle leaves order unspecified.
+pub fn sqlite_load_all_signed_prekeys(
+    config: SqliteConfig) -> Vec<(u32, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT id, record FROM signed_prekeys WHERE device_id = ? ORDER BY id",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<(u32, Vec<u8>)> = []
+    for i in 0..rows.rows.len() {
+        let id = match rows.cell(i, 0) {
+            Option.Some(cell) => match cell.as_i64() {
+                Option.Some(value) =>
+                    sqlite_prekey_id_from_sql(value),
+                Option.None => 0,
+            },
+            Option.None => 0,
+        }
+        match sqlite_blob_cell(rows.cell(i, 1)) {
+            Option.Some(bytes) => out.push((id, bytes.clone())),
+            Option.None => {},
+        }
+    }
+    out.clone()
+}
+
+pub fn sqlite_remove_signed_prekey(
+    config: SqliteConfig, id: u32)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config,
+        "DELETE FROM signed_prekeys WHERE id = ? AND device_id = ?",
+        [[bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
+          bsqlite.OwnedVal.Int(config.device_id)]])?
 }
