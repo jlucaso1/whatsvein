@@ -1,0 +1,90 @@
+namespace parcel11_voip
+
+priv fn lsf_test_bytes(seed: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = seed
+    for _i in 0..n {
+        s = (s * 1664525 + 1013904223) & 4294967295
+        out.push(((s >> 16) & 255).to_u8())
+    }
+    out
+}
+
+priv fn lsf_test_u64s(seed: u64, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for b in lsf_test_bytes(seed, n) {
+        out.push(b.to_u64() * 257)
+    }
+    out
+}
+
+priv fn lsf_test_seed() -> SmplLsfSeed {
+    let mean: Vec<f64> = []
+    for i in 0..32 {
+        mean.push(0.05 + i.to_f64() * 0.09)
+    }
+    let min_dist: Vec<f64> = []
+    for _i in 0..34 {
+        min_dist.push(0.01)
+    }
+    let cmf: Vec<u64> = []
+    for i in 0..34 {
+        cmf.push((i % 17) * 1900)
+    }
+    let cmf_cond: Vec<u64> = []
+    for i in 0..36 {
+        cmf_cond.push((i % 18) * 1800)
+    }
+    let min_qi: Vec<u8> = []
+    let max_qi: Vec<u8> = []
+    for _i in 0..1088 {
+        min_qi.push(254)
+        max_qi.push(3)
+    }
+    SmplLsfSeed {
+        rot_8: lsf_test_bytes(7, 8192),
+        rot_cond_8: lsf_test_bytes(11, 1024),
+        st2_all_qlvls_8: lsf_test_bytes(13, 9593),
+        st2_all_qlvl_dcmfs: lsf_test_bytes(17, 9593),
+        st2_min_qi: min_qi,
+        st2_max_qi: max_qi,
+        cb_16: lsf_test_u64s(19, 512),
+        cinv_16: lsf_test_u64s(23, 272),
+        cmf: cmf,
+        cmf_cond: cmf_cond,
+        lsf_sel: [0, 1000, 2000, 0, 1000, 2000, 0, 1000, 2000],
+        lsf_extra: [0, 16000, 32767],
+        mean: mean,
+        min_dist: min_dist,
+        reg_cond: [0.5, 0.25],
+        qstep: [0.1, 0.2, 0.15, 0.25],
+    }
+}
+
+test "mlow lsf seed build" {
+    let built = smpl_lsf_seed_build(lsf_test_seed())
+    assert built.cb.st1.len() == 2
+    assert built.cb.st1[1].cbhalf.len() == 16
+    assert built.cb.st1[1].we.len() == 16
+    assert built.cb.st1[1].bits.len() == 16
+    assert built.cb.st1[1].bits_cond.len() == 17
+    assert built.cb.st2.len() == 2
+    assert built.cb.st2[1][0].len() == 17
+    assert built.cb.st2[1][0][0].num_qlvls[0] == 6
+    assert built.synth.valtables[1][0][0][0].len() == 6
+    assert built.synth.grid16_matrices[0][0].len() == 256
+    assert built.tables.lsf_stage2[1][0][0][0].len() == 7
+    assert built.tables.lsf_extra.len() == 3
+}
+
+test "mlow lsf seed primitives" {
+    let w = smpl_lsf_laroia([
+        0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
+        0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6,
+    ])
+    assert w.len() == 16
+    assert w[0] > 19.0 && w[0] < 21.0
+    let bits = smpl_lsf_cmf_to_bits([0, 16384, 32768])
+    assert bits.len() == 2
+    assert bits[0] > 0.99 && bits[0] < 1.01
+}

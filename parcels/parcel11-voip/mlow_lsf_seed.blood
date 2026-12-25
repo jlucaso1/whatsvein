@@ -1,0 +1,533 @@
+namespace parcel11_voip
+
+// MLow LSF seed build (slice 11r): smpl_lsf_seed.rs
+// complete. ROM reshape, stage-1 codebook expansion
+// (cInv, cbhalf, cbCinv, weighted rotations, Rotcond, bit
+// costs), the stage-2 flat Qlvls/CMF/numBits walk, and
+// assembly of the synth tables, decode tables and
+// codebook, over the seed fields as explicit inputs. Blob
+// load stays out. Float paths ride in f64 where the
+// oracle uses f32, constants at f32 precision.
+
+pub const SMPL_LSF_ORDER: u64 = 16
+pub const SMPL_LSF_CENTROIDS: u64 = 16
+pub const SMPL_LSF_ST2_LEN: u64 = 9593
+
+pub struct SmplLsfSeed {
+    pub rot_8: Vec<u8>,
+    pub rot_cond_8: Vec<u8>,
+    pub st2_all_qlvls_8: Vec<u8>,
+    pub st2_all_qlvl_dcmfs: Vec<u8>,
+    pub st2_min_qi: Vec<u8>,
+    pub st2_max_qi: Vec<u8>,
+    pub cb_16: Vec<u64>,
+    pub cinv_16: Vec<u64>,
+    pub cmf: Vec<u64>,
+    pub cmf_cond: Vec<u64>,
+    pub lsf_sel: Vec<u64>,
+    pub lsf_extra: Vec<u64>,
+    pub mean: Vec<f64>,
+    pub min_dist: Vec<f64>,
+    pub reg_cond: Vec<f64>,
+    pub qstep: Vec<f64>,
+}
+
+pub struct SmplLsfSt1 {
+    pub cbhalf: Vec<Vec<f64>>,
+    pub c_inv: Vec<Vec<f64>>,
+    pub bits_cond: Vec<f64>,
+    pub rotcond: Vec<Vec<Vec<f64>>>,
+    pub cb_cinv: Vec<Vec<f64>>,
+    pub we: Vec<Vec<Vec<f64>>>,
+    pub bits: Vec<f64>,
+    pub wie: Vec<Vec<Vec<f64>>>,
+}
+
+pub struct SmplLsfSt2 {
+    pub num_qlvls: Vec<i64>,
+    pub qlvls: Vec<Vec<f64>>,
+    pub num_bits: Vec<Vec<f64>>,
+}
+
+pub struct SmplLsfCbBuilt {
+    pub st1: Vec<SmplLsfSt1>,
+    pub st2: Vec<Vec<Vec<SmplLsfSt2>>>,
+    pub min_qi: Vec<Vec<Vec<Vec<i64>>>>,
+    pub max_qi: Vec<Vec<Vec<Vec<i64>>>>,
+    pub qstep: Vec<Vec<f64>>,
+    pub mean_v: Vec<f64>,
+    pub mean_uv: Vec<f64>,
+    pub reg_cond: Vec<f64>,
+    pub min_dist_v: Vec<f64>,
+    pub min_dist_uv: Vec<f64>,
+}
+
+pub struct SmplLsfSynthBuilt {
+    pub valtables: Vec<Vec<Vec<Vec<Vec<f64>>>>>,
+    pub centroids: Vec<Vec<Vec<f64>>>,
+    pub matrices: Vec<Vec<Vec<Vec<f64>>>>,
+    pub min_spacing: Vec<Vec<f64>>,
+    pub grid16_w: Vec<Vec<f64>>,
+    pub grid16_alpha: Vec<f64>,
+    pub grid16_matrices: Vec<Vec<Vec<f64>>>,
+}
+
+pub struct SmplLsfTablesBuilt {
+    pub lsf_sel: Vec<Vec<u64>>,
+    pub match1: Vec<u64>,
+    pub match1_alt: Vec<u64>,
+    pub match0: Vec<u64>,
+    pub match0_alt: Vec<u64>,
+    pub lsf_stage2: Vec<Vec<Vec<Vec<Vec<u64>>>>>,
+    pub lsf_extra: Vec<u64>,
+}
+
+pub struct SmplLsfBuilt {
+    pub synth: SmplLsfSynthBuilt,
+    pub tables: SmplLsfTablesBuilt,
+    pub cb: SmplLsfCbBuilt,
+    pub consumed: Vec<u64>,
+}
+
+priv fn lsf_cb_min(voiced: u64) -> f64 {
+    if voiced == 0 { -0.5873777866363525 } else {
+        -0.24721986055374146
+    }
+}
+
+priv fn lsf_cb_scale(voiced: u64) -> f64 {
+    if voiced == 0 { 1.3145164302841295e-05 } else {
+        7.2262291723745875e-06
+    }
+}
+
+priv fn lsf_cinv_min(voiced: u64) -> f64 {
+    if voiced == 0 { -3.5960954846814275e-05 } else {
+        -2.778547968773637e-05
+    }
+}
+
+priv fn lsf_cinv_scale(voiced: u64) -> f64 {
+    if voiced == 0 { 1.8589315642358883e-09 } else {
+        1.2180105812831243e-09
+    }
+}
+
+priv fn lsf_rot_min(voiced: u64) -> f64 {
+    if voiced == 0 { -0.9124832153320312 } else {
+        -0.8455929160118103
+    }
+}
+
+priv fn lsf_rot_scale(voiced: u64) -> f64 {
+    if voiced == 0 { 0.006554048974066973 } else { 0.006925377529114485 }
+}
+
+priv fn lsf_rot_cond_min(voiced: u64) -> f64 {
+    if voiced == 0 { -0.672916054725647 } else {
+        -0.8248211145401001
+    }
+}
+
+priv fn lsf_rot_cond_scale(voiced: u64) -> f64 {
+    if voiced == 0 { 0.005238656420260668 } else {
+        0.006418658420443535
+    }
+}
+
+priv fn lsf_rows_u64(
+    flat: Vec<u64>, outer: u64, inner: u64,
+) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..outer {
+        let row: Vec<u64> = []
+        for j in 0..inner {
+            row.push(flat[i * inner + j] & 65535)
+        }
+        out.push(row)
+    }
+    out
+}
+
+priv fn lsf_rows_f64(
+    flat: Vec<f64>, outer: u64, inner: u64,
+) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for i in 0..outer {
+        let row: Vec<f64> = []
+        for j in 0..inner {
+            row.push(flat[i * inner + j])
+        }
+        out.push(row)
+    }
+    out
+}
+
+priv fn lsf_qi_4d(
+    flat: Vec<u8>) -> Vec<Vec<Vec<Vec<i64>>>> {
+    let out: Vec<Vec<Vec<Vec<i64>>>> = []
+    let p: u64 = 0
+    for _v in 0..2 {
+        let a: Vec<Vec<Vec<i64>>> = []
+        for _lr in 0..2 {
+            let b: Vec<Vec<i64>> = []
+            for _c in 0..17 {
+                let row: Vec<i64> = []
+                for i in 0..16 {
+                    let x = flat[p + i].to_i64()
+                    row.push(if x >= 128 { x - 256 } else { x })
+                }
+                p += 16
+                b.push(row)
+            }
+            a.push(b)
+        }
+        out.push(a)
+    }
+    out
+}
+
+pub fn smpl_lsf_matrix_mult_transp_16(
+    c: Vec<Vec<f64>>, x: Vec<f64>) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for i in 0..16 {
+        y.push(c[0][i] * x[0])
+    }
+    for j in 1..16 {
+        for i in 0..16 {
+            y[i] = y[i] + c[j][i] * x[j]
+        }
+    }
+    y
+}
+
+pub fn smpl_lsf_laroia(lsf: Vec<f64>) -> Vec<f64> {
+    let inv: Vec<f64> = []
+    for _i in 0..17 {
+        inv.push(0.0)
+    }
+    inv[0] = 1.0 / if lsf[0] > 0.001 { lsf[0] } else { 0.001 }
+    for i in 1..16 {
+        let gap = lsf[i] - lsf[i - 1]
+        inv[i] = 1.0 / if gap > 0.001 { gap } else { 0.001 }
+    }
+    let tail = 3.1415927410125732 - lsf[15]
+    inv[16] = 1.0 / if tail > 0.001 { tail } else { 0.001 }
+    let w: Vec<f64> = []
+    for i in 0..16 {
+        w.push(inv[i] + inv[i + 1])
+    }
+    w
+}
+
+pub struct SmplLsfRotWeighted {
+    pub we: Vec<Vec<f64>>,
+    pub wie: Vec<Vec<f64>>,
+}
+
+pub fn smpl_lsf_rot_apply_wght(
+    rot: Vec<Vec<f64>>, lsf: Vec<f64>,
+) -> SmplLsfRotWeighted {
+    let lsfw: Vec<f64> = []
+    for v in smpl_lsf_laroia(lsf) {
+        lsfw.push(std.f64.sqrt(v))
+    }
+    let we: Vec<Vec<f64>> = []
+    let wie: Vec<Vec<f64>> = []
+    for _i in 0..16 {
+        let row: Vec<f64> = []
+        for _j in 0..16 {
+            row.push(0.0)
+        }
+        wie.push(row)
+    }
+    for i in 0..16 {
+        let row: Vec<f64> = []
+        for j in 0..16 {
+            row.push(rot[i][j] * (1.0 / lsfw[j]))
+            wie[j][i] = rot[i][j] * lsfw[j]
+        }
+        we.push(row)
+    }
+    SmplLsfRotWeighted { we: we, wie: wie }
+}
+
+pub fn smpl_lsf_cmf_to_bits(cmf: Vec<u64>) -> Vec<f64> {
+    let den = cmf[cmf.len() - 1].to_f64()
+    let bits: Vec<f64> = []
+    for i in 0..cmf.len() - 1 {
+        let num = (cmf[i + 1].to_i64() - cmf[i].to_i64())
+            .to_f64()
+        bits.push(-std.f64.log2(num / den))
+    }
+    bits
+}
+
+priv fn lsf_unpack8(
+    seed: SmplLsfSeed,
+    base: u64,
+    scale: f64,
+    minimum: f64,
+    cond: bool,
+) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for i in 0..16 {
+        let row: Vec<f64> = []
+        for j in 0..16 {
+            let packed = if cond {
+                seed.rot_cond_8[base + i * 16 + j]
+            } else {
+                seed.rot_8[base + i * 16 + j]
+            }
+            row.push(minimum + packed.to_f64() * scale)
+        }
+        out.push(row)
+    }
+    out
+}
+
+pub fn smpl_lsf_seed_build(seed: SmplLsfSeed) -> SmplLsfBuilt {
+    let mean = lsf_rows_f64(seed.mean.clone(), 2, 16)
+    let min_dist = lsf_rows_f64(seed.min_dist.clone(), 2, 17)
+    let qstep = lsf_rows_f64(seed.qstep.clone(), 2, 2)
+    let cmf = lsf_rows_u64(seed.cmf.clone(), 2, 17)
+    let cmf_cond = lsf_rows_u64(seed.cmf_cond.clone(), 2, 18)
+    let min_qi = lsf_qi_4d(seed.st2_min_qi.clone())
+    let max_qi = lsf_qi_4d(seed.st2_max_qi.clone())
+
+    let st1: Vec<SmplLsfSt1> = []
+    let synth_centroids: Vec<Vec<Vec<f64>>> = []
+    let synth_matrices: Vec<Vec<Vec<Vec<f64>>>> = []
+    let synth_grid16: Vec<Vec<Vec<f64>>> = []
+    for voiced in 0..2 {
+        let c_inv: Vec<Vec<f64>> = []
+        for _i in 0..16 {
+            let row: Vec<f64> = []
+            for _j in 0..16 {
+                row.push(0.0)
+            }
+            c_inv.push(row)
+        }
+        let p: u64 = 0
+        for i in 0..16 {
+            for j in 0..i + 1 {
+                let v = lsf_cinv_min(voiced)
+                    + lsf_cinv_scale(voiced)
+                        * (seed.cinv_16[voiced * 136 + p]
+                            & 65535).to_f64()
+                c_inv[i][j] = v
+                c_inv[j][i] = v
+                p += 1
+            }
+        }
+        let cbhalf: Vec<Vec<f64>> = []
+        let cb_cinv: Vec<Vec<f64>> = []
+        let we_all: Vec<Vec<Vec<f64>>> = []
+        let wie_all: Vec<Vec<Vec<f64>>> = []
+        for c in 0..16 {
+            let lsf_cb: Vec<f64> = []
+            let half: Vec<f64> = []
+            for i in 0..16 {
+                let v = lsf_cb_min(voiced)
+                    + (seed.cb_16[voiced * 256 + c * 16 + i]
+                        & 65535).to_f64()
+                        * lsf_cb_scale(voiced)
+                    + mean[voiced][i]
+                lsf_cb.push(v)
+                half.push(v * 0.5)
+            }
+            cbhalf.push(half)
+            cb_cinv.push(smpl_lsf_matrix_mult_transp_16(
+                c_inv.clone(), lsf_cb.clone()))
+            let rot = lsf_unpack8(
+                seed.clone(),
+                voiced * 4096 + c * 256,
+                lsf_rot_scale(voiced),
+                lsf_rot_min(voiced),
+                false,
+            )
+            let weighted = smpl_lsf_rot_apply_wght(rot, lsf_cb)
+            we_all.push(weighted.we)
+            wie_all.push(weighted.wie)
+        }
+        let rotcond: Vec<Vec<Vec<f64>>> = []
+        for lr in 0..2 {
+            rotcond.push(lsf_unpack8(
+                seed.clone(),
+                voiced * 512 + lr * 256,
+                lsf_rot_cond_scale(voiced),
+                lsf_rot_cond_min(voiced),
+                true,
+            ))
+        }
+        st1.push(SmplLsfSt1 {
+            cbhalf: cbhalf.clone(),
+            c_inv: c_inv,
+            bits_cond: smpl_lsf_cmf_to_bits(
+                cmf_cond[voiced].clone()),
+            rotcond: rotcond.clone(),
+            cb_cinv: cb_cinv,
+            we: we_all.clone(),
+            bits: smpl_lsf_cmf_to_bits(cmf[voiced].clone()),
+            wie: wie_all,
+        })
+        synth_centroids.push(cbhalf)
+        synth_matrices.push(we_all)
+        let grid16_lr: Vec<Vec<f64>> = []
+        for lr in 0..2 {
+            let flat: Vec<f64> = []
+            for row in rotcond[lr].clone() {
+                for v in row {
+                    flat.push(v)
+                }
+            }
+            grid16_lr.push(flat)
+        }
+        synth_grid16.push(grid16_lr)
+    }
+
+    let qlvls_flat: Vec<f64> = []
+    for _i in 0..9593 {
+        qlvls_flat.push(0.0)
+    }
+    let numqlvls: Vec<Vec<Vec<Vec<i64>>>> = []
+    let qoff: Vec<Vec<Vec<Vec<u64>>>> = []
+    let cmf_slices: Vec<Vec<Vec<Vec<Vec<u64>>>>> = []
+    let numbits: Vec<Vec<Vec<Vec<Vec<f64>>>>> = []
+    let q_ptr: u64 = 0
+    let q8_ptr: u64 = 0
+    let dcmf_ptr: u64 = 0
+    for voiced in 0..2 {
+        let nq_v: Vec<Vec<Vec<i64>>> = []
+        let qoff_v: Vec<Vec<Vec<u64>>> = []
+        let cmf_v: Vec<Vec<Vec<Vec<u64>>>> = []
+        let nb_v: Vec<Vec<Vec<Vec<f64>>>> = []
+        for lr in 0..2 {
+            let nq_lr: Vec<Vec<i64>> = []
+            let qoff_lr: Vec<Vec<u64>> = []
+            let cmf_lr: Vec<Vec<Vec<u64>>> = []
+            let nb_lr: Vec<Vec<Vec<f64>>> = []
+            for c in 0..17 {
+                let step = qstep[voiced][lr]
+                if c == 16 {
+                    step = step * 0.8999999761581421
+                }
+                let nq_c: Vec<i64> = []
+                let qoff_c: Vec<u64> = []
+                let cmf_c: Vec<Vec<u64>> = []
+                let nb_c: Vec<Vec<f64>> = []
+                for i in 0..16 {
+                    let lo = min_qi[voiced][lr][c][i]
+                    let hi = max_qi[voiced][lr][c][i]
+                    let num = hi - lo + 1
+                    nq_c.push(num)
+                    qoff_c.push(q_ptr)
+                    for lvl in 0..num.to_u64() {
+                        let q8 = seed.st2_all_qlvls_8[q8_ptr]
+                            .to_f64()
+                        qlvls_flat[q_ptr] = (-0.44999998807907104
+                            + 0.0034478905145078897 * q8
+                            + lvl.to_f64() + lo.to_f64())
+                            * step
+                        q_ptr += 1
+                        q8_ptr += 1
+                    }
+                    let dcmf: Vec<u8> = []
+                    for k in 0..num.to_u64() {
+                        dcmf.push(
+                            seed.st2_all_qlvl_dcmfs[dcmf_ptr + k])
+                    }
+                    let row_cmf = smpl_dcmf_to_cmf(dcmf)
+                    nb_c.push(smpl_lsf_cmf_to_bits(
+                        row_cmf.clone()))
+                    cmf_c.push(row_cmf)
+                    dcmf_ptr += num.to_u64()
+                }
+                nq_lr.push(nq_c)
+                qoff_lr.push(qoff_c)
+                cmf_lr.push(cmf_c)
+                nb_lr.push(nb_c)
+            }
+            nq_v.push(nq_lr)
+            qoff_v.push(qoff_lr)
+            cmf_v.push(cmf_lr)
+            nb_v.push(nb_lr)
+        }
+        numqlvls.push(nq_v)
+        qoff.push(qoff_v)
+        cmf_slices.push(cmf_v)
+        numbits.push(nb_v)
+    }
+
+    let st2: Vec<Vec<Vec<SmplLsfSt2>>> = []
+    let valtables: Vec<Vec<Vec<Vec<Vec<f64>>>>> = []
+    for voiced in 0..2 {
+        let st2_v: Vec<Vec<SmplLsfSt2>> = []
+        let vt_v: Vec<Vec<Vec<Vec<f64>>>> = []
+        for lr in 0..2 {
+            let st2_lr: Vec<SmplLsfSt2> = []
+            let vt_lr: Vec<Vec<Vec<f64>>> = []
+            for c in 0..17 {
+                let qlvls: Vec<Vec<f64>> = []
+                for i in 0..16 {
+                    let n = numqlvls[voiced][lr][c][i].to_u64()
+                    let off = qoff[voiced][lr][c][i]
+                    let row: Vec<f64> = []
+                    for k in 0..n {
+                        row.push(qlvls_flat[off + k])
+                    }
+                    qlvls.push(row)
+                }
+                st2_lr.push(SmplLsfSt2 {
+                    num_qlvls: numqlvls[voiced][lr][c].clone(),
+                    qlvls: qlvls.clone(),
+                    num_bits: numbits[voiced][lr][c].clone(),
+                })
+                vt_lr.push(qlvls)
+            }
+            st2_v.push(st2_lr)
+            vt_v.push(vt_lr)
+        }
+        st2.push(st2_v)
+        valtables.push(vt_v)
+    }
+
+    let extra: Vec<u64> = []
+    for v in seed.lsf_extra.clone() {
+        extra.push(v & 65535)
+    }
+    SmplLsfBuilt {
+        synth: SmplLsfSynthBuilt {
+            valtables: valtables,
+            centroids: synth_centroids,
+            matrices: synth_matrices,
+            min_spacing: [min_dist[1].clone(),
+                min_dist[0].clone()],
+            grid16_w: [mean[1].clone(), mean[0].clone()],
+            grid16_alpha: seed.reg_cond.clone(),
+            grid16_matrices: synth_grid16,
+        },
+        tables: SmplLsfTablesBuilt {
+            lsf_sel: lsf_rows_u64(seed.lsf_sel.clone(), 3, 3),
+            match1: cmf_cond[1].clone(),
+            match1_alt: cmf_cond[0].clone(),
+            match0: cmf[0].clone(),
+            match0_alt: cmf[1].clone(),
+            lsf_stage2: cmf_slices,
+            lsf_extra: extra,
+        },
+        cb: SmplLsfCbBuilt {
+            st1: st1,
+            st2: st2,
+            min_qi: min_qi,
+            max_qi: max_qi,
+            qstep: qstep,
+            mean_v: mean[1].clone(),
+            mean_uv: mean[0].clone(),
+            reg_cond: seed.reg_cond.clone(),
+            min_dist_v: min_dist[1].clone(),
+            min_dist_uv: min_dist[0].clone(),
+        },
+        consumed: [q_ptr, q8_ptr, dcmf_ptr],
+    }
+}
