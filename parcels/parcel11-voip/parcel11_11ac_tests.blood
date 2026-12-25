@@ -1,0 +1,106 @@
+namespace parcel11_voip
+
+priv fn ana11ac_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn ana11ac_cc() -> SmplCcTables {
+    let gain_recon: Vec<i64> = []
+    for i in 0..512 {
+        gain_recon.push(((i * 37) % 2001).to_i64() - 1000)
+    }
+    SmplCcTables {
+        nrgres_gain4: [],
+        nrgres_gain2: [],
+        nrgres_shape2: [],
+        nrgres_shape4: [],
+        fcbg_offset: [],
+        acbgains_hr: [],
+        acbgains_lr: [],
+        fcbgains_v: [],
+        fcbgains_v_delta: [],
+        acbgains_cb_hr_q14: [],
+        acbgains_cb_lr_q14: [],
+        gain_recon: gain_recon,
+        gain_recon_base: 996848,
+        n_pulse_cmfs: [],
+        split_cmfs: [],
+        runlen: [],
+    }
+}
+
+test "mlow analysis pulse params" {
+    let pulse: Vec<i64> = []
+    for _i in 0..320 {
+        pulse.push(0)
+    }
+    pulse[0] = 1
+    pulse[3] = -2
+    pulse[79] = 1
+    pulse[80] = -1
+    pulse[160] = 3
+    pulse[200] = -1
+    pulse[319] = 1
+    let pp = smpl_build_pulse_params(pulse)
+    assert pp.total == 10
+    assert pp.subfr[0] == 4
+    assert pp.mag_runs[1] == 3
+    assert pp.mag_runs[9] == 79
+    assert pp.sign_syms[0].sym == 85
+    assert pp.sign_syms[0].nbits == 7
+}
+
+test "mlow analysis rate gains and silent" {
+    let gains = smpl_rate_control_gains(ana11ac_cc(), 0.0)
+    assert gains.gain_main == 0
+    assert gains.gain_q == -1408640
+    let lens: Vec<u64> = []
+    for _i in 0..16 {
+        lens.push(8)
+    }
+    let cand = smpl_silent_internal(lens, ana11ac_cc())
+    assert cand.silent
+    assert cand.qsym[0] == 4
+    assert cand.ip.gains.nrg_res[0] == -1
+    assert !cand.pitch.voiced
+}
+
+test "mlow analysis autocorr residual search" {
+    let r = smpl_analysis_autocorr(
+        ana11ac_signal(80), 2)
+    assert r[0] > 0.0
+    let lsf: Vec<f64> = []
+    for i in 0..16 {
+        lsf.push((i + 1).to_f64() * SMPL_LPC_PI / 17.0)
+    }
+    let out = smpl_lsf_interpol_search(
+        lsf, [], ana11ac_signal(336), true)
+    assert out.interpol_idx == 0
+    assert std.f64.abs(out.res_lpc[0]
+        - 0.7399999999999113) < 0.000000001
+}
+
+test "mlow analysis perc corrs to wght" {
+    let corrs: Vec<Vec<f64>> = []
+    for _sf in 0..4 {
+        let row = ana11ac_signal(33)
+        for i in 0..33 {
+            if row[i] < 0.0 {
+                row[i] = -row[i]
+            }
+            row[i] += 0.01
+        }
+        corrs.push(row)
+    }
+    let wght = smpl_perc_corrs_to_wght(
+        corrs, [-0.55, -0.6], 32)
+    assert wght.len() == 4
+    assert wght[0][0] == 1.0
+    assert std.f64.abs(wght[0][1]
+        - -0.2080246194558757) < 0.000000001
+}

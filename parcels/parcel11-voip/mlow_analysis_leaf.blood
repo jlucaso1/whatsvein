@@ -1,0 +1,350 @@
+namespace parcel11_voip
+
+// MLow analysis shapes and leaf helpers (slice 11ac):
+// tier 1 of analysis.rs. Candidate/FrontEndLsf/
+// VoicedDecision shapes over the sealed params, pitch
+// synth shape, autocorr, pulse-param build, rate-control
+// gains and silent candidate over explicit tables,
+// residual subframe, LSF interpolation search, and
+// perceptual-correlation weighting. The frame context,
+// candidates and analyze entry points stay out. Float
+// paths ride in f64 where the oracle uses f32; pulse
+// counts, runs, symbols and indices are exact.
+
+pub const SMPL_ANALYSIS_ORDER: u64 = 16
+pub const SMPL_ANALYSIS_INTF_LEN: u64 = 320
+pub const SMPL_ANALYSIS_SUBFR_LEN: u64 = 80
+pub const SMPL_ANALYSIS_SUBFR_COUNT: u64 = 4
+pub const SMPL_ANALYSIS_PERC_R_LEN: u64 = 33
+pub const SMPL_ANALYSIS_LPC_HIST_LEN: u64 = 144
+pub const SMPL_ANALYSIS_LPC_PRE: u64 = 96
+pub const SMPL_ANALYSIS_LSF_SURV: u64 = 6
+pub const SMPL_ANALYSIS_WINNEXT_WB_LEN: u64 = 32
+pub const SMPL_ANALYSIS_LSF_RDW_ADJ: f64 = 1.1952286
+pub const SMPL_ANALYSIS_MAIN_BIT_RATE: i64 = 20000
+pub const SMPL_ANALYSIS_COMPLEXITY: i64 = 8
+pub const SMPL_ANALYSIS_VOICED_NORM_GAIN: f64 = 1.0
+
+pub struct SmplPitchSynth {
+    pub voiced: bool,
+    pub lag_subfr: Vec<f64>,
+    pub norm_gain: f64,
+}
+
+pub fn smpl_unvoiced_pitch() -> SmplPitchSynth {
+    SmplPitchSynth {
+        voiced: false,
+        lag_subfr: [0.0, 0.0, 0.0, 0.0],
+        norm_gain: 0.0,
+    }
+}
+
+pub struct SmplCandidate {
+    pub ip: SmplInternalParams,
+    pub stage1: i64,
+    pub grid: i64,
+    pub qsym: Vec<i64>,
+    pub pulse_vec: Vec<i64>,
+    pub gain_q: Vec<i64>,
+    pub pitch: SmplPitchSynth,
+    pub silent: bool,
+}
+
+pub struct SmplFrontEndLsf {
+    pub a: Vec<f64>,
+    pub nlsf: Vec<f64>,
+    pub prev_lsfq: Vec<f64>,
+    pub prev_voiced: bool,
+    pub intf: u64,
+}
+
+pub struct SmplVoicedDecision {
+    pub pp: SmplPitchParams,
+    pub pitch: SmplPitchSynth,
+}
+
+pub fn smpl_analysis_autocorr(
+    x: Vec<f64>, order: u64) -> Vec<f64> {
+    let r: Vec<f64> = []
+    for lag in 0..order + 1 {
+        let s: f64 = 0.0
+        for i in lag..x.len() {
+            s += x[i] * x[i - lag]
+        }
+        r.push(s)
+    }
+    r
+}
+
+// Pulse train to wire params: per-subframe counts,
+// magnitude runs (extra magnitude as zero runs) and
+// sign raw symbols batched MSB-first, 15 bits each.
+pub fn smpl_build_pulse_params(
+    pulse: Vec<i64>) -> SmplPulseParams {
+    let pos_per = SMPL_ANALYSIS_INTF_LEN / 4
+    let subfr: Vec<i64> = []
+    for sf in 0..4 {
+        let s: i64 = 0
+        for n in sf * pos_per..(sf + 1) * pos_per {
+            if pulse[n] < 0 {
+                s += -pulse[n]
+            } else {
+                s += pulse[n]
+            }
+        }
+        subfr.push(s)
+    }
+    let total: i64 = 0
+    for sf in 0..4 {
+        total += subfr[sf]
+    }
+    let mag_runs: Vec<i64> = []
+    let signs: Vec<i64> = []
+    for sf in 0..4 {
+        if subfr[sf] > 0 {
+            let base_pos = pos_per * sf
+            let run_pos = base_pos.to_i64()
+            let first = true
+            for p in base_pos..base_pos + pos_per {
+                let magv = pulse[p]
+                if magv != 0 {
+                    let mag = magv
+                    if mag < 0 {
+                        mag = -mag
+                    }
+                    let m: i64 = 0
+                    if first {
+                        m = p.to_i64() - base_pos.to_i64()
+                    } else {
+                        m = p.to_i64() - run_pos
+                    }
+                    mag_runs.push(m)
+                    run_pos = p.to_i64()
+                    if mag > 1 {
+                        for _i in 0..(mag - 1).to_u64() {
+                            mag_runs.push(0)
+                        }
+                    }
+                    if magv < 0 {
+                        signs.push(-1)
+                    } else {
+                        signs.push(1)
+                    }
+                    first = false
+                }
+            }
+        }
+    }
+    let sign_syms: Vec<SmplRawSym> = []
+    let p: u64 = 0
+    while p < signs.len() {
+        let nbits = signs.len() - p
+        if nbits > 15 {
+            nbits = 15
+        }
+        let sym: u64 = 0
+        for q in 0..nbits {
+            if signs[p + q] > 0 {
+                sym += 1 << (nbits - 1 - q)
+            }
+        }
+        sign_syms.push(SmplRawSym {
+            sym: sym,
+            nbits: nbits,
+        })
+        p += nbits
+    }
+    SmplPulseParams {
+        total: total,
+        subfr: subfr,
+        mag_runs: mag_runs,
+        sign_syms: sign_syms,
+    }
+}
+
+pub struct SmplRateControlGains {
+    pub gain_main: i64,
+    pub gain_delta: i64,
+    pub gain_q: i64,
+}
+
+// (gainMain, gainDelta, reconstructed gainQ) whose
+// linear gain is closest to the target.
+pub fn smpl_rate_control_gains(
+    cc: SmplCcTables, target_linear: f64)
+    -> SmplRateControlGains {
+    let cb1 = smpl_cc_nrg_step(cc.clone(), 2)
+    let best_d: f64 = 1e30
+    let bgm: i64 = 0
+    let bgd: i64 = 0
+    let bgq: i64 = 0
+    for gm in 0..84 {
+        let base7 = gm.to_i64() * cb1 - 1392640
+        for gd in 0..98 {
+            let cbv = smpl_cc_gain_recon(
+                cc.clone(), true, (4 * gd).to_i64())
+            let gq = base7 + (cbv << 4)
+            let d = std.f64.abs(
+                smpl_gain_lin(gq) - target_linear)
+            if d < best_d {
+                best_d = d
+                bgm = gm.to_i64()
+                bgd = gd.to_i64()
+                bgq = gq
+            }
+        }
+    }
+    SmplRateControlGains {
+        gain_main: bgm,
+        gain_delta: bgd,
+        gain_q: bgq,
+    }
+}
+
+// Silent internal frame: mid-range stage2 symbols from
+// the synth value-table lengths, lowest encodable gain.
+pub fn smpl_silent_internal(
+    synth_val_lens: Vec<u64>, cc: SmplCcTables)
+    -> SmplCandidate {
+    let sym: Vec<i64> = []
+    for k in 0..16 {
+        sym.push((synth_val_lens[k] / 2).to_i64())
+    }
+    let gains = smpl_rate_control_gains(cc, 0.0)
+    let pulse_vec: Vec<i64> = []
+    for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+        pulse_vec.push(0)
+    }
+    SmplCandidate {
+        ip: SmplInternalParams {
+            lsf: SmplLsfParams {
+                stage1: 0,
+                grid: 0,
+                stage2: sym.clone(),
+                extra: 0,
+            },
+            pulses: smpl_pulse_params_default(),
+            pitch: smpl_pitch_params_default(),
+            gains: SmplGainParams {
+                gain_main: gains.gain_main,
+                gain_delta: gains.gain_delta,
+                nrg_res: [-1, -1, -1, -1],
+            },
+        },
+        stage1: 0,
+        grid: 0,
+        qsym: sym,
+        pulse_vec: pulse_vec,
+        gain_q: [0, 0, 0, 0],
+        pitch: smpl_unvoiced_pitch(),
+        silent: true,
+    }
+}
+
+// One-subframe residual under the interpolated
+// predcoef; win_n carries ORDER lead history.
+pub fn smpl_analysis_residual_subfr(
+    a_syn: Vec<f64>, win_n: Vec<f64>, sf: u64)
+    -> Vec<f64> {
+    let res: Vec<f64> = []
+    for n in 0..SMPL_ANALYSIS_SUBFR_LEN {
+        let idx = SMPL_ANALYSIS_ORDER
+            + sf * SMPL_ANALYSIS_SUBFR_LEN + n
+        let acc = win_n[idx]
+        for j in 1..SMPL_ANALYSIS_ORDER + 1 {
+            acc += a_syn[j] * win_n[idx - j]
+        }
+        res.push(acc)
+    }
+    res
+}
+
+pub struct SmplLsfInterpolSearchOutcome {
+    pub predcoefs: Vec<Vec<f64>>,
+    pub res_lpc: Vec<f64>,
+    pub interpol_idx: i64,
+}
+
+// Interpolation idx 0, and idx 1 when it lowers the
+// summed residual RMS by the 0.998 margin. Inactive
+// voice pins idx 0.
+pub fn smpl_lsf_interpol_search(
+    brec: Vec<f64>, prev_lsfq: Vec<f64>,
+    win_n: Vec<f64>, coded_as_active_voice: bool)
+    -> SmplLsfInterpolSearchOutcome {
+    let pc0 = smpl_lpc_interpol_idx(
+        brec.clone(), prev_lsfq.clone(), 0)
+    let res0: Vec<f64> = []
+    for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+        res0.push(0.0)
+    }
+    let rms0: f64 = 0.0
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let r = smpl_analysis_residual_subfr(
+            pc0.predcoefs[sf].clone(), win_n.clone(), sf)
+        let nrg: f64 = 0.0
+        for i in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            res0[sf * SMPL_ANALYSIS_SUBFR_LEN + i] = r[i]
+            nrg += r[i] * r[i]
+        }
+        rms0 += std.f64.sqrt(nrg + 1e-30)
+    }
+    if !coded_as_active_voice {
+        return SmplLsfInterpolSearchOutcome {
+            predcoefs: pc0.predcoefs,
+            res_lpc: res0,
+            interpol_idx: 0,
+        }
+    }
+    let pc1 = smpl_lpc_interpol_idx(
+        brec.clone(), prev_lsfq.clone(), 1)
+    let res1: Vec<f64> = []
+    for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+        res1.push(0.0)
+    }
+    let rms1: f64 = 0.0
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let r = smpl_analysis_residual_subfr(
+            pc1.predcoefs[sf].clone(), win_n.clone(), sf)
+        let nrg: f64 = 0.0
+        for i in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            res1[sf * SMPL_ANALYSIS_SUBFR_LEN + i] = r[i]
+            nrg += r[i] * r[i]
+        }
+        rms1 += std.f64.sqrt(nrg + 1e-30)
+    }
+    if rms1 < rms0 * 0.998 {
+        return SmplLsfInterpolSearchOutcome {
+            predcoefs: pc1.predcoefs,
+            res_lpc: res1,
+            interpol_idx: 1,
+        }
+    }
+    SmplLsfInterpolSearchOutcome {
+        predcoefs: pc0.predcoefs,
+        res_lpc: res0,
+        interpol_idx: 0,
+    }
+}
+
+// One weighting response per subframe from perceptual
+// correlations; rows are 32 wide, resp_len active.
+pub fn smpl_perc_corrs_to_wght(
+    corrs: Vec<Vec<f64>>, emph: Vec<f64>,
+    resp_len: u64) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let response: Vec<f64> = []
+        for _i in 0..32 {
+            response.push(0.0)
+        }
+        let vals = smpl_perc_ac2a(
+            corrs[sf].clone(), SMPL_ANALYSIS_PERC_R_LEN,
+            emph[0], resp_len, SMPL_PERC_REG)
+        for i in 0..resp_len {
+            response[i] = vals[i]
+        }
+        out.push(response)
+    }
+    out
+}
