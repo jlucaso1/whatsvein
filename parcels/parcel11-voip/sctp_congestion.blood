@@ -1,0 +1,299 @@
+namespace parcel11_voip
+
+// SCTP congestion control and retransmission (RFC 4960,
+// slice 11i): initial window, slow start, congestion
+// avoidance with partial bytes acked, SACK gap processing
+// with miss indications, fast retransmit, RTO estimation
+// with Karn's algorithm, and timeout collapse, over
+// explicit outstanding-data state. Multihoming is out.
+
+pub const SCTP_RTO_INITIAL_MS: u64 = 3000
+pub const SCTP_RTO_MIN_MS: u64 = 1000
+pub const SCTP_RTO_MAX_MS: u64 = 60000
+pub const SCTP_FAST_RETRANSMIT_MISSES: u64 = 4
+
+pub struct SctpOutstanding {
+    pub tsn: u64,
+    pub bytes: u64,
+    pub sent_ms: u64,
+    pub miss_indications: u64,
+    pub retransmitted: bool,
+}
+
+pub struct SctpCongestion {
+    pub mtu: u64,
+    pub cwnd: u64,
+    pub ssthresh: u64,
+    pub partial_bytes_acked: u64,
+    pub flight_size: u64,
+    pub peer_rwnd: u64,
+    pub srtt_ms: u64,
+    pub rttvar_ms: u64,
+    pub rto_ms: u64,
+    pub has_rtt: bool,
+    pub outstanding: Vec<SctpOutstanding>,
+    pub last_cumulative_tsn: u64,
+    pub has_cumulative: bool,
+}
+
+pub struct SctpCongestionOutcome {
+    pub congestion: SctpCongestion,
+    pub action: str,
+    pub retransmit: Vec<u64>,
+    pub bytes_acked: u64,
+}
+
+pub fn sctp_congestion_new(
+    mtu: u64, peer_rwnd: u64,
+) -> SctpCongestion {
+    let four_mtu = 4 * mtu
+    let floor = if 2 * mtu > 4380 { 2 * mtu } else { 4380 }
+    let cwnd = if four_mtu < floor { four_mtu } else { floor }
+    SctpCongestion {
+        mtu,
+        cwnd,
+        ssthresh: peer_rwnd,
+        partial_bytes_acked: 0,
+        flight_size: 0,
+        peer_rwnd,
+        srtt_ms: 0,
+        rttvar_ms: 0,
+        rto_ms: SCTP_RTO_INITIAL_MS,
+        has_rtt: false,
+        outstanding: [],
+        last_cumulative_tsn: 0,
+        has_cumulative: false,
+    }
+}
+
+// Send window: the smaller of cwnd and peer rwnd, minus
+// what is already in flight.
+pub fn sctp_congestion_can_send(
+    congestion: SctpCongestion, bytes: u64,
+) -> bool {
+    let window = if congestion.cwnd < congestion.peer_rwnd {
+        congestion.cwnd
+    } else {
+        congestion.peer_rwnd
+    }
+    congestion.flight_size + bytes <= window
+        || congestion.flight_size == 0
+}
+
+pub fn sctp_congestion_on_send(
+    congestion: SctpCongestion, tsn: u64, bytes: u64,
+    now_ms: u64,
+) -> SctpCongestion {
+    let out = congestion.clone()
+    out.outstanding.push(SctpOutstanding {
+        tsn,
+        bytes,
+        sent_ms: now_ms,
+        miss_indications: 0,
+        retransmitted: false,
+    })
+    out.flight_size += bytes
+    out
+}
+
+priv fn sctp_congestion_outcome(
+    congestion: SctpCongestion, action: str,
+    retransmit: Vec<u64>, bytes_acked: u64,
+) -> SctpCongestionOutcome {
+    SctpCongestionOutcome {
+        congestion: congestion.clone(),
+        action: action.clone(),
+        retransmit: retransmit.clone(),
+        bytes_acked,
+    }
+}
+
+priv fn sctp_rto_clamp(value: u64) -> u64 {
+    if value < SCTP_RTO_MIN_MS {
+        SCTP_RTO_MIN_MS
+    } else if value > SCTP_RTO_MAX_MS {
+        SCTP_RTO_MAX_MS
+    } else {
+        value
+    }
+}
+
+// RFC 4960 RTO estimator: alpha 1/8, beta 1/4, integer ms.
+pub fn sctp_congestion_rtt_sample(
+    congestion: SctpCongestion, sample_ms: u64,
+) -> SctpCongestion {
+    let out = congestion.clone()
+    if !out.has_rtt {
+        out.srtt_ms = sample_ms
+        out.rttvar_ms = sample_ms / 2
+        out.has_rtt = true
+    } else {
+        let diff = if out.srtt_ms > sample_ms {
+            out.srtt_ms - sample_ms
+        } else {
+            sample_ms - out.srtt_ms
+        }
+        out.rttvar_ms = (3 * out.rttvar_ms + diff) / 4
+        out.srtt_ms = (7 * out.srtt_ms + sample_ms) / 8
+    }
+    out.rto_ms = sctp_rto_clamp(
+        out.srtt_ms + 4 * out.rttvar_ms)
+    out
+}
+
+priv fn sctp_tsn_before_eq_local(a: u64, b: u64) -> bool {
+    a == b || sctp_tsn_before(a, b)
+}
+
+priv fn sctp_tsn_acked(
+    tsn: u64, cumulative: u64,
+    gap_blocks: Vec<(u64, u64)>,
+) -> bool {
+    if sctp_tsn_before_eq_local(tsn, cumulative) {
+        return true
+    }
+    for block in gap_blocks {
+        if sctp_tsn_before_eq_local(cumulative + block.0, tsn)
+            && sctp_tsn_before_eq_local(tsn, cumulative + block.1) {
+            return true
+        }
+    }
+    false
+}
+
+// Process one SACK: advance the cumulative TSN, apply gap
+// blocks, count miss indications for TSNs reported missing
+// below a gap block, grow cwnd, sample RTT (Karn: never
+// from a retransmitted chunk), and fast-retransmit any
+// TSN reaching four miss indications.
+pub fn sctp_congestion_on_sack(
+    congestion: SctpCongestion, cumulative_tsn: u64,
+    gap_blocks: Vec<(u64, u64)>, peer_rwnd: u64,
+    now_ms: u64,
+) -> SctpCongestionOutcome {
+    let out = congestion.clone()
+    out.peer_rwnd = peer_rwnd
+    let cumulative_advanced = !out.has_cumulative
+        || sctp_tsn_before(out.last_cumulative_tsn,
+            cumulative_tsn)
+    let bytes_acked = 0u64
+    let kept: Vec<SctpOutstanding> = []
+    let rtt_sample = 0u64
+    let has_sample = false
+    for chunk in out.outstanding {
+        if sctp_tsn_acked(
+            chunk.tsn, cumulative_tsn, gap_blocks.clone()) {
+            bytes_acked += chunk.bytes
+            if !chunk.retransmitted
+                && now_ms >= chunk.sent_ms {
+                rtt_sample = now_ms - chunk.sent_ms
+                has_sample = true
+            }
+        } else {
+            kept.push(chunk.clone())
+        }
+    }
+    out.outstanding = kept
+    out.flight_size = if out.flight_size > bytes_acked {
+        out.flight_size - bytes_acked
+    } else {
+        0
+    }
+    if cumulative_advanced {
+        out.last_cumulative_tsn = cumulative_tsn
+        out.has_cumulative = true
+    }
+    // Miss indications: outstanding TSNs below the highest
+    // gap-acked TSN that this SACK does not ack.
+    let highest_gap = cumulative_tsn
+    for block in gap_blocks {
+        let end = cumulative_tsn + block.1
+        if sctp_tsn_before(highest_gap, end) {
+            highest_gap = end
+        }
+    }
+    if highest_gap != cumulative_tsn {
+        for i in 0..out.outstanding.len() {
+            if sctp_tsn_before(
+                out.outstanding[i].tsn, highest_gap) {
+                out.outstanding[i].miss_indications += 1
+            }
+        }
+    }
+    // Congestion window growth on newly acked bytes.
+    if bytes_acked > 0 {
+        if out.cwnd <= out.ssthresh {
+            let growth = if bytes_acked < out.mtu {
+                bytes_acked
+            } else {
+                out.mtu
+            }
+            out.cwnd += growth
+        } else {
+            out.partial_bytes_acked += bytes_acked
+            if out.partial_bytes_acked >= out.cwnd
+                && out.flight_size >= out.cwnd {
+                out.partial_bytes_acked -= out.cwnd
+                out.cwnd += out.mtu
+            }
+        }
+    }
+    if has_sample {
+        out = sctp_congestion_rtt_sample(out, rtt_sample)
+    }
+    // Fast retransmit.
+    let retransmit: Vec<u64> = []
+    for i in 0..out.outstanding.len() {
+        if out.outstanding[i].miss_indications
+            >= SCTP_FAST_RETRANSMIT_MISSES
+            && !out.outstanding[i].retransmitted {
+            retransmit.push(out.outstanding[i].tsn)
+            out.outstanding[i].retransmitted = true
+            out.outstanding[i].miss_indications = 0
+            out.outstanding[i].sent_ms = now_ms
+        }
+    }
+    if !retransmit.is_empty() {
+        let half = out.cwnd / 2
+        let floor = 4 * out.mtu
+        out.ssthresh = if half > floor { half } else { floor }
+        out.cwnd = out.ssthresh
+        out.partial_bytes_acked = 0
+        return sctp_congestion_outcome(
+            out, "fast_retransmit", retransmit, bytes_acked)
+    }
+    let action = if bytes_acked > 0 {
+        "acked"
+    } else {
+        "duplicate_sack"
+    }
+    sctp_congestion_outcome(out, action, [], bytes_acked)
+}
+
+// T3 timeout: when the oldest outstanding chunk has waited
+// a full RTO, collapse cwnd to one MTU, halve ssthresh
+// (floor 4 MTU), back the RTO off, and retransmit it.
+pub fn sctp_congestion_on_timeout_check(
+    congestion: SctpCongestion, now_ms: u64,
+) -> SctpCongestionOutcome {
+    let out = congestion.clone()
+    if out.outstanding.is_empty() {
+        return sctp_congestion_outcome(out, "idle", [], 0)
+    }
+    let oldest = out.outstanding[0].clone()
+    if now_ms < oldest.sent_ms + out.rto_ms {
+        return sctp_congestion_outcome(
+            out, "waiting", [], 0)
+    }
+    let half = out.cwnd / 2
+    let floor = 4 * out.mtu
+    out.ssthresh = if half > floor { half } else { floor }
+    out.cwnd = out.mtu
+    out.partial_bytes_acked = 0
+    out.rto_ms = sctp_rto_clamp(out.rto_ms * 2)
+    out.outstanding[0].retransmitted = true
+    out.outstanding[0].sent_ms = now_ms
+    out.outstanding[0].miss_indications = 0
+    sctp_congestion_outcome(
+        out, "timeout_retransmit", [oldest.tsn], 0)
+}

@@ -1,0 +1,361 @@
+namespace parcel11_voip
+
+// ICE gathering and nomination (RFC 8445, slice 11i) over
+// the candidate and checklist models in ice.blood: host,
+// server-reflexive and relay gathering with deduplication,
+// check pacing, regular nomination, and 487 role-conflict
+// handling on check errors. No live peer proof is claimed.
+
+pub const ICE_CHECK_PACING_MS: u64 = 50
+pub const ICE_CHECK_TIMEOUT_MS: u64 = 5000
+pub const ICE_MAX_CHECKS_PER_PAIR: u64 = 7
+
+pub struct IceGatherer {
+    pub state: str,
+    pub host_done: bool,
+    pub srflx_done: bool,
+    pub relay_done: bool,
+    pub candidates: Vec<IceCandidate>,
+}
+
+pub fn ice_gatherer_new(
+    expect_srflx: bool, expect_relay: bool,
+) -> IceGatherer {
+    IceGatherer {
+        state: "new",
+        host_done: false,
+        srflx_done: !expect_srflx,
+        relay_done: !expect_relay,
+        candidates: [],
+    }
+}
+
+priv fn ice_gather_add(
+    gatherer: IceGatherer, candidate: IceCandidate,
+) -> IceGatherer {
+    let out = gatherer.clone()
+    if out.state == "new" {
+        out.state = "gathering"
+    }
+    for existing in out.candidates {
+        if existing.ip == candidate.ip
+            && existing.port == candidate.port
+            && existing.kind == candidate.kind
+            && existing.component == candidate.component {
+            return out
+        }
+    }
+    out.candidates.push(candidate.clone())
+    out
+}
+
+priv fn ice_gather_maybe_complete(
+    gatherer: IceGatherer,
+) -> IceGatherer {
+    let out = gatherer.clone()
+    if out.host_done && out.srflx_done && out.relay_done {
+        out.state = "complete"
+        let sorted: Vec<IceCandidate> = []
+        for candidate in out.candidates {
+            let at = sorted.len()
+            for i in 0..sorted.len() {
+                if candidate.priority
+                    > sorted[i].priority {
+                    at = i
+                    break
+                }
+            }
+            sorted.push(candidate.clone())
+            let j = sorted.len() - 1
+            while j > at {
+                sorted[j] = sorted[j - 1].clone()
+                j -= 1
+            }
+            sorted[at] = candidate.clone()
+        }
+        out.candidates = sorted
+    }
+    out
+}
+
+pub fn ice_gather_host(
+    gatherer: IceGatherer, ip: str, port: u64,
+    component: u64, local_preference: u64,
+) -> IceGatherer {
+    ice_gather_add(gatherer, ice_candidate_new(
+        IceCandidateType.Host, ip, port, component,
+        local_preference))
+}
+
+pub fn ice_gather_host_done(
+    gatherer: IceGatherer,
+) -> IceGatherer {
+    let out = gatherer.clone()
+    out.host_done = true
+    if out.state == "new" {
+        out.state = "gathering"
+    }
+    ice_gather_maybe_complete(out)
+}
+
+// Server-reflexive candidate learned from a binding
+// response: related address is the host base.
+pub fn ice_gather_srflx(
+    gatherer: IceGatherer, base: IceCandidate,
+    mapped_ip: str, mapped_port: u64,
+) -> IceGatherer {
+    let candidate = ice_candidate_new(
+        IceCandidateType.Srflx, mapped_ip, mapped_port,
+        base.component, 65535)
+    candidate = ice_candidate_with_related(
+        candidate, base.ip.clone(), base.port)
+    let out = ice_gather_add(gatherer, candidate)
+    out.srflx_done = true
+    ice_gather_maybe_complete(out)
+}
+
+pub fn ice_gather_srflx_failed(
+    gatherer: IceGatherer,
+) -> IceGatherer {
+    let out = gatherer.clone()
+    out.srflx_done = true
+    if out.state == "new" {
+        out.state = "gathering"
+    }
+    ice_gather_maybe_complete(out)
+}
+
+// Relay candidate from a TURN allocation: related address
+// is the mapped (server-reflexive) address when known.
+pub fn ice_gather_relay(
+    gatherer: IceGatherer, relayed_ip: str,
+    relayed_port: u64, mapped_ip: str, mapped_port: u64,
+    component: u64,
+) -> IceGatherer {
+    let candidate = ice_candidate_new(
+        IceCandidateType.Relay, relayed_ip, relayed_port,
+        component, 65535)
+    if mapped_ip != "" {
+        candidate = ice_candidate_with_related(
+            candidate, mapped_ip, mapped_port)
+    }
+    let out = ice_gather_add(gatherer, candidate)
+    out.relay_done = true
+    ice_gather_maybe_complete(out)
+}
+
+pub fn ice_gather_relay_failed(
+    gatherer: IceGatherer,
+) -> IceGatherer {
+    let out = gatherer.clone()
+    out.relay_done = true
+    if out.state == "new" {
+        out.state = "gathering"
+    }
+    ice_gather_maybe_complete(out)
+}
+
+pub struct IceAgent {
+    pub role: IceRole,
+    pub tie_breaker: u64,
+    pub local: Vec<IceCandidate>,
+    pub remote: Vec<IceCandidate>,
+    pub checklist: IceChecklist,
+    pub last_check_ms: u64,
+    pub has_checked: bool,
+    pub nominated_pair: u64,
+    pub has_nominated: bool,
+}
+
+pub struct IceAgentOutcome {
+    pub agent: IceAgent,
+    pub action: str,
+    pub pair_index: u64,
+    pub request: Vec<u8>,
+}
+
+pub fn ice_agent_new(
+    role: IceRole, tie_breaker: u64,
+    local: Vec<IceCandidate>, remote: Vec<IceCandidate>,
+) -> IceAgent {
+    IceAgent {
+        role,
+        tie_breaker,
+        local: local.clone(),
+        remote: remote.clone(),
+        checklist: ice_checklist_new(local, remote, role),
+        last_check_ms: 0,
+        has_checked: false,
+        nominated_pair: 0,
+        has_nominated: false,
+    }
+}
+
+priv fn ice_agent_outcome(
+    agent: IceAgent, action: str, pair_index: u64,
+    request: Vec<u8>,
+) -> IceAgentOutcome {
+    IceAgentOutcome {
+        agent: agent.clone(),
+        action: action.clone(),
+        pair_index,
+        request: request.clone(),
+    }
+}
+
+// Start the next connectivity check when pacing allows:
+// unfreeze in priority order, one check per pacing slot.
+// The controlling agent nominates the first pair that has
+// already succeeded when no check is in progress, by
+// re-checking it with USE-CANDIDATE (regular nomination).
+pub fn ice_agent_next_check(
+    agent: IceAgent, now_ms: u64, tx: Vec<u8>,
+    username: str, password: Vec<u8>,
+) -> IceAgentOutcome {
+    let out = agent.clone()
+    if out.has_checked
+        && now_ms < out.last_check_ms + ICE_CHECK_PACING_MS {
+        return ice_agent_outcome(out, "paced", 0, [])
+    }
+    if ice_checklist_state(out.checklist.clone())
+        == IceChecklistState.Completed {
+        return ice_agent_outcome(out, "completed", 0, [])
+    }
+    if out.role == IceRole.Controlling
+        && !out.has_nominated {
+        let in_progress = false
+        let succeeded = out.checklist.pairs.len()
+        for i in 0..out.checklist.pairs.len() {
+            if out.checklist.pairs[i].state
+                == IcePairState.InProgress {
+                in_progress = true
+            }
+            if succeeded == out.checklist.pairs.len()
+                && out.checklist.pairs[i].state
+                    == IcePairState.Succeeded {
+                succeeded = i
+            }
+        }
+        if !in_progress
+            && succeeded < out.checklist.pairs.len() {
+            out.checklist.pairs[succeeded].state =
+                IcePairState.InProgress
+            out.checklist.pairs[succeeded].checks += 1
+            out.nominated_pair = succeeded
+            out.has_nominated = true
+            out.last_check_ms = now_ms
+            out.has_checked = true
+            let local_index =
+                out.checklist.pairs[succeeded].local_index
+            let request = ice_binding_request(
+                tx, username,
+                out.local[local_index].priority,
+                out.role, out.tie_breaker, true, password)
+            return ice_agent_outcome(
+                out, "nominate", succeeded, request)
+        }
+    }
+    let waiting = out.checklist.pairs.len()
+    for i in 0..out.checklist.pairs.len() {
+        if out.checklist.pairs[i].state
+            == IcePairState.Waiting {
+            waiting = i
+            break
+        }
+    }
+    if waiting == out.checklist.pairs.len() {
+        let unfrozen = ice_checklist_unfreeze_next(
+            out.checklist.clone())
+        out.checklist = unfrozen.0.clone()
+        match unfrozen.1 {
+            Option.Some(index) => waiting = index,
+            Option.None => return ice_agent_outcome(
+                out, "idle", 0, []),
+        }
+    }
+    out.checklist = ice_checklist_start_check(
+        out.checklist.clone(), waiting)
+    out.last_check_ms = now_ms
+    out.has_checked = true
+    let local_index = out.checklist.pairs[waiting].local_index
+    let request = ice_binding_request(
+        tx, username, out.local[local_index].priority,
+        out.role, out.tie_breaker, false, password)
+    ice_agent_outcome(out, "check", waiting, request)
+}
+
+pub fn ice_agent_check_succeeded(
+    agent: IceAgent, pair_index: u64,
+    use_candidate_received: bool,
+) -> IceAgentOutcome {
+    let out = agent.clone()
+    if pair_index >= out.checklist.pairs.len() {
+        return ice_agent_outcome(out, "unknown_pair", 0, [])
+    }
+    let nominate = (out.has_nominated
+        && out.nominated_pair == pair_index)
+        || (out.role == IceRole.Controlled
+            && use_candidate_received)
+    out.checklist = ice_checklist_check_succeeded(
+        out.checklist.clone(), pair_index, nominate)
+    if nominate
+        && out.checklist.pairs[pair_index].nominated {
+        return ice_agent_outcome(
+            out, "completed", pair_index, [])
+    }
+    ice_agent_outcome(out, "valid_pair", pair_index, [])
+}
+
+// Check error: 487 means role conflict; the tie-breaker
+// decides who switches role and retries the pair, the
+// other keeps its role and also retries (the peer will
+// switch). Other errors fail the pair.
+pub fn ice_agent_check_error(
+    agent: IceAgent, pair_index: u64, error_code: u64,
+    remote_role: IceRole, remote_tie_breaker: u64,
+) -> IceAgentOutcome {
+    let out = agent.clone()
+    if pair_index >= out.checklist.pairs.len() {
+        return ice_agent_outcome(out, "unknown_pair", 0, [])
+    }
+    if error_code == 487 {
+        let conflict = ice_role_conflict(
+            out.role, remote_role, out.tie_breaker,
+            remote_tie_breaker)
+        out.checklist.pairs[pair_index].state =
+            IcePairState.Waiting
+        match conflict {
+            IceRoleConflict.SwitchRole => {
+                out.role = match out.role {
+                    IceRole.Controlling =>
+                        IceRole.Controlled,
+                    IceRole.Controlled =>
+                        IceRole.Controlling,
+                }
+                out.checklist.role = out.role
+                return ice_agent_outcome(
+                    out, "switched_role_retry",
+                    pair_index, [])
+            },
+            IceRoleConflict.KeepRoleReject487 =>
+                return ice_agent_outcome(
+                    out, "keep_role_retry", pair_index, []),
+            IceRoleConflict.None =>
+                return ice_agent_outcome(
+                    out, "keep_role_retry", pair_index, []),
+        }
+    }
+    out.checklist = ice_checklist_check_failed(
+        out.checklist.clone(), pair_index)
+    if ice_checklist_state(out.checklist.clone())
+        == IceChecklistState.Failed {
+        return ice_agent_outcome(out, "failed", pair_index, [])
+    }
+    ice_agent_outcome(out, "pair_failed", pair_index, [])
+}
+
+pub fn ice_agent_selected(
+    agent: IceAgent,
+) -> Option<IcePair> {
+    ice_checklist_selected(agent.checklist.clone())
+}

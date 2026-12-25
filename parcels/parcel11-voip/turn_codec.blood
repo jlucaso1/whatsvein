@@ -1,0 +1,339 @@
+namespace parcel11_voip
+
+// TURN codec helpers (slice 11i): MD5 for the long-term
+// credential key and the XOR address codec for IPv4/IPv6.
+
+// MD5 (RFC 1321), needed for the long-term credential key.
+pub fn turn_md5(data: [u8]) -> Vec<u8> {
+    let s: Vec<u64> = [
+        7, 12, 17, 22, 7, 12, 17, 22,
+        7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20,
+        5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23,
+        4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21,
+        6, 10, 15, 21, 6, 10, 15, 21,
+    ]
+    let k: Vec<u64> = [
+        3614090360, 3905402710, 606105819, 3250441966,
+        4118548399, 1200080426, 2821735955, 4249261313,
+        1770035416, 2336552879, 4294925233, 2304563134,
+        1804603682, 4254626195, 2792965006, 1236535329,
+        4129170786, 3225465664, 643717713, 3921069994,
+        3593408605, 38016083, 3634488961, 3889429448,
+        568446438, 3275163606, 4107603335, 1163531501,
+        2850285829, 4243563512, 1735328473, 2368359562,
+        4294588738, 2272392833, 1839030562, 4259657740,
+        2763975236, 1272893353, 4139469664, 3200236656,
+        681279174, 3936430074, 3572445317, 76029189,
+        3654602809, 3873151461, 530742520, 3299628645,
+        4096336452, 1126891415, 2878612391, 4237533241,
+        1700485571, 2399980690, 4293915773, 2240044497,
+        1873313359, 4264355552, 2734768916, 1309151649,
+        4149444226, 3174756917, 718787259, 3951481745,
+    ]
+    let msg = data.to_vec()
+    let bit_len = data.len() * 8
+    msg.push(128)
+    while msg.len() % 64 != 56 {
+        msg.push(0)
+    }
+    for i in 0..8 {
+        msg.push(((bit_len >> (8 * i)) & 255).to_u8())
+    }
+    let a0 = 1732584193u64
+    let b0 = 4023233417u64
+    let c0 = 2562383102u64
+    let d0 = 271733878u64
+    let chunk = 0u64
+    while chunk < msg.len() {
+        let m: Vec<u64> = []
+        for i in 0..16 {
+            let word = 0u64
+            for j in 0..4 {
+                word = word
+                    | (msg[chunk + 4 * i + j].to_u64()
+                        << (8 * j))
+            }
+            m.push(word)
+        }
+        let a = a0
+        let b = b0
+        let c = c0
+        let d = d0
+        for i in 0..64 {
+            let f = 0u64
+            let g = 0u64
+            if i < 16 {
+                f = (b & c) | ((~b) & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | ((~d) & c)
+                g = (5 * i + 1) % 16
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else {
+                f = (c ^ (b | (~d))) & 4294967295
+                g = (7 * i) % 16
+            }
+            f = (f + a + k[i] + m[g]) & 4294967295
+            a = d
+            d = c
+            c = b
+            let rotated = ((f << s[i])
+                | (f >> (32 - s[i]))) & 4294967295
+            b = (b + rotated) & 4294967295
+        }
+        a0 = (a0 + a) & 4294967295
+        b0 = (b0 + b) & 4294967295
+        c0 = (c0 + c) & 4294967295
+        d0 = (d0 + d) & 4294967295
+        chunk += 64
+    }
+    let out: Vec<u8> = []
+    for word in [a0, b0, c0, d0] {
+        for i in 0..4 {
+            out.push(((word >> (8 * i)) & 255).to_u8())
+        }
+    }
+    out
+}
+
+priv fn turn_parse_ipv4(ip: str) -> Option<Vec<u8>> {
+    let parts = ip.split(".")
+    if parts.len() != 4 {
+        return Option.None
+    }
+    let out: Vec<u8> = []
+    for i in 0..4 {
+        let value = try {
+            std.num.parse_u64(parts[i])?
+        } catch {
+            _ => return Option.None,
+        }
+        if value > 255 {
+            return Option.None
+        }
+        out.push(value.to_u8())
+    }
+    Option.Some(out)
+}
+
+priv fn turn_hex_group(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 4 {
+        return Option.None
+    }
+    let value = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let digit = if c >= 48 && c <= 57 {
+            (c - 48).to_u64()
+        } else if c >= 97 && c <= 102 {
+            (c - 97 + 10).to_u64()
+        } else if c >= 65 && c <= 70 {
+            (c - 65 + 10).to_u64()
+        } else {
+            return Option.None
+        }
+        value = value * 16 + digit
+    }
+    Option.Some(value)
+}
+
+priv fn turn_parse_ipv6(ip: str) -> Option<Vec<u8>> {
+    let halves = ip.split("::")
+    if halves.len() > 2 {
+        return Option.None
+    }
+    let groups: Vec<u64> = []
+    if halves.len() == 2 {
+        let left: Vec<u64> = []
+        let right: Vec<u64> = []
+        if halves[0] != "" {
+            for part in halves[0].split(":") {
+                match turn_hex_group(part) {
+                    Option.Some(v) => left.push(v),
+                    Option.None => return Option.None,
+                }
+            }
+        }
+        if halves[1] != "" {
+            for part in halves[1].split(":") {
+                match turn_hex_group(part) {
+                    Option.Some(v) => right.push(v),
+                    Option.None => return Option.None,
+                }
+            }
+        }
+        if left.len() + right.len() > 7 {
+            return Option.None
+        }
+        for v in left {
+            groups.push(v)
+        }
+        for _i in 0..8 - left.len() - right.len() {
+            groups.push(0)
+        }
+        for v in right {
+            groups.push(v)
+        }
+    } else {
+        for part in ip.split(":") {
+            match turn_hex_group(part) {
+                Option.Some(v) => groups.push(v),
+                Option.None => return Option.None,
+            }
+        }
+        if groups.len() != 8 {
+            return Option.None
+        }
+    }
+    let out: Vec<u8> = []
+    for i in 0..8 {
+        out.push(((groups[i] >> 8) & 255).to_u8())
+        out.push((groups[i] & 255).to_u8())
+    }
+    Option.Some(out)
+}
+
+priv fn turn_format_ipv6(bytes: [u8]) -> str {
+    let groups: Vec<u64> = []
+    for i in 0..8 {
+        groups.push((bytes[2 * i].to_u64() << 8)
+            | bytes[2 * i + 1].to_u64())
+    }
+    let best_start = 8u64
+    let best_len = 0u64
+    let run_start = 0u64
+    let run_len = 0u64
+    for i in 0..9 {
+        if i < 8 && groups[i] == 0 {
+            if run_len == 0 {
+                run_start = i
+            }
+            run_len += 1
+        } else {
+            if run_len > best_len {
+                best_start = run_start
+                best_len = run_len
+            }
+            run_len = 0
+        }
+    }
+    if best_len < 2 {
+        best_start = 8
+        best_len = 0
+    }
+    let out = ""
+    let i = 0u64
+    while i < 8 {
+        if i == best_start {
+            out = "${out}::"
+            i += best_len
+            if i >= 8 {
+                break
+            }
+            continue
+        }
+        if out != "" && out.byte(out.len() - 1) != 58 {
+            out = "${out}:"
+        }
+        out = "${out}${turn_hex_str(groups[i])}"
+        i += 1
+    }
+    if out == "" {
+        "::"
+    } else {
+        out
+    }
+}
+
+priv fn turn_hex_str(value: u64) -> str {
+    if value == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    let out = ""
+    let v = value
+    while v > 0 {
+        let d = v % 16
+        out = "${digits[d..d + 1]}${out}"
+        v = v / 16
+    }
+    out
+}
+
+// XOR address attribute value (XOR-PEER/RELAYED/MAPPED).
+pub fn turn_xor_address_value(
+    ip: str, port: u64, tx: [u8],
+) -> Option<Vec<u8>> {
+    let magic: Vec<u8> = [33, 18, 164, 66]
+    match turn_parse_ipv4(ip.clone()) {
+        Option.Some(addr) => {
+            let out: Vec<u8> = [0, 1]
+            out = turn_push_u16(out, port ^ 8466)
+            for i in 0..4 {
+                out.push(addr[i] ^ magic[i])
+            }
+            return Option.Some(out)
+        },
+        Option.None => {},
+    }
+    match turn_parse_ipv6(ip) {
+        Option.Some(addr) => {
+            let out: Vec<u8> = [0, 2]
+            out = turn_push_u16(out, port ^ 8466)
+            for i in 0..16 {
+                let mask = if i < 4 {
+                    magic[i]
+                } else if i - 4 < tx.len() {
+                    tx[i - 4]
+                } else {
+                    0
+                }
+                out.push(addr[i] ^ mask)
+            }
+            Option.Some(out)
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn turn_parse_xor_address(
+    value: [u8], tx: [u8],
+) -> Option<(str, u64)> {
+    if value.len() < 4 {
+        return Option.None
+    }
+    let port = (((value[2].to_u64() << 8)
+        | value[3].to_u64()) ^ 8466)
+    let magic: Vec<u8> = [33, 18, 164, 66]
+    if value[1] == 1 && value.len() >= 8 {
+        let ip = ""
+        for i in 0..4 {
+            if i > 0 {
+                ip = "${ip}."
+            }
+            ip = "${ip}${value[4 + i] ^ magic[i]}"
+        }
+        return Option.Some((ip, port))
+    }
+    if value[1] == 2 && value.len() >= 20 {
+        let addr: Vec<u8> = []
+        for i in 0..16 {
+            let mask = if i < 4 {
+                magic[i]
+            } else if i - 4 < tx.len() {
+                tx[i - 4]
+            } else {
+                0
+            }
+            addr.push(value[4 + i] ^ mask)
+        }
+        return Option.Some((turn_format_ipv6(addr), port))
+    }
+    Option.None
+}
+

@@ -1,0 +1,598 @@
+namespace parcel11_voip
+
+// TURN client (RFC 8656, slice 11i): long-term credentials
+// with a local MD5, Allocate/Refresh/CreatePermission/
+// ChannelBind, Send/Data indications, ChannelData framing,
+// XOR address codec, and allocation, permission and
+// channel expiry over explicit state. No live TURN server
+// proof is claimed.
+
+pub const TURN_MSG_ALLOCATE_REQUEST: u64 = 3
+pub const TURN_MSG_ALLOCATE_SUCCESS: u64 = 259
+pub const TURN_MSG_ALLOCATE_ERROR: u64 = 275
+pub const TURN_MSG_REFRESH_REQUEST: u64 = 4
+pub const TURN_MSG_REFRESH_SUCCESS: u64 = 260
+pub const TURN_MSG_SEND_INDICATION: u64 = 22
+pub const TURN_MSG_DATA_INDICATION: u64 = 23
+pub const TURN_MSG_CREATE_PERMISSION_REQUEST: u64 = 8
+pub const TURN_MSG_CREATE_PERMISSION_SUCCESS: u64 = 264
+pub const TURN_MSG_CHANNEL_BIND_REQUEST: u64 = 9
+pub const TURN_MSG_CHANNEL_BIND_SUCCESS: u64 = 265
+pub const TURN_ATTR_CHANNEL_NUMBER: u64 = 12
+pub const TURN_ATTR_LIFETIME: u64 = 13
+pub const TURN_ATTR_XOR_PEER_ADDRESS: u64 = 18
+pub const TURN_ATTR_DATA: u64 = 19
+pub const TURN_ATTR_REALM: u64 = 20
+pub const TURN_ATTR_NONCE: u64 = 21
+pub const TURN_ATTR_XOR_RELAYED_ADDRESS: u64 = 22
+pub const TURN_ATTR_REQUESTED_ADDRESS_FAMILY: u64 = 23
+pub const TURN_ATTR_EVEN_PORT: u64 = 24
+pub const TURN_ATTR_REQUESTED_TRANSPORT: u64 = 25
+pub const TURN_ATTR_DONT_FRAGMENT: u64 = 26
+pub const TURN_PERMISSION_LIFETIME_MS: u64 = 300000
+pub const TURN_CHANNEL_LIFETIME_MS: u64 = 600000
+pub const TURN_DEFAULT_LIFETIME_S: u64 = 600
+
+priv fn turn_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn turn_push_u16(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn turn_push_u32(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..4 {
+        out.push(((value >> (24 - 8 * i)) & 255).to_u8())
+    }
+    out
+}
+
+priv fn turn_read_u32(data: [u8], offset: u64) -> u64 {
+    let value = 0u64
+    for i in 0..4 {
+        value = (value << 8) | data[offset + i].to_u64()
+    }
+    value
+}
+
+pub struct TurnCredentials {
+    pub username: str,
+    pub password: str,
+    pub realm: str,
+    pub nonce: str,
+}
+
+pub fn turn_long_term_key(
+    credentials: TurnCredentials,
+) -> Vec<u8> {
+    turn_md5(std.bytes.of_str(
+        "${credentials.username}:${credentials.realm}:${credentials.password}"))
+}
+
+pub struct TurnPermission {
+    pub ip: str,
+    pub expires_ms: u64,
+}
+
+pub struct TurnChannel {
+    pub number: u64,
+    pub peer_ip: str,
+    pub peer_port: u64,
+    pub expires_ms: u64,
+}
+
+pub struct TurnAllocation {
+    pub phase: str,
+    pub credentials: TurnCredentials,
+    pub relayed_ip: str,
+    pub relayed_port: u64,
+    pub mapped_ip: str,
+    pub mapped_port: u64,
+    pub lifetime_s: u64,
+    pub expires_ms: u64,
+    pub permissions: Vec<TurnPermission>,
+    pub channels: Vec<TurnChannel>,
+}
+
+pub struct TurnOutcome {
+    pub allocation: TurnAllocation,
+    pub error_code: u64,
+    pub action: str,
+    pub peer_ip: str,
+    pub peer_port: u64,
+    pub data: Vec<u8>,
+}
+
+pub fn turn_allocation_new(
+    credentials: TurnCredentials,
+) -> TurnAllocation {
+    TurnAllocation {
+        phase: "new",
+        credentials: credentials.clone(),
+        relayed_ip: "",
+        relayed_port: 0,
+        mapped_ip: "",
+        mapped_port: 0,
+        lifetime_s: 0,
+        expires_ms: 0,
+        permissions: [],
+        channels: [],
+    }
+}
+
+priv fn turn_credentials_attrs(
+    credentials: TurnCredentials,
+) -> Vec<u8> {
+    if credentials.realm == "" {
+        return []
+    }
+    let attrs = stun_attr(
+        ICE_ATTR_USERNAME,
+        std.bytes.of_str(credentials.username.clone()))
+    attrs = turn_extend(attrs, stun_attr(
+        TURN_ATTR_REALM,
+        std.bytes.of_str(credentials.realm.clone())))
+    turn_extend(attrs, stun_attr(
+        TURN_ATTR_NONCE,
+        std.bytes.of_str(credentials.nonce.clone())))
+}
+
+priv fn turn_key_option(
+    credentials: TurnCredentials,
+) -> Option<Vec<u8>> {
+    if credentials.realm == "" {
+        Option.None
+    } else {
+        Option.Some(turn_long_term_key(credentials))
+    }
+}
+
+pub fn turn_allocate_request(
+    tx: Vec<u8>, credentials: TurnCredentials,
+    lifetime_s: u64, requested_family: u64,
+    even_port: bool,
+) -> Vec<u8> {
+    let attrs = stun_attr(
+        TURN_ATTR_REQUESTED_TRANSPORT, [17, 0, 0, 0])
+    if lifetime_s > 0 {
+        let value: Vec<u8> = []
+        attrs = turn_extend(attrs, stun_attr(
+            TURN_ATTR_LIFETIME,
+            turn_push_u32(value, lifetime_s)))
+    }
+    if requested_family > 0 {
+        attrs = turn_extend(attrs, stun_attr(
+            TURN_ATTR_REQUESTED_ADDRESS_FAMILY,
+            [requested_family.to_u8(), 0, 0, 0]))
+    }
+    if even_port {
+        attrs = turn_extend(attrs, stun_attr(
+            TURN_ATTR_EVEN_PORT, [128]))
+    }
+    attrs = turn_extend(
+        attrs, turn_credentials_attrs(credentials.clone()))
+    encode_stun_request(
+        TURN_MSG_ALLOCATE_REQUEST, tx, attrs,
+        turn_key_option(credentials), true)
+}
+
+pub fn turn_refresh_request(
+    tx: Vec<u8>, credentials: TurnCredentials,
+    lifetime_s: u64,
+) -> Vec<u8> {
+    let value: Vec<u8> = []
+    let attrs = stun_attr(
+        TURN_ATTR_LIFETIME, turn_push_u32(value, lifetime_s))
+    attrs = turn_extend(
+        attrs, turn_credentials_attrs(credentials.clone()))
+    encode_stun_request(
+        TURN_MSG_REFRESH_REQUEST, tx, attrs,
+        turn_key_option(credentials), true)
+}
+
+pub fn turn_create_permission_request(
+    tx: Vec<u8>, credentials: TurnCredentials,
+    peer_ip: str, peer_port: u64,
+) -> Option<Vec<u8>> {
+    match turn_xor_address_value(peer_ip, peer_port, tx.clone()) {
+        Option.Some(value) => {
+            let attrs = stun_attr(
+                TURN_ATTR_XOR_PEER_ADDRESS, value)
+            attrs = turn_extend(attrs,
+                turn_credentials_attrs(credentials.clone()))
+            Option.Some(encode_stun_request(
+                TURN_MSG_CREATE_PERMISSION_REQUEST, tx, attrs,
+                turn_key_option(credentials), true))
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn turn_channel_bind_request(
+    tx: Vec<u8>, credentials: TurnCredentials,
+    channel_number: u64, peer_ip: str, peer_port: u64,
+) -> Option<Vec<u8>> {
+    if channel_number < 16384 || channel_number > 32767 {
+        return Option.None
+    }
+    match turn_xor_address_value(peer_ip, peer_port, tx.clone()) {
+        Option.Some(value) => {
+            let channel_value: Vec<u8> = []
+            channel_value = turn_push_u16(
+                channel_value, channel_number)
+            channel_value = turn_push_u16(channel_value, 0)
+            let attrs = stun_attr(
+                TURN_ATTR_CHANNEL_NUMBER, channel_value)
+            attrs = turn_extend(attrs, stun_attr(
+                TURN_ATTR_XOR_PEER_ADDRESS, value))
+            attrs = turn_extend(attrs,
+                turn_credentials_attrs(credentials.clone()))
+            Option.Some(encode_stun_request(
+                TURN_MSG_CHANNEL_BIND_REQUEST, tx, attrs,
+                turn_key_option(credentials), true))
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn turn_send_indication(
+    tx: Vec<u8>, peer_ip: str, peer_port: u64,
+    data: [u8],
+) -> Option<Vec<u8>> {
+    match turn_xor_address_value(peer_ip, peer_port, tx.clone()) {
+        Option.Some(value) => {
+            let attrs = stun_attr(
+                TURN_ATTR_XOR_PEER_ADDRESS, value)
+            attrs = turn_extend(
+                attrs, stun_attr(TURN_ATTR_DATA, data))
+            Option.Some(encode_stun_request(
+                TURN_MSG_SEND_INDICATION, tx, attrs,
+                Option.None, true))
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn turn_outcome(
+    allocation: TurnAllocation, error_code: u64,
+    action: str,
+) -> TurnOutcome {
+    TurnOutcome {
+        allocation: allocation.clone(),
+        error_code,
+        action: action.clone(),
+        peer_ip: "",
+        peer_port: 0,
+        data: [],
+    }
+}
+
+priv fn turn_attr_text(
+    attrs: Vec<StunAttribute>, attr_type: u64,
+) -> str {
+    for attr in attrs {
+        if attr.attr_type == attr_type {
+            return try {
+                std.text.from_utf8(attr.value.clone())?
+            } catch {
+                _ => ""
+            }
+        }
+    }
+    ""
+}
+
+// ERROR-CODE from any TURN error response.
+priv fn turn_error_code(packet: [u8]) -> Option<u64> {
+    for attr in parse_stun_attributes(packet) {
+        if attr.attr_type == STUN_ATTR_ERROR_CODE
+            && attr.value.len() >= 4 {
+            let class = (attr.value[2] & 7).to_u64()
+            let number = attr.value[3].to_u64()
+            if class >= 3 && class <= 6 && number <= 99 {
+                return Option.Some(class * 100 + number)
+            }
+            return Option.None
+        }
+    }
+    Option.None
+}
+
+pub fn turn_handle_allocate_response(
+    allocation: TurnAllocation, packet: [u8], now_ms: u64,
+) -> TurnOutcome {
+    let out = allocation.clone()
+    let msg_type = match stun_message_type(packet) {
+        Option.Some(v) => v,
+        Option.None => return turn_outcome(
+            out, 0, "decode_error"),
+    }
+    let tx = match stun_transaction_id(packet) {
+        Option.Some(v) => v,
+        Option.None => return turn_outcome(
+            out, 0, "decode_error"),
+    }
+    let attrs = parse_stun_attributes(packet)
+    if msg_type == TURN_MSG_ALLOCATE_ERROR {
+        let code = match turn_error_code(packet) {
+            Option.Some(v) => v,
+            Option.None => 0,
+        }
+        let realm = turn_attr_text(attrs.clone(), TURN_ATTR_REALM)
+        let nonce = turn_attr_text(attrs, TURN_ATTR_NONCE)
+        if realm != "" {
+            out.credentials.realm = realm
+        }
+        if nonce != "" {
+            out.credentials.nonce = nonce
+        }
+        out.phase = "unauthenticated"
+        let action = if code == 401 || code == 438 {
+            "retry_with_credentials"
+        } else {
+            "failed"
+        }
+        return turn_outcome(out, code, action)
+    }
+    if msg_type != TURN_MSG_ALLOCATE_SUCCESS {
+        return turn_outcome(out, 0, "unexpected_message")
+    }
+    out.lifetime_s = TURN_DEFAULT_LIFETIME_S
+    for attr in attrs {
+        if attr.attr_type == TURN_ATTR_XOR_RELAYED_ADDRESS {
+            match turn_parse_xor_address(
+                attr.value.clone(), tx.clone()) {
+                Option.Some(peer) => {
+                    out.relayed_ip = peer.0.clone()
+                    out.relayed_port = peer.1
+                },
+                Option.None => {},
+            }
+        } else if attr.attr_type
+            == ICE_ATTR_XOR_MAPPED_ADDRESS {
+            match turn_parse_xor_address(
+                attr.value.clone(), tx.clone()) {
+                Option.Some(peer) => {
+                    out.mapped_ip = peer.0.clone()
+                    out.mapped_port = peer.1
+                },
+                Option.None => {},
+            }
+        } else if attr.attr_type == TURN_ATTR_LIFETIME
+            && attr.value.len() >= 4 {
+            out.lifetime_s = turn_read_u32(attr.value.clone(), 0)
+        }
+    }
+    out.expires_ms = now_ms + out.lifetime_s * 1000
+    out.phase = "allocated"
+    turn_outcome(out, 0, "allocated")
+}
+
+pub fn turn_handle_refresh_response(
+    allocation: TurnAllocation, packet: [u8], now_ms: u64,
+) -> TurnOutcome {
+    let out = allocation.clone()
+    let msg_type = match stun_message_type(packet) {
+        Option.Some(v) => v,
+        Option.None => return turn_outcome(
+            out, 0, "decode_error"),
+    }
+    if msg_type != TURN_MSG_REFRESH_SUCCESS {
+        let code = match turn_error_code(packet) {
+            Option.Some(v) => v,
+            Option.None => 0,
+        }
+        return turn_outcome(out, code, "failed")
+    }
+    for attr in parse_stun_attributes(packet) {
+        if attr.attr_type == TURN_ATTR_LIFETIME
+            && attr.value.len() >= 4 {
+            out.lifetime_s = turn_read_u32(attr.value.clone(), 0)
+        }
+    }
+    out.expires_ms = now_ms + out.lifetime_s * 1000
+    if out.lifetime_s == 0 {
+        out.phase = "deleted"
+        out.permissions = []
+        out.channels = []
+        return turn_outcome(out, 0, "deleted")
+    }
+    out.phase = "allocated"
+    turn_outcome(out, 0, "refreshed")
+}
+
+pub fn turn_permission_installed(
+    allocation: TurnAllocation, ip: str, now_ms: u64,
+) -> TurnAllocation {
+    let out = allocation.clone()
+    let kept: Vec<TurnPermission> = []
+    for permission in out.permissions {
+        if permission.ip != ip {
+            kept.push(permission.clone())
+        }
+    }
+    kept.push(TurnPermission {
+        ip: ip.clone(),
+        expires_ms: now_ms + TURN_PERMISSION_LIFETIME_MS,
+    })
+    out.permissions = kept
+    out
+}
+
+pub fn turn_channel_installed(
+    allocation: TurnAllocation, number: u64,
+    peer_ip: str, peer_port: u64, now_ms: u64,
+) -> TurnAllocation {
+    let out = allocation.clone()
+    let kept: Vec<TurnChannel> = []
+    for channel in out.channels {
+        if channel.number != number {
+            kept.push(channel.clone())
+        }
+    }
+    kept.push(TurnChannel {
+        number,
+        peer_ip: peer_ip.clone(),
+        peer_port,
+        expires_ms: now_ms + TURN_CHANNEL_LIFETIME_MS,
+    })
+    out.channels = kept
+    out
+}
+
+pub fn turn_permission_active(
+    allocation: TurnAllocation, ip: str, now_ms: u64,
+) -> bool {
+    for permission in allocation.permissions {
+        if permission.ip == ip
+            && now_ms < permission.expires_ms {
+            return true
+        }
+    }
+    false
+}
+
+pub fn turn_channel_active(
+    allocation: TurnAllocation, number: u64, now_ms: u64,
+) -> bool {
+    for channel in allocation.channels {
+        if channel.number == number
+            && now_ms < channel.expires_ms {
+            return true
+        }
+    }
+    false
+}
+
+// Refresh the allocation halfway through its lifetime, or
+// a minute before expiry for long lifetimes.
+pub fn turn_refresh_due_ms(
+    allocation: TurnAllocation,
+) -> u64 {
+    if allocation.expires_ms == 0 {
+        return 0
+    }
+    let margin = if allocation.lifetime_s > 120 {
+        60000
+    } else {
+        allocation.lifetime_s * 500
+    }
+    if allocation.expires_ms > margin {
+        allocation.expires_ms - margin
+    } else {
+        0
+    }
+}
+
+pub fn turn_prune(
+    allocation: TurnAllocation, now_ms: u64,
+) -> TurnAllocation {
+    let out = allocation.clone()
+    let permissions: Vec<TurnPermission> = []
+    for permission in out.permissions {
+        if now_ms < permission.expires_ms {
+            permissions.push(permission.clone())
+        }
+    }
+    out.permissions = permissions
+    let channels: Vec<TurnChannel> = []
+    for channel in out.channels {
+        if now_ms < channel.expires_ms {
+            channels.push(channel.clone())
+        }
+    }
+    out.channels = channels
+    if out.phase == "allocated"
+        && now_ms >= out.expires_ms {
+        out.phase = "expired"
+    }
+    out
+}
+
+pub fn turn_data_indication_parse(
+    packet: [u8],
+) -> Option<TurnOutcome> {
+    let msg_type = match stun_message_type(packet) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if msg_type != TURN_MSG_DATA_INDICATION {
+        return Option.None
+    }
+    let tx = match stun_transaction_id(packet) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let peer_ip = ""
+    let peer_port = 0u64
+    let data: Vec<u8> = []
+    for attr in parse_stun_attributes(packet) {
+        if attr.attr_type == TURN_ATTR_XOR_PEER_ADDRESS {
+            match turn_parse_xor_address(
+                attr.value.clone(), tx.clone()) {
+                Option.Some(peer) => {
+                    peer_ip = peer.0.clone()
+                    peer_port = peer.1
+                },
+                Option.None => {},
+            }
+        } else if attr.attr_type == TURN_ATTR_DATA {
+            data = attr.value.clone()
+        }
+    }
+    Option.Some(TurnOutcome {
+        allocation: turn_allocation_new(TurnCredentials {
+            username: "", password: "", realm: "",
+            nonce: "",
+        }),
+        error_code: 0,
+        action: "data",
+        peer_ip,
+        peer_port,
+        data,
+    })
+}
+
+pub fn turn_channel_data_encode(
+    channel_number: u64, data: [u8],
+) -> Vec<u8> {
+    let out = turn_push_u16([], channel_number)
+    out = turn_push_u16(out, data.len())
+    out = turn_extend(out, data)
+    while out.len() % 4 != 0 {
+        out.push(0)
+    }
+    out
+}
+
+pub fn turn_channel_data_parse(
+    packet: [u8],
+) -> Option<(u64, Vec<u8>)> {
+    if packet.len() < 4 {
+        return Option.None
+    }
+    let number = (packet[0].to_u64() << 8)
+        | packet[1].to_u64()
+    if number < 16384 || number > 32767 {
+        return Option.None
+    }
+    let length = (packet[2].to_u64() << 8)
+        | packet[3].to_u64()
+    if 4 + length > packet.len() {
+        return Option.None
+    }
+    let data: Vec<u8> = []
+    for i in 0..length {
+        data.push(packet[4 + i])
+    }
+    Option.Some((number, data))
+}

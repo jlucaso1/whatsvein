@@ -1,0 +1,255 @@
+namespace parcel11_voip
+
+// Slice 11i candidate tests: TURN allocation flow, ICE
+// gathering/nomination, SCTP congestion and retransmission.
+
+fn t11i_hex(data: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..data.len() {
+        out = "${out}${digits[data[i].to_u64() / 16..data[i].to_u64() / 16 + 1]}${digits[data[i].to_u64() % 16..data[i].to_u64() % 16 + 1]}"
+    }
+    out
+}
+
+fn t11i_tx(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..12 {
+        out.push((seed + i).to_u8())
+    }
+    out
+}
+
+test "turn md5 and key" {
+    assert t11i_hex(turn_md5(std.bytes.of_str(""))) == "d41d8cd98f00b204e9800998ecf8427e"
+    assert t11i_hex(turn_md5(std.bytes.of_str("abc"))) == "900150983cd24fb0d6963f7d28e17f72"
+    let credentials = TurnCredentials {
+        username: "user", password: "pass",
+        realm: "example.org", nonce: "nonce1",
+    }
+    assert turn_long_term_key(credentials).len() == 16
+}
+
+test "turn allocate 401 retry and success" {
+    let credentials = TurnCredentials {
+        username: "user", password: "pass",
+        realm: "", nonce: "",
+    }
+    let allocation = turn_allocation_new(credentials.clone())
+    let request = turn_allocate_request(
+        t11i_tx(1), credentials.clone(), 600, 1, false)
+    assert stun_message_type(request.clone()) == Option.Some(3)
+    // Server 401 with realm and nonce.
+    let error_attrs = stun_attr(9, [0, 0, 4, 1])
+    error_attrs = turn_test_extend(error_attrs, stun_attr(
+        TURN_ATTR_REALM, std.bytes.of_str("example.org")))
+    error_attrs = turn_test_extend(error_attrs, stun_attr(
+        TURN_ATTR_NONCE, std.bytes.of_str("nonce1")))
+    let error = encode_stun_request(
+        TURN_MSG_ALLOCATE_ERROR, t11i_tx(1), error_attrs,
+        Option.None, true)
+    let outcome = turn_handle_allocate_response(
+        allocation.clone(), error, 1000)
+    assert outcome.error_code == 401
+    assert outcome.action == "retry_with_credentials"
+    assert outcome.allocation.credentials.realm == "example.org"
+    // Authenticated retry, then success.
+    let retry = turn_allocate_request(
+        t11i_tx(2), outcome.allocation.credentials.clone(),
+        600, 1, false)
+    assert stun_verify_message_integrity(
+        retry.clone(),
+        turn_long_term_key(
+            outcome.allocation.credentials.clone()))
+    assert stun_verify_fingerprint(retry.clone())
+    let tx = t11i_tx(2)
+    let relayed = match turn_xor_address_value(
+        "203.0.113.7", 50000, tx.clone()) {
+        Option.Some(v) => v,
+        Option.None => [],
+    }
+    let mapped = match turn_xor_address_value(
+        "192.0.2.9", 40000, tx.clone()) {
+        Option.Some(v) => v,
+        Option.None => [],
+    }
+    let attrs = stun_attr(
+        TURN_ATTR_XOR_RELAYED_ADDRESS, relayed)
+    attrs = turn_test_extend(attrs, stun_attr(
+        ICE_ATTR_XOR_MAPPED_ADDRESS, mapped))
+    attrs = turn_test_extend(attrs, stun_attr(
+        TURN_ATTR_LIFETIME, [0, 0, 2, 88]))
+    let success = encode_stun_request(
+        TURN_MSG_ALLOCATE_SUCCESS, tx, attrs,
+        Option.None, true)
+    let done = turn_handle_allocate_response(
+        outcome.allocation.clone(), success, 2000)
+    assert done.action == "allocated"
+    assert done.allocation.relayed_ip == "203.0.113.7"
+    assert done.allocation.relayed_port == 50000
+    assert done.allocation.mapped_ip == "192.0.2.9"
+    assert done.allocation.expires_ms == 602000
+    assert turn_refresh_due_ms(done.allocation.clone()) == 542000
+}
+
+fn turn_test_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+test "turn permissions channels and data" {
+    let credentials = TurnCredentials {
+        username: "u", password: "p",
+        realm: "r", nonce: "n",
+    }
+    let allocation = turn_allocation_new(credentials.clone())
+    allocation.phase = "allocated"
+    allocation.expires_ms = 1000000
+    allocation.lifetime_s = 600
+    allocation = turn_permission_installed(
+        allocation, "198.51.100.3", 0)
+    assert turn_permission_active(
+        allocation.clone(), "198.51.100.3", 299999)
+    assert !turn_permission_active(
+        allocation.clone(), "198.51.100.3", 300000)
+    allocation = turn_channel_installed(
+        allocation, 16384, "198.51.100.3", 9000, 0)
+    assert turn_channel_active(allocation.clone(), 16384, 599999)
+    let frame = turn_channel_data_encode(
+        16384, std.bytes.of_str("hello"))
+    assert frame.len() == 12
+    match turn_channel_data_parse(frame.clone()) {
+        Option.Some(parsed) => {
+            assert parsed.0 == 16384
+            assert t11i_hex(parsed.1) == "68656c6c6f"
+        },
+        Option.None => assert false,
+    }
+    match turn_send_indication(
+        t11i_tx(3), "198.51.100.3", 9000,
+        std.bytes.of_str("ping")) {
+        Option.Some(indication) => assert stun_message_type(indication.clone()) == Option.Some(22),
+        Option.None => assert false,
+    }
+    let pruned = turn_prune(allocation.clone(), 1000000)
+    assert pruned.phase == "expired"
+    assert pruned.permissions.len() == 0
+}
+
+test "ice gathering and nomination" {
+    let gatherer = ice_gatherer_new(true, true)
+    gatherer = ice_gather_host(
+        gatherer, "192.168.1.2", 5000, 1, 65535)
+    gatherer = ice_gather_host(
+        gatherer, "192.168.1.2", 5000, 1, 65535)
+    assert gatherer.candidates.len() == 1
+    gatherer = ice_gather_host_done(gatherer)
+    let base = gatherer.candidates[0].clone()
+    gatherer = ice_gather_srflx(
+        gatherer, base, "203.0.113.7", 40000)
+    gatherer = ice_gather_relay(
+        gatherer, "198.51.100.9", 50000,
+        "203.0.113.7", 40000, 1)
+    assert gatherer.state == "complete"
+    assert gatherer.candidates.len() == 3
+    assert IceCandidateType.code(gatherer.candidates[0].kind) == "host"
+    assert IceCandidateType.code(gatherer.candidates[2].kind) == "relay"
+    let remote: Vec<IceCandidate> = [ice_candidate_new(
+        IceCandidateType.Host, "10.0.0.5", 6000, 1, 65535)]
+    let agent = ice_agent_new(
+        IceRole.Controlling, 12345,
+        gatherer.candidates.clone(), remote)
+    let first = ice_agent_next_check(
+        agent, 0, t11i_tx(4), "remote:local",
+        std.bytes.of_str("password"))
+    assert first.action == "check"
+    assert first.pair_index == 0
+    let paced = ice_agent_next_check(
+        first.agent.clone(), 10, t11i_tx(5),
+        "remote:local", std.bytes.of_str("password"))
+    assert paced.action == "paced"
+    let valid = ice_agent_check_succeeded(
+        first.agent.clone(), 0, false)
+    assert valid.action == "valid_pair"
+    let nominate = ice_agent_next_check(
+        valid.agent.clone(), 100, t11i_tx(6),
+        "remote:local", std.bytes.of_str("password"))
+    assert nominate.action == "nominate"
+    let done = ice_agent_check_succeeded(
+        nominate.agent.clone(), 0, false)
+    assert done.action == "completed"
+    match ice_agent_selected(done.agent.clone()) {
+        Option.Some(pair) => assert pair.nominated,
+        Option.None => assert false,
+    }
+}
+
+test "ice role conflict on 487" {
+    let local: Vec<IceCandidate> = [ice_candidate_new(
+        IceCandidateType.Host, "192.168.1.2", 5000, 1, 65535)]
+    let remote: Vec<IceCandidate> = [ice_candidate_new(
+        IceCandidateType.Host, "10.0.0.5", 6000, 1, 65535)]
+    let agent = ice_agent_new(
+        IceRole.Controlling, 100, local.clone(), remote.clone())
+    let check = ice_agent_next_check(
+        agent, 0, t11i_tx(7), "r:l",
+        std.bytes.of_str("password"))
+    let conflict = ice_agent_check_error(
+        check.agent.clone(), 0, 487,
+        IceRole.Controlling, 200)
+    assert conflict.action == "switched_role_retry"
+    assert IceRole.code(conflict.agent.role) == "controlled"
+}
+
+test "sctp congestion slow start and fast retransmit" {
+    let congestion = sctp_congestion_new(1200, 65535)
+    assert congestion.cwnd == 4380
+    assert congestion.rto_ms == 3000
+    for tsn in 100..110 {
+        congestion = sctp_congestion_on_send(
+            congestion, tsn, 1200, 0)
+    }
+    assert congestion.flight_size == 12000
+    // SACK cumulative 103, gap block acks 105..109; 104
+    // collects miss indications across repeated SACKs.
+    let outcome = sctp_congestion_on_sack(
+        congestion.clone(), 103, [(2, 6)], 65535, 100)
+    assert outcome.bytes_acked == 10800
+    assert outcome.congestion.cwnd > 4380
+    assert outcome.congestion.srtt_ms == 100
+    let state = outcome.congestion.clone()
+    for round in 0..3 {
+        let again = sctp_congestion_on_sack(
+            state.clone(), 103, [(2, 6)], 65535,
+            200 + round * 100)
+        state = again.congestion.clone()
+        if round < 2 {
+            assert again.action == "duplicate_sack"
+        } else {
+            assert again.action == "fast_retransmit"
+            assert again.retransmit == [104]
+        }
+    }
+}
+
+test "sctp timeout collapse and rto" {
+    let congestion = sctp_congestion_new(1200, 65535)
+    congestion = sctp_congestion_on_send(
+        congestion, 200, 1200, 0)
+    let waiting = sctp_congestion_on_timeout_check(
+        congestion.clone(), 2999)
+    assert waiting.action == "waiting"
+    let timeout = sctp_congestion_on_timeout_check(
+        congestion.clone(), 3000)
+    assert timeout.action == "timeout_retransmit"
+    assert timeout.retransmit == [200]
+    assert timeout.congestion.cwnd == 1200
+    assert timeout.congestion.rto_ms == 6000
+    let sampled = sctp_congestion_rtt_sample(
+        timeout.congestion.clone(), 200)
+    assert sampled.srtt_ms == 200
+    assert sampled.rto_ms == 1000
+}
