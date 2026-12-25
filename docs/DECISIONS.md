@@ -2491,3 +2491,36 @@ against the independent model in `oracle/models_11v.py`
 with a named float tolerance; pulse budgets and indices
 are exact. The rest of the MLow body and live-call proof
 stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11w declared: MLow CELP tables and leaf helpers
+
+Slice 11w appends to parcel 11 after the 11v seal (3677
+checks, P11-0001..P11-3677), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is tiers 0-2 of
+`smpl_celp.rs` (the CELP excitation encoder):
+- Constants and raw tables: ACB gain codebooks (LR/HR
+  Q14), ACB gain DCMFs, FCB voiced gain and delta DCMFs,
+  and the LTP interpolation kernel, transcribed exact.
+- Leaf helpers: dot product, energy, reverse, vector
+  add/sub/scale/multiply forms, the q quotient, symmetric
+  Toeplitz multiply, AR16 and MA/MA9 filters, integer
+  DCMF-to-CMF with truncating division, CMF-to-bits,
+  argmax and top-K selection including the NaN scan and
+  index-zero repeat after exhaustion.
+- Entropy/gain table builder: ACB gain CMFs and
+  inv-probabilities (LR/HR), FCB voiced gain and delta
+  CMFs and inv-probabilities, and voiced/unvoiced gain
+  magnitude tables, built once over explicit state.
+Where an earlier slice already sealed the identical
+helper (LTP basis, pitch sharpening, ACB dequantize and
+synthesize in 11t), 11w reuses it instead of duplicating.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; integer
+CMFs and indices are exact.
+
+Declared out, honestly: the FCB pulse search and
+`CelpEncoder` subframe analysis (tiers 4+ of
+`smpl_celp.rs`), the analysis front end, decoder/encoder
+orchestration, and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
