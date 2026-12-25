@@ -2382,3 +2382,28 @@ against the independent model in `oracle/models_11s.py`
 with a named 1e-9 float tolerance; quantized indices are
 exact. The rest of the MLow body and live-call proof stay
 declared out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11t declared: MLow CELP decoder synthesis
+
+Slice 11t appends to parcel 11 after the 11s seal (3638
+checks, P11-0001..P11-3638), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow body with
+one complete oracle file:
+- CELP decoder synthesis (`smpl_celpdec.rs`, complete):
+  FCB gain tables, NLSF-to-LPC, LSF interpolation, ACB
+  dequantize/synthesize with high-boost, pitch sharpening,
+  LTP basis build, voiced CELP decode, AR(16) synthesis,
+  and the per-frame subframe loop over explicit decoder
+  state, reusing the sealed gen-noise (11g) and HP
+  postfilter (11k). ACB codebooks are explicit inputs.
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a named tolerance.
+Synthetic frames seal voiced/unvoiced and low-rate paths.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation search, pitch estimation, perceptual model,
+analysis front end, decoder/encoder orchestration) and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
