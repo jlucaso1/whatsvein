@@ -1,0 +1,382 @@
+namespace parcel10_core
+
+// HTTP connection pooling and streaming download decisions
+// over the slice 10k transport. Pool bounds mirror the
+// oracle adapter's default agent: three idle connections,
+// two per host, 16 KiB buffers, lazy 15 s idle expiry. The
+// streaming reader is bounded by the same body cap as
+// execute, but hitting it reads as EOF so the downstream
+// MAC/SHA check fails instead of growing a sink unbounded.
+// Socket reuse itself stays with the host transport; the
+// sealed live layer keeps one connection per request.
+
+pub const HTTP_MAX_IDLE_CONNECTIONS: u64 = 3
+pub const HTTP_MAX_IDLE_PER_HOST: u64 = 2
+pub const HTTP_INPUT_BUFFER_BYTES: u64 = 16384
+pub const HTTP_OUTPUT_BUFFER_BYTES: u64 = 16384
+pub const HTTP_MAX_IDLE_AGE_MS: u64 = 15000
+
+// --- Dispatchable latch and resource report ---
+
+// A request latches the pool estimate only when it can
+// actually dispatch: valid http/https URI with authority,
+// parseable headers, and no Connection: close token
+// (comma-separated, trimmed, case-insensitive).
+pub fn http_connection_close_token(
+    connection_values: Vec<str>) -> bool {
+    for value in connection_values {
+        for element in value.split(",") {
+            if http_eq_ignore_case(
+                element.trim(), "close") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn http_dispatchable(
+    headers_ok: bool, scheme: str, has_authority: bool,
+    connection_values: Vec<str>) -> bool {
+    headers_ok && has_authority
+        && (scheme == "http" || scheme == "https")
+        && !http_connection_close_token(connection_values)
+}
+
+pub struct HttpPoolReport {
+    pub connections: Option<u64>,
+    pub buffer_bytes: Option<u64>,
+}
+
+// Before the first dispatchable request the pool is provably
+// empty; after it, the configured cap. A caller-supplied
+// agent reports nothing rather than guessing. The estimate
+// is a latch, not a timer: aged-out buffers stay resident
+// until a later request touches the pool.
+pub fn http_pool_report(
+    default_agent: bool, requested: bool) -> HttpPoolReport {
+    if !default_agent {
+        HttpPoolReport {
+            connections: Option.None,
+            buffer_bytes: Option.None,
+        }
+    } else if !requested {
+        HttpPoolReport {
+            connections: Option.Some(0),
+            buffer_bytes: Option.Some(0),
+        }
+    } else {
+        HttpPoolReport {
+            connections: Option.Some(
+                HTTP_MAX_IDLE_CONNECTIONS),
+            buffer_bytes: Option.Some(
+                HTTP_MAX_IDLE_CONNECTIONS
+                    * (HTTP_INPUT_BUFFER_BYTES
+                        + HTTP_OUTPUT_BUFFER_BYTES)),
+        }
+    }
+}
+
+pub fn http_pool_report_summary(
+    report: HttpPoolReport) -> str {
+    let connections = match report.connections {
+        Option.Some(value) => "${value}",
+        Option.None => "<none>",
+    }
+    let buffers = match report.buffer_bytes {
+        Option.Some(value) => "${value}",
+        Option.None => "<none>",
+    }
+    "connections=${connections};buffers=${buffers}"
+}
+
+// --- Pool state ---
+
+pub struct HttpPoolEntry {
+    pub host: str,
+    pub idle_since_ms: u64,
+}
+
+pub struct HttpPool {
+    pub idle: Vec<HttpPoolEntry>,
+    pub requested: bool,
+}
+
+pub fn http_pool_new() -> HttpPool {
+    HttpPool { idle: [], requested: false }
+}
+
+priv fn http_pool_expired(
+    entry: HttpPoolEntry, now_ms: u64) -> bool {
+    now_ms >= entry.idle_since_ms
+        && now_ms - entry.idle_since_ms
+            > HTTP_MAX_IDLE_AGE_MS
+}
+
+// Lazy expiry: aged entries drop when a later request
+// touches the pool, not on a clock.
+pub fn http_pool_expire(
+    pool: HttpPool, now_ms: u64) -> (HttpPool, u64) {
+    let out = pool.clone()
+    let kept: Vec<HttpPoolEntry> = []
+    let dropped: u64 = 0
+    for entry in out.idle.clone() {
+        if http_pool_expired(entry.clone(), now_ms) {
+            dropped = dropped + 1
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    out.idle = kept.clone()
+    (out.clone(), dropped)
+}
+
+// Checkout reuses an idle connection for the host when one
+// survives expiry; otherwise the caller dials.
+pub fn http_pool_checkout(
+    pool: HttpPool, host: str,
+    now_ms: u64) -> (HttpPool, bool) {
+    let expired = http_pool_expire(pool.clone(), now_ms)
+    let out = expired.0.clone()
+    out.requested = true
+    let kept: Vec<HttpPoolEntry> = []
+    let reused = false
+    for entry in out.idle.clone() {
+        if entry.host == host && !reused {
+            reused = true
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    out.idle = kept.clone()
+    (out.clone(), reused)
+}
+
+// Checkin returns a connection to the pool only when the
+// response completed cleanly: a Connection: close response
+// or a truncated error body drops the socket instead of
+// pooling it. Caps evict beyond three total, two per host.
+pub fn http_pool_checkin(
+    pool: HttpPool, host: str, now_ms: u64,
+    response_close: bool, body_truncated: bool)
+    -> (HttpPool, str) {
+    if response_close {
+        return (pool.clone(), "DroppedClose")
+    }
+    if body_truncated {
+        return (pool.clone(), "DroppedTruncated")
+    }
+    let expired = http_pool_expire(pool.clone(), now_ms)
+    let out = expired.0.clone()
+    let per_host: u64 = 0
+    for entry in out.idle.clone() {
+        if entry.host == host {
+            per_host = per_host + 1
+        }
+    }
+    if per_host >= HTTP_MAX_IDLE_PER_HOST {
+        return (out.clone(), "DroppedPerHostCap")
+    }
+    if out.idle.len() >= HTTP_MAX_IDLE_CONNECTIONS {
+        return (out.clone(), "DroppedPoolCap")
+    }
+    out.idle.push(HttpPoolEntry {
+        host: host.clone(), idle_since_ms: now_ms,
+    })
+    (out.clone(), "Pooled")
+}
+
+pub fn http_pool_summary(pool: HttpPool) -> str {
+    let parts: Vec<str> = []
+    for entry in pool.idle {
+        parts.push("${entry.host}@${entry.idle_since_ms}")
+    }
+    "idle=${str_list_join(parts, ",")};requested=${pool.requested}"
+}
+
+// --- Streaming download ---
+
+// Streaming download accepts GET only; other methods refuse
+// with the oracle message.
+pub fn http_streaming_method_gate(method: str) -> str {
+    if method == "GET" {
+        "Ok"
+    } else {
+        "StreamingUnsupportedMethod:${method}"
+    }
+}
+
+pub fn http_streaming_error_message(method: str) -> str {
+    "Streaming only supports GET, got: ${method}"
+}
+
+// The streaming reader state: bytes delivered against the
+// shared cap. Over the cap the reader hits EOF; the
+// truncated flag lets the caller fail its integrity check.
+pub struct HttpStreamReader {
+    pub status_code: u64,
+    pub cap: u64,
+    pub delivered: u64,
+    pub truncated_at_cap: bool,
+    pub finished: bool,
+}
+
+pub fn http_stream_reader_new(
+    status_code: u64, cap: u64) -> HttpStreamReader {
+    HttpStreamReader {
+        status_code, cap, delivered: 0,
+        truncated_at_cap: false, finished: false,
+    }
+}
+
+// One read of up to `want` bytes from `available` buffered
+// bytes: delivers at most the remaining cap, then EOF.
+pub fn http_stream_read(
+    reader: HttpStreamReader, available: u64,
+    want: u64) -> (HttpStreamReader, u64) {
+    let out = reader.clone()
+    if out.finished {
+        return (out.clone(), 0)
+    }
+    let room = if out.cap > out.delivered {
+        out.cap - out.delivered
+    } else {
+        0
+    }
+    let take = available
+    if take > want {
+        take = want
+    }
+    if take > room {
+        take = room
+        out.truncated_at_cap = true
+    }
+    out.delivered = out.delivered + take
+    if take == 0 {
+        out.finished = true
+    }
+    (out.clone(), take)
+}
+
+pub fn http_stream_finish(
+    reader: HttpStreamReader) -> HttpStreamReader {
+    let out = reader.clone()
+    out.finished = true
+    out.clone()
+}
+
+pub fn http_stream_summary(reader: HttpStreamReader) -> str {
+    "status=${reader.status_code};delivered=${reader.delivered};cap=${reader.cap};truncated=${reader.truncated_at_cap};finished=${reader.finished}"
+}
+
+// Chunked delivery plan for a buffered body: fixed-size
+// chunks, the last one short, none past the cap.
+pub fn http_stream_chunk_plan(
+    body_len: u64, chunk_size: u64, cap: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if chunk_size == 0 {
+        return out.clone()
+    }
+    let total = if body_len > cap {
+        cap
+    } else {
+        body_len
+    }
+    let sent: u64 = 0
+    while sent < total {
+        let take = if total - sent > chunk_size {
+            chunk_size
+        } else {
+            total - sent
+        }
+        out.push(take)
+        sent = sent + take
+    }
+    out.clone()
+}
+
+// --- Streaming service effect ---
+
+pub service HttpStream {
+    fn download(request: HttpRequest, chunk_size: u64)
+        -> Vec<Vec<u8>> fails { HttpError };
+}
+
+pub struct HttpStreamState {
+    pub responses: Vec<HttpResponse>,
+    pub calls: Vec<str>,
+    pub cap: u64,
+}
+
+pub fn http_stream_memory(
+    responses: Vec<HttpResponse>, cap: u64)
+    -> std.sync.Shared<std.sync.Mutex<HttpStreamState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(HttpStreamState {
+        responses: responses.clone(), calls: [], cap,
+    }))
+}
+
+pub fn http_stream_calls(
+    cell: std.sync.Shared<std.sync.Mutex<HttpStreamState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+pub layer HttpStream.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<HttpStreamState>>,
+): HttpStream {
+    fn download(request: HttpRequest, chunk_size: u64)
+        -> Vec<Vec<u8>> fails { HttpError } {
+        let gate = http_streaming_method_gate(
+            request.method.clone())
+        if gate != "Ok" {
+            fail HttpError.Adapter(
+                http_streaming_error_message(
+                    request.method.clone()))
+        }
+        let outcome = cell.with_mutex { mut state =>
+            state.calls.push(
+                "stream:${request.method} ${request.url}")
+            if state.responses.is_empty() {
+                Option.None
+            } else {
+                let first = state.responses[0].clone()
+                state.responses = state.responses.slice(
+                    1, state.responses.len())
+                Option.Some((first, state.cap))
+            }
+        }
+        match outcome {
+            Option.None => fail HttpError.Adapter(
+                "no queued response"),
+            Option.Some(pair) => {
+                let plan = http_stream_chunk_plan(
+                    pair.0.body.len(), chunk_size, pair.1)
+                let chunks: Vec<Vec<u8>> = []
+                let offset: u64 = 0
+                for size in plan {
+                    chunks.push(pair.0.body.slice(
+                        offset, offset + size))
+                    offset = offset + size
+                }
+                chunks.clone()
+            },
+        }
+    }
+}
+
+pub fn http_stream_download(
+    request: HttpRequest, chunk_size: u64)
+    -> Vec<Vec<u8>> needs { HttpStream } fails { HttpError } {
+    HttpStream.download(request, chunk_size)?
+}
+
+// The pooled/streaming layer reports streaming support
+// where the sealed one-connection live layer does not.
+pub fn http_pooled_supports_streaming() -> bool {
+    true
+}
+
+pub fn http_pooled_supports_upload_streaming() -> bool {
+    true
+}
