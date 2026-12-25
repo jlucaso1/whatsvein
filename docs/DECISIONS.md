@@ -3013,3 +3013,23 @@ Parcel 11 slice 11aj sealed at 14 appended checks
 selection over the full LSF-seed build, per internal frame
 in analysis and decode. Embedded payloads and bit-exact
 real frames stay out.
+
+## 2026-12-25 Parcel 11 slice 11ak declared: MLow embedded tables
+
+Slice 11ak appends to parcel 11 after the 11aj seal (3887
+checks, P11-0001..P11-3887), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the embedded `.bin`
+payloads plus real-table assembly:
+- `lsf_seed.bin` (30359 B), `pitch_seed.bin` (2362 B) and
+  `cc_seed.bin` (2150 B) embedded verbatim as byte chunks,
+  with length and FNV-1a digest checks.
+- Loaders inflate and decode each seed through the sealed
+  blob path, then build LSF/CC/pitch tables, the contour
+  window, heap window, encode bundle and decode bundle
+  with the oracle indexing.
+
+Declared out, honestly: bit-exact MLow encode/decode of
+real frames and live-call proof. This slice does not
+close parcel 11.
