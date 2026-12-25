@@ -146,7 +146,7 @@ def gen_10k(fx, check):
         max_body = c["max_body"] or 2147483648
         error_cap = c["error_cap"] or 65536
         lines = [
-            f"let config = {P}.HttpTransportConfig {{ max_body_bytes: {max_body}, error_body_cap: {error_cap}, connect_timeout_ms: 10000, io_timeout_ms: 0 }}",
+            f"let config = {P}.HttpTransportConfig {{ max_body_bytes: {max_body}, error_body_cap: {error_cap}, connect_timeout_ms: 10000, io_timeout_ms: 0, trust_roots_der: [] }}",
             f"let exchange = {P}.http_exchange_new({P}.http_request_get(\"http://example.com/\"), Option.None, 0, config)?",
             "let outcome = try {",
         ]
@@ -206,7 +206,7 @@ def gen_10k(fx, check):
     if kind == "10k.live_loopback":
         return [
             "provide { std.sys.Host, std.tasks.PoolTasks, "
-            f"{P}.HttpClient.Live({P}.HttpTransportConfig {{ max_body_bytes: 2147483648, error_body_cap: 65536, connect_timeout_ms: 10000, io_timeout_ms: 10000 }}) }} {{",
+            f"{P}.HttpClient.Live({P}.HttpTransportConfig {{ max_body_bytes: 2147483648, error_body_cap: 65536, connect_timeout_ms: 10000, io_timeout_ms: 10000, trust_roots_der: [] }}) }} {{",
             f"    assert {P}.http_supports_upload_streaming()",
             f"    assert !{P}.http_supports_streaming()",
             "    let outcome = fx_http_loopback("
@@ -228,7 +228,7 @@ def gen_10k(fx, check):
     if kind == "10k.live_upload":
         return [
             "provide { std.sys.Host, std.tasks.PoolTasks, "
-            f"{P}.HttpClient.Live({P}.HttpTransportConfig {{ max_body_bytes: 2147483648, error_body_cap: 65536, connect_timeout_ms: 10000, io_timeout_ms: 10000 }}) }} {{",
+            f"{P}.HttpClient.Live({P}.HttpTransportConfig {{ max_body_bytes: 2147483648, error_body_cap: 65536, connect_timeout_ms: 10000, io_timeout_ms: 10000, trust_roots_der: [] }}) }} {{",
             "    let outcome = fx_http_loopback_upload()?",
             "    assert outcome.0.status_code == 200",
             "    assert outcome.1.contains(\"content-length: 7\\r\\n\")",
