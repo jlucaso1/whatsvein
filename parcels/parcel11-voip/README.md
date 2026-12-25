@@ -327,3 +327,9 @@ shell. Decoder orchestration stays out; the sealed
 coverage names it.
 - `mlow_encode.blood` - LSF/pulses/gains/pitch entropy
   writers, frame assembly, MlowEncoder shell.
+VoIP codec body, slice 11ah: MLow decoder orchestration.
+LR pitch heap window stays out; the sealed coverage
+names it.
+- `mlow_decoder.blood` - RED/multiframe/TOC routing,
+  active-frame decode chain, endpoint rollback, frame
+  report.

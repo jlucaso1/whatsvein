@@ -371,3 +371,13 @@ see `coverage.md`.
 - `checks/run_11ag.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11tb and 11ag.
+# Sealed contract parcel 11 slice 11ah
+
+Append-only after P11-3845. MLow decoder orchestration
+(`decoder.rs`). LR pitch heap window stays out; see
+`coverage.md`.
+- `fixtures/voip11ah.json` - appended cases computed by
+  `oracle/seal_11ah.py` from `oracle/models_11ah.py`.
+- `checks/run_11ah.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ag and 11ah.

@@ -1078,3 +1078,25 @@ real frames.
 - Fixtures are computed by `oracle/seal_11ag.py` from
   `oracle/models_11ag.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ah
+
+14 checks appended (P11-3846..P11-3859); parcel 11 total
+3859. Decoder orchestration (`decoder.rs`).
+
+| Area | Coverage |
+|---|---|
+| Routing | C: empty, SID, std-opus, sample-rate off point, RED, multiframe. |
+| Active | C: endpoint concealed, decoded padded frames. |
+
+## Out, declared
+
+LR pitch heap window, bit-exact real frames.
+
+## Divergences
+
+- Table bundles are explicit inputs; routing and counts
+  are exact, samples ride in f64.
+- Fixtures are computed by `oracle/seal_11ah.py` from
+  `oracle/models_11ah.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
