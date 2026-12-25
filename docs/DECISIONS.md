@@ -688,3 +688,75 @@ encryption, response JSON parsing, typed history-sync decode,
 real HTTP transport, mediaconn refresh, signal-cache checkout and
 eviction, and client orchestration around these engines are later
 slices.
+
+## 2026-12-24 Parcel 10 slice 10j declared: response JSON parsing, typed history-sync decode, mediaconn refresh, signal-cache checkout and eviction
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10g sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10j extends the parcel 10 sealed contract append-only
+(the 1883 checks of slices 10a to 10g stay byte-identical, new
+checks append after them as P10-1884 onward) and the
+`parcel10-core` package with pure models and effects only; no
+socket, timer, task, or file I/O enters here. The oracle is read,
+not executed, for this slice.
+
+In scope, from the oracle pin:
+
+- Response JSON parsing (`mobile/registration_wire/response.rs`,
+  `src/upload.rs`): a bounded JSON value parser with serde_json
+  value semantics (unique top-level registration keys, nested
+  duplicate keys last-wins, sorted object keys, integer number
+  classification, string escapes including surrogate pairs, the
+  128-deep recursion limit), the full `RegistrationResponse::parse`
+  extraction into the slice 10f model (status, reason, pending,
+  login, challenge blobs, wait hints, retry-after, delivery hints,
+  blocked screen, unknown fields retained), upload progress
+  parsing over real JSON (duplicate or mistyped fields fail the
+  whole parse, unknown fields ignored), and the raw upload
+  response (`url`/`direct_path` required). HTTP transport stays
+  out.
+- Typed history-sync decode (`history_sync.rs` stream and
+  remainder, `waproto` HistorySync, Conversation, HistorySyncMsg,
+  CallLogRecord, Pushname and PhoneNumberToLIDMapping shapes):
+  strict typed decode of the top-level fields, conversation
+  scalar/string/bytes fields, call-log records with participants,
+  pushnames and LID mappings; enum values retained numerically
+  with name tables; unknown fields skipped; wrong wire type,
+  invalid UTF-8 and truncated framing are decode errors; singular
+  fields last-wins. The stream model splits conversations from
+  the remainder, skips and counts undecodable conversations, and
+  refuses an early remainder with unread conversations. Nested
+  message payloads (WebMessageInfo and friends) stay opaque raw
+  bytes; streaming inflate windows and message-secret extraction
+  stay out.
+- Mediaconn refresh pure model (`src/mediaconn.rs`): connection
+  expiry over explicit monotonic milliseconds (earlier of route
+  and auth TTL, strict), cached route reads with the generation
+  fence, invalidation fencing (sequence bump and flight retire
+  only when a cache entry was present), single-flight claim/join,
+  leader cache recheck, fetch sequence publication guard,
+  finish/drop lease semantics with waiter outcomes, and the
+  failure-class rebuild (timeout, transport gone, refused, other).
+  The mediaconn IQ itself stays parcel 8; client orchestration
+  and real transport stay out. A `MediaConnSource` service effect
+  with a memory layer carries the fetch.
+- Signal-cache checkout and eviction
+  (`wacore/src/store/signal_cache.rs`): session entry states
+  (present, absent, checked out with token and wire snapshot),
+  checkout token allocation with wraparound, busy/missing/absent/
+  present outcomes, cold-load install, peek, put/delete/clear/
+  discard, restore and cancel with generation/token/had-session
+  validation, the pending-restore queue and drain, and the
+  eviction candidate algorithm (high watermark, dirty/deleted and
+  checked-out entries pinned, negative entries first) for session,
+  identity and sender-key caches, plus user-index compaction
+  admission. Identity continuity journal, durability chaos and
+  backend I/O stay out; a `SessionCheckoutBackend` service effect
+  with a memory layer carries cold loads.
+
+Declared out: real HTTP transport, client orchestration around
+these models, libsignal cipher operations, prekey bundle
+processing, reporting tokens, plaintext padding, device
+resolution, proto decode beyond the history shapes above, ADV
+signing and envelope encryption.
