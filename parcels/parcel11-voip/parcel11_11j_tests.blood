@@ -1,0 +1,40 @@
+namespace parcel11_voip
+
+test "mlow vad primitives" {
+    assert silk_sat16(40000) == 32767
+    assert silk_sat16(-40000) == -32768
+    assert silk_smulwb(65536, 32767) == 32767
+    assert silk_smlabb(10, 300, 400) == 120010
+    assert silk_add_pos_sat32(2147483647, 1) == 2147483647
+    assert silk_clz32(0) == 32
+    assert silk_clz32(1) == 31
+    assert silk_ror32(1, 1) == -2147483648
+    assert silk_lin2log(256) == 1024
+    assert silk_sqrt_approx(0) == 0
+    assert silk_sigm_q15(0) == 16384
+    assert silk_sigm_q15(192) == 32767
+    assert silk_sigm_q15(-192) == 0
+}
+
+test "mlow vad silence and onset" {
+    let quiet: Vec<i64> = []
+    for _i in 0..960 {
+        quiet.push(0)
+    }
+    let st = smpl_vad_new()
+    for _p in 0..30 {
+        let out = smpl_vad_process_packet(move st, quiet.clone(), 320)
+        st = out.state
+        assert out.sa_q8[0] <= 12
+    }
+    let loud: Vec<i64> = []
+    for i in 0..960 {
+        loud.push(if i % 2 == 0 { 12000 } else { -12000 })
+    }
+    let out = smpl_vad_process_packet(move st, loud, 320)
+    assert out.speech_detected
+    assert out.coded_as_active_voice
+    let short = smpl_vad_process_packet(move out.state, [1, 2, 3], 320)
+    assert !short.coded_as_active_voice
+    assert short.sa_q8[0] == 0
+}

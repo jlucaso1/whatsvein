@@ -1,0 +1,528 @@
+namespace parcel11_voip
+
+// MLow SILK voice activity detector (slice 11j):
+// smpl_vad.rs complete. Fixed-point SA_Q8 measure, noise
+// level tracker, 2-band allpass filterbank and per-packet
+// DTX hangover over explicit state. Integer arithmetic
+// rides in i64 with i32 wrapping emulated where the oracle
+// wraps, so SA_Q8 is bit-exact.
+
+pub const SMPL_VAD_N_BANDS: u64 = 4
+pub const SMPL_VAD_DTX_THRES_Q8: i64 = 12
+pub const SMPL_VAD_HANGOVER_MS: i64 = 60
+
+priv fn vad_w32(v: i64) -> i64 {
+    let m = v & 4294967295
+    if m >= 2147483648 { m - 4294967296 } else { m }
+}
+
+priv fn vad_i16(v: i64) -> i64 {
+    let m = v & 65535
+    if m >= 32768 { m - 65536 } else { m }
+}
+
+pub fn silk_sat16(a: i64) -> i64 {
+    if a < -32768 {
+        -32768
+    } else if a > 32767 {
+        32767
+    } else {
+        a
+    }
+}
+
+// silk_SMULWB: (a * (int16)b) >> 16.
+pub fn silk_smulwb(a: i64, b: i64) -> i64 {
+    vad_w32((a * vad_i16(b)) >> 16)
+}
+
+// silk_SMLAWB: a + ((b * (int16)c) >> 16).
+pub fn silk_smlawb(a: i64, b: i64, c: i64) -> i64 {
+    vad_w32(a + ((b * vad_i16(c)) >> 16))
+}
+
+// silk_SMULWW: (a * b) >> 16.
+pub fn silk_smulww(a: i64, b: i64) -> i64 {
+    vad_w32((a * b) >> 16)
+}
+
+// silk_SMULBB: (int16)a * (int16)b.
+pub fn silk_smulbb(a: i64, b: i64) -> i64 {
+    vad_w32(vad_i16(a) * vad_i16(b))
+}
+
+// silk_SMLABB: a + (int16)b * (int16)c.
+pub fn silk_smlabb(a: i64, b: i64, c: i64) -> i64 {
+    vad_w32(a + vad_i16(b) * vad_i16(c))
+}
+
+// silk_ADD_POS_SAT32.
+pub fn silk_add_pos_sat32(a: i64, b: i64) -> i64 {
+    if ((a + b) & 4294967295) & 2147483648 != 0 {
+        2147483647
+    } else {
+        vad_w32(a + b)
+    }
+}
+
+priv fn vad_div32(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+// silk_CLZ32: leading zeros, 32 for zero.
+pub fn silk_clz32(x: i64) -> i64 {
+    let u = x & 4294967295
+    if u == 0 {
+        return 32
+    }
+    let lz: i64 = 0
+    let bit: i64 = 2147483648
+    while u & bit == 0 {
+        lz = lz + 1
+        bit = bit >> 1
+    }
+    lz
+}
+
+// silk_ROR32: rotate right, negative rot rotates left.
+pub fn silk_ror32(a: i64, rot: i64) -> i64 {
+    let u = a & 4294967295
+    let r = rot & 31
+    if r == 0 {
+        vad_w32(u)
+    } else {
+        vad_w32(((u >> r) | (u << (32 - r))) & 4294967295)
+    }
+}
+
+pub struct SilkClzFrac {
+    pub lz: i64,
+    pub frac_q7: i64,
+}
+
+// silk_CLZ_FRAC.
+pub fn silk_clz_frac(inp: i64) -> SilkClzFrac {
+    let lz = silk_clz32(inp)
+    SilkClzFrac {
+        lz: lz,
+        frac_q7: silk_ror32(inp, 24 - lz) & 127,
+    }
+}
+
+// silk_lin2log: approximation of 128 * log2().
+pub fn silk_lin2log(in_lin: i64) -> i64 {
+    let cf = silk_clz_frac(in_lin)
+    vad_w32(
+        silk_smlawb(
+            cf.frac_q7,
+            vad_w32(cf.frac_q7 * (128 - cf.frac_q7)),
+            179,
+        ) + ((31 - cf.lz) << 7),
+    )
+}
+
+// silk_SQRT_APPROX.
+pub fn silk_sqrt_approx(x: i64) -> i64 {
+    if x <= 0 {
+        return 0
+    }
+    let cf = silk_clz_frac(x)
+    let y: i64 = if cf.lz & 1 != 0 { 32768 } else { 46214 }
+    y = y >> (cf.lz >> 1)
+    silk_smlawb(y, y, silk_smulbb(213, cf.frac_q7))
+}
+
+// silk_sigm_Q15: piecewise-linear sigmoid approximation.
+pub fn silk_sigm_q15(in_q5: i64) -> i64 {
+    let slope: Vec<i64> = [237, 153, 73, 30, 12, 7]
+    let pos: Vec<i64> = [16384, 23955, 28861, 31213, 32178, 32548]
+    let neg: Vec<i64> = [16384, 8812, 3906, 1554, 589, 219]
+    if in_q5 < 0 {
+        let v = vad_w32(-in_q5)
+        if v >= 192 {
+            0
+        } else {
+            let ind = (v >> 5).to_u64()
+            vad_w32(neg[ind] - silk_smulbb(slope[ind], v & 31))
+        }
+    } else if in_q5 >= 192 {
+        32767
+    } else {
+        let ind = (in_q5 >> 5).to_u64()
+        vad_w32(pos[ind] + silk_smulbb(slope[ind], in_q5 & 31))
+    }
+}
+
+pub struct SmplVadState {
+    pub ana_state: Vec<i64>,
+    pub ana_state1: Vec<i64>,
+    pub ana_state2: Vec<i64>,
+    pub xnrg_subfr: Vec<i64>,
+    pub nl: Vec<i64>,
+    pub inv_nl: Vec<i64>,
+    pub noise_level_bias: Vec<i64>,
+    pub counter: i64,
+    pub hp_state: i64,
+    pub noise_lvl_update_speed: i64,
+    pub non_binariness: i64,
+    pub highpass_sharpness: i64,
+    pub remaining_dtx_hangover: i64,
+    pub hangover_ms: i64,
+}
+
+pub fn smpl_vad_new() -> SmplVadState {
+    let bias: Vec<i64> = [50, 25, 16, 12]
+    let nl: Vec<i64> = [5000, 2500, 1600, 1200]
+    let inv_nl: Vec<i64> = []
+    for b in 0..4 {
+        inv_nl.push(2147483647 / nl[b])
+    }
+    SmplVadState {
+        ana_state: [0, 0],
+        ana_state1: [0, 0],
+        ana_state2: [0, 0],
+        xnrg_subfr: [0, 0, 0, 0],
+        nl: nl,
+        inv_nl: inv_nl,
+        noise_level_bias: bias,
+        counter: 15,
+        hp_state: 0,
+        noise_lvl_update_speed: 0,
+        non_binariness: 0,
+        highpass_sharpness: 0,
+        remaining_dtx_hangover: SMPL_VAD_HANGOVER_MS,
+        hangover_ms: SMPL_VAD_HANGOVER_MS,
+    }
+}
+
+pub struct SmplVadPacket {
+    pub state: SmplVadState,
+    pub sa_q8: Vec<i64>,
+    pub vad_results: Vec<f64>,
+    pub coded_as_active_voice: bool,
+    pub speech_detected: bool,
+}
+
+priv struct VadBankOut {
+    pub state: Vec<i64>,
+    pub out_l: Vec<i64>,
+    pub out_h: Vec<i64>,
+}
+
+// 2-band split via first-order allpass filters.
+priv fn vad_ana_filt_bank_1(
+    inp: Vec<i64>,
+    s_in: Vec<i64>,
+    n: u64,
+) -> VadBankOut {
+    let s = s_in.clone()
+    let out_l: Vec<i64> = []
+    let out_h: Vec<i64> = []
+    for _k in 0..n / 2 {
+        out_l.push(0)
+        out_h.push(0)
+    }
+    for k in 0..n / 2 {
+        let in32 = vad_w32(inp[2 * k] << 10)
+        let y = vad_w32(in32 - s[0])
+        let x = silk_smlawb(y, y, -29322)
+        let out_1 = vad_w32(s[0] + x)
+        s[0] = vad_w32(in32 + x)
+        let in32b = vad_w32(inp[2 * k + 1] << 10)
+        let yb = vad_w32(in32b - s[1])
+        let xb = silk_smulwb(yb, 7788)
+        let out_2 = vad_w32(s[1] + xb)
+        s[1] = vad_w32(in32b + xb)
+        out_l[k] = silk_sat16(silk_rshift_round(
+            vad_w32(out_2 + out_1),
+            11,
+        ))
+        out_h[k] = silk_sat16(silk_rshift_round(
+            vad_w32(out_2 - out_1),
+            11,
+        ))
+    }
+    VadBankOut { state: s, out_l: out_l, out_h: out_h }
+}
+
+priv struct VadInplaceOut {
+    pub x: Vec<i64>,
+    pub state: Vec<i64>,
+}
+
+// In-place 2-band split: low band to x[0..n/2], high band
+// to x[hi_off..hi_off+n/2].
+priv fn vad_ana_filt_bank_1_inplace(
+    x_in: Vec<i64>,
+    hi_off: u64,
+    s_in: Vec<i64>,
+    n: u64,
+) -> VadInplaceOut {
+    let x = x_in.clone()
+    let s = s_in.clone()
+    for k in 0..n / 2 {
+        let in32 = vad_w32(x[2 * k] << 10)
+        let y = vad_w32(in32 - s[0])
+        let xx = silk_smlawb(y, y, -29322)
+        let out_1 = vad_w32(s[0] + xx)
+        s[0] = vad_w32(in32 + xx)
+        let in32b = vad_w32(x[2 * k + 1] << 10)
+        let yb = vad_w32(in32b - s[1])
+        let xb = silk_smulwb(yb, 7788)
+        let out_2 = vad_w32(s[1] + xb)
+        s[1] = vad_w32(in32b + xb)
+        x[hi_off + k] = silk_sat16(silk_rshift_round(
+            vad_w32(out_2 - out_1),
+            11,
+        ))
+        x[k] = silk_sat16(silk_rshift_round(
+            vad_w32(out_2 + out_1),
+            11,
+        ))
+    }
+    VadInplaceOut { x: x, state: s }
+}
+
+priv struct VadHpOut {
+    pub x: Vec<i64>,
+    pub hp_state: i64,
+}
+
+// First-order ARMA HP filter with zero at DC.
+priv fn vad_filt_hp(
+    x_in: Vec<i64>,
+    hp_state_in: i64,
+    b_q16: i64,
+    a_neg_q16: i64,
+    len: u64,
+) -> VadHpOut {
+    let x = x_in.clone()
+    let hp_state = hp_state_in
+    for i in 0..len {
+        let inval = silk_smulwb(b_q16, x[i])
+        let outval = silk_sat16(vad_w32(hp_state - inval))
+        hp_state = silk_smlawb(inval, a_neg_q16, outval)
+        x[i] = outval
+    }
+    VadHpOut { x: x, hp_state: hp_state }
+}
+
+priv fn vad_get_noise_levels(
+    move st: SmplVadState,
+    p_x: Vec<i64>,
+) -> SmplVadState {
+    let min_coef: i64 = 0
+    if st.counter < 1000 {
+        min_coef = vad_div32(32767, (st.counter >> 4) + 1)
+        st.counter = st.counter + 1
+    }
+    for b in 0..4 {
+        let nl = st.nl[b]
+        let nrg = silk_add_pos_sat32(p_x[b], st.noise_level_bias[b])
+        let inv_nrg = vad_div32(2147483647, nrg)
+        let coef: i64 = 0
+        if nrg > vad_w32(nl << 3) {
+            coef = 128
+        } else if nrg < nl {
+            coef = 1024
+        } else {
+            coef = silk_smulwb(silk_smulww(inv_nrg, nl), 2048)
+        }
+        coef = vad_div32(
+            vad_w32(coef * (100 + st.noise_lvl_update_speed)),
+            100,
+        )
+        if coef < min_coef {
+            coef = min_coef
+        }
+        st.inv_nl[b] = silk_smlawb(
+            st.inv_nl[b],
+            vad_w32(inv_nrg - st.inv_nl[b]),
+            coef,
+        )
+        let nl_new = vad_div32(2147483647, st.inv_nl[b])
+        st.nl[b] = if nl_new > 16777215 { 16777215 } else { nl_new }
+    }
+    st
+}
+
+priv struct VadSaOut {
+    pub state: SmplVadState,
+    pub sa_q8: i64,
+}
+
+// Speech-activity probability SA_Q8 for one frame.
+priv fn vad_get_sa_q8(
+    move st_in: SmplVadState,
+    p_in: Vec<i64>,
+    framelen: u64,
+) -> VadSaOut {
+    let st = st_in
+    let dec_fl1 = framelen / 2
+    let dec_fl2 = framelen / 4
+    let dec_fl3 = framelen / 8
+    let off1 = dec_fl3 + dec_fl2
+    let off2 = off1 + dec_fl3
+    let off3 = off2 + dec_fl2
+    let x: Vec<i64> = []
+    for _i in 0..off3 + dec_fl1 {
+        x.push(0)
+    }
+    let bank = vad_ana_filt_bank_1(p_in, st.ana_state.clone(), framelen)
+    st.ana_state = bank.state
+    for i in 0..dec_fl1 {
+        x[i] = bank.out_l[i]
+    }
+    for i in 0..dec_fl1 {
+        x[off3 + i] = bank.out_h[i]
+    }
+    let step1 = vad_ana_filt_bank_1_inplace(
+        x.clone(),
+        off2,
+        st.ana_state1.clone(),
+        dec_fl1,
+    )
+    x = step1.x
+    st.ana_state1 = step1.state
+    let step2 = vad_ana_filt_bank_1_inplace(
+        x.clone(),
+        off1,
+        st.ana_state2.clone(),
+        dec_fl2,
+    )
+    x = step2.x
+    st.ana_state2 = step2.state
+    let a_neg_q16 = vad_div32(
+        vad_w32(53084 * (100 - st.highpass_sharpness)),
+        100,
+    )
+    let b_q16 = vad_div32(65536 + a_neg_q16, 2)
+    let lo: Vec<i64> = []
+    for i in 0..dec_fl3 {
+        lo.push(x[i])
+    }
+    let hp = vad_filt_hp(lo, st.hp_state, b_q16, a_neg_q16, dec_fl3)
+    st.hp_state = hp.hp_state
+    for i in 0..dec_fl3 {
+        x[i] = hp.x[i]
+    }
+    let offsets: Vec<u64> = [0, off1, off2, off3]
+    let xnrg: Vec<i64> = [0, 0, 0, 0]
+    for b in 0..4 {
+        let shift: u64 = if 4 - b < 3 { 4 - b } else { 3 }
+        let dec = framelen >> shift
+        let dec_subfr_len = dec / 4
+        let offset: u64 = 0
+        xnrg[b] = st.xnrg_subfr[b]
+        let sum_squared: i64 = 0
+        for sub in 0..4 {
+            sum_squared = 0
+            for i in 0..dec_subfr_len {
+                let x_tmp = x[offsets[b] + i + offset] >> 3
+                sum_squared = silk_smlabb(sum_squared, x_tmp, x_tmp)
+            }
+            if sub < 3 {
+                xnrg[b] = silk_add_pos_sat32(xnrg[b], sum_squared)
+            } else {
+                xnrg[b] = silk_add_pos_sat32(xnrg[b], sum_squared >> 1)
+            }
+            offset = offset + dec_subfr_len
+        }
+        st.xnrg_subfr[b] = sum_squared
+    }
+    st = vad_get_noise_levels(move st, xnrg.clone())
+    let tilt_weights: Vec<i64> = [30000, 6000, -12000, -12000]
+    let sum_squared: i64 = 0
+    let input_tilt: i64 = 0
+    for b in 0..4 {
+        let speech_nrg = vad_w32(xnrg[b] - st.nl[b])
+        if speech_nrg > 0 {
+            let ratio_q8: i64 = 0
+            if xnrg[b] & -8388608 == 0 {
+                ratio_q8 = vad_div32(
+                    vad_w32(xnrg[b] << 8),
+                    st.nl[b] + 1,
+                )
+            } else {
+                ratio_q8 = vad_div32(xnrg[b], (st.nl[b] >> 8) + 1)
+            }
+            let snr_q7 = vad_w32(silk_lin2log(ratio_q8) - 1024)
+            sum_squared = silk_smlabb(sum_squared, snr_q7, snr_q7)
+            if speech_nrg < 1048576 {
+                snr_q7 = silk_smulwb(
+                    vad_w32(silk_sqrt_approx(speech_nrg) << 6),
+                    snr_q7,
+                )
+            }
+            input_tilt = silk_smlawb(input_tilt, tilt_weights[b], snr_q7)
+        }
+    }
+    sum_squared = vad_div32(sum_squared, 4)
+    let p_snr_db_q7 = vad_i16(vad_w32(3 * silk_sqrt_approx(sum_squared)))
+    let factor = vad_div32(
+        vad_w32(45000 * (150 - st.non_binariness)),
+        150,
+    )
+    let sa_q15 = silk_sigm_q15(vad_w32(silk_smulwb(factor, p_snr_db_q7) - 128))
+    let sa_q8 = sa_q15 >> 7
+    VadSaOut {
+        state: st,
+        sa_q8: if sa_q8 > 255 { 255 } else { sa_q8 },
+    }
+}
+
+// Process one 60 ms packet: 3 internal frames of framelen
+// int16 samples. Short packets return zeros, state intact.
+pub fn smpl_vad_process_packet(
+    move st_in: SmplVadState,
+    pcm: Vec<i64>,
+    framelen: u64,
+) -> SmplVadPacket {
+    if pcm.len() < 3 * framelen {
+        return SmplVadPacket {
+            state: st_in,
+            sa_q8: [0, 0, 0],
+            vad_results: [0.0, 0.0, 0.0],
+            coded_as_active_voice: false,
+            speech_detected: false,
+        }
+    }
+    let st = st_in
+    let sa: Vec<i64> = []
+    let types: Vec<i64> = []
+    for i in 0..3 {
+        let frame: Vec<i64> = []
+        for j in 0..framelen {
+            frame.push(pcm[i * framelen + j])
+        }
+        let out = vad_get_sa_q8(move st, frame, framelen)
+        st = out.state
+        sa.push(out.sa_q8)
+        types.push(if out.sa_q8 > SMPL_VAD_DTX_THRES_Q8 { 1 } else { 0 })
+    }
+    let coded = false
+    let speech = false
+    for i in 0..3 {
+        if types[i] == 1 {
+            st.remaining_dtx_hangover = st.hangover_ms
+            speech = true
+        } else if st.remaining_dtx_hangover > 0 {
+            types[i] = 2
+            st.remaining_dtx_hangover = st.remaining_dtx_hangover - 20
+        }
+        if types[i] != 0 {
+            coded = true
+        }
+    }
+    let results: Vec<f64> = []
+    for i in 0..3 {
+        results.push(sa[i].to_f64() / 256.0)
+    }
+    SmplVadPacket {
+        state: st,
+        sa_q8: sa,
+        vad_results: results,
+        coded_as_active_voice: coded,
+        speech_detected: speech,
+    }
+}
