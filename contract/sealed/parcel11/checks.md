@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w sealed checks
 
-3677 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v).
+3691 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3774,3 +3774,22 @@ Total: 3677 (appended 14 after P11-3663)
 - P11-3675 bitrate_pulses: perc bitrate pulse models
 - P11-3676 controller_main: perc controller main rate sequence
 - P11-3677 controller_fec: perc controller fec and low rate
+
+## Slice 11w
+
+Total: 3691 (appended 14 after P11-3677)
+
+- P11-3678 constants11w: mlow celp constants
+- P11-3679 raw_tables: mlow celp raw gain tables exact
+- P11-3680 leaf_vec: mlow celp leaf vector ops
+- P11-3681 leaf_scalar: mlow celp dot nrg reverse q
+- P11-3682 symtoepl2: mlow celp symmetric toeplitz
+- P11-3683 filt_ar16: mlow celp ar16 filter
+- P11-3684 filt_ma: mlow celp ma filter both branches
+- P11-3685 filt_ma9: mlow celp ma9 filter
+- P11-3686 dcmf_cmf: mlow celp dcmf to cmf exact
+- P11-3687 cmf_bits: mlow celp cmf to bits
+- P11-3688 get_maxi: mlow celp argmax ties
+- P11-3689 get_maxi_k: mlow celp top k ties nan exhaust
+- P11-3690 entropy_cmf: mlow celp entropy cmfs exact
+- P11-3691 entropy_gains: mlow celp inv prob and gains

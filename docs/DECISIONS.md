@@ -2524,3 +2524,14 @@ Declared out, honestly: the FCB pulse search and
 `smpl_celp.rs`), the analysis front end, decoder/encoder
 orchestration, and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11w sealed: 14 checks appended
+
+Slice 11w sealed append-only after P11-3677: 14 checks
+(P11-3678..P11-3691), parcel 11 total 3691, overall sealed
+total 13941. CELP tables and leaf helpers (tiers 0-2 of
+`smpl_celp.rs`) are sealed against the independent model
+in `oracle/models_11w.py` with the named tolerance
+CELP_TOL (1e-9); integer CMFs, tables and indices are
+exact. The FCB pulse search, `CelpEncoder`, analysis
+front end, orchestration and live-call proof stay
+declared out. Parcel 11 remains open.
