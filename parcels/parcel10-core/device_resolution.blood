@@ -1,0 +1,733 @@
+namespace parcel10_core
+
+// Device resolution pure core: usync device-list projection over
+// the stanza node model, user lookup keys, chunk resolution against
+// explicit LID-PN mappings, cleanup record merging, signed-bound
+// migration preference, group addressing normalization, and the
+// send-context resolver as a service effect with a memory layer.
+// Registry storage, memoization, guards and orchestration stay
+// host-side.
+
+pub struct UsyncDevice {
+    pub device: u16,
+    pub key_index: Option<u32>,
+    pub is_hosted: bool,
+}
+
+pub fn usync_device_new(device: u16, key_index: Option<u32>)
+    -> UsyncDevice {
+    UsyncDevice { device, key_index, is_hosted: false }
+}
+
+pub fn usync_device_with_hosting(device: UsyncDevice, hosted: bool)
+    -> UsyncDevice {
+    UsyncDevice {
+        device: device.device,
+        key_index: device.key_index,
+        is_hosted: hosted,
+    }
+}
+
+pub struct UserDeviceList {
+    pub user: Jid,
+    pub devices: Vec<UsyncDevice>,
+    pub phash: Option<str>,
+    pub key_index_bytes: Option<Vec<u8>>,
+}
+
+pub struct UsyncLidMapping {
+    pub phone_number: str,
+    pub lid: str,
+}
+
+pub enum UsyncResponseError {
+    Parse(str),
+    Projection(str),
+}
+
+pub fn UsyncResponseError.code(e: UsyncResponseError) -> str {
+    match e {
+        UsyncResponseError.Parse(_) => "Parse",
+        UsyncResponseError.Projection(_) => "Projection",
+    }
+}
+
+pub fn UsyncResponseError.message(e: UsyncResponseError) -> str {
+    match e {
+        UsyncResponseError.Parse(detail) => detail.clone(),
+        UsyncResponseError.Projection(detail) => detail.clone(),
+    }
+}
+
+pub fn user_device_list_summary(list: UserDeviceList) -> str {
+    let devices: Vec<str> = []
+    for device in list.devices {
+        let key = match device.key_index {
+            Option.Some(value) => "${value}",
+            Option.None => "-",
+        }
+        let hosted = if device.is_hosted { "h" } else { "" }
+        devices.push("${device.device}:${key}${hosted}")
+    }
+    let phash = opt_str_or_dash(list.phash.clone())
+    let key_bytes = match list.key_index_bytes {
+        Option.Some(bytes) => "${bytes.len()}",
+        Option.None => "-",
+    }
+    "${list.user.render()} [${str_list_join(devices, ",")}] phash=${phash} ki=${key_bytes}"
+}
+
+priv fn stanza_child(node: StanzaNode, tag: str)
+    -> Option<StanzaNode> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn stanza_children_tagged(node: StanzaNode, tag: str)
+    -> Vec<StanzaNode> {
+    let out: Vec<StanzaNode> = []
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            out.push(child.clone())
+        }
+    }
+    out
+}
+
+priv fn parse_u64_text(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    Option.Some(value)
+}
+
+// The account subject of a device list: device cleared, agent
+// cleared where the server does not render it.
+pub fn device_list_account_subject(jid: Jid) -> Jid {
+    let out = jid.clone()
+    out.device = 0
+    if !out.server.renders_agent() {
+        out.agent = 0
+    }
+    out
+}
+
+pub fn project_lid_mapping(user_jid: Jid, pn_jid: Option<Jid>,
+                           lid_jid: Option<Jid>)
+    -> Option<UsyncLidMapping> {
+    if user_jid.server.is_lid_family() {
+        match pn_jid {
+            Option.Some(pn) => {
+                if pn.server.is_pn_family() {
+                    return Option.Some(UsyncLidMapping {
+                        phone_number: pn.user.clone(),
+                        lid: user_jid.user.clone(),
+                    })
+                }
+                return Option.None
+            },
+            Option.None => return Option.None,
+        }
+    }
+    if !user_jid.server.is_pn_family() {
+        return Option.None
+    }
+    match lid_jid {
+        Option.Some(lid) => Option.Some(UsyncLidMapping {
+            phone_number: user_jid.user.clone(),
+            lid: lid.user.clone(),
+        }),
+        Option.None => Option.None,
+    }
+}
+
+// Project a usync response node into grouped device lists.
+// Companions without signed key-index bytes are dropped, keeping
+// the primary and clearing the phash; a user left with no primary
+// is skipped. With require_complete that case is an error instead.
+pub fn parse_user_devices_response(
+    response: StanzaNode, require_complete: bool)
+    -> Vec<UserDeviceList> fails { UsyncResponseError } {
+    let usync = match stanza_child(response.clone(), "usync") {
+        Option.Some(node) => node.clone(),
+        Option.None => {
+            if response.tag == "usync" {
+                response.clone()
+            } else {
+                fail UsyncResponseError.Parse("missing usync node")
+            }
+        },
+    }
+    let list = match stanza_child(usync, "list") {
+        Option.Some(node) => node.clone(),
+        Option.None => fail UsyncResponseError.Parse(
+            "missing usync list"),
+    }
+    let out: Vec<UserDeviceList> = []
+    for user in stanza_children_tagged(list, "user") {
+        let jid_text = match stanza_attr(user.clone(), "jid") {
+            Option.Some(value) => value.clone(),
+            Option.None => continue,
+        }
+        let user_jid = try {
+            parse_jid(jid_text.clone())?
+        } catch {
+            _ => continue
+        }
+        let subject = device_list_account_subject(user_jid)
+        let devices_node = match stanza_child(user.clone(),
+                                              "devices") {
+            Option.Some(node) => node.clone(),
+            Option.None => continue,
+        }
+        let device_list = match stanza_child(devices_node.clone(),
+                                             "device-list") {
+            Option.Some(node) => node.clone(),
+            Option.None => continue,
+        }
+        let key_index_bytes: Option<Vec<u8>> = match stanza_child(
+            devices_node.clone(), "key-index-list") {
+            Option.Some(node) => match node.content {
+                StanzaContent.Bytes(bytes) => {
+                    if bytes.is_empty() {
+                        Option.None
+                    } else {
+                        Option.Some(bytes.clone())
+                    }
+                },
+                _ => Option.None,
+            },
+            Option.None => Option.None,
+        }
+        let parsed: Vec<UsyncDevice> = []
+        for device in stanza_children_tagged(device_list.clone(),
+                                             "device") {
+            let id = match stanza_attr(device.clone(), "id") {
+                Option.Some(text) => match parse_u64_text(text) {
+                    Option.Some(value) => value.to_u16(),
+                    Option.None => continue,
+                },
+                Option.None => continue,
+            }
+            let key_index: Option<u32> = match stanza_attr(device.clone(),
+                                              "key-index") {
+                Option.Some(text) => match parse_u64_text(text) {
+                    Option.Some(value) => Option.Some(value.to_u32()),
+                    Option.None => Option.None,
+                },
+                Option.None => Option.None,
+            }
+            let hosted = stanza_attr(device.clone(), "is_hosted")
+                == Option.Some("true")
+            parsed.push(usync_device_with_hosting(
+                usync_device_new(id, key_index), hosted))
+        }
+        let phash = stanza_attr(device_list, "hash")
+        let has_companion = false
+        for device in parsed {
+            if device.device != 0 {
+                has_companion = true
+            }
+        }
+        if has_companion && key_index_bytes.is_none() {
+            if require_complete {
+                fail UsyncResponseError.Projection(
+                    "device-list response has unvalidated companions for ${subject.render()}")
+            }
+            let kept: Vec<UsyncDevice> = []
+            for device in parsed {
+                if device.device == 0 {
+                    kept.push(device.clone())
+                }
+            }
+            if kept.is_empty() {
+                continue
+            }
+            out.push(UserDeviceList {
+                user: subject.clone(),
+                devices: kept,
+                phash: Option.None,
+                key_index_bytes: Option.None,
+            })
+            continue
+        }
+        out.push(UserDeviceList {
+            user: subject.clone(),
+            devices: parsed,
+            phash: phash.clone(),
+            key_index_bytes: key_index_bytes.clone(),
+        })
+    }
+    out
+}
+
+pub fn parse_user_devices_flat(response: StanzaNode) -> Vec<Jid>
+    fails { UsyncResponseError } {
+    let lists = parse_user_devices_response(response, false)?
+    let out: Vec<Jid> = []
+    for list in lists {
+        for device in list.devices {
+            out.push(list.user.with_device_hosting(
+                device.device, device.is_hosted))
+        }
+    }
+    out
+}
+
+// User lookup keys: LID-preferred storage keys for an identity.
+pub enum UserLookupKeys {
+    LidWithPn(str, str),
+    PnWithLid(str, str),
+    Unknown(str),
+    PnOnly(str),
+}
+
+pub fn UserLookupKeys.code(keys: UserLookupKeys) -> str {
+    match keys {
+        UserLookupKeys.LidWithPn(_, _) => "LidWithPn",
+        UserLookupKeys.PnWithLid(_, _) => "PnWithLid",
+        UserLookupKeys.Unknown(_) => "Unknown",
+        UserLookupKeys.PnOnly(_) => "PnOnly",
+    }
+}
+
+pub fn user_lookup_all_keys(keys: UserLookupKeys) -> Vec<str> {
+    match keys {
+        UserLookupKeys.LidWithPn(lid, pn) => [lid.clone(), pn.clone()],
+        UserLookupKeys.PnWithLid(lid, pn) => [lid.clone(), pn.clone()],
+        UserLookupKeys.Unknown(user) => [user.clone()],
+        UserLookupKeys.PnOnly(user) => [user.clone()],
+    }
+}
+
+pub fn user_lookup_canonical_key(keys: UserLookupKeys) -> str {
+    match keys {
+        UserLookupKeys.LidWithPn(lid, _) => lid.clone(),
+        UserLookupKeys.PnWithLid(lid, _) => lid.clone(),
+        UserLookupKeys.Unknown(user) => user.clone(),
+        UserLookupKeys.PnOnly(user) => user.clone(),
+    }
+}
+
+pub fn user_lookup_signal_namespaces(keys: UserLookupKeys)
+    -> Vec<(str, Server)> {
+    match keys {
+        UserLookupKeys.LidWithPn(lid, pn) => [
+            (pn.clone(), Server.Pn), (lid.clone(), Server.Lid),
+            (pn.clone(), Server.Hosted),
+            (lid.clone(), Server.HostedLid)],
+        UserLookupKeys.PnWithLid(lid, pn) => [
+            (pn.clone(), Server.Pn), (lid.clone(), Server.Lid),
+            (pn.clone(), Server.Hosted),
+            (lid.clone(), Server.HostedLid)],
+        UserLookupKeys.Unknown(user) => [
+            (user.clone(), Server.Pn), (user.clone(), Server.Lid),
+            (user.clone(), Server.Hosted),
+            (user.clone(), Server.HostedLid)],
+        UserLookupKeys.PnOnly(user) => [
+            (user.clone(), Server.Pn),
+            (user.clone(), Server.Hosted)],
+    }
+}
+
+// Resolve lookup keys from explicit mapping probes: pn_for_lid is
+// the phone number learned for the user read as a LID, lid_for_pn
+// the LID learned for the user read as a phone number.
+pub fn resolve_lookup_keys(user: str, pn_for_lid: Option<str>,
+                           lid_for_pn: Option<str>)
+    -> UserLookupKeys {
+    match pn_for_lid {
+        Option.Some(pn) => return UserLookupKeys.LidWithPn(
+            user.clone(), pn.clone()),
+        Option.None => {},
+    }
+    match lid_for_pn {
+        Option.Some(lid) => return UserLookupKeys.PnWithLid(
+            lid.clone(), user.clone()),
+        Option.None => {},
+    }
+    UserLookupKeys.Unknown(user.clone())
+}
+
+pub fn resolve_lookup_keys_for_jid(
+    jid: Jid, pn_for_lid: Option<str>, lid_for_pn: Option<str>)
+    -> UserLookupKeys {
+    if jid.server == Server.Lid {
+        return match pn_for_lid {
+            Option.Some(pn) => UserLookupKeys.LidWithPn(
+                jid.user.clone(), pn.clone()),
+            Option.None => UserLookupKeys.Unknown(jid.user.clone()),
+        }
+    }
+    if jid.server == Server.Pn {
+        return match lid_for_pn {
+            Option.Some(lid) => UserLookupKeys.PnWithLid(
+                lid.clone(), jid.user.clone()),
+            Option.None => UserLookupKeys.Unknown(jid.user.clone()),
+        }
+    }
+    resolve_lookup_keys(jid.user.clone(), pn_for_lid, lid_for_pn)
+}
+
+// Which of chunk the reply devices resolve. Direct hits match on
+// user plus address family; misses consult the learned mapping in
+// the exact direction of the queued user namespace.
+pub fn chunk_resolved_users(
+    chunk: Vec<Jid>, devices: Vec<Jid>,
+    mappings: Vec<UsyncLidMapping>) -> Vec<Jid> {
+    let out: Vec<Jid> = []
+    for user in chunk {
+        let resolved = false
+        for device in devices {
+            if device.user == user.user
+                && device.server.user_server()
+                    == user.server.user_server() {
+                resolved = true
+            }
+        }
+        if !resolved {
+            for mapping in mappings {
+                let alias: Option<(str, Server)> = match user.server.user_server() {
+                    Server.Pn => {
+                        if mapping.phone_number == user.user {
+                            Option.Some((mapping.lid.clone(),
+                                         Server.Lid))
+                        } else {
+                            Option.None
+                        }
+                    },
+                    Server.Lid => {
+                        if mapping.lid == user.user {
+                            Option.Some((mapping.phone_number.clone(),
+                                         Server.Pn))
+                        } else {
+                            Option.None
+                        }
+                    },
+                    _ => Option.None,
+                }
+                match alias {
+                    Option.Some(pair) => {
+                        for device in devices {
+                            if device.user == pair.0
+                                && device.server.user_server()
+                                    == pair.1 {
+                                resolved = true
+                            }
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        }
+        if resolved {
+            out.push(user.clone())
+        }
+    }
+    out
+}
+
+pub fn device_list_contains_user(
+    devices: Vec<Jid>, lookup: UserLookupKeys) -> bool {
+    for key in user_lookup_all_keys(lookup) {
+        for device in devices {
+            if device.user == key {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn device_list_identity_alias(lookup: UserLookupKeys)
+    -> Option<Jid> {
+    match lookup {
+        UserLookupKeys.LidWithPn(_, pn) => Option.Some(
+            make_jid(pn.clone(), Server.Pn, 0, 0, 0)),
+        UserLookupKeys.PnWithLid(lid, _) => Option.Some(
+            make_jid(lid.clone(), Server.Lid, 0, 0, 0)),
+        UserLookupKeys.Unknown(_) => Option.None,
+        UserLookupKeys.PnOnly(_) => Option.None,
+    }
+}
+
+// Cleanup record merging: backend metadata wins on shared IDs.
+pub fn merge_cleanup_devices(devices: Vec<DeviceInfo>,
+                             extras: Vec<DeviceInfo>)
+    -> Vec<DeviceInfo> {
+    let out = devices.clone()
+    for extra in extras {
+        let present = false
+        for known in out {
+            if known.device_id() == extra.device_id() {
+                present = true
+            }
+        }
+        if !present {
+            out.push(extra.clone())
+        }
+    }
+    out
+}
+
+pub fn union_cleanup_record(backend: DeviceListRecord,
+                            cached: DeviceListRecord)
+    -> DeviceListRecord {
+    DeviceListRecord {
+        user: backend.user.clone(),
+        devices: merge_cleanup_devices(backend.devices.clone(),
+                                       cached.devices.clone()),
+        timestamp: backend.timestamp,
+        phash: backend.phash.clone(),
+        raw_id: backend.raw_id,
+    }
+}
+
+pub fn same_device_record(left: DeviceListRecord,
+                          right: DeviceListRecord) -> bool {
+    if left.user != right.user
+        || left.timestamp != right.timestamp
+        || left.phash != right.phash
+        || left.raw_id != right.raw_id
+        || left.devices.len() != right.devices.len() {
+        return false
+    }
+    for i in 0..left.devices.len() {
+        let a = left.devices[i].clone()
+        let b = right.devices[i].clone()
+        if a.id != b.id || a.flags != b.flags || a.key != b.key {
+            return false
+        }
+    }
+    true
+}
+
+pub const SIGNED_BOUND_PHASH_MARKER: str = ":signed-bound-v1"
+
+pub fn signed_timestamp_bound(record: DeviceListRecord)
+    -> Option<i64> {
+    match record.phash {
+        Option.Some(phash) => {
+            if phash.ends_with(SIGNED_BOUND_PHASH_MARKER) {
+                Option.Some(record.timestamp)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn unmark_signed_phash(phash: str) -> str {
+    let out = phash.clone()
+    while out.ends_with(SIGNED_BOUND_PHASH_MARKER) {
+        out = out[0..out.len() - SIGNED_BOUND_PHASH_MARKER.len()]
+            .clone()
+    }
+    out
+}
+
+pub fn mark_signed_phash(phash: Option<str>) -> str {
+    match phash {
+        Option.Some(value) => {
+            let unmarked = unmark_signed_phash(value.clone())
+            if unmarked.is_empty() {
+                SIGNED_BOUND_PHASH_MARKER.clone()
+            } else {
+                "${unmarked}${SIGNED_BOUND_PHASH_MARKER}"
+            }
+        },
+        Option.None => SIGNED_BOUND_PHASH_MARKER.clone(),
+    }
+}
+
+// Signed evidence outranks wall time; canonical wins ties.
+pub fn migration_canonical_wins(canonical: DeviceListRecord,
+                                pn: DeviceListRecord) -> bool {
+    let canonical_bound = signed_timestamp_bound(canonical.clone())
+    let pn_bound = signed_timestamp_bound(pn.clone())
+    match canonical_bound {
+        Option.Some(bound) => match pn_bound {
+            Option.Some(other) => bound >= other,
+            Option.None => true,
+        },
+        Option.None => match pn_bound {
+            Option.Some(_) => false,
+            Option.None => canonical.timestamp >= pn.timestamp,
+        },
+    }
+}
+
+pub fn successful_positions(total: u64, failed: Vec<u64>)
+    -> Vec<u64> {
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..total {
+        if next < failed.len() && failed[next] == i {
+            next += 1
+        } else {
+            out.push(i)
+        }
+    }
+    out
+}
+
+// Group device normalization for the addressing mode, over explicit
+// reciprocal mappings. Returns the resolved set (sorted, deduped,
+// frozen pairs pruned by the slice 10e constructor) and the drop
+// count.
+pub fn normalize_group_devices(
+    devices: Vec<Jid>, is_lid_mode: bool,
+    mappings: Vec<UsyncLidMapping>) -> (ResolvedGroupDevices, u64) {
+    let normalized: Vec<Jid> = []
+    let frozen: Vec<(Jid, Jid)> = []
+    let dropped: u64 = 0
+    for device in devices {
+        let wire: Option<Jid> = Option.None
+        if is_lid_mode && device.server.is_pn_family() {
+            for mapping in mappings {
+                if mapping.phone_number == device.user {
+                    wire = Option.Some(make_jid(
+                        mapping.lid.clone(), Server.Lid, 0, 0, 0)
+                        .with_device_hosting(device.device,
+                                             device.is_hosted()))
+                }
+            }
+        } else if !is_lid_mode && device.server.is_lid_family() {
+            for mapping in mappings {
+                if mapping.lid == device.user {
+                    let converted = make_jid(
+                        mapping.phone_number.clone(), Server.Pn,
+                        0, 0, 0).with_device_hosting(
+                            device.device, device.is_hosted())
+                    frozen.push((converted.clone(), device.clone()))
+                    wire = Option.Some(converted)
+                }
+            }
+        } else if device.server.is_lid_family() == is_lid_mode {
+            wire = Option.Some(device.clone())
+        }
+        match wire {
+            Option.Some(value) => normalized.push(value.clone()),
+            Option.None => dropped += 1,
+        }
+    }
+    (resolved_group_devices_with_frozen(normalized, frozen), dropped)
+}
+
+// Send-context resolver effect with a scripted memory layer.
+pub enum SendContextError {
+    Server(u64),
+    Host(str),
+}
+
+pub fn SendContextError.code(e: SendContextError) -> str {
+    match e {
+        SendContextError.Server(_) => "Server",
+        SendContextError.Host(_) => "Host",
+    }
+}
+
+pub fn SendContextError.message(e: SendContextError) -> str {
+    match e {
+        SendContextError.Server(code) => "${code}",
+        SendContextError.Host(detail) => detail.clone(),
+    }
+}
+
+pub fn send_context_server_error(e: SendContextError)
+    -> Option<u64> {
+    match e {
+        SendContextError.Server(code) => Option.Some(code),
+        SendContextError.Host(_) => Option.None,
+    }
+}
+
+pub service DeviceResolver {
+    fn resolve_devices(jids: Vec<Jid>) -> Vec<Jid>
+        fails { SendContextError };
+    fn get_lid_for_phone(phone_user: str) -> Option<str>;
+    fn on_unkeyable_devices(reason: str, count: u64) -> ();
+}
+
+pub struct DeviceResolverMemoryState {
+    pub resolved: Vec<Jid>,
+    pub lid_mappings: Vec<UsyncLidMapping>,
+    pub calls: Vec<str>,
+    pub failure: Option<SendContextError>,
+}
+
+pub fn device_resolver_memory(
+    resolved: Vec<Jid>, mappings: Vec<UsyncLidMapping>)
+    -> std.sync.Shared<std.sync.Mutex<DeviceResolverMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        DeviceResolverMemoryState {
+            resolved: resolved.clone(),
+            lid_mappings: mappings.clone(),
+            calls: [],
+            failure: Option.None,
+        }))
+}
+
+pub fn device_resolver_memory_calls(
+    cell: std.sync.Shared<std.sync.Mutex<DeviceResolverMemoryState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+pub layer DeviceResolver.Memory(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<DeviceResolverMemoryState>>,
+): DeviceResolver {
+    fn resolve_devices(jids: Vec<Jid>) -> Vec<Jid>
+        fails { SendContextError } {
+        let outcome = cell.with_mutex { mut state =>
+            state.calls.push(
+                "resolve:${jid_list_renders(jids.clone())}")
+            (state.failure.clone(), state.resolved.clone())
+        }
+        match outcome.0 {
+            Option.Some(error) => fail error.clone(),
+            Option.None => outcome.1.clone(),
+        }
+    }
+    fn get_lid_for_phone(phone_user: str) -> Option<str> {
+        cell.with_mutex { mut state =>
+            state.calls.push("lid:${phone_user}")
+            let found: Option<str> = Option.None
+            for mapping in state.lid_mappings {
+                if mapping.phone_number == phone_user {
+                    found = Option.Some(mapping.lid.clone())
+                }
+            }
+            found
+        }
+    }
+    fn on_unkeyable_devices(reason: str, count: u64) -> () {
+        cell.with_mutex { mut state =>
+            state.calls.push("unkeyable:${reason}:${count}")
+        }
+    }
+}
+
+pub fn resolve_devices_effect(jids: Vec<Jid>) -> Vec<Jid>
+    needs { DeviceResolver } fails { SendContextError } {
+    DeviceResolver.resolve_devices(jids.clone())?
+}
+
+pub fn get_lid_for_phone_effect(phone_user: str) -> Option<str>
+    needs { DeviceResolver } {
+    DeviceResolver.get_lid_for_phone(phone_user.clone())
+}

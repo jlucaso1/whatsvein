@@ -1,0 +1,399 @@
+namespace parcel10_core
+
+// DH/AEAD primary exchange: pair-code key derivation and ephemeral
+// wrapping, primary hello preparation and bundle completion, and
+// the acknowledged-companion proof exchange decisions. Entropy,
+// salt and IV are explicit inputs; IQ stanza building stays with
+// the stanza parcel and prekey bundle parsing is an explicit
+// response record here.
+
+pub const PAIR_CODE_PBKDF2_ITERATIONS: u64 = 131072
+pub const PAIR_CODE_SALT_SIZE: u64 = 32
+pub const PAIR_CODE_IV_SIZE: u64 = 16
+pub const PAIR_CODE_WRAPPED_EPHEMERAL_LEN: u64 = 80
+pub const PAIR_CODE_WRAPPED_BUNDLE_LEN: u64 = 156
+pub const COMPANION_PROOF_MAX_BYTES: u64 = 16384
+
+pub fn pbkdf2_hmac_sha256(password: Vec<u8>, salt: Vec<u8>,
+                           iterations: u64, length: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let block_index: u64 = 1
+    while out.len() < length {
+        let first_input = salt.clone()
+        first_input.push(((block_index >> 24) & 255).to_u8())
+        first_input.push(((block_index >> 16) & 255).to_u8())
+        first_input.push(((block_index >> 8) & 255).to_u8())
+        first_input.push((block_index & 255).to_u8())
+        let u = hmac_sha256_parts(password.clone(), [first_input])
+        let block = u.to_vec()
+        let round: u64 = 1
+        while round < iterations {
+            u = hmac_sha256_parts(password.clone(), [u.to_vec()])
+            for i in 0..32 {
+                block[i] ^= u[i]
+            }
+            round += 1
+        }
+        for i in 0..32 {
+            if out.len() < length {
+                out.push(block[i])
+            }
+        }
+        block_index += 1
+    }
+    out
+}
+
+pub fn pair_code_derive_key(code: str, salt: [u8; 32]) -> [u8; 32] {
+    let derived = pbkdf2_hmac_sha256(
+        std.bytes.of_str(code), salt.to_vec(),
+        PAIR_CODE_PBKDF2_ITERATIONS, 32)
+    curve_slice32(derived, 0)
+}
+
+// Wrapped ephemeral: salt (32) || iv (16) || AES-256-CTR ciphertext
+// of the ephemeral public key under the pair-code key.
+pub fn pair_code_wrap_ephemeral_pub(
+    ephemeral_pub: [u8; 32], code: str, salt: [u8; 32],
+    iv: [u8; 16]) -> Vec<u8> {
+    let key = pair_code_derive_key(code, salt)
+    let ciphertext = aes256_ctr_apply(key, iv, ephemeral_pub)
+    curve_concat([salt.to_vec(), iv.to_vec(), ciphertext])
+}
+
+pub fn pair_code_unwrap_ephemeral_pub(wrapped: Vec<u8>, code: str)
+    -> [u8; 32] fails { PrimaryLinkError } {
+    if wrapped.len() != PAIR_CODE_WRAPPED_EPHEMERAL_LEN {
+        fail PrimaryLinkError.Authentication
+    }
+    let salt = curve_slice32(wrapped.clone(), 0)
+    let iv: [u8; 16] = [0u8; 16]
+    for i in 0..16 {
+        iv[i] = wrapped[32 + i]
+    }
+    let key = pair_code_derive_key(code, salt)
+    let plain = aes256_ctr_apply(key, iv, wrapped.slice(48, 80))
+    curve_slice32(plain, 0)
+}
+
+pub struct PrimaryHello {
+    pub wrapped_ephemeral: Vec<u8>,
+    pub shared_ephemeral: [u8; 32],
+}
+
+pub fn primary_hello_debug(hello: PrimaryHello) -> str {
+    let _ = hello
+    "PrimaryHello([redacted])"
+}
+
+pub fn prepare_primary_hello(
+    pairing_code: str, wrapped_companion_ephemeral: Vec<u8>,
+    primary_ephemeral: CurveKeyPair, salt: [u8; 32], iv: [u8; 16])
+    -> PrimaryHello fails { PrimaryLinkError } {
+    let code = companion_pairing_code_parse(pairing_code.clone())?
+    let _ = code
+    if !curve_key_pair_matches(primary_ephemeral) {
+        fail PrimaryLinkError.InvalidInput(
+            "ephemeral key-pair mismatch")
+    }
+    // The normalized code is the parse output; derivation uses it
+    // through the equality-checked normalized form.
+    let normalized = primary_normalized_pairing_code(pairing_code)
+    let companion = pair_code_unwrap_ephemeral_pub(
+        wrapped_companion_ephemeral, normalized.clone())?
+    let shared_ephemeral = try {
+        curve_agreement(primary_ephemeral.secret, companion)?
+    } catch {
+        _ => fail PrimaryLinkError.Authentication
+    }
+    let wrapped = pair_code_wrap_ephemeral_pub(
+        primary_ephemeral.public, normalized, salt, iv)
+    PrimaryHello { wrapped_ephemeral: wrapped, shared_ephemeral }
+}
+
+priv fn primary_normalized_pairing_code(input: str) -> str {
+    let out = ""
+    for i in 0..input.len() {
+        let c = input.byte(i)
+        if c == 45 {
+            continue
+        }
+        if c >= 97 && c <= 122 {
+            let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            let index = (c - 97).to_u64()
+            out.push(letter[index..index + 1])
+        } else {
+            out.push(input[i..i + 1])
+        }
+    }
+    out
+}
+
+// Authenticate the companion finish bundle and derive the ADV
+// secret. The caller binds the notification reference separately.
+pub fn primary_hello_complete(
+    hello: PrimaryHello, wrapped_bundle: Vec<u8>,
+    companion_identity: [u8; 32], primary_identity: CurveKeyPair)
+    -> [u8; 32] fails { PrimaryLinkError } {
+    if wrapped_bundle.len() != PAIR_CODE_WRAPPED_BUNDLE_LEN {
+        fail PrimaryLinkError.InvalidInput(
+            "wrapped key bundle length")
+    }
+    let key = try {
+        hkdf_sha256_32(
+            hello.shared_ephemeral,
+            Option.Some(wrapped_bundle.slice(0, 32)),
+            std.bytes.of_str(
+                "link_code_pairing_key_bundle_encryption_key"))?
+    } catch {
+        _ => fail PrimaryLinkError.KeyDerivation
+    }
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0..12 {
+        nonce[i] = wrapped_bundle[32 + i]
+    }
+    let plaintext = try {
+        aes256_gcm_open(key, nonce, [],
+                        wrapped_bundle.slice(44, 156))?
+    } catch {
+        _ => fail PrimaryLinkError.Aead("aes-256-gcm open")
+    }
+    if plaintext.len() != 96
+        || !curve_ct_eq(plaintext.slice(0, 32),
+                        companion_identity.to_vec())
+        || !curve_ct_eq(plaintext.slice(32, 64),
+                        primary_identity.public.to_vec()) {
+        fail PrimaryLinkError.Authentication
+    }
+    if !curve_key_pair_matches(primary_identity) {
+        fail PrimaryLinkError.InvalidInput(
+            "identity key-pair mismatch")
+    }
+    let shared_identity = try {
+        curve_agreement(primary_identity.secret, companion_identity)?
+    } catch {
+        _ => fail PrimaryLinkError.Authentication
+    }
+    let material = curve_concat([
+        hello.shared_ephemeral.to_vec(), shared_identity.to_vec(),
+        plaintext.slice(64, 96)])
+    try {
+        hkdf_sha256_32(material, Option.None,
+                       std.bytes.of_str("adv_secret"))?
+    } catch {
+        _ => fail PrimaryLinkError.KeyDerivation
+    }
+}
+
+// Companion-side bundle sealing, the inverse of completion, for
+// hosts playing the companion role and for roundtrip checks.
+pub fn pair_code_seal_bundle(
+    shared_ephemeral: [u8; 32], salt: [u8; 32], nonce: [u8; 12],
+    companion_identity: [u8; 32], primary_identity: [u8; 32],
+    adv_secret_material: [u8; 32]) -> Vec<u8>
+    fails { PrimaryLinkError } {
+    let key = try {
+        hkdf_sha256_32(
+            shared_ephemeral, Option.Some(salt.to_vec()),
+            std.bytes.of_str(
+                "link_code_pairing_key_bundle_encryption_key"))?
+    } catch {
+        _ => fail PrimaryLinkError.KeyDerivation
+    }
+    let plaintext = curve_concat([
+        companion_identity.to_vec(), primary_identity.to_vec(),
+        adv_secret_material.to_vec()])
+    let sealed = try {
+        aes256_gcm_seal(key, nonce, [], plaintext)?
+    } catch {
+        _ => fail PrimaryLinkError.Aead("aes-256-gcm seal")
+    }
+    curve_concat([salt.to_vec(), nonce.to_vec(), sealed])
+}
+
+pub struct VerifiedCompanion {
+    pub device_jid: Jid,
+    pub peer_identity: [u8; 32],
+    pub proof: Vec<u8>,
+}
+
+// Bind the independently received notification to this exchange
+// before checking signatures. On failure the host may retry a
+// valid notification.
+pub fn acknowledged_companion_verify(
+    acknowledged: AcknowledgedCompanion, reference: Vec<u8>,
+    device_jid: Jid, proof: Vec<u8>) -> VerifiedCompanion
+    fails { PrimaryLinkError } {
+    acknowledged_companion_verify_binding(
+        acknowledged.clone(), reference, device_jid.clone())?
+    let issued = SignedCompanionIdentity {
+        device_identity: acknowledged.pending.device_identity.clone(),
+        key_index_list: acknowledged.pending.key_index_list.clone(),
+    }
+    verify_companion_proof(
+        issued, proof.clone(), acknowledged.pending.peer_identity,
+        acknowledged.pending.own_accounts.clone(), device_jid.clone())?
+    VerifiedCompanion {
+        device_jid: device_jid.clone(),
+        peer_identity: acknowledged.pending.peer_identity,
+        proof: proof.clone(),
+    }
+}
+
+pub struct CompanionProofSpec {
+    pub acknowledged: AcknowledgedCompanion,
+    pub reference: Vec<u8>,
+    pub primary_identity: [u8; 32],
+}
+
+pub fn companion_proof_spec_new(
+    acknowledged: AcknowledgedCompanion, reference: Vec<u8>,
+    primary_identity: [u8; 32]) -> CompanionProofSpec
+    fails { PrimaryLinkError } {
+    if !curve_ct_eq(acknowledged.pending.reference.clone(),
+                    reference.clone()) {
+        fail PrimaryLinkError.Authentication
+    }
+    let envelope = try {
+        adv_signed_device_identity_hmac_decode(
+            acknowledged.pending.device_identity.clone())?
+    } catch {
+        e => fail PrimaryLinkError.Protobuf(e.code())
+    }
+    let details = match envelope.details {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    let signed = try {
+        adv_signed_device_identity_decode(details)?
+    } catch {
+        e => fail PrimaryLinkError.Protobuf(e.code())
+    }
+    let key_matches = match signed.account_signature_key {
+        Option.Some(key) =>
+            curve_ct_eq(key.clone(), primary_identity.to_vec()),
+        Option.None => false,
+    }
+    if !key_matches {
+        fail PrimaryLinkError.Authentication
+    }
+    CompanionProofSpec {
+        acknowledged: acknowledged.clone(),
+        reference: reference.clone(),
+        primary_identity,
+    }
+}
+
+pub fn companion_proof_spec_is_target(
+    spec: CompanionProofSpec, jid: Jid) -> bool {
+    if jid.device != spec.acknowledged.device_jid.device {
+        return false
+    }
+    let outcome = try {
+        validate_primary_companion(
+            jid.clone(),
+            spec.acknowledged.pending.own_accounts.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    outcome
+}
+
+// Account identities the prekey fetch pins: each own account alias
+// at the companion device, bound to the primary identity.
+pub fn companion_proof_account_identities(
+    spec: CompanionProofSpec) -> Vec<(Jid, [u8; 32])> {
+    let out: Vec<(Jid, [u8; 32])> = []
+    for account in spec.acknowledged.pending.own_accounts {
+        out.push((account.with_device(
+            spec.acknowledged.device_jid.device),
+            spec.primary_identity))
+    }
+    out
+}
+
+// Explicit prekey-response record: one user entry of the companion
+// key list. A rejected entry carries its server code; a bundle
+// carries the fetched identity key and the device-identity proof.
+pub struct CompanionProofUser {
+    pub jid: Jid,
+    pub error_code: Option<u64>,
+    pub bundle_identity: Option<[u8; 32]>,
+    pub proof: Option<Vec<u8>>,
+}
+
+pub struct CompanionProofResponse {
+    pub has_list: bool,
+    pub malformed: bool,
+    pub users: Vec<CompanionProofUser>,
+}
+
+pub fn companion_proof_parse_response(
+    spec: CompanionProofSpec, response: CompanionProofResponse)
+    -> VerifiedCompanion fails { PrimaryLinkError } {
+    if !response.has_list {
+        fail PrimaryLinkError.InvalidResponse(
+            "missing companion key list")
+    }
+    let selected: Option<CompanionProofUser> = Option.None
+    for user in response.users {
+        if companion_proof_spec_is_target(spec.clone(),
+                                          user.jid.clone()) {
+            if selected.is_some() {
+                fail PrimaryLinkError.InvalidResponse(
+                    "ambiguous companion key result")
+            }
+            selected = Option.Some(user.clone())
+        }
+    }
+    let target = match selected {
+        Option.Some(user) => user.clone(),
+        Option.None => fail PrimaryLinkError.CompanionKeyUnavailable(
+            Option.None),
+    }
+    if target.error_code.is_none() {
+        match target.proof {
+            Option.Some(proof) => {
+                if proof.len() > COMPANION_PROOF_MAX_BYTES {
+                    fail PrimaryLinkError.InvalidResponse(
+                        "companion proof exceeds size budget")
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if response.malformed {
+        fail PrimaryLinkError.InvalidResponse(
+            "malformed companion key list")
+    }
+    match target.error_code {
+        Option.Some(code) =>
+            fail PrimaryLinkError.CompanionKeyUnavailable(
+                Option.Some(code)),
+        Option.None => {},
+    }
+    let identity = match target.bundle_identity {
+        Option.Some(value) => value,
+        Option.None => fail PrimaryLinkError.CompanionKeyUnavailable(
+            Option.None),
+    }
+    if !curve_ct_eq(identity.to_vec(),
+                    spec.acknowledged.pending.peer_identity.to_vec()) {
+        fail PrimaryLinkError.Authentication
+    }
+    let proof = match target.proof {
+        Option.Some(value) => {
+            if value.len() > COMPANION_PROOF_MAX_BYTES {
+                fail PrimaryLinkError.CompanionKeyUnavailable(
+                    Option.None)
+            }
+            value.clone()
+        },
+        Option.None => fail PrimaryLinkError.CompanionKeyUnavailable(
+            Option.None),
+    }
+    acknowledged_companion_verify(
+        spec.acknowledged.clone(), spec.reference.clone(),
+        spec.acknowledged.device_jid.clone(), proof)?
+}

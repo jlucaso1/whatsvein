@@ -1,0 +1,86 @@
+namespace parcel10_core
+
+// Registration envelope encryption: a fresh ephemeral X25519 secret
+// seals one form plaintext to the server public key. The shared
+// secret keys AES-256-GCM directly with a zero nonce and empty AAD,
+// so fresh per-request DH material is mandatory; the secret is
+// consumed by the seal call shape. Wire form is the ephemeral
+// public key followed by ciphertext and tag, URL-safe base64 with
+// padding.
+
+pub struct RegistrationEnvelope {
+    pub encoded: str,
+    pub wire: Vec<u8>,
+}
+
+pub fn registration_envelope_encoded(
+    envelope: RegistrationEnvelope) -> str {
+    envelope.encoded.clone()
+}
+
+pub fn registration_envelope_debug(
+    envelope: RegistrationEnvelope) -> str {
+    let _ = envelope
+    "RegistrationEnvelope([redacted])"
+}
+
+pub fn ephemeral_registration_key_seal(
+    secret: [u8; 32], server_public_key: [u8; 32],
+    plaintext: Vec<u8>) -> RegistrationEnvelope
+    fails { RegistrationWireError } {
+    if plaintext.len() > REGISTRATION_FORM_LIMIT {
+        fail RegistrationWireError.SizeLimit
+    }
+    let public = curve_public_key(secret)
+    let shared = try {
+        curve_agreement(secret, server_public_key)?
+    } catch {
+        _ => fail RegistrationWireError.InvalidServerKey
+    }
+    if curve_is_zero32(shared) || curve_is_zero32(public) {
+        fail RegistrationWireError.InvalidServerKey
+    }
+    let nonce: [u8; 12] = [0u8; 12]
+    let sealed = try {
+        aes256_gcm_seal(shared, nonce, [], plaintext.clone())?
+    } catch {
+        _ => fail RegistrationWireError.Crypto
+    }
+    let wire = curve_concat([public.to_vec(), sealed])
+    RegistrationEnvelope {
+        encoded: base64_url_encode(wire.clone(), true),
+        wire,
+    }
+}
+
+// Open an envelope wire form with the recipient secret. The oracle
+// only seals; this is the inverse for hosts and roundtrip checks,
+// with the same typed errors.
+pub fn registration_envelope_open(
+    recipient_secret: [u8; 32], wire: Vec<u8>) -> Vec<u8>
+    fails { RegistrationWireError } {
+    if wire.len() < 48 {
+        fail RegistrationWireError.Crypto
+    }
+    let ephemeral = curve_slice32(wire.clone(), 0)
+    let shared = try {
+        curve_agreement(recipient_secret, ephemeral)?
+    } catch {
+        _ => fail RegistrationWireError.InvalidServerKey
+    }
+    let nonce: [u8; 12] = [0u8; 12]
+    try {
+        aes256_gcm_open(shared, nonce, [],
+                        wire.slice(32, wire.len()))?
+    } catch {
+        _ => fail RegistrationWireError.Crypto
+    }
+}
+
+pub fn registration_envelope_decode_wire(encoded: str) -> Vec<u8>
+    fails { RegistrationWireError } {
+    match base64_decode_any(encoded.clone()) {
+        Option.Some(bytes) => bytes.clone(),
+        Option.None => fail RegistrationWireError.Crypto,
+    }
+}
