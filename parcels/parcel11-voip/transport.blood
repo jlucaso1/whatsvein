@@ -1,0 +1,754 @@
+namespace parcel11_voip
+
+// Relay transport seam and native-stack decisions (oracle
+// `voip_control/transport.rs`, `src/voip/transport/native.rs`).
+// The stack is sans-IO: explicit state, abstract DTLS/SCTP
+// events in, actions out. Sockets live in `datagram.blood`.
+
+pub const RELAY_DATA_CHANNEL_LABEL: str = "pre-negotiated"
+pub const RELAY_SCTP_PORT: u64 = 5000
+pub const RELAY_MEDIA_STREAM_ID: u64 = 0
+pub const RELAY_MEDIA_MAX_RETRANSMITS: u64 = 0
+pub const RELAY_EVENT_CAP: u64 = 256
+pub const RELAY_SEND_CAP: u64 = 256
+pub const RELAY_DATAGRAM_BUF: u64 = 8192
+pub const RELAY_SCTP_MAX_MESSAGE: u64 = 65536
+pub const RELAY_CONNECT_TIMEOUT_MS: u64 = 12000
+pub const RELAY_STUN_HOLD_MS: u64 = 100
+pub const RELAY_DISCONNECT_TIMEOUT_MS: u64 = 2000
+pub const WEB_CLIENT_RELAY_PORT: u64 = 3480
+pub const WEB_CLIENT_PORT_GRACE_MS: u64 = 1500
+pub const WEB_CLIENT_PORT_GRACE_CUTOFF_MS: u64 = 8000
+
+pub fn relay_media_channel_type() -> DataChannelType {
+    DataChannelType.PartialReliableRexmitUnordered
+}
+
+@derive(Eq)
+pub enum RelayDisconnectReason {
+    Closed,
+    ReadError(str),
+    Unknown,
+}
+
+pub fn RelayDisconnectReason.code(
+    reason: RelayDisconnectReason) -> str {
+    match reason {
+        RelayDisconnectReason.Closed => "Closed",
+        RelayDisconnectReason.ReadError(_) => "ReadError",
+        RelayDisconnectReason.Unknown => "Unknown",
+    }
+}
+
+pub fn RelayDisconnectReason.message(
+    reason: RelayDisconnectReason) -> str {
+    match reason {
+        RelayDisconnectReason.Closed => "channel closed",
+        RelayDisconnectReason.ReadError(detail) =>
+            "read error: ${detail}",
+        RelayDisconnectReason.Unknown => "unknown",
+    }
+}
+
+@derive(Eq)
+pub enum RelayTransportErrorKind {
+    ReconnectUnsupported(str),
+    TapRuntimeUnavailable(str),
+    Closed,
+    Adapter(str),
+}
+
+pub fn RelayTransportErrorKind.code(
+    kind: RelayTransportErrorKind) -> str {
+    match kind {
+        RelayTransportErrorKind.ReconnectUnsupported(_) =>
+            "ReconnectUnsupported",
+        RelayTransportErrorKind.TapRuntimeUnavailable(_) =>
+            "TapRuntimeUnavailable",
+        RelayTransportErrorKind.Closed => "Closed",
+        RelayTransportErrorKind.Adapter(_) => "Adapter",
+    }
+}
+
+pub fn RelayTransportErrorKind.message(
+    kind: RelayTransportErrorKind) -> str {
+    match kind {
+        RelayTransportErrorKind.ReconnectUnsupported(addr) =>
+            "relay transport does not support reconnecting to ${addr}",
+        RelayTransportErrorKind.TapRuntimeUnavailable(addr) =>
+            "tapped transport was built without a runtime and cannot rewrap ${addr}",
+        RelayTransportErrorKind.Closed =>
+            "relay media channel closed",
+        RelayTransportErrorKind.Adapter(detail) => detail.clone(),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RelayTransportEventKind {
+    Connected,
+    PacketReceived,
+    InboundDropped,
+    Disconnected,
+}
+
+pub fn RelayTransportEventKind.code(
+    kind: RelayTransportEventKind) -> str {
+    match kind {
+        RelayTransportEventKind.Connected => "Connected",
+        RelayTransportEventKind.PacketReceived =>
+            "PacketReceived",
+        RelayTransportEventKind.InboundDropped =>
+            "InboundDropped",
+        RelayTransportEventKind.Disconnected => "Disconnected",
+    }
+}
+
+@derive(Eq)
+pub enum StackError {
+    PeerClosed(str),
+    Failed(str),
+}
+
+pub fn StackError.code(error: StackError) -> str {
+    match error {
+        StackError.PeerClosed(_) => "PeerClosed",
+        StackError.Failed(_) => "Failed",
+    }
+}
+
+pub fn StackError.message(error: StackError) -> str {
+    match error {
+        StackError.PeerClosed(detail) =>
+            "relay closed the media channel: ${detail}",
+        StackError.Failed(detail) => detail.clone(),
+    }
+}
+
+// A peer close ends the call like hanging up; anything else
+// is a transport failure surfaced as a read error.
+pub fn stack_error_disconnect_reason(
+    error: StackError) -> RelayDisconnectReason {
+    match error {
+        StackError.PeerClosed(_) =>
+            RelayDisconnectReason.Closed,
+        StackError.Failed(detail) =>
+            RelayDisconnectReason.ReadError(detail.clone()),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum NativeRelayErrorKind {
+    DtlsConnect,
+    DtlsProvider,
+    DtlsCertificate,
+    DtlsConfig,
+    BindUdp,
+    ConnectUdp,
+    LocalAddress,
+    Dialer,
+    Handshake,
+    DriverStopped,
+    Candidate,
+    BothFailed,
+    Timeout,
+    AllCandidatesFailed,
+}
+
+pub fn NativeRelayErrorKind.code(
+    kind: NativeRelayErrorKind) -> str {
+    match kind {
+        NativeRelayErrorKind.DtlsConnect => "DtlsConnect",
+        NativeRelayErrorKind.DtlsProvider => "DtlsProvider",
+        NativeRelayErrorKind.DtlsCertificate =>
+            "DtlsCertificate",
+        NativeRelayErrorKind.DtlsConfig => "DtlsConfig",
+        NativeRelayErrorKind.BindUdp => "BindUdp",
+        NativeRelayErrorKind.ConnectUdp => "ConnectUdp",
+        NativeRelayErrorKind.LocalAddress => "LocalAddress",
+        NativeRelayErrorKind.Dialer => "Dialer",
+        NativeRelayErrorKind.Handshake => "Handshake",
+        NativeRelayErrorKind.DriverStopped => "DriverStopped",
+        NativeRelayErrorKind.Candidate => "Candidate",
+        NativeRelayErrorKind.BothFailed => "BothFailed",
+        NativeRelayErrorKind.Timeout => "Timeout",
+        NativeRelayErrorKind.AllCandidatesFailed =>
+            "AllCandidatesFailed",
+    }
+}
+
+pub struct NativeRelayError {
+    pub kind: NativeRelayErrorKind,
+    pub detail: str,
+    pub addr: str,
+    pub tried: str,
+}
+
+pub fn native_relay_error(
+    kind: NativeRelayErrorKind, detail: str) -> NativeRelayError {
+    NativeRelayError {
+        kind, detail: detail.clone(), addr: "", tried: "",
+    }
+}
+
+pub fn native_relay_error_message(
+    error: NativeRelayError) -> str {
+    match error.kind {
+        NativeRelayErrorKind.DtlsConnect =>
+            "dtls connect: ${error.detail}",
+        NativeRelayErrorKind.DtlsProvider =>
+            "dtls crypto provider: ${error.detail}",
+        NativeRelayErrorKind.DtlsCertificate =>
+            "dtls self-signed cert: ${error.detail}",
+        NativeRelayErrorKind.DtlsConfig =>
+            "dtls config: ${error.detail}",
+        NativeRelayErrorKind.BindUdp =>
+            "bind udp: ${error.detail}",
+        NativeRelayErrorKind.ConnectUdp =>
+            "connect udp to relay: ${error.detail}",
+        NativeRelayErrorKind.LocalAddress =>
+            "local udp addr: ${error.detail}",
+        NativeRelayErrorKind.Dialer =>
+            "datagram dialer: ${error.detail}",
+        NativeRelayErrorKind.Handshake => error.detail.clone(),
+        NativeRelayErrorKind.DriverStopped =>
+            "relay media driver stopped before the channel opened",
+        NativeRelayErrorKind.Candidate =>
+            "${error.addr}: ${error.detail}",
+        NativeRelayErrorKind.BothFailed => error.detail.clone(),
+        NativeRelayErrorKind.Timeout =>
+            "relay connect timed out after 12s (DTLS/SCTP didn't complete); tried ${error.tried}",
+        NativeRelayErrorKind.AllCandidatesFailed =>
+            "relay connect: ${error.detail}; tried ${error.tried}",
+    }
+}
+
+// Dialer failure detail: the error chain joined with ": ",
+// skipping repeats, at most 16 causes deep.
+pub fn dialer_failure_detail(chain: Vec<str>) -> str {
+    if chain.is_empty() {
+        return ""
+    }
+    let detail = chain[0].clone()
+    let previous = chain[0].clone()
+    let i = 1u64
+    while i < chain.len() && i <= 16 {
+        if chain[i] != previous {
+            detail = "${detail}: ${chain[i]}"
+        }
+        previous = chain[i].clone()
+        i += 1
+    }
+    detail
+}
+
+// Relay addresses to dial concurrently: advertised first,
+// then the web-client port, never a duplicate.
+pub fn dial_candidates(
+    ip: str, advertised_port: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = [(ip.clone(), advertised_port)]
+    if advertised_port != WEB_CLIENT_RELAY_PORT {
+        out.push((ip.clone(), WEB_CLIENT_RELAY_PORT))
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum PortChoice {
+    OnlyCandidate,
+    WebClientFirst,
+    BothAnsweredPreferredWebClient,
+    AdvertisedFailed,
+    WebClientFailed,
+    GraceExpired,
+    CutoffReached,
+}
+
+pub fn PortChoice.code(choice: PortChoice) -> str {
+    match choice {
+        PortChoice.OnlyCandidate => "OnlyCandidate",
+        PortChoice.WebClientFirst => "WebClientFirst",
+        PortChoice.BothAnsweredPreferredWebClient =>
+            "BothAnsweredPreferredWebClient",
+        PortChoice.AdvertisedFailed => "AdvertisedFailed",
+        PortChoice.WebClientFailed => "WebClientFailed",
+        PortChoice.GraceExpired => "GraceExpired",
+        PortChoice.CutoffReached => "CutoffReached",
+    }
+}
+
+pub fn PortChoice.reason(choice: PortChoice) -> str {
+    match choice {
+        PortChoice.OnlyCandidate => "the only port dialled",
+        PortChoice.WebClientFirst =>
+            "the web-client port answered first",
+        PortChoice.BothAnsweredPreferredWebClient =>
+            "both ports answered; preferred the web-client port",
+        PortChoice.AdvertisedFailed =>
+            "the advertised port failed",
+        PortChoice.WebClientFailed =>
+            "the web-client port failed; kept the advertised port",
+        PortChoice.GraceExpired =>
+            "the web-client port did not answer within the grace; kept the advertised port",
+        PortChoice.CutoffReached =>
+            "the web-client port had not answered by the grace cutoff; kept the advertised port",
+    }
+}
+
+pub fn relay_connected_message(
+    kept: str, advertised: str, choice: PortChoice) -> str {
+    "voip: relay media connected on ${kept} (advertised ${advertised}): ${PortChoice.reason(choice)}"
+}
+
+pub struct DialResult {
+    pub done_ms: Option<u64>,
+    pub ok: bool,
+}
+
+pub struct DialDecision {
+    pub kept_port: u64,
+    pub choice: str,
+    pub error: str,
+}
+
+priv fn dial_done(result: DialResult) -> Option<u64> {
+    match result.done_ms {
+        Option.Some(at) => {
+            if at <= RELAY_CONNECT_TIMEOUT_MS {
+                Option.Some(at)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn dial_kept(port: u64, choice: PortChoice) -> DialDecision {
+    DialDecision {
+        kept_port: port,
+        choice: PortChoice.code(choice),
+        error: "",
+    }
+}
+
+priv fn dial_error(error: str) -> DialDecision {
+    DialDecision { kept_port: 0, choice: "", error: error.clone() }
+}
+
+// The candidate race as a decision over completion times:
+// the web-client port is kept whenever it answers within the
+// grace of the advertised one, never past the cutoff, all
+// inside the connect timeout. Simultaneous completions count
+// as the web-client port first.
+pub fn relay_dial_decide(
+    advertised_port: u64, advertised: DialResult,
+    web_client: DialResult) -> DialDecision {
+    let adv_at = dial_done(advertised.clone())
+    if advertised_port == WEB_CLIENT_RELAY_PORT {
+        return match adv_at {
+            Option.Some(_) => {
+                if advertised.ok {
+                    dial_kept(
+                        advertised_port, PortChoice.OnlyCandidate)
+                } else {
+                    dial_error("AllCandidatesFailed")
+                }
+            },
+            Option.None => dial_error("Timeout"),
+        }
+    }
+    let web_at = dial_done(web_client.clone())
+    let web_first = match (adv_at, web_at) {
+        (Option.Some(a), Option.Some(w)) => w <= a,
+        (Option.None, Option.Some(_)) => true,
+        _ => false,
+    }
+    if web_first {
+        if web_client.ok {
+            return dial_kept(
+                WEB_CLIENT_RELAY_PORT, PortChoice.WebClientFirst)
+        }
+        return match adv_at {
+            Option.Some(_) => {
+                if advertised.ok {
+                    dial_kept(
+                        advertised_port, PortChoice.WebClientFailed)
+                } else {
+                    dial_error("AllCandidatesFailed")
+                }
+            },
+            Option.None => dial_error("Timeout"),
+        }
+    }
+    match adv_at {
+        Option.None => dial_error("Timeout"),
+        Option.Some(at) => {
+            if !advertised.ok {
+                return match web_at {
+                    Option.Some(_) => {
+                        if web_client.ok {
+                            dial_kept(
+                                WEB_CLIENT_RELAY_PORT,
+                                PortChoice.AdvertisedFailed)
+                        } else {
+                            dial_error("AllCandidatesFailed")
+                        }
+                    },
+                    Option.None => dial_error("Timeout"),
+                }
+            }
+            if at >= WEB_CLIENT_PORT_GRACE_CUTOFF_MS {
+                return dial_kept(
+                    advertised_port, PortChoice.CutoffReached)
+            }
+            let left = WEB_CLIENT_PORT_GRACE_CUTOFF_MS - at
+            let wait = if left < WEB_CLIENT_PORT_GRACE_MS {
+                left
+            } else {
+                WEB_CLIENT_PORT_GRACE_MS
+            }
+            match web_at {
+                Option.Some(web_done) => {
+                    if web_done <= at + wait {
+                        if web_client.ok {
+                            dial_kept(
+                                WEB_CLIENT_RELAY_PORT,
+                                PortChoice.BothAnsweredPreferredWebClient)
+                        } else {
+                            dial_kept(
+                                advertised_port,
+                                PortChoice.WebClientFailed)
+                        }
+                    } else if left < WEB_CLIENT_PORT_GRACE_MS {
+                        dial_kept(
+                            advertised_port,
+                            PortChoice.CutoffReached)
+                    } else {
+                        dial_kept(
+                            advertised_port, PortChoice.GraceExpired)
+                    }
+                },
+                Option.None => {
+                    if left < WEB_CLIENT_PORT_GRACE_MS {
+                        dial_kept(
+                            advertised_port,
+                            PortChoice.CutoffReached)
+                    } else {
+                        dial_kept(
+                            advertised_port, PortChoice.GraceExpired)
+                    }
+                },
+            }
+        },
+    }
+}
+
+// Sans-IO relay stack state: DTLS phase, association, media
+// stream, stopped latch, reassembled inbound queue.
+pub struct RelayStack {
+    pub initiator: bool,
+    pub dtls_established: bool,
+    pub association_started: bool,
+    pub open: bool,
+    pub stopped: bool,
+    pub inbound: Vec<Vec<u8>>,
+}
+
+pub fn relay_stack_new(initiator: bool) -> RelayStack {
+    RelayStack {
+        initiator,
+        dtls_established: false,
+        association_started: false,
+        open: false,
+        stopped: false,
+        inbound: [],
+    }
+}
+
+pub struct StackOutcome {
+    pub stack: RelayStack,
+    pub action: str,
+    pub error: Option<StackError>,
+}
+
+priv fn stack_ok(stack: RelayStack, action: str) -> StackOutcome {
+    StackOutcome {
+        stack: stack.clone(), action: action.clone(),
+        error: Option.None,
+    }
+}
+
+priv fn stack_err(
+    stack: RelayStack, error: StackError) -> StackOutcome {
+    StackOutcome {
+        stack: stack.clone(), action: "",
+        error: Option.Some(error.clone()),
+    }
+}
+
+// DTLS endpoint events: HandshakeComplete, ApplicationData,
+// PeerClosed. The dialling end starts SCTP on handshake
+// completion; the accepting end has it handed over.
+pub fn relay_stack_on_dtls_event(
+    stack: RelayStack, event: str) -> StackOutcome {
+    let out = stack.clone()
+    if out.stopped {
+        return stack_ok(out, "Ignored")
+    }
+    if event == "HandshakeComplete" {
+        out.dtls_established = true
+        if out.initiator && !out.association_started {
+            out.association_started = true
+            return stack_ok(out, "StartAssociation")
+        }
+        return stack_ok(out, "None")
+    }
+    if event == "ApplicationData" {
+        return stack_ok(out, "FeedAssociation")
+    }
+    if event == "PeerClosed" {
+        out.stopped = true
+        out.open = false
+        return stack_err(
+            out, StackError.PeerClosed("close_notify"))
+    }
+    stack_ok(out, "None")
+}
+
+// A datagram the DTLS layer refuses: fatal alert or
+// close_notify is a peer close; before the association
+// exists any failure is the handshake failing; after it,
+// one unusable datagram is dropped.
+pub fn relay_stack_on_datagram_error(
+    stack: RelayStack, fatal_or_close: bool,
+    detail: str) -> StackOutcome {
+    let out = stack.clone()
+    if out.stopped {
+        return stack_ok(out, "Ignored")
+    }
+    if fatal_or_close {
+        out.stopped = true
+        return stack_err(out, StackError.PeerClosed("alert"))
+    }
+    if !out.association_started {
+        out.stopped = true
+        return stack_err(out, StackError.Failed(
+            "dtls handshake: ${detail}"))
+    }
+    stack_ok(out, "DropDatagram")
+}
+
+// SCTP association events: Connected, ReadableMedia,
+// AssociationLost, HandshakeFailed.
+pub fn relay_stack_on_sctp_event(
+    stack: RelayStack, event: str, detail: str) -> StackOutcome {
+    let out = stack.clone()
+    if out.stopped {
+        return stack_ok(out, "Ignored")
+    }
+    if event == "Connected" {
+        out.association_started = true
+        out.open = true
+        return stack_ok(out, "OpenMediaStream")
+    }
+    if event == "ReadableMedia" {
+        if out.open {
+            return stack_ok(out, "DrainMediaStream")
+        }
+        return stack_ok(out, "None")
+    }
+    if event == "AssociationLost" {
+        out.stopped = true
+        out.open = false
+        return stack_err(out, StackError.PeerClosed(detail.clone()))
+    }
+    if event == "HandshakeFailed" {
+        out.stopped = true
+        out.open = false
+        return stack_err(out, StackError.Failed(
+            "sctp handshake: ${detail}"))
+    }
+    stack_ok(out, "None")
+}
+
+// Queue one media message; returns the payload protocol id
+// to write under, or the stack error. Empty messages travel
+// as BinaryEmpty because SCTP cannot carry zero length.
+pub fn relay_stack_write_media_ppi(
+    stack: RelayStack, payload_len: u64)
+    -> (Option<u64>, Option<StackError>) {
+    if !stack.open {
+        return (Option.None, Option.Some(StackError.Failed(
+            "media channel is not open")))
+    }
+    if !stack.association_started {
+        return (Option.None, Option.Some(StackError.Failed(
+            "no sctp association")))
+    }
+    if payload_len == 0 {
+        (Option.Some(SCTP_PPI_BINARY_EMPTY), Option.None)
+    } else {
+        (Option.Some(SCTP_PPI_BINARY), Option.None)
+    }
+}
+
+// Inbound media stream drain filter: only binary and string
+// payloads are addressed to this channel, capped at the
+// association max message size.
+pub fn relay_media_ppi_accepted(ppi: u64) -> bool {
+    ppi == SCTP_PPI_BINARY || ppi == SCTP_PPI_STRING
+}
+
+pub fn relay_stack_has_unacked_media(
+    stack: RelayStack, buffered_amount: u64) -> bool {
+    stack.open && buffered_amount > 0
+}
+
+// Next timer deadline: the nearer of DTLS and SCTP, none
+// once stopped so a held goodbye cannot busy-loop.
+pub fn relay_stack_poll_timeout(
+    stack: RelayStack, dtls_deadline: Option<u64>,
+    sctp_deadline: Option<u64>) -> Option<u64> {
+    if stack.stopped {
+        return Option.None
+    }
+    match (dtls_deadline, sctp_deadline) {
+        (Option.Some(a), Option.Some(b)) =>
+            Option.Some(if a < b { a } else { b }),
+        (Option.Some(a), Option.None) => Option.Some(a),
+        (Option.None, Option.Some(b)) => Option.Some(b),
+        (Option.None, Option.None) => Option.None,
+    }
+}
+
+pub fn relay_stack_on_timeout_error(
+    stack: RelayStack, detail: str) -> StackOutcome {
+    let out = stack.clone()
+    if out.stopped {
+        return stack_ok(out, "Ignored")
+    }
+    out.stopped = true
+    stack_err(out, StackError.Failed(
+        "dtls handshake timeout: ${detail}"))
+}
+
+// Polite teardown, one flush: SHUTDOWN the association, then
+// close_notify, without waiting for SHUTDOWN-ACK.
+pub fn relay_stack_close(stack: RelayStack) -> StackOutcome {
+    let out = stack.clone()
+    if out.stopped {
+        return stack_ok(out, "Ignored")
+    }
+    out.stopped = true
+    out.open = false
+    if out.association_started {
+        stack_ok(out, "ShutdownThenCloseNotify")
+    } else {
+        stack_ok(out, "CloseNotify")
+    }
+}
+
+// Driver send decision on a full or closed outbound queue:
+// media drops silently, STUN waits for a slot.
+pub fn relay_send_decision(
+    kind: RelayPacketKind, queue_full: bool,
+    queue_closed: bool) -> str {
+    if queue_closed {
+        "ClosedError"
+    } else if !queue_full {
+        "Queue"
+    } else if kind == RelayPacketKind.Stun {
+        "WaitForSlot"
+    } else {
+        "DropSilently"
+    }
+}
+
+pub struct DeliverOutcome {
+    pub action: str,
+    pub dropped_after: u64,
+}
+
+// Driver deliver decision under backpressure: a pending
+// dropped count flushes before the next packet; media drops
+// counted, STUN holds up to the hold bound then drops
+// uncounted rather than stall the retransmission timers.
+pub fn relay_deliver_decision(
+    kind: RelayPacketKind, queue_full: bool,
+    dropped: u64) -> DeliverOutcome {
+    if dropped > 0 && !queue_full {
+        return DeliverOutcome {
+            action: "FlushDroppedThenDeliver", dropped_after: 0,
+        }
+    }
+    if !queue_full {
+        return DeliverOutcome {
+            action: "Deliver", dropped_after: dropped,
+        }
+    }
+    if kind == RelayPacketKind.Stun {
+        return DeliverOutcome {
+            action: "HoldStun", dropped_after: dropped,
+        }
+    }
+    DeliverOutcome {
+        action: "DropCounted", dropped_after: dropped + 1,
+    }
+}
+
+pub struct InboundTally {
+    pub stun: u64,
+    pub rtp: u64,
+    pub rtcp: u64,
+    pub other: u64,
+}
+
+pub fn inbound_tally_new() -> InboundTally {
+    InboundTally { stun: 0, rtp: 0, rtcp: 0, other: 0 }
+}
+
+// Count by demux kind before decryption; a malformed group
+// envelope counts as other.
+pub fn inbound_tally_count(
+    tally: InboundTally, packet: [u8]) -> InboundTally {
+    let out = tally.clone()
+    let kind = try {
+        let unwrapped = unwrap_group_forwarding_packet(packet)?
+        classify_relay_packet(unwrapped.payload)
+    } catch {
+        _ => RelayPacketKind.Other,
+    }
+    match kind {
+        RelayPacketKind.Stun => out.stun += 1,
+        RelayPacketKind.Rtp => out.rtp += 1,
+        RelayPacketKind.Rtcp => out.rtcp += 1,
+        RelayPacketKind.Other => out.other += 1,
+    }
+    out
+}
+
+pub fn inbound_tally_message(
+    tally: InboundTally, peer: Option<str>) -> str {
+    match peer {
+        Option.Some(addr) =>
+            "voip: relay channel on ${addr} received ${tally.rtp} RTP, ${tally.rtcp} RTCP, ${tally.stun} STUN and ${tally.other} other packets before decryption",
+        Option.None =>
+            "voip: relay channel received ${tally.rtp} RTP, ${tally.rtcp} RTCP, ${tally.stun} STUN and ${tally.other} other packets before decryption",
+    }
+}
+
+// Driver goodbye decision: say goodbye once hung up, the
+// unsent datagram flushed and media acknowledged; finish
+// once the goodbye itself has flushed.
+pub fn relay_driver_goodbye_decision(
+    hung_up: bool, said_goodbye: bool, unsent_pending: bool,
+    unacked_media: bool) -> str {
+    if hung_up && !said_goodbye && !unsent_pending
+        && !unacked_media {
+        "SayGoodbye"
+    } else if said_goodbye && !unsent_pending {
+        "FinishClosed"
+    } else {
+        "Continue"
+    }
+}

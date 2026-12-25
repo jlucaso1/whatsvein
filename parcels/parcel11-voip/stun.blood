@@ -1,0 +1,752 @@
+namespace parcel11_voip
+
+// STUN/WARP relay framing (oracle `wacore/src/voip/stun.rs`):
+// RFC 5389 TLV encoder with WhatsApp MESSAGE-INTEGRITY
+// (HMAC-SHA1, slice 11a) and FINGERPRINT (CRC-32), allocate
+// builders, WhatsApp ping and response parsers. Transaction
+// ids are explicit inputs; this stays pure.
+
+pub const STUN_MAGIC: u64 = 554869826
+pub const STUN_ATTR_MESSAGE_INTEGRITY: u64 = 8
+pub const STUN_ATTR_ERROR_CODE: u64 = 9
+pub const STUN_ATTR_WASM_RELAY_ENDPOINT: u64 = 22
+pub const STUN_ATTR_FINGERPRINT: u64 = 32808
+pub const STUN_ATTR_RELAY_TOKEN: u64 = 16384
+pub const STUN_ATTR_RECEIVER_SUBSCRIPTIONS: u64 = 16417
+pub const STUN_ATTR_SENDER_SUBSCRIPTIONS: u64 = 16419
+pub const STUN_ATTR_STREAM_DESCRIPTORS: u64 = 16420
+pub const STUN_ATTR_SENDER_SUBSCRIPTIONS_V2: u64 = 16421
+pub const STUN_ATTR_PARTICIPANT_COUNT: u64 = 32858
+pub const STUN_MSG_BINDING_REQUEST: u64 = 1
+pub const STUN_MSG_ALLOCATE_REQUEST: u64 = 3
+pub const STUN_MSG_BINDING_SUCCESS: u64 = 257
+pub const STUN_MSG_BINDING_ERROR: u64 = 273
+pub const STUN_MSG_ALLOCATE_SUCCESS: u64 = 259
+pub const STUN_MSG_ALLOCATE_ERROR: u64 = 275
+pub const STUN_MSG_WHATSAPP_PING: u64 = 2049
+pub const STUN_MSG_WHATSAPP_PONG: u64 = 2050
+
+priv fn stun_pad4(n: u64) -> u64 {
+    (4 - n % 4) % 4
+}
+
+priv fn stun_push_u16(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn stun_push_u32(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    out.push(((value >> 24) & 255).to_u8())
+    out.push(((value >> 16) & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn stun_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn stun_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+// One attribute: type, length, value, 4-byte alignment padding.
+pub fn stun_attr(attr_type: u64, value: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = stun_push_u16(out, attr_type)
+    out = stun_push_u16(out, value.len())
+    out = stun_extend(out, value)
+    for i in 0..stun_pad4(value.len()) {
+        out.push(0)
+    }
+    out
+}
+
+// CRC-32 (IEEE, reflected, poly 0xedb88320) for FINGERPRINT.
+pub fn stun_crc32(buf: [u8]) -> u64 {
+    let crc = 4294967295u64
+    for i in 0..buf.len() {
+        crc = crc ^ buf[i].to_u64()
+        for j in 0..8 {
+            let mask = if crc & 1 == 1 { 3988292384 } else { 0 }
+            crc = (crc >> 1) ^ mask
+        }
+    }
+    crc ^ 4294967295
+}
+
+priv fn stun_pseudo_header(
+    msg_type: u64, msg_len: u64, tx: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = stun_push_u16(out, msg_type)
+    out = stun_push_u16(out, msg_len)
+    out = stun_push_u32(out, STUN_MAGIC)
+    for i in 0..12 {
+        out.push(if i < tx.len() { tx[i] } else { 0 })
+    }
+    out
+}
+
+// Header plus attrs, then optional MESSAGE-INTEGRITY (over a
+// pseudo-header whose length already counts the MI attr) and
+// FINGERPRINT, in that order.
+pub fn encode_stun_request(
+    msg_type: u64, tx: [u8], attrs: [u8],
+    integrity_key: Option<Vec<u8>>,
+    include_fingerprint: bool) -> Vec<u8> {
+    let body = attrs.to_vec()
+    match integrity_key {
+        Option.Some(key) => {
+            let header = stun_pseudo_header(
+                msg_type, body.len() + 24, tx)
+            let mac_input = stun_extend(header, body)
+            let mi = voip_hmac_sha1(key, mac_input)
+            body = stun_extend(
+                body, stun_attr(STUN_ATTR_MESSAGE_INTEGRITY, mi))
+        },
+        Option.None => {},
+    }
+    if include_fingerprint {
+        let header = stun_pseudo_header(
+            msg_type, body.len() + 8, tx)
+        let crc_input = stun_extend(header, body)
+        let fp = stun_crc32(crc_input) ^ 1398035790
+        let value: Vec<u8> = []
+        value = stun_push_u32(value, fp)
+        body = stun_extend(
+            body, stun_attr(STUN_ATTR_FINGERPRINT, value))
+    }
+    let out = stun_pseudo_header(msg_type, body.len(), tx)
+    stun_extend(out, body)
+}
+
+// Native sender subscription value: count 1 plus big-endian
+// SSRC (attr 0x4023).
+pub fn create_native_sender_subscription(ssrc: u64) -> Vec<u8> {
+    let out: Vec<u8> = [1]
+    stun_push_u32(out, ssrc & 4294967295)
+}
+
+// XOR-encoded IPv4:port (6 bytes) for the WASM endpoint attr.
+// None on a malformed dotted quad, as the oracle parse.
+pub fn encode_xor_relay_endpoint(
+    ipv4: str, port: u64) -> Option<Vec<u8>> {
+    let parts = ipv4.split(".")
+    if parts.len() != 4 {
+        return Option.None
+    }
+    let octets: Vec<u64> = []
+    for part in parts {
+        if part.is_empty() || part.len() > 3 {
+            return Option.None
+        }
+        let value = 0u64
+        for i in 0..part.len() {
+            let digit = part.byte(i)
+            if digit < 48 || digit > 57 {
+                return Option.None
+            }
+            value = value * 10 + (digit - 48).to_u64()
+        }
+        if value > 255 {
+            return Option.None
+        }
+        octets.push(value)
+    }
+    let out: Vec<u8> = []
+    out = stun_push_u16(out, (port & 65535) ^ 8466)
+    let xor_addr: Vec<u64> = [33, 18, 164, 66]
+    for i in 0..4 {
+        out.push((octets[i] ^ xor_addr[i]).to_u8())
+    }
+    Option.Some(out)
+}
+
+priv fn wasm_relay_endpoint_attr(endpoint_xor: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = stun_push_u16(out, 1)
+    stun_extend(out, endpoint_xor)
+}
+
+// (stream_index, sub_type, slot_word) in WASM wire order:
+// audio/video0/video1 by media/FEC/NACK.
+priv fn wasm_stream_slots() -> Vec<Vec<u64>> {
+    [[0, 0, 0], [0, 1, 1], [0, 2, 4], [1, 0, 2], [1, 1, 3],
+     [1, 2, 5], [2, 0, 7], [2, 1, 8], [2, 2, 6]]
+}
+
+pub fn wasm_stream_slot_words() -> Vec<u64> {
+    let out: Vec<u64> = []
+    for slot in wasm_stream_slots() {
+        out.push(slot[2])
+    }
+    out
+}
+
+// HKDF-SHA256 with the call id as salt, the slot word little
+// endian as info and the participant id as IKM; 4 bytes read
+// little endian (oracle `voip_control/ssrc.rs`).
+pub fn derive_wasm_participant_ssrc(
+    call_id: str, lid: str, slot_word: u64) -> u64 {
+    let info: Vec<u8> = []
+    for i in 0..4 {
+        info.push(((slot_word >> (8 * i)) & 255).to_u8())
+    }
+    let prk = std.crypto.hkdf_sha256_extract(
+        std.bytes.of_str(call_id), std.bytes.of_str(lid))
+    let okm = std.bytes.Bytes.zeroed(4)
+    let view = okm.slice_mut(0, 4)
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, info, mut view)?
+    } catch {
+        _ => {}
+    }
+    let bytes = okm.view_of()
+    bytes[0].to_u64() | (bytes[1].to_u64() << 8)
+        | (bytes[2].to_u64() << 16) | (bytes[3].to_u64() << 24)
+}
+
+priv fn pb_varint(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    let rest = value
+    while true {
+        let byte = (rest & 127).to_u8()
+        rest = rest >> 7
+        if rest == 0 {
+            out.push(byte)
+            break
+        }
+        out.push(byte | 128)
+    }
+    out
+}
+
+priv fn pb_tag(out: Vec<u8>, field: u64, wire: u64) -> Vec<u8> {
+    pb_varint(out, (field << 3) | wire)
+}
+
+priv fn pb_len_delim(
+    out: Vec<u8>, field: u64, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    out = pb_tag(out, field, 2)
+    out = pb_varint(out, bytes.len())
+    stun_extend(out, bytes)
+}
+
+priv fn pb_zigzag(n: u64) -> u64 {
+    // Oracle takes i64 from a u32 SSRC/pid, so n < 2^32 and the
+    // zigzag is 2n; kept general for that domain.
+    n * 2
+}
+
+pub fn create_wasm_stream_descriptors_from_ssrcs(
+    stream_ssrcs: Vec<u64>, hbh_fec_ssrcs: Vec<u64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let slots = wasm_stream_slots()
+    for i in 0..9 {
+        let ssrc = if i < stream_ssrcs.len() {
+            stream_ssrcs[i]
+        } else {
+            0
+        }
+        if ssrc == 0 {
+            continue
+        }
+        let d: Vec<u8> = []
+        if slots[i][0] != 0 {
+            d = pb_tag(d, 1, 0)
+            d = pb_varint(d, slots[i][0])
+        }
+        if slots[i][1] != 0 {
+            d = pb_tag(d, 2, 0)
+            d = pb_varint(d, slots[i][1])
+        }
+        d = pb_tag(d, 3, 0)
+        d = pb_varint(d, ssrc & 4294967295)
+        out = pb_len_delim(out, 1, d)
+    }
+    for index in 0..2 {
+        let ssrc = if index < hbh_fec_ssrcs.len() {
+            hbh_fec_ssrcs[index]
+        } else {
+            0
+        }
+        if ssrc == 0 {
+            continue
+        }
+        let d: Vec<u8> = []
+        d = pb_tag(d, 1, 0)
+        d = pb_varint(d, index + 3)
+        d = pb_tag(d, 2, 0)
+        d = pb_varint(d, 3)
+        d = pb_tag(d, 3, 0)
+        d = pb_varint(d, ssrc & 4294967295)
+        out = pb_len_delim(out, 1, d)
+    }
+    out
+}
+
+pub fn create_wasm_stream_descriptors(
+    call_id: str, self_participant_id: str) -> Vec<u8> {
+    let ssrcs: Vec<u64> = []
+    for slot in wasm_stream_slots() {
+        ssrcs.push(derive_wasm_participant_ssrc(
+            call_id.clone(), self_participant_id.clone(), slot[2]))
+    }
+    create_wasm_stream_descriptors_from_ssrcs(ssrcs, [0, 0])
+}
+
+priv fn normalized_pids(participant_pids: Vec<u64>) -> Vec<u64> {
+    let pids = participant_pids.clone()
+    pids.sort()
+    let out: Vec<u64> = []
+    for pid in pids {
+        if out.is_empty() || out[out.len() - 1] != pid {
+            out.push(pid)
+        }
+    }
+    out
+}
+
+priv fn wasm_sender_subscription(
+    ssrcs: Vec<u64>, participant_pids: Vec<u64>,
+    video: bool) -> Vec<u8> {
+    let packed: Vec<u8> = []
+    for ssrc in ssrcs {
+        if ssrc != 0 {
+            packed = pb_varint(packed, ssrc & 4294967295)
+        }
+    }
+    let subscription: Vec<u8> = []
+    subscription = pb_len_delim(subscription, 1, packed)
+    for pid in participant_pids {
+        let participant: Vec<u8> = []
+        participant = pb_tag(participant, 1, 0)
+        participant = pb_varint(participant, pid & 4294967295)
+        if video {
+            participant = pb_tag(participant, 2, 0)
+            participant = pb_varint(participant, 1)
+        }
+        subscription = pb_len_delim(subscription, 2, participant)
+    }
+    let wrapper: Vec<u8> = []
+    wrapper = pb_len_delim(wrapper, 1, subscription)
+    let out: Vec<u8> = []
+    pb_len_delim(out, 1, wrapper)
+}
+
+priv fn ssrc_slice(
+    ssrcs: Vec<u64>, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in start..end {
+        out.push(if i < ssrcs.len() { ssrcs[i] } else { 0 })
+    }
+    out
+}
+
+pub fn create_wasm_group_sender_subscriptions(
+    stream_ssrcs: Vec<u64>, app_data_ssrc: u64,
+    participant_pids: Vec<u64>) -> Vec<u8> {
+    let pids = normalized_pids(participant_pids)
+    let out: Vec<u8> = []
+    out = stun_extend(out, wasm_sender_subscription(
+        ssrc_slice(stream_ssrcs.clone(), 3, 6), pids.clone(), true))
+    out = stun_extend(out, wasm_sender_subscription(
+        ssrc_slice(stream_ssrcs.clone(), 6, 9), [], false))
+    out = stun_extend(out, wasm_sender_subscription(
+        ssrc_slice(stream_ssrcs.clone(), 0, 3), pids.clone(), false))
+    stun_extend(out, wasm_sender_subscription(
+        [app_data_ssrc], pids, false))
+}
+
+pub fn create_wasm_group_receiver_subscriptions(
+    participant_pids: Vec<u64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for pid in normalized_pids(participant_pids) {
+        let participant: Vec<u8> = []
+        participant = pb_tag(participant, 1, 0)
+        participant = pb_varint(participant, pid & 4294967295)
+        out = pb_len_delim(out, 2, participant)
+    }
+    out
+}
+
+pub struct WasmGroupAllocate {
+    pub tx: Vec<u8>,
+    pub relay_token: Vec<u8>,
+    pub endpoint_xor: Vec<u8>,
+    pub integrity_key: Vec<u8>,
+    pub stream_ssrcs: Vec<u64>,
+    pub app_data_ssrc: u64,
+    pub hbh_fec_ssrcs: Vec<u64>,
+    pub participant_pids: Vec<u64>,
+}
+
+pub fn build_wasm_group_stun_allocate_request(
+    request: WasmGroupAllocate) -> Vec<u8> {
+    let pids = normalized_pids(request.participant_pids.clone())
+    let zero_hbh: Vec<u64> = [0, 0]
+    let hbh = if pids.len() > 1 {
+        request.hbh_fec_ssrcs.clone()
+    } else {
+        zero_hbh
+    }
+    let descriptors = create_wasm_stream_descriptors_from_ssrcs(
+        request.stream_ssrcs.clone(), hbh)
+    let attrs = stun_attr(
+        STUN_ATTR_RELAY_TOKEN, request.relay_token.clone())
+    if !pids.is_empty() {
+        attrs = stun_extend(attrs, stun_attr(
+            STUN_ATTR_SENDER_SUBSCRIPTIONS_V2,
+            create_wasm_group_sender_subscriptions(
+                request.stream_ssrcs.clone(),
+                request.app_data_ssrc, pids.clone())))
+        attrs = stun_extend(attrs, stun_attr(
+            STUN_ATTR_RECEIVER_SUBSCRIPTIONS,
+            create_wasm_group_receiver_subscriptions(pids.clone())))
+    }
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_STREAM_DESCRIPTORS, descriptors))
+    if !pids.is_empty() {
+        let count: Vec<u8> = []
+        count = pb_varint(count, pids.len())
+        attrs = stun_extend(attrs, stun_attr(
+            STUN_ATTR_PARTICIPANT_COUNT, count))
+    }
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_WASM_RELAY_ENDPOINT,
+        wasm_relay_endpoint_attr(request.endpoint_xor.clone())))
+    encode_stun_request(
+        STUN_MSG_ALLOCATE_REQUEST, request.tx.clone(), attrs,
+        Option.Some(request.integrity_key.clone()), false)
+}
+
+pub fn build_wasm_stun_allocate_request(
+    tx: Vec<u8>, relay_token: Vec<u8>, endpoint_xor: Vec<u8>,
+    integrity_key: Vec<u8>, call_id: str,
+    self_participant_id: str) -> Vec<u8> {
+    let attrs = stun_attr(STUN_ATTR_RELAY_TOKEN, relay_token)
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_STREAM_DESCRIPTORS,
+        create_wasm_stream_descriptors(
+            call_id, self_participant_id)))
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_WASM_RELAY_ENDPOINT,
+        wasm_relay_endpoint_attr(endpoint_xor)))
+    encode_stun_request(
+        STUN_MSG_ALLOCATE_REQUEST, tx, attrs,
+        Option.Some(integrity_key.clone()), false)
+}
+
+// WhatsApp consent ping: type 0x0801, empty body.
+pub fn build_whatsapp_ping(tx: [u8]) -> Vec<u8> {
+    stun_pseudo_header(STUN_MSG_WHATSAPP_PING, 0, tx)
+}
+
+pub fn is_stun_packet(data: [u8]) -> bool {
+    data.len() >= 2 && data[0] & 192 == 0
+}
+
+pub fn stun_message_type(data: [u8]) -> Option<u64> {
+    if data.len() < 2 {
+        return Option.None
+    }
+    Option.Some(((data[0] & 63).to_u64() << 8) | data[1].to_u64())
+}
+
+pub fn stun_transaction_id(data: [u8]) -> Option<Vec<u8>> {
+    if data.len() < 20 {
+        return Option.None
+    }
+    Option.Some(stun_sub(data, 8, 20))
+}
+
+// Complete: STUN-prefixed, header present, magic cookie, body
+// length 32-bit aligned and fully arrived.
+pub fn is_complete_stun(data: [u8]) -> bool {
+    if !is_stun_packet(data) || data.len() < 20 {
+        return false
+    }
+    let magic = (data[4].to_u64() << 24) | (data[5].to_u64() << 16)
+        | (data[6].to_u64() << 8) | data[7].to_u64()
+    if magic != STUN_MAGIC {
+        return false
+    }
+    let body_len = (data[2].to_u64() << 8) | data[3].to_u64()
+    body_len % 4 == 0 && data.len() >= 20 + body_len
+}
+
+pub fn is_binding_request(data: [u8]) -> bool {
+    is_complete_stun(data)
+        && stun_message_type(data) == Option.Some(STUN_MSG_BINDING_REQUEST)
+}
+
+pub fn is_allocate_or_binding_success(data: [u8]) -> bool {
+    if !is_complete_stun(data) {
+        return false
+    }
+    let kind = stun_message_type(data)
+    kind == Option.Some(STUN_MSG_ALLOCATE_SUCCESS)
+        || kind == Option.Some(STUN_MSG_BINDING_SUCCESS)
+}
+
+pub fn is_allocate_error(data: [u8]) -> bool {
+    is_complete_stun(data)
+        && stun_message_type(data) == Option.Some(STUN_MSG_ALLOCATE_ERROR)
+}
+
+pub fn is_whatsapp_pong(
+    data: [u8], tx: Option<Vec<u8>>) -> bool {
+    if !is_complete_stun(data)
+        || stun_message_type(data) != Option.Some(STUN_MSG_WHATSAPP_PONG) {
+        return false
+    }
+    match tx {
+        Option.None => true,
+        Option.Some(want) => {
+            if want.is_empty() {
+                true
+            } else {
+                match stun_transaction_id(data) {
+                    Option.Some(got) => got == want,
+                    Option.None => false,
+                }
+            }
+        },
+    }
+}
+
+pub struct StunAttribute {
+    pub attr_type: u64,
+    pub value: Vec<u8>,
+}
+
+pub fn parse_stun_attributes(data: [u8]) -> Vec<StunAttribute> {
+    let attrs: Vec<StunAttribute> = []
+    if !is_complete_stun(data) {
+        return attrs
+    }
+    let body_len = (data[2].to_u64() << 8) | data[3].to_u64()
+    let end = 20 + body_len
+    let off = 20u64
+    while off + 4 <= end {
+        let attr_type = (data[off].to_u64() << 8)
+            | data[off + 1].to_u64()
+        let len = (data[off + 2].to_u64() << 8)
+            | data[off + 3].to_u64()
+        if off + 4 + len > end {
+            break
+        }
+        attrs.push(StunAttribute {
+            attr_type,
+            value: stun_sub(data, off + 4, off + 4 + len),
+        })
+        off += 4 + len + stun_pad4(len)
+    }
+    attrs
+}
+
+// Numeric error code (class*100 + number) from an allocate or
+// binding error; the value must sit inside the declared body.
+pub fn parse_stun_error_code(data: [u8]) -> Option<u64> {
+    if !is_complete_stun(data) {
+        return Option.None
+    }
+    let kind = stun_message_type(data)
+    if kind != Option.Some(STUN_MSG_ALLOCATE_ERROR)
+        && kind != Option.Some(STUN_MSG_BINDING_ERROR) {
+        return Option.None
+    }
+    let body_len = (data[2].to_u64() << 8) | data[3].to_u64()
+    let end = 20 + body_len
+    let off = 20u64
+    while off + 4 <= end {
+        let attr_type = (data[off].to_u64() << 8)
+            | data[off + 1].to_u64()
+        let len = (data[off + 2].to_u64() << 8)
+            | data[off + 3].to_u64()
+        if attr_type == STUN_ATTR_ERROR_CODE && len >= 4
+            && off + 4 + len <= end {
+            let class = (data[off + 6] & 7).to_u64()
+            let number = data[off + 7].to_u64()
+            if class >= 3 && class <= 6 && number <= 99 {
+                return Option.Some(class * 100 + number)
+            }
+            return Option.None
+        }
+        off += 4 + len + stun_pad4(len)
+    }
+    Option.None
+}
+
+// WASM SenderSubscriptions (attr 0x4000): one audio sender.
+pub fn create_voip_sender_subscriptions(ssrc: u64) -> Vec<u8> {
+    let sender: Vec<u8> = []
+    sender = pb_tag(sender, 3, 0)
+    sender = pb_varint(sender, ssrc & 4294967295)
+    sender = pb_tag(sender, 5, 0)
+    sender = pb_varint(sender, 0)
+    sender = pb_tag(sender, 6, 0)
+    sender = pb_varint(sender, 0)
+    let out: Vec<u8> = []
+    pb_len_delim(out, 1, sender)
+}
+
+// APK SenderSubscriptions (attr 0x4025): zigzag ssrc, opt pid.
+pub fn create_apk_sender_subscriptions(
+    ssrc: u64, pid: Option<u64>) -> Vec<u8> {
+    let layers: Vec<u8> = []
+    layers = pb_tag(layers, 1, 0)
+    layers = pb_varint(layers, pb_zigzag(ssrc & 4294967295))
+    match pid {
+        Option.Some(value) => {
+            let entry: Vec<u8> = []
+            entry = pb_tag(entry, 1, 0)
+            entry = pb_varint(entry, pb_zigzag(value & 4294967295))
+            entry = pb_len_delim(
+                entry, 2, std.bytes.of_str("audio"))
+            layers = pb_len_delim(layers, 2, entry)
+        },
+        Option.None => {},
+    }
+    let subscription: Vec<u8> = []
+    subscription = pb_len_delim(subscription, 1, layers)
+    let out: Vec<u8> = []
+    pb_len_delim(out, 1, subscription)
+}
+
+// APK StreamDescriptors (attr 0x4024): audio/OPUS descriptor.
+pub fn create_apk_stream_descriptors(ssrc: u64) -> Vec<u8> {
+    let descriptor: Vec<u8> = []
+    descriptor = pb_len_delim(
+        descriptor, 1, std.bytes.of_str("audio"))
+    descriptor = pb_len_delim(
+        descriptor, 2, std.bytes.of_str("OPUS"))
+    descriptor = pb_tag(descriptor, 3, 0)
+    descriptor = pb_varint(descriptor, pb_zigzag(ssrc & 4294967295))
+    descriptor = pb_tag(descriptor, 4, 0)
+    descriptor = pb_varint(descriptor, 0)
+    let out: Vec<u8> = []
+    pb_len_delim(out, 1, descriptor)
+}
+
+// APK allocate: token + 0x4025 subs + 0x4024 descriptors + MI.
+pub fn build_android_stun_allocate_request(
+    tx: Vec<u8>, relay_token: Vec<u8>, ssrc: u64,
+    pid: Option<u64>, integrity_key: Vec<u8>,
+    include_fingerprint: bool) -> Vec<u8> {
+    let attrs = stun_attr(STUN_ATTR_RELAY_TOKEN, relay_token)
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_SENDER_SUBSCRIPTIONS_V2,
+        create_apk_sender_subscriptions(ssrc, pid)))
+    attrs = stun_extend(attrs, stun_attr(
+        STUN_ATTR_STREAM_DESCRIPTORS,
+        create_apk_stream_descriptors(ssrc)))
+    encode_stun_request(
+        STUN_MSG_ALLOCATE_REQUEST, tx, attrs,
+        Option.Some(integrity_key.clone()), include_fingerprint)
+}
+
+// Consent-freshness answer (oracle engine): binding success
+// echoing the transaction id, MI plus fingerprint. None when
+// the packet is not a complete binding request.
+pub fn stun_binding_success_response(
+    packet: [u8], integrity_key: Vec<u8>) -> Option<Vec<u8>> {
+    if !is_binding_request(packet) {
+        return Option.None
+    }
+    match stun_transaction_id(packet) {
+        Option.Some(tx) => Option.Some(encode_stun_request(
+            STUN_MSG_BINDING_SUCCESS, tx, [],
+            Option.Some(integrity_key.clone()), true)),
+        Option.None => Option.None,
+    }
+}
+
+// Verify MESSAGE-INTEGRITY: HMAC-SHA1 over the header (length
+// adjusted to count the MI attr) and attrs before it.
+pub fn stun_verify_message_integrity(
+    packet: [u8], key: [u8]) -> bool {
+    if !is_complete_stun(packet) {
+        return false
+    }
+    let body_len = (packet[2].to_u64() << 8) | packet[3].to_u64()
+    let end = 20 + body_len
+    let off = 20u64
+    while off + 4 <= end {
+        let attr_type = (packet[off].to_u64() << 8)
+            | packet[off + 1].to_u64()
+        let len = (packet[off + 2].to_u64() << 8)
+            | packet[off + 3].to_u64()
+        if attr_type == STUN_ATTR_MESSAGE_INTEGRITY {
+            if len != 20 || off + 24 > end {
+                return false
+            }
+            let msg_type = match stun_message_type(packet) {
+                Option.Some(value) => value,
+                Option.None => 0,
+            }
+            let tx = stun_sub(packet, 8, 20)
+            let header = stun_pseudo_header(
+                msg_type, (off - 20) + 24, tx)
+            let input = stun_extend(
+                header, stun_sub(packet, 20, off))
+            let expected = voip_hmac_sha1(key, input)
+            let got = stun_sub(packet, off + 4, off + 24)
+            return got == expected
+        }
+        off += 4 + len + stun_pad4(len)
+    }
+    false
+}
+
+// Verify FINGERPRINT: CRC-32 over everything before it, with
+// the header length counting the fingerprint attr.
+pub fn stun_verify_fingerprint(packet: [u8]) -> bool {
+    if !is_complete_stun(packet) {
+        return false
+    }
+    let body_len = (packet[2].to_u64() << 8) | packet[3].to_u64()
+    let end = 20 + body_len
+    let off = 20u64
+    while off + 4 <= end {
+        let attr_type = (packet[off].to_u64() << 8)
+            | packet[off + 1].to_u64()
+        let len = (packet[off + 2].to_u64() << 8)
+            | packet[off + 3].to_u64()
+        if attr_type == STUN_ATTR_FINGERPRINT {
+            if len != 4 || off + 8 > end {
+                return false
+            }
+            let msg_type = match stun_message_type(packet) {
+                Option.Some(value) => value,
+                Option.None => 0,
+            }
+            let tx = stun_sub(packet, 8, 20)
+            let header = stun_pseudo_header(
+                msg_type, (off - 20) + 8, tx)
+            let input = stun_extend(
+                header, stun_sub(packet, 20, off))
+            let expected = stun_crc32(input) ^ 1398035790
+            let got = (packet[off + 4].to_u64() << 24)
+                | (packet[off + 5].to_u64() << 16)
+                | (packet[off + 6].to_u64() << 8)
+                | packet[off + 7].to_u64()
+            return got == expected
+        }
+        off += 4 + len + stun_pad4(len)
+    }
+    false
+}

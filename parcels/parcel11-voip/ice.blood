@@ -1,0 +1,729 @@
+namespace parcel11_voip
+
+// ICE support models. The oracle has no ICE agent: native
+// media dials one relay endpoint directly, and ICE exists as
+// credentials for a browser synthetic SDP. Candidate, pair
+// and checklist models follow RFC 8445, binding attributes
+// RFC 8445/5389, consent timing RFC 7675; credential
+// derivation is the oracle's (`relay_parse.rs`, `transport.rs`).
+
+pub const ICE_ATTR_MAPPED_ADDRESS: u64 = 1
+pub const ICE_ATTR_USERNAME: u64 = 6
+pub const ICE_ATTR_XOR_MAPPED_ADDRESS: u64 = 32
+pub const ICE_ATTR_PRIORITY: u64 = 36
+pub const ICE_ATTR_USE_CANDIDATE: u64 = 37
+pub const ICE_ATTR_SOFTWARE: u64 = 32802
+pub const ICE_ATTR_ICE_CONTROLLED: u64 = 32809
+pub const ICE_ATTR_ICE_CONTROLLING: u64 = 32810
+pub const ICE_MAX_PAIRS: u64 = 100
+pub const ICE_CONSENT_INTERVAL_MS: u64 = 5000
+pub const ICE_CONSENT_EXPIRY_MS: u64 = 30000
+
+@derive(Copy, Eq)
+pub enum IceCandidateType {
+    Host,
+    Srflx,
+    Prflx,
+    Relay,
+}
+
+pub fn IceCandidateType.code(kind: IceCandidateType) -> str {
+    match kind {
+        IceCandidateType.Host => "host",
+        IceCandidateType.Srflx => "srflx",
+        IceCandidateType.Prflx => "prflx",
+        IceCandidateType.Relay => "relay",
+    }
+}
+
+pub fn ice_candidate_type_from_code(
+    code: str) -> Option<IceCandidateType> {
+    if code == "host" {
+        Option.Some(IceCandidateType.Host)
+    } else if code == "srflx" {
+        Option.Some(IceCandidateType.Srflx)
+    } else if code == "prflx" {
+        Option.Some(IceCandidateType.Prflx)
+    } else if code == "relay" {
+        Option.Some(IceCandidateType.Relay)
+    } else {
+        Option.None
+    }
+}
+
+// RFC 8445 recommended type preferences.
+pub fn ice_type_preference(kind: IceCandidateType) -> u64 {
+    match kind {
+        IceCandidateType.Host => 126,
+        IceCandidateType.Prflx => 110,
+        IceCandidateType.Srflx => 100,
+        IceCandidateType.Relay => 0,
+    }
+}
+
+// priority = 2^24*type_pref + 2^8*local_pref + (256-component)
+pub fn ice_candidate_priority(
+    kind: IceCandidateType, local_preference: u64,
+    component: u64) -> u64 {
+    let local = if local_preference > 65535 {
+        65535
+    } else {
+        local_preference
+    }
+    let comp = if component < 1 {
+        1
+    } else if component > 256 {
+        256
+    } else {
+        component
+    }
+    (ice_type_preference(kind) << 24) + (local << 8) + (256 - comp)
+}
+
+pub struct IceCandidate {
+    pub foundation: str,
+    pub component: u64,
+    pub transport: str,
+    pub priority: u64,
+    pub ip: str,
+    pub port: u64,
+    pub kind: IceCandidateType,
+    pub related_ip: str,
+    pub related_port: u64,
+}
+
+// Deterministic foundation: same type, base and transport
+// share one, per RFC 8445. Opaque on the wire.
+pub fn ice_foundation(
+    kind: IceCandidateType, base_ip: str, transport: str) -> str {
+    "${IceCandidateType.code(kind)}-${base_ip}-${transport}"
+}
+
+pub fn ice_candidate_new(
+    kind: IceCandidateType, ip: str, port: u64,
+    component: u64, local_preference: u64) -> IceCandidate {
+    IceCandidate {
+        foundation: ice_foundation(
+            kind, ip.clone(), "udp"),
+        component,
+        transport: "udp",
+        priority: ice_candidate_priority(
+            kind, local_preference, component),
+        ip: ip.clone(),
+        port,
+        kind,
+        related_ip: "",
+        related_port: 0,
+    }
+}
+
+pub fn ice_candidate_with_related(
+    candidate: IceCandidate, related_ip: str,
+    related_port: u64) -> IceCandidate {
+    let out = candidate.clone()
+    out.related_ip = related_ip.clone()
+    out.related_port = related_port
+    out
+}
+
+// SDP `a=candidate:` value (without the `a=` prefix).
+pub fn ice_candidate_sdp(candidate: IceCandidate) -> str {
+    let line = "candidate:${candidate.foundation} ${candidate.component} ${candidate.transport} ${candidate.priority} ${candidate.ip} ${candidate.port} typ ${IceCandidateType.code(candidate.kind)}"
+    if candidate.related_ip != "" {
+        line = "${line} raddr ${candidate.related_ip} rport ${candidate.related_port}"
+    }
+    line
+}
+
+priv fn ice_parse_u64(text: str) -> Option<u64> {
+    let outcome = try {
+        std.num.parse_u64(text)?
+    } catch {
+        _ => 18446744073709551615,
+    }
+    if outcome == 18446744073709551615 {
+        Option.None
+    } else {
+        Option.Some(outcome)
+    }
+}
+
+// Parse an SDP candidate value; extension attributes beyond
+// raddr/rport are ignored, as a peer may send more.
+pub fn ice_candidate_parse_sdp(
+    line: str) -> Option<IceCandidate> {
+    let text = line.trim()
+    let body = if text.starts_with("a=") {
+        text[2..text.len()].clone()
+    } else {
+        text.clone()
+    }
+    if !body.starts_with("candidate:") {
+        return Option.None
+    }
+    let rest = body[10..body.len()].clone()
+    let fields = rest.split(" ")
+    if fields.len() < 8 || fields[6] != "typ" {
+        return Option.None
+    }
+    let component = ice_parse_u64(fields[1].clone())
+    let priority = ice_parse_u64(fields[3].clone())
+    let port = ice_parse_u64(fields[5].clone())
+    let kind = ice_candidate_type_from_code(fields[7].clone())
+    match (component, priority, port, kind) {
+        (Option.Some(c), Option.Some(p), Option.Some(po),
+         Option.Some(k)) => {
+            let candidate = IceCandidate {
+                foundation: fields[0].clone(),
+                component: c,
+                transport: fields[2].clone(),
+                priority: p,
+                ip: fields[4].clone(),
+                port: po,
+                kind: k,
+                related_ip: "",
+                related_port: 0,
+            }
+            let i = 8u64
+            while i + 1 < fields.len() {
+                if fields[i] == "raddr" {
+                    candidate.related_ip = fields[i + 1].clone()
+                } else if fields[i] == "rport" {
+                    match ice_parse_u64(fields[i + 1].clone()) {
+                        Option.Some(value) => {
+                            candidate.related_port = value
+                        },
+                        Option.None => {},
+                    }
+                }
+                i += 2
+            }
+            Option.Some(candidate)
+        },
+        _ => Option.None,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum IceRole {
+    Controlling,
+    Controlled,
+}
+
+pub fn IceRole.code(role: IceRole) -> str {
+    match role {
+        IceRole.Controlling => "controlling",
+        IceRole.Controlled => "controlled",
+    }
+}
+
+// Pair priority: 2^32*min + 2*max + (controlling > controlled),
+// with G the controlling agent's candidate priority.
+pub fn ice_pair_priority(
+    controlling_priority: u64, controlled_priority: u64) -> u64 {
+    let low = if controlling_priority < controlled_priority {
+        controlling_priority
+    } else {
+        controlled_priority
+    }
+    let high = if controlling_priority > controlled_priority {
+        controlling_priority
+    } else {
+        controlled_priority
+    }
+    let tie = if controlling_priority > controlled_priority {
+        1
+    } else {
+        0
+    }
+    (low << 32) + high * 2 + tie
+}
+
+@derive(Copy, Eq)
+pub enum IcePairState {
+    Frozen,
+    Waiting,
+    InProgress,
+    Succeeded,
+    Failed,
+}
+
+pub fn IcePairState.code(state: IcePairState) -> str {
+    match state {
+        IcePairState.Frozen => "Frozen",
+        IcePairState.Waiting => "Waiting",
+        IcePairState.InProgress => "InProgress",
+        IcePairState.Succeeded => "Succeeded",
+        IcePairState.Failed => "Failed",
+    }
+}
+
+pub struct IcePair {
+    pub local_index: u64,
+    pub remote_index: u64,
+    pub priority: u64,
+    pub state: IcePairState,
+    pub nominated: bool,
+    pub checks: u64,
+}
+
+@derive(Copy, Eq)
+pub enum IceChecklistState {
+    Running,
+    Completed,
+    Failed,
+}
+
+pub fn IceChecklistState.code(state: IceChecklistState) -> str {
+    match state {
+        IceChecklistState.Running => "Running",
+        IceChecklistState.Completed => "Completed",
+        IceChecklistState.Failed => "Failed",
+    }
+}
+
+pub struct IceChecklist {
+    pub role: IceRole,
+    pub pairs: Vec<IcePair>,
+}
+
+// All local/remote combinations of one component, ordered by
+// descending pair priority, capped at the RFC pair limit.
+// Pairs start frozen; the caller unfreezes in order.
+pub fn ice_checklist_new(
+    local: Vec<IceCandidate>, remote: Vec<IceCandidate>,
+    role: IceRole) -> IceChecklist {
+    let pairs: Vec<IcePair> = []
+    for li in 0..local.len() {
+        for ri in 0..remote.len() {
+            if local[li].component != remote[ri].component {
+                continue
+            }
+            let priority = match role {
+                IceRole.Controlling => ice_pair_priority(
+                    local[li].priority, remote[ri].priority),
+                IceRole.Controlled => ice_pair_priority(
+                    remote[ri].priority, local[li].priority),
+            }
+            pairs.push(IcePair {
+                local_index: li,
+                remote_index: ri,
+                priority,
+                state: IcePairState.Frozen,
+                nominated: false,
+                checks: 0,
+            })
+        }
+    }
+    // Insertion order is stable for equal priorities.
+    let sorted: Vec<IcePair> = []
+    for pair in pairs {
+        let at = sorted.len()
+        for i in 0..sorted.len() {
+            if pair.priority > sorted[i].priority {
+                at = i
+                break
+            }
+        }
+        sorted.push(pair.clone())
+        let j = sorted.len() - 1
+        while j > at {
+            sorted[j] = sorted[j - 1].clone()
+            j -= 1
+        }
+        sorted[at] = pair
+    }
+    while sorted.len() > ICE_MAX_PAIRS {
+        sorted.pop() ?? IcePair {
+            local_index: 0, remote_index: 0, priority: 0,
+            state: IcePairState.Frozen, nominated: false,
+            checks: 0,
+        }
+    }
+    IceChecklist { role, pairs: sorted }
+}
+
+pub fn ice_checklist_state(
+    checklist: IceChecklist) -> IceChecklistState {
+    if checklist.pairs.is_empty() {
+        return IceChecklistState.Failed
+    }
+    let all_failed = true
+    for pair in checklist.pairs {
+        if pair.nominated
+            && pair.state == IcePairState.Succeeded {
+            return IceChecklistState.Completed
+        }
+        if pair.state != IcePairState.Failed {
+            all_failed = false
+        }
+    }
+    if all_failed {
+        IceChecklistState.Failed
+    } else {
+        IceChecklistState.Running
+    }
+}
+
+// Unfreeze the highest-priority frozen pair. Returns the
+// checklist and the pair index, none when none is frozen.
+pub fn ice_checklist_unfreeze_next(
+    checklist: IceChecklist) -> (IceChecklist, Option<u64>) {
+    let out = checklist.clone()
+    for i in 0..out.pairs.len() {
+        if out.pairs[i].state == IcePairState.Frozen {
+            out.pairs[i].state = IcePairState.Waiting
+            return (out, Option.Some(i))
+        }
+    }
+    (out, Option.None)
+}
+
+pub fn ice_checklist_start_check(
+    checklist: IceChecklist, index: u64) -> IceChecklist {
+    let out = checklist.clone()
+    if index < out.pairs.len()
+        && out.pairs[index].state == IcePairState.Waiting {
+        out.pairs[index].state = IcePairState.InProgress
+        out.pairs[index].checks += 1
+    }
+    out
+}
+
+pub fn ice_checklist_check_succeeded(
+    checklist: IceChecklist, index: u64,
+    nominate: bool) -> IceChecklist {
+    let out = checklist.clone()
+    if index < out.pairs.len()
+        && out.pairs[index].state == IcePairState.InProgress {
+        out.pairs[index].state = IcePairState.Succeeded
+        if nominate {
+            out.pairs[index].nominated = true
+        }
+    }
+    out
+}
+
+pub fn ice_checklist_check_failed(
+    checklist: IceChecklist, index: u64) -> IceChecklist {
+    let out = checklist.clone()
+    if index < out.pairs.len()
+        && out.pairs[index].state == IcePairState.InProgress {
+        out.pairs[index].state = IcePairState.Failed
+    }
+    out
+}
+
+// The selected pair once nomination completes the checklist.
+pub fn ice_checklist_selected(
+    checklist: IceChecklist) -> Option<IcePair> {
+    for pair in checklist.pairs {
+        if pair.nominated
+            && pair.state == IcePairState.Succeeded {
+            return Option.Some(pair.clone())
+        }
+    }
+    Option.None
+}
+
+@derive(Copy, Eq)
+pub enum IceRoleConflict {
+    None,
+    KeepRoleReject487,
+    SwitchRole,
+}
+
+pub fn IceRoleConflict.code(outcome: IceRoleConflict) -> str {
+    match outcome {
+        IceRoleConflict.None => "None",
+        IceRoleConflict.KeepRoleReject487 => "KeepRoleReject487",
+        IceRoleConflict.SwitchRole => "SwitchRole",
+    }
+}
+
+// RFC 8445 role conflict: both agents claim one role; the
+// tie-breaker decides who switches, the other answers 487.
+pub fn ice_role_conflict(
+    local: IceRole, remote: IceRole, local_tie: u64,
+    remote_tie: u64) -> IceRoleConflict {
+    if local != remote {
+        return IceRoleConflict.None
+    }
+    match local {
+        IceRole.Controlling => {
+            if local_tie >= remote_tie {
+                IceRoleConflict.KeepRoleReject487
+            } else {
+                IceRoleConflict.SwitchRole
+            }
+        },
+        IceRole.Controlled => {
+            if local_tie >= remote_tie {
+                IceRoleConflict.SwitchRole
+            } else {
+                IceRoleConflict.KeepRoleReject487
+            }
+        },
+    }
+}
+
+priv fn ice_push_u32(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    out.push(((value >> 24) & 255).to_u8())
+    out.push(((value >> 16) & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn ice_push_u64(out: Vec<u8>, value: u64) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..8 {
+        out.push(((value >> (56 - 8 * i)) & 255).to_u8())
+    }
+    out
+}
+
+// Connectivity-check binding request: USERNAME is
+// `remote_ufrag:local_ufrag`, integrity keyed by the remote
+// password (short-term credentials), fingerprint last.
+pub fn ice_binding_request(
+    tx: Vec<u8>, username: str, priority: u64, role: IceRole,
+    tie_breaker: u64, use_candidate: bool,
+    password: Vec<u8>) -> Vec<u8> {
+    let attrs = stun_attr(
+        ICE_ATTR_USERNAME, std.bytes.of_str(username))
+    let priority_value: Vec<u8> = []
+    attrs = ice_extend(attrs, stun_attr(
+        ICE_ATTR_PRIORITY,
+        ice_push_u32(priority_value, priority)))
+    let role_attr = match role {
+        IceRole.Controlling => ICE_ATTR_ICE_CONTROLLING,
+        IceRole.Controlled => ICE_ATTR_ICE_CONTROLLED,
+    }
+    let tie_value: Vec<u8> = []
+    attrs = ice_extend(attrs, stun_attr(
+        role_attr, ice_push_u64(tie_value, tie_breaker)))
+    if use_candidate {
+        attrs = ice_extend(attrs, stun_attr(
+            ICE_ATTR_USE_CANDIDATE, []))
+    }
+    encode_stun_request(
+        STUN_MSG_BINDING_REQUEST, tx, attrs,
+        Option.Some(password.clone()), true)
+}
+
+priv fn ice_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+// XOR-MAPPED-ADDRESS value for IPv4: family, XOR port, XOR
+// address against the magic cookie.
+pub fn ice_xor_mapped_value(
+    ip: str, port: u64) -> Option<Vec<u8>> {
+    match encode_xor_relay_endpoint(ip, port) {
+        Option.Some(xor) => {
+            let out: Vec<u8> = [0, 1]
+            Option.Some(ice_extend(out, xor))
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn ice_binding_success(
+    tx: Vec<u8>, mapped_ip: str, mapped_port: u64,
+    password: Vec<u8>) -> Option<Vec<u8>> {
+    match ice_xor_mapped_value(mapped_ip, mapped_port) {
+        Option.Some(value) => Option.Some(encode_stun_request(
+            STUN_MSG_BINDING_SUCCESS, tx,
+            stun_attr(ICE_ATTR_XOR_MAPPED_ADDRESS, value),
+            Option.Some(password.clone()), true)),
+        Option.None => Option.None,
+    }
+}
+
+// Read XOR-MAPPED-ADDRESS (IPv4) out of a binding success.
+pub fn ice_xor_mapped_address(
+    packet: [u8]) -> Option<(str, u64)> {
+    for attr in parse_stun_attributes(packet) {
+        if attr.attr_type == ICE_ATTR_XOR_MAPPED_ADDRESS
+            && attr.value.len() >= 8 && attr.value[1] == 1 {
+            let port = (((attr.value[2].to_u64() << 8)
+                | attr.value[3].to_u64()) ^ 8466)
+            let xor_addr: Vec<u64> = [33, 18, 164, 66]
+            let ip = ""
+            for i in 0..4 {
+                if i > 0 {
+                    ip = "${ip}."
+                }
+                let octet = attr.value[4 + i].to_u64()
+                    ^ xor_addr[i]
+                ip = "${ip}${octet}"
+            }
+            return Option.Some((ip, port))
+        }
+    }
+    Option.None
+}
+
+// Consent freshness (RFC 7675): checks every interval, the
+// path expires without a success inside the expiry window.
+pub struct IceConsent {
+    pub last_success_ms: u64,
+    pub interval_ms: u64,
+    pub expiry_ms: u64,
+}
+
+pub fn ice_consent_new(now_ms: u64) -> IceConsent {
+    IceConsent {
+        last_success_ms: now_ms,
+        interval_ms: ICE_CONSENT_INTERVAL_MS,
+        expiry_ms: ICE_CONSENT_EXPIRY_MS,
+    }
+}
+
+pub fn ice_consent_refreshed(
+    consent: IceConsent, now_ms: u64) -> IceConsent {
+    let out = consent.clone()
+    out.last_success_ms = now_ms
+    out
+}
+
+pub fn ice_consent_check_due(
+    consent: IceConsent, now_ms: u64) -> bool {
+    now_ms >= consent.last_success_ms + consent.interval_ms
+}
+
+pub fn ice_consent_expired(
+    consent: IceConsent, now_ms: u64) -> bool {
+    now_ms >= consent.last_success_ms + consent.expiry_ms
+}
+
+// Standard base64 with padding (oracle BASE64_STANDARD).
+pub fn voip_base64_standard(data: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let i = 0u64
+    while i + 3 <= data.len() {
+        let word = (data[i].to_u64() << 16)
+            | (data[i + 1].to_u64() << 8) | data[i + 2].to_u64()
+        for shift in [18u64, 12, 6, 0] {
+            out = "${out}${alphabet[(word >> shift) & 63..((word >> shift) & 63) + 1]}"
+        }
+        i += 3
+    }
+    let rest = data.len() - i
+    if rest == 1 {
+        let word = data[i].to_u64() << 16
+        out = "${out}${alphabet[(word >> 18) & 63..((word >> 18) & 63) + 1]}"
+        out = "${out}${alphabet[(word >> 12) & 63..((word >> 12) & 63) + 1]}=="
+    } else if rest == 2 {
+        let word = (data[i].to_u64() << 16)
+            | (data[i + 1].to_u64() << 8)
+        out = "${out}${alphabet[(word >> 18) & 63..((word >> 18) & 63) + 1]}"
+        out = "${out}${alphabet[(word >> 12) & 63..((word >> 12) & 63) + 1]}"
+        out = "${out}${alphabet[(word >> 6) & 63..((word >> 6) & 63) + 1]}="
+    }
+    out
+}
+
+// ice-ufrag: base64 of the auth token, else the relay token;
+// empty token, empty ufrag (oracle `relay_parse.rs`).
+pub fn token_to_ice_ufrag(token: [u8]) -> str {
+    if token.is_empty() {
+        ""
+    } else {
+        voip_base64_standard(token)
+    }
+}
+
+pub fn endpoint_ice_ufrag(
+    auth_token: [u8], relay_token: [u8]) -> str {
+    if auth_token.is_empty() {
+        token_to_ice_ufrag(relay_token)
+    } else {
+        token_to_ice_ufrag(auth_token)
+    }
+}
+
+// ice-pwd for the synthetic SDP: base64 of the relay key.
+pub fn relay_key_for_sdp(key: Option<Vec<u8>>) -> str {
+    match key {
+        Option.Some(bytes) => {
+            if bytes.is_empty() {
+                ""
+            } else {
+                voip_base64_standard(bytes)
+            }
+        },
+        Option.None => "",
+    }
+}
+
+// Everything a platform needs to reach one relay endpoint
+// (oracle `RelayEndpointParams`). Credentials are redacted
+// in the debug form.
+pub struct RelayEndpointParams {
+    pub ip: str,
+    pub port: u64,
+    pub ice_ufrag: str,
+    pub ice_pwd: str,
+}
+
+pub fn relay_endpoint_params_debug(
+    params: RelayEndpointParams) -> str {
+    "RelayEndpointParams { addr: ${params.ip}:${params.port}, ice_ufrag: [redacted], ice_pwd: [redacted] }"
+}
+
+priv fn lossy_utf8(bytes: [u8]) -> str {
+    let outcome = try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        _ => "",
+    }
+    if outcome != "" || bytes.is_empty() {
+        return outcome
+    }
+    // Invalid sequences become one replacement per byte here;
+    // the oracle groups them per invalid sequence.
+    let out = ""
+    for i in 0..bytes.len() {
+        if bytes[i] < 128 {
+            let single: Vec<u8> = [bytes[i]]
+            let text = try {
+                std.text.from_utf8_slice(single)?
+            } catch {
+                _ => "",
+            }
+            out = "${out}${text}"
+        } else {
+            out = "${out}�"
+        }
+    }
+    out
+}
+
+// Build dial parameters from spec parts; none when the relay
+// address is not a valid IPv4 endpoint. `ice_pwd` is the
+// integrity key bytes lossy-decoded, as the oracle does.
+pub fn relay_endpoint_params_from_spec(
+    relay_ip: str, relay_port: u64, auth_token: Vec<u8>,
+    relay_token: Vec<u8>,
+    integrity_key: Vec<u8>) -> Option<RelayEndpointParams> {
+    if relay_port > 65535 {
+        return Option.None
+    }
+    match encode_xor_relay_endpoint(relay_ip.clone(), relay_port) {
+        Option.None => Option.None,
+        Option.Some(_) => Option.Some(RelayEndpointParams {
+            ip: relay_ip.clone(),
+            port: relay_port,
+            ice_ufrag: endpoint_ice_ufrag(auth_token, relay_token),
+            ice_pwd: lossy_utf8(integrity_key),
+        }),
+    }
+}

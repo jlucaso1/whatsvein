@@ -1,0 +1,222 @@
+namespace parcel11_voip
+
+// SCTP stream and DataChannel reliability models: the
+// channel-type mapping the oracle applies to the media
+// stream, stream sequence and buffered amount, message
+// fragmentation and capped reassembly, association config.
+
+priv fn stream_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn stream_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum DataChannelType {
+    ReliableOrdered,
+    ReliableUnordered,
+    PartialReliableRexmit,
+    PartialReliableRexmitUnordered,
+    PartialReliableTimed,
+    PartialReliableTimedUnordered,
+}
+
+pub fn DataChannelType.code(kind: DataChannelType) -> str {
+    match kind {
+        DataChannelType.ReliableOrdered => "ReliableOrdered",
+        DataChannelType.ReliableUnordered =>
+            "ReliableUnordered",
+        DataChannelType.PartialReliableRexmit =>
+            "PartialReliableRexmit",
+        DataChannelType.PartialReliableRexmitUnordered =>
+            "PartialReliableRexmitUnordered",
+        DataChannelType.PartialReliableTimed =>
+            "PartialReliableTimed",
+        DataChannelType.PartialReliableTimedUnordered =>
+            "PartialReliableTimedUnordered",
+    }
+}
+
+// DCEP channel-type byte (RFC 8832).
+pub fn data_channel_type_wire(kind: DataChannelType) -> u64 {
+    match kind {
+        DataChannelType.ReliableOrdered => 0,
+        DataChannelType.PartialReliableRexmit => 1,
+        DataChannelType.PartialReliableTimed => 2,
+        DataChannelType.ReliableUnordered => 128,
+        DataChannelType.PartialReliableRexmitUnordered => 129,
+        DataChannelType.PartialReliableTimedUnordered => 130,
+    }
+}
+
+pub struct SctpReliability {
+    pub unordered: bool,
+    pub kind: str,
+}
+
+// The mapping the oracle applies to the media stream:
+// unordered flag plus reliability kind (rexmit/timed/none).
+pub fn sctp_reliability_params(
+    kind: DataChannelType) -> SctpReliability {
+    match kind {
+        DataChannelType.ReliableOrdered => SctpReliability {
+            unordered: false, kind: "none",
+        },
+        DataChannelType.ReliableUnordered => SctpReliability {
+            unordered: true, kind: "none",
+        },
+        DataChannelType.PartialReliableRexmit =>
+            SctpReliability { unordered: false, kind: "rexmit" },
+        DataChannelType.PartialReliableRexmitUnordered =>
+            SctpReliability { unordered: true, kind: "rexmit" },
+        DataChannelType.PartialReliableTimed =>
+            SctpReliability { unordered: false, kind: "timed" },
+        DataChannelType.PartialReliableTimedUnordered =>
+            SctpReliability { unordered: true, kind: "timed" },
+    }
+}
+
+pub struct SctpStream {
+    pub id: u64,
+    pub unordered: bool,
+    pub reliability_kind: str,
+    pub reliability_value: u64,
+    pub next_stream_seq: u64,
+    pub buffered_amount: u64,
+}
+
+pub fn sctp_stream_open(
+    id: u64, kind: DataChannelType, value: u64) -> SctpStream {
+    let params = sctp_reliability_params(kind)
+    SctpStream {
+        id,
+        unordered: params.unordered,
+        reliability_kind: params.kind.clone(),
+        reliability_value: value,
+        next_stream_seq: 0,
+        buffered_amount: 0,
+    }
+}
+
+// Queue one message: stream sequence advances only for
+// ordered delivery; buffered amount tracks unacked bytes.
+pub fn sctp_stream_queue(
+    stream: SctpStream, bytes: u64) -> SctpStream {
+    let out = stream.clone()
+    if !out.unordered {
+        out.next_stream_seq = (out.next_stream_seq + 1) & 65535
+    }
+    out.buffered_amount += bytes
+    out
+}
+
+pub fn sctp_stream_acked(
+    stream: SctpStream, bytes: u64) -> SctpStream {
+    let out = stream.clone()
+    out.buffered_amount = if bytes >= out.buffered_amount {
+        0
+    } else {
+        out.buffered_amount - bytes
+    }
+    out
+}
+
+pub struct SctpFragment {
+    pub beginning: bool,
+    pub ending: bool,
+    pub payload: Vec<u8>,
+}
+
+// Split a message into DATA fragments of at most
+// `max_fragment` payload bytes; an empty message is one
+// empty fragment (its PPI marks it empty on the wire).
+pub fn sctp_fragment_message(
+    payload: [u8], max_fragment: u64) -> Vec<SctpFragment> {
+    let fragments: Vec<SctpFragment> = []
+    if payload.is_empty() || max_fragment == 0 {
+        fragments.push(SctpFragment {
+            beginning: true, ending: true,
+            payload: payload.to_vec(),
+        })
+        return fragments
+    }
+    let offset = 0u64
+    while offset < payload.len() {
+        let end = if offset + max_fragment > payload.len() {
+            payload.len()
+        } else {
+            offset + max_fragment
+        }
+        fragments.push(SctpFragment {
+            beginning: offset == 0,
+            ending: end == payload.len(),
+            payload: stream_sub(payload, offset, end),
+        })
+        offset = end
+    }
+    fragments
+}
+
+pub struct SctpReassembly {
+    pub buffer: Vec<u8>,
+    pub started: bool,
+    pub cap: u64,
+}
+
+pub fn sctp_reassembly_new(cap: u64) -> SctpReassembly {
+    SctpReassembly { buffer: [], started: false, cap }
+}
+
+// Accept one fragment; a completed message returns with the
+// reset state. Oversize or out-of-order fragments reset and
+// yield nothing, so a peer cannot grow the buffer past cap.
+pub fn sctp_reassembly_accept(
+    state: SctpReassembly, fragment: SctpFragment)
+    -> (SctpReassembly, Option<Vec<u8>>) {
+    let out = state.clone()
+    if fragment.beginning {
+        out.buffer = []
+        out.started = true
+    }
+    if !out.started {
+        return (sctp_reassembly_new(out.cap), Option.None)
+    }
+    if out.buffer.len() + fragment.payload.len() > out.cap {
+        return (sctp_reassembly_new(out.cap), Option.None)
+    }
+    out.buffer = stream_extend(out.buffer, fragment.payload.clone())
+    if fragment.ending {
+        let message = out.buffer.clone()
+        return (sctp_reassembly_new(out.cap),
+                Option.Some(message))
+    }
+    (out, Option.None)
+}
+
+// The association parameters the oracle sets: everything
+// else is the crate default (MTU 1191, 1 MiB window).
+pub struct SctpConfig {
+    pub port: u64,
+    pub max_message_size: u64,
+    pub mtu: u64,
+    pub receive_window: u64,
+}
+
+pub fn oracle_sctp_config() -> SctpConfig {
+    SctpConfig {
+        port: 5000,
+        max_message_size: 65536,
+        mtu: 1191,
+        receive_window: 1048576,
+    }
+}

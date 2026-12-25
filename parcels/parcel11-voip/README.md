@@ -66,3 +66,30 @@ Std only. No dependencies.
 - `effects.blood` - transaction-id and media-backend service
   effects with memory layers.
 - `parcel11_tests.blood` - candidate tests.
+
+VoIP transport, slice 11d: STUN relay framing and allocate
+builders, ICE candidate/pair/checklist and binding models
+with oracle credential derivation, DTLS 1.2 record/alert/
+handshake wire with PRF key schedule and AES-128-GCM record
+protection, SCTP chunk/association/stream models, the relay
+transport seam with native stack and driver decisions, and
+a datagram service effect with memory and live UDP layers.
+The oracle delegates DTLS/SCTP to `rtc-*` crates and has no
+ICE agent; those parts are support models named as such in
+the sealed coverage. No real DTLS handshake, SCTP congestion
+control, ICE gathering or live relay proof is claimed.
+Std only. No dependencies.
+- `stun.blood` - RFC 5389 wire, MI/fingerprint, allocate
+  builders, subscription attrs, parsers, consent answer.
+- `ice.blood` - candidates, pairs, checklist, role conflict,
+  binding with ICE attrs, consent timing, credentials.
+- `dtls.blood` - record/alert/handshake wire, suites, PRF,
+  key material, GCM record protection, replay window.
+- `sctp.blood` - CRC-32c, packet/chunk wire, INIT/DATA/SACK
+  and friends, association transitions, TSN arithmetic.
+- `sctp_stream.blood` - channel reliability mapping, stream
+  state, fragmentation and capped reassembly, config.
+- `transport.blood` - seam taxonomies, dial race, RelayStack
+  and driver decisions, tally, error messages.
+- `datagram.blood` - datagram service effect, memory layer,
+  live UDP helpers and loopback exchange.
