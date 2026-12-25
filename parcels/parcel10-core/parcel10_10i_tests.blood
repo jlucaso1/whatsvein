@@ -1,0 +1,199 @@
+namespace parcel10_core
+
+priv fn test_fill32(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = byte
+    }
+    out
+}
+
+priv fn test_random64(byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        out[i] = byte
+    }
+    out
+}
+
+test "xeddsa sign verify roundtrip and tamper" {
+    let pair = curve_key_pair_generate(test_fill32(7))
+    assert curve_key_pair_matches(pair)
+    let sig = xeddsa_sign(pair.secret, std.bytes.of_str("adv"),
+                          test_random64(3))
+    assert xeddsa_verify(pair.public, std.bytes.of_str("adv"), sig)
+    assert !xeddsa_verify(pair.public, std.bytes.of_str("adw"), sig)
+    let bad = sig
+    bad[10] ^= 1
+    assert !xeddsa_verify(pair.public, std.bytes.of_str("adv"), bad)
+}
+
+test "agreement rejects low order peer" {
+    let pair = curve_key_pair_generate(test_fill32(9))
+    let outcome = try {
+        let _v = curve_agreement(pair.secret, test_fill32(0))?
+        "ok"
+    } catch {
+        e => CurveKeyError.code(e)
+    }
+    assert outcome == "Crypto"
+    let peer = curve_key_pair_generate(test_fill32(11))
+    let shared_a = curve_agreement(pair.secret, peer.public)?
+    let shared_b = curve_agreement(peer.secret, pair.public)?
+    assert shared_a == shared_b
+}
+
+test "adv signed companion identity verifies as proof" {
+    let primary = curve_key_pair_generate(test_fill32(21))
+    let companion = curve_key_pair_generate(test_fill32(22))
+    let params = primary_identity_parameters_new(
+        3, 100, 1, [0, 1], AdvDefaultEncoding.Omit)
+    let issued = build_signed_companion_identity(
+        primary, companion.public, test_fill32(7), params,
+        test_random64(5), test_random64(6))?
+    let verified_list = verify_key_index_list(
+        issued.key_index_list.clone(), primary.public)
+    assert verified_list.is_some()
+    // Companion countersigns the device signature to form the proof.
+    let envelope = adv_signed_device_identity_hmac_decode(
+        issued.device_identity.clone())?
+    let signed = adv_signed_device_identity_decode(
+        match envelope.details {
+            Option.Some(value) => value.clone(),
+            Option.None => [],
+        })?
+    let details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => [],
+    }
+    let device_msg = adv_device_signature_message(
+        details, companion.public, Option.None, primary.public,
+        false)
+    let device_sig = xeddsa_sign(companion.secret, device_msg,
+                                 test_random64(8))
+    let proof = adv_signed_device_identity_encode(
+        AdvSignedDeviceIdentity {
+            details: signed.details.clone(),
+            account_signature_key: signed.account_signature_key.clone(),
+            account_signature: signed.account_signature.clone(),
+            device_signature: Option.Some(device_sig.to_vec()),
+        })
+    let own = parse_jid("99910000000@s.whatsapp.net")?
+    let device = parse_jid("99910000000:7@s.whatsapp.net")?
+    verify_companion_proof(issued, proof.clone(), companion.public,
+                           [own], device)?
+    assert validate_adv_with_identity_key(
+        proof, companion.public, Option.Some(primary.public),
+        device) == AdvValidation.Valid
+    assert validate_adv_with_identity_key(
+        proof, companion.public, Option.None,
+        device) == AdvValidation.Valid
+}
+
+test "proto decode conversation and wrapper" {
+    let inner = proto_encode_bytes_field(
+        1, std.bytes.of_str("hello"))
+    let wrapped = proto_encode_bytes_field(37, proto_encode_bytes_field(1, inner))
+    let msg = decode_message_proto(wrapped)?
+    assert proto_has_field(msg.clone(), "view_once_message")
+    let leaf = unwrap_message(msg)
+    assert proto_has_field(leaf, "conversation")
+    let padded = inner.clone()
+    padded.push(1)
+    let decoded = decode_plaintext(padded, 2)?
+    assert proto_has_field(decoded, "conversation")
+    let outcome = try {
+        let _v = unpad_message([1, 2, 3], 2)?
+        "ok"
+    } catch {
+        e => PaddingError.code(e)
+    }
+    assert outcome == "InvalidBytes"
+}
+
+test "registration envelope matches oracle vector" {
+    let secret = curve_slice32(
+        [119, 7, 109, 10, 115, 24, 165, 125, 60, 22, 193, 114,
+         81, 178, 102, 69, 223, 76, 47, 135, 235, 192, 153, 42,
+         177, 119, 251, 165, 29, 185, 44, 42], 0)
+    let recipient = curve_slice32(
+        [222, 158, 219, 125, 123, 125, 193, 180, 211, 91, 97, 194,
+         236, 228, 53, 55, 63, 131, 67, 200, 91, 120, 103, 77,
+         173, 252, 126, 20, 111, 136, 43, 79], 0)
+    let envelope = ephemeral_registration_key_seal(
+        secret, recipient, std.bytes.of_str("cc=999&in=10000000"))?
+    assert envelope.encoded
+        == "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmqzyqIiPBXyIaX7wcy1xwrck5Lj4_ZPR5frJIN2D73fK7Or"
+    let outcome = try {
+        let _v = ephemeral_registration_key_seal(
+            test_fill32(3), test_fill32(0),
+            std.bytes.of_str("cc=999"))?
+        "ok"
+    } catch {
+        e => RegistrationWireError.code(e)
+    }
+    assert outcome == "InvalidServerKey"
+}
+
+test "primary hello exchange derives adv secret" {
+    let companion_eph = curve_key_pair_generate(test_fill32(31))
+    let primary_eph = curve_key_pair_generate(test_fill32(32))
+    let companion_id = curve_key_pair_generate(test_fill32(33))
+    let primary_id = curve_key_pair_generate(test_fill32(34))
+    let wrapped = pair_code_wrap_ephemeral_pub(
+        companion_eph.public, "12345678", test_fill32(3),
+        [4u8; 16])
+    let hello = prepare_primary_hello(
+        "1234-5678", wrapped, primary_eph, test_fill32(5),
+        [6u8; 16])?
+    let unwrapped = pair_code_unwrap_ephemeral_pub(
+        hello.wrapped_ephemeral.clone(), "12345678")?
+    assert unwrapped == primary_eph.public
+    let shared = curve_agreement(companion_eph.secret,
+                                 primary_eph.public)?
+    assert shared == hello.shared_ephemeral
+    let bundle = pair_code_seal_bundle(
+        shared, test_fill32(7), [9u8; 12], companion_id.public,
+        primary_id.public, test_fill32(8))?
+    let secret = primary_hello_complete(
+        hello, bundle, companion_id.public, primary_id)?
+    let identity_shared = curve_agreement(companion_id.secret,
+                                          primary_id.public)?
+    let material = curve_concat([
+        shared.to_vec(), identity_shared.to_vec(),
+        test_fill32(8).to_vec()])
+    let expected = hkdf_sha256_32(
+        material, Option.None, std.bytes.of_str("adv_secret"))?
+    assert secret == expected
+}
+
+test "device resolution lookup keys and chunk" {
+    let keys = resolve_lookup_keys(
+        "99910000000", Option.None, Option.Some("100000000000001"))
+    assert user_lookup_canonical_key(keys.clone())
+        == "100000000000001"
+    assert user_lookup_all_keys(keys.clone()).len() == 2
+    let chunk: Vec<Jid> = [parse_jid("99910000000@s.whatsapp.net")?,
+                 parse_jid("99920000000@s.whatsapp.net")?]
+    let devices: Vec<Jid> = [parse_jid("100000000000001:3@lid")?]
+    let mappings: Vec<UsyncLidMapping> = [UsyncLidMapping {
+        phone_number: "99910000000", lid: "100000000000001" }]
+    let resolved = chunk_resolved_users(chunk, devices, mappings)
+    assert resolved.len() == 1
+    assert resolved[0].user == "99910000000"
+}
+
+test "device resolver memory layer" {
+    let resolved: Vec<Jid> = [parse_jid("99910000000:2@s.whatsapp.net")?]
+    let cell = device_resolver_memory(resolved, [UsyncLidMapping {
+        phone_number: "99910000000", lid: "100000000000001" }])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { DeviceResolver.Memory(cell.share()) } {
+        let out = resolve_devices_effect(
+            [parse_jid("99910000000@s.whatsapp.net")?])?
+        assert out.len() == 1
+        assert get_lid_for_phone_effect("99910000000")
+            == Option.Some("100000000000001")
+    }
+    assert device_resolver_memory_calls(cell).len() == 2
+}
