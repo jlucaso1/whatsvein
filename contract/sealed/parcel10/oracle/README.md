@@ -57,3 +57,20 @@ models, signal-cache flush engine, session and sync engine state
 models), transcribed from the same pin; run it last, after
 `seal.py`, `seal10b.py`, `seal_10e.py` and `seal_10f.py`. It
 appends the 10g checks and reseals the manifest.
+
+Slice 10i: `seal_10i.py` appends the device resolution, proto
+decode, ADV signing, DH/AEAD exchange and envelope encryption
+fixtures and checks after slice 10g and reseals the manifest. Run
+`seal.py`, then `seal10b.py`, then `seal_10e.py`, then
+`seal_10f.py`, then `seal_10g.py`, then `seal_10i.py`. Tables and
+rules transcribed from `wacore/src/adv.rs`,
+`mobile/primary/{identity,pair_code,exchange}.rs`,
+`mobile/registration_wire/envelope.rs`, `pair_code.rs` utilities,
+`messages.rs` plaintext decode, `usync.rs`, the client context
+resolver, `src/client/device_registry.rs` pure decisions, and the
+Message and ADV schemas in `waproto/src/whatsapp.proto` at the same
+pin; the oracle was read, not executed. X25519 and XEdDSA expected
+values are computed in Python from RFC 7748 and the XEdDSA
+specification, AES reuses the slice 10g fixture implementation, and
+GCM/HKDF/PBKDF2 are computed from hashlib primitives, independently
+of the candidate.

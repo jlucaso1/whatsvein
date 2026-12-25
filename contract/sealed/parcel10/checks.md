@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10i sealed checks
 
-1883 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+2244 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -1885,3 +1885,364 @@
 - P10-1881 10g.rollout 7: recovery rollout gate
 - P10-1882 10g.rollout 8: recovery rollout gate
 - P10-1883 10g.pagination None: sync pagination bound
+- P10-1884 10i.constants None: curve proto exchange envelope constants
+- P10-1885 10i.public_from_secret 0: x25519 public from secret
+- P10-1886 10i.public_from_secret 1: x25519 public from secret
+- P10-1887 10i.public_from_secret 2: x25519 public from secret
+- P10-1888 10i.public_from_secret 3: x25519 public from secret
+- P10-1889 10i.public_from_secret 4: x25519 public from secret
+- P10-1890 10i.public_from_secret 5: x25519 public from secret
+- P10-1891 10i.public_from_secret 6: x25519 public from secret
+- P10-1892 10i.agreement 0: x25519 agreement both directions
+- P10-1893 10i.agreement 1: x25519 agreement both directions
+- P10-1894 10i.agreement 2: x25519 agreement both directions
+- P10-1895 10i.agreement 3: x25519 agreement both directions
+- P10-1896 10i.agreement_low_order 0: agreement rejects low order peer
+- P10-1897 10i.agreement_low_order 1: agreement rejects low order peer
+- P10-1898 10i.agreement_low_order 2: agreement rejects low order peer
+- P10-1899 10i.agreement_low_order 3: agreement rejects low order peer
+- P10-1900 10i.clamp 0: curve scalar clamp
+- P10-1901 10i.clamp 1: curve scalar clamp
+- P10-1902 10i.clamp 2: curve scalar clamp
+- P10-1903 10i.clamp 3: curve scalar clamp
+- P10-1904 10i.parse_public 0: public key parse and serialize
+- P10-1905 10i.parse_public 1: public key parse and serialize
+- P10-1906 10i.parse_public 2: public key parse and serialize
+- P10-1907 10i.parse_public 3: public key parse and serialize
+- P10-1908 10i.parse_public 4: public key parse and serialize
+- P10-1909 10i.parse_public 5: public key parse and serialize
+- P10-1910 10i.sign_exact 0: xeddsa exact signature
+- P10-1911 10i.sign_exact 1: xeddsa exact signature
+- P10-1912 10i.sign_exact 2: xeddsa exact signature
+- P10-1913 10i.sign_exact 3: xeddsa exact signature
+- P10-1914 10i.verify 0: xeddsa verify valid
+- P10-1915 10i.verify 1: xeddsa verify tamper_message
+- P10-1916 10i.verify 2: xeddsa verify tamper_signature
+- P10-1917 10i.verify 3: xeddsa verify wrong_key
+- P10-1918 10i.verify 4: xeddsa verify short_signature
+- P10-1919 10i.verify 5: xeddsa verify long_signature
+- P10-1920 10i.verify 6: xeddsa verify zero_key
+- P10-1921 10i.verify 7: xeddsa verify empty_message
+- P10-1922 10i.curve_errors 0: curve error code and message NoKeyTypeIdentifier
+- P10-1923 10i.curve_errors 1: curve error code and message InvalidKey
+- P10-1924 10i.curve_errors 2: curve error code and message Crypto
+- P10-1925 10i.aes_gcm 0: aes256 gcm seal and open
+- P10-1926 10i.aes_gcm 1: aes256 gcm seal and open
+- P10-1927 10i.aes_gcm 2: aes256 gcm seal and open
+- P10-1928 10i.aes_gcm 3: aes256 gcm seal and open
+- P10-1929 10i.aes_ctr 0: aes256 ctr apply
+- P10-1930 10i.aes_ctr 1: aes256 ctr apply
+- P10-1931 10i.aes_ctr 2: aes256 ctr apply
+- P10-1932 10i.aes_ctr 3: aes256 ctr apply
+- P10-1933 10i.hkdf 0: hkdf sha256
+- P10-1934 10i.hkdf 1: hkdf sha256
+- P10-1935 10i.hkdf 2: hkdf sha256
+- P10-1936 10i.hkdf 3: hkdf sha256
+- P10-1937 10i.hmac 0: hmac sha256 two part
+- P10-1938 10i.hmac 1: hmac sha256 two part
+- P10-1939 10i.hmac 2: hmac sha256 two part
+- P10-1940 10i.adv_prefixes 0: adv signature prefixes
+- P10-1941 10i.adv_prefixes 1: adv signature prefixes
+- P10-1942 10i.adv_prefixes 2: adv signature prefixes
+- P10-1943 10i.adv_prefixes 3: adv signature prefixes
+- P10-1944 10i.adv_types 0: adv encryption type code and wire E2ee
+- P10-1945 10i.adv_types 1: adv encryption type code and wire Hosted
+- P10-1946 10i.adv_types 2: adv encryption type code and wire NonE2ee
+- P10-1947 10i.adv_proto 0: adv protobuf decode encode roundtrip
+- P10-1948 10i.adv_proto 1: adv protobuf decode encode roundtrip
+- P10-1949 10i.adv_proto 2: adv protobuf decode encode roundtrip
+- P10-1950 10i.adv_proto 3: adv protobuf decode encode roundtrip
+- P10-1951 10i.adv_proto 4: adv protobuf decode encode roundtrip
+- P10-1952 10i.adv_proto 5: adv protobuf decode encode roundtrip
+- P10-1953 10i.validate_adv 0: validate adv with identity key valid
+- P10-1954 10i.validate_adv 1: validate adv with identity key valid_no_fallback
+- P10-1955 10i.validate_adv 2: validate adv with identity key fallback_key
+- P10-1956 10i.validate_adv 3: validate adv with identity key no_account_key
+- P10-1957 10i.validate_adv 4: validate adv with identity key empty_key_fallback
+- P10-1958 10i.validate_adv 5: validate adv with identity key empty_key_no_fallback
+- P10-1959 10i.validate_adv 6: validate adv with identity key trusted_mismatch
+- P10-1960 10i.validate_adv 7: validate adv with identity key wrong_fetched
+- P10-1961 10i.validate_adv 8: validate adv with identity key tamper_device_sig
+- P10-1962 10i.validate_adv 9: validate adv with identity key missing_device_sig
+- P10-1963 10i.validate_adv 10: validate adv with identity key malformed
+- P10-1964 10i.validate_adv 11: validate adv with identity key empty
+- P10-1965 10i.validate_adv 12: validate adv with identity key short_account_sig
+- P10-1966 10i.validate_adv 13: validate adv with identity key hosted_device
+- P10-1967 10i.validate_adv 14: validate adv with identity key hosted_proof_regular_jid
+- P10-1968 10i.validate_adv 15: validate adv with identity key hosted_device_type
+- P10-1969 10i.key_index_verify 0: key index list verification ordinary
+- P10-1970 10i.key_index_verify 1: key index list verification foreign_key
+- P10-1971 10i.key_index_verify 2: key index list verification envelope_key_ignored
+- P10-1972 10i.key_index_verify 3: key index list verification envelope_key_not_trusted
+- P10-1973 10i.key_index_verify 4: key index list verification missing_timestamp
+- P10-1974 10i.key_index_verify 5: key index list verification typed_hosted
+- P10-1975 10i.key_index_verify 6: key index list verification malformed
+- P10-1976 10i.key_index_hosted 0: hosted key index list verification hosted_ok
+- P10-1977 10i.key_index_hosted 1: hosted key index list verification hosted_no_key
+- P10-1978 10i.key_index_hosted 2: hosted key index list verification hosted_foreign_envelope
+- P10-1979 10i.key_index_hosted 3: hosted key index list verification hosted_malformed
+- P10-1980 10i.decode_key_index 0: unauthenticated key index decode
+- P10-1981 10i.decode_key_index 1: unauthenticated key index decode
+- P10-1982 10i.decode_key_index 2: unauthenticated key index decode
+- P10-1983 10i.decode_key_index 3: unauthenticated key index decode
+- P10-1984 10i.filter_devices 0: filter devices by key index
+- P10-1985 10i.filter_devices 1: filter devices by key index
+- P10-1986 10i.filter_devices 2: filter devices by key index
+- P10-1987 10i.filter_devices 3: filter devices by key index
+- P10-1988 10i.filter_devices 4: filter devices by key index
+- P10-1989 10i.key_index_valid 0: key index validity
+- P10-1990 10i.key_index_valid 1: key index validity
+- P10-1991 10i.key_index_valid 2: key index validity
+- P10-1992 10i.key_index_valid 3: key index validity
+- P10-1993 10i.key_index_valid 4: key index validity
+- P10-1994 10i.account_type_changed 0: adv account type change predicates
+- P10-1995 10i.account_type_changed 1: adv account type change predicates
+- P10-1996 10i.account_type_changed 2: adv account type change predicates
+- P10-1997 10i.account_type_changed 3: adv account type change predicates
+- P10-1998 10i.account_type_changed 4: adv account type change predicates
+- P10-1999 10i.account_type_changed 5: adv account type change predicates
+- P10-2000 10i.account_type_changed 6: adv account type change predicates
+- P10-2001 10i.account_type_changed 7: adv account type change predicates
+- P10-2002 10i.build_key_index 0: build signed key index list exact
+- P10-2003 10i.build_key_index 1: build signed key index list exact
+- P10-2004 10i.build_companion 0: build signed companion identity exact
+- P10-2005 10i.build_companion 1: build signed companion identity exact
+- P10-2006 10i.build_companion_errors 0: build companion identity errors key_index_zero
+- P10-2007 10i.build_companion_errors 1: build companion identity errors key_index_not_valid
+- P10-2008 10i.build_companion_errors 2: build companion identity errors low_order_companion
+- P10-2009 10i.build_companion_errors 3: build companion identity errors pair_mismatch
+- P10-2010 10i.verify_proof 0: companion proof verification valid
+- P10-2011 10i.verify_proof 1: companion proof verification tampered
+- P10-2012 10i.verify_proof 2: companion proof verification other_details
+- P10-2013 10i.verify_proof 3: companion proof verification wrong_companion
+- P10-2014 10i.verify_proof 4: companion proof verification primary_device
+- P10-2015 10i.verify_proof 5: companion proof verification foreign_device
+- P10-2016 10i.verify_proof 6: companion proof verification oversized
+- P10-2017 10i.verify_proof 7: companion proof verification malformed
+- P10-2018 10i.validate_primary 0: primary self identity validation require_device_ok
+- P10-2019 10i.validate_primary 1: primary self identity validation require_device_missing
+- P10-2020 10i.validate_primary 2: primary self identity validation account_only_ok
+- P10-2021 10i.validate_primary 3: primary self identity validation account_only_with_device
+- P10-2022 10i.validate_primary 4: primary self identity validation companion_cert
+- P10-2023 10i.validate_primary 5: primary self identity validation empty
+- P10-2024 10i.validate_primary 6: primary self identity validation malformed
+- P10-2025 10i.pair_derive 0: pair code pbkdf2 derivation
+- P10-2026 10i.pair_derive 1: pair code pbkdf2 derivation
+- P10-2027 10i.pair_derive 2: pair code pbkdf2 derivation
+- P10-2028 10i.pair_wrap 0: pair code ephemeral wrap unwrap
+- P10-2029 10i.pair_wrap 1: pair code ephemeral wrap unwrap
+- P10-2030 10i.pair_unwrap_errors 0: pair code unwrap length errors
+- P10-2031 10i.pair_unwrap_errors 1: pair code unwrap length errors
+- P10-2032 10i.pair_unwrap_errors 2: pair code unwrap length errors
+- P10-2033 10i.prepare_hello 0: prepare primary hello valid
+- P10-2034 10i.prepare_hello 1: prepare primary hello lowercase_code
+- P10-2035 10i.prepare_hello 2: prepare primary hello bad_code
+- P10-2036 10i.prepare_hello 3: prepare primary hello pair_mismatch
+- P10-2037 10i.prepare_hello 4: prepare primary hello low_order_companion
+- P10-2038 10i.seal_bundle 0: pair code seal bundle exact
+- P10-2039 10i.complete_hello 0: primary hello completion valid
+- P10-2040 10i.complete_hello 1: primary hello completion tampered_tag
+- P10-2041 10i.complete_hello 2: primary hello completion wrong_identity
+- P10-2042 10i.complete_hello 3: primary hello completion short_bundle
+- P10-2043 10i.complete_hello 4: primary hello completion low_order_identity
+- P10-2044 10i.complete_hello 5: primary hello completion foreign_companion_arg
+- P10-2045 10i.proof_spec_new 0: companion proof spec pinning valid
+- P10-2046 10i.proof_spec_new 1: companion proof spec pinning wrong_reference
+- P10-2047 10i.proof_spec_new 2: companion proof spec pinning wrong_primary
+- P10-2048 10i.acknowledged_verify 0: acknowledged companion verify valid
+- P10-2049 10i.acknowledged_verify 1: acknowledged companion verify wrong_reference
+- P10-2050 10i.acknowledged_verify 2: acknowledged companion verify wrong_device
+- P10-2051 10i.acknowledged_verify 3: acknowledged companion verify tampered_proof
+- P10-2052 10i.proof_parse 0: companion proof response parsing valid_pn
+- P10-2053 10i.proof_parse 1: companion proof response parsing valid_lid_alias
+- P10-2054 10i.proof_parse 2: companion proof response parsing missing_list
+- P10-2055 10i.proof_parse 3: companion proof response parsing duplicate_target
+- P10-2056 10i.proof_parse 4: companion proof response parsing foreign_only
+- P10-2057 10i.proof_parse 5: companion proof response parsing rejected
+- P10-2058 10i.proof_parse 6: companion proof response parsing oversized_proof
+- P10-2059 10i.proof_parse 7: companion proof response parsing malformed
+- P10-2060 10i.proof_parse 8: companion proof response parsing identity_mismatch
+- P10-2061 10i.proof_parse 9: companion proof response parsing no_bundle
+- P10-2062 10i.proof_parse 10: companion proof response parsing no_proof
+- P10-2063 10i.proof_parse 11: companion proof response parsing tampered_proof
+- P10-2064 10i.envelope_seal 0: registration envelope seal exact
+- P10-2065 10i.envelope_seal 1: registration envelope seal exact
+- P10-2066 10i.envelope_seal 2: registration envelope seal exact
+- P10-2067 10i.envelope_seal 3: registration envelope seal exact
+- P10-2068 10i.envelope_errors 0: registration envelope errors low_order_server
+- P10-2069 10i.envelope_errors 1: registration envelope errors oversized
+- P10-2070 10i.envelope_errors 2: registration envelope errors at_limit
+- P10-2071 10i.envelope_open 0: registration envelope open
+- P10-2072 10i.envelope_open 1: registration envelope open
+- P10-2073 10i.envelope_open 2: registration envelope open
+- P10-2074 10i.envelope_decode_wire 0: registration envelope wire decode
+- P10-2075 10i.envelope_decode_wire 1: registration envelope wire decode
+- P10-2076 10i.envelope_decode_wire 2: registration envelope wire decode
+- P10-2077 10i.wire_fields 0: protobuf wire field reading
+- P10-2078 10i.wire_fields 1: protobuf wire field reading
+- P10-2079 10i.wire_fields 2: protobuf wire field reading
+- P10-2080 10i.wire_fields 3: protobuf wire field reading
+- P10-2081 10i.wire_fields 4: protobuf wire field reading
+- P10-2082 10i.wire_fields 5: protobuf wire field reading
+- P10-2083 10i.wire_fields 6: protobuf wire field reading
+- P10-2084 10i.wire_fields 7: protobuf wire field reading
+- P10-2085 10i.wire_fields 8: protobuf wire field reading
+- P10-2086 10i.wire_errors 0: protobuf wire decode errors
+- P10-2087 10i.wire_errors 1: protobuf wire decode errors
+- P10-2088 10i.wire_errors 2: protobuf wire decode errors
+- P10-2089 10i.wire_errors 3: protobuf wire decode errors
+- P10-2090 10i.wire_errors 4: protobuf wire decode errors
+- P10-2091 10i.wire_errors 5: protobuf wire decode errors
+- P10-2092 10i.wire_errors 6: protobuf wire decode errors
+- P10-2093 10i.wire_errors 7: protobuf wire decode errors
+- P10-2094 10i.wire_errors 8: protobuf wire decode errors
+- P10-2095 10i.wire_errors 9: protobuf wire decode errors
+- P10-2096 10i.varint_encode 0: protobuf varint encoding
+- P10-2097 10i.varint_encode 1: protobuf varint encoding
+- P10-2098 10i.varint_encode 2: protobuf varint encoding
+- P10-2099 10i.varint_encode 3: protobuf varint encoding
+- P10-2100 10i.varint_encode 4: protobuf varint encoding
+- P10-2101 10i.varint_encode 5: protobuf varint encoding
+- P10-2102 10i.varint_encode 6: protobuf varint encoding
+- P10-2103 10i.varint_encode 7: protobuf varint encoding
+- P10-2104 10i.packed_u32 0: protobuf packed uint32 reading
+- P10-2105 10i.packed_u32 1: protobuf packed uint32 reading
+- P10-2106 10i.packed_u32 2: protobuf packed uint32 reading
+- P10-2107 10i.packed_u32 3: protobuf packed uint32 reading
+- P10-2108 10i.padding 0: plaintext padding removal
+- P10-2109 10i.padding 1: plaintext padding removal
+- P10-2110 10i.padding 2: plaintext padding removal
+- P10-2111 10i.padding 3: plaintext padding removal
+- P10-2112 10i.padding 4: plaintext padding removal
+- P10-2113 10i.padding 5: plaintext padding removal
+- P10-2114 10i.padding 6: plaintext padding removal
+- P10-2115 10i.padding 7: plaintext padding removal
+- P10-2116 10i.padding 8: plaintext padding removal
+- P10-2117 10i.padding 9: plaintext padding removal
+- P10-2118 10i.field_names 0: message field names conversation
+- P10-2119 10i.field_names 1: message field names extended_text_message
+- P10-2120 10i.field_names 2: message field names protocol_message
+- P10-2121 10i.field_names 3: message field names device_sent_message
+- P10-2122 10i.field_names 4: message field names view_once_message
+- P10-2123 10i.field_names 5: message field names view_once_message_v2
+- P10-2124 10i.field_names 6: message field names ptv_message
+- P10-2125 10i.field_names 7: message field names secret_encrypted_message
+- P10-2126 10i.field_names 8: message field names payment_details_message
+- P10-2127 10i.field_names 9: message field names
+- P10-2128 10i.field_names 10: message field names
+- P10-2129 10i.field_names 11: message field names
+- P10-2130 10i.type_names 0: protocol secret peer type names Revoke
+- P10-2131 10i.type_names 1: protocol secret peer type names MessageEdit
+- P10-2132 10i.type_names 2: protocol secret peer type names ChatThemeSetting
+- P10-2133 10i.type_names 3: protocol secret peer type names
+- P10-2134 10i.type_names 4: protocol secret peer type names MessageEdit
+- P10-2135 10i.type_names 5: protocol secret peer type names
+- P10-2136 10i.type_names 6: protocol secret peer type names HistorySyncOnDemand
+- P10-2137 10i.type_names 7: protocol secret peer type names
+- P10-2138 10i.decode_message 0: message proto decode conversation
+- P10-2139 10i.decode_message 1: message proto decode empty
+- P10-2140 10i.decode_message 2: message proto decode unknown_field
+- P10-2141 10i.decode_message 3: message proto decode extended_matched
+- P10-2142 10i.decode_message 4: message proto decode reaction
+- P10-2143 10i.decode_message 5: message proto decode protocol_revoke
+- P10-2144 10i.decode_message 6: message proto decode secret_edit
+- P10-2145 10i.decode_message 7: message proto decode view_once_wrapper
+- P10-2146 10i.decode_message 8: message proto decode device_sent
+- P10-2147 10i.decode_message 9: message proto decode image_view_once
+- P10-2148 10i.decode_message 10: message proto decode peer_request
+- P10-2149 10i.decode_message 11: message proto decode member_label
+- P10-2150 10i.decode_message 12: message proto decode chat_theme
+- P10-2151 10i.decode_message 13: message proto decode repeated_conversation
+- P10-2152 10i.decode_message 14: message proto decode multi_field
+- P10-2153 10i.decode_message_errors 0: message proto decode errors wire_mismatch
+- P10-2154 10i.decode_message_errors 1: message proto decode errors truncated
+- P10-2155 10i.decode_message_errors 2: message proto decode errors invalid_utf8_matched
+- P10-2156 10i.decode_message_errors 3: message proto decode errors bad_wrapper_inner
+- P10-2157 10i.decode_plaintext 0: plaintext decode padded_conversation
+- P10-2158 10i.decode_plaintext 1: plaintext decode version3
+- P10-2159 10i.decode_plaintext 2: plaintext decode bad_padding
+- P10-2160 10i.decode_plaintext 3: plaintext decode bad_proto
+- P10-2161 10i.decode_plaintext 4: plaintext decode empty_v3
+- P10-2162 10i.classify_decoded 0: classification over decoded message conversation_text
+- P10-2163 10i.classify_decoded 1: classification over decoded message reaction
+- P10-2164 10i.classify_decoded 2: classification over decoded message image
+- P10-2165 10i.classify_decoded 3: classification over decoded message extended_url
+- P10-2166 10i.classify_decoded 4: classification over decoded message protocol_revoke
+- P10-2167 10i.classify_decoded 5: classification over decoded message secret_poll_edit
+- P10-2168 10i.classify_decoded 6: classification over decoded message view_once_image
+- P10-2169 10i.classify_decoded 7: classification over decoded message poll_update_vote
+- P10-2170 10i.usync_parse 0: usync device list projection single
+- P10-2171 10i.usync_parse 1: usync device list projection multi
+- P10-2172 10i.usync_parse 2: usync device list projection companion_no_key_bytes
+- P10-2173 10i.usync_parse 3: usync device list projection companion_no_primary_no_key
+- P10-2174 10i.usync_parse 4: usync device list projection missing_devices
+- P10-2175 10i.usync_parse 5: usync device list projection missing_device_list
+- P10-2176 10i.usync_parse 6: usync device list projection empty_key_bytes
+- P10-2177 10i.usync_parse 7: usync device list projection device_jid_subject
+- P10-2178 10i.usync_parse 8: usync device list projection require_complete_unvalidated
+- P10-2179 10i.usync_parse 9: usync device list projection missing_usync
+- P10-2180 10i.usync_flat 0: usync flat device jids
+- P10-2181 10i.usync_flat 1: usync flat device jids
+- P10-2182 10i.lid_mapping 0: lid mapping projection
+- P10-2183 10i.lid_mapping 1: lid mapping projection
+- P10-2184 10i.lid_mapping 2: lid mapping projection
+- P10-2185 10i.lid_mapping 3: lid mapping projection
+- P10-2186 10i.lid_mapping 4: lid mapping projection
+- P10-2187 10i.lookup_keys 0: user lookup keys
+- P10-2188 10i.lookup_keys 1: user lookup keys
+- P10-2189 10i.lookup_keys 2: user lookup keys
+- P10-2190 10i.lookup_keys 3: user lookup keys
+- P10-2191 10i.lookup_keys_for_jid 0: user lookup keys for jid
+- P10-2192 10i.lookup_keys_for_jid 1: user lookup keys for jid
+- P10-2193 10i.lookup_keys_for_jid 2: user lookup keys for jid
+- P10-2194 10i.lookup_keys_for_jid 3: user lookup keys for jid
+- P10-2195 10i.lookup_keys_for_jid 4: user lookup keys for jid
+- P10-2196 10i.chunk_resolved 0: chunk resolved users
+- P10-2197 10i.chunk_resolved 1: chunk resolved users
+- P10-2198 10i.chunk_resolved 2: chunk resolved users
+- P10-2199 10i.chunk_resolved 3: chunk resolved users
+- P10-2200 10i.chunk_resolved 4: chunk resolved users
+- P10-2201 10i.chunk_resolved 5: chunk resolved users
+- P10-2202 10i.chunk_resolved 6: chunk resolved users
+- P10-2203 10i.contains_alias 0: device list contains and alias
+- P10-2204 10i.contains_alias 1: device list contains and alias
+- P10-2205 10i.contains_alias 2: device list contains and alias
+- P10-2206 10i.contains_alias 3: device list contains and alias
+- P10-2207 10i.cleanup_merge 0: cleanup device merge
+- P10-2208 10i.cleanup_merge 1: cleanup device merge
+- P10-2209 10i.cleanup_merge 2: cleanup device merge
+- P10-2210 10i.cleanup_merge 3: cleanup device merge
+- P10-2211 10i.same_record 0: device record equality
+- P10-2212 10i.same_record 1: device record equality
+- P10-2213 10i.same_record 2: device record equality
+- P10-2214 10i.same_record 3: device record equality
+- P10-2215 10i.signed_phash 0: signed bound phash marking
+- P10-2216 10i.signed_phash 1: signed bound phash marking
+- P10-2217 10i.signed_phash 2: signed bound phash marking
+- P10-2218 10i.signed_phash 3: signed bound phash marking
+- P10-2219 10i.signed_phash 4: signed bound phash marking
+- P10-2220 10i.migration_wins 0: migration canonical preference
+- P10-2221 10i.migration_wins 1: migration canonical preference
+- P10-2222 10i.migration_wins 2: migration canonical preference
+- P10-2223 10i.migration_wins 3: migration canonical preference
+- P10-2224 10i.migration_wins 4: migration canonical preference
+- P10-2225 10i.migration_wins 5: migration canonical preference
+- P10-2226 10i.successful_positions 0: successful positions
+- P10-2227 10i.successful_positions 1: successful positions
+- P10-2228 10i.successful_positions 2: successful positions
+- P10-2229 10i.successful_positions 3: successful positions
+- P10-2230 10i.successful_positions 4: successful positions
+- P10-2231 10i.normalize_group 0: group device normalization
+- P10-2232 10i.normalize_group 1: group device normalization
+- P10-2233 10i.normalize_group 2: group device normalization
+- P10-2234 10i.normalize_group 3: group device normalization
+- P10-2235 10i.normalize_group 4: group device normalization
+- P10-2236 10i.normalize_group 5: group device normalization
+- P10-2237 10i.normalize_group 6: group device normalization
+- P10-2238 10i.send_context_errors 0: send context error model
+- P10-2239 10i.send_context_errors 1: send context error model
+- P10-2240 10i.device_resolver_effect None: device resolver memory layer effect
+- P10-2241 invariant.10i.sign_verify_roundtrip None: xeddsa sign verify roundtrip invariant
+- P10-2242 invariant.10i.envelope_roundtrip None: registration envelope seal open invariant
+- P10-2243 invariant.10i.proto_roundtrip None: proto encode decode invariant
+- P10-2244 invariant.10i.adv_filter_primary None: adv filter retains primary invariant

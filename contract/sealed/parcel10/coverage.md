@@ -154,3 +154,42 @@ typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
 are an ordered list where the oracle uses a map (replacement by
 exact name); upload progress JSON extraction reads the three
 string fields only.
+
+## Slice 10i covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/usync.rs`, `src/client/device_registry.rs` pure decisions | P: usync device-list projection over the stanza node model (grouped lists with phash and key-index bytes, flat device JIDs, hosted bit, require-complete error), LID mapping projection, user lookup keys (LID/PN/unknown/PN-only, canonical key, signal namespaces), chunk resolution against explicit LID-PN mappings, device-list containment and identity alias, cleanup merge/union and record equality, signed-timestamp migration preference, successful positions, group device normalization for LID/PN addressing modes, and the send-context resolver as a service effect with a memory layer. Registry storage, memoization, guards, topology and client orchestration stay out. |
+| `wacore/src/messages.rs` plaintext decode, `waproto/src/whatsapp.proto` Message schema | P: padding removal with the oracle error taxonomy, protobuf wire reading (varint, tag, length-delimited, fixed, group skipping, unknown fields, recursion bound, wire-type validation, packed uint32), and Message decode into the slice 10e field-presence model: field names by number, FutureProof/DeviceSent/Comment wrappers decoded recursively, extracted scalars classification reads, and classification integration (stanza/media type, hide rule). Typed decode of every submessage stays parcel 4. |
+| `wacore/src/adv.rs`, `wacore/src/mobile/primary/identity.rs` | C for the pure core: account/device/key-index signature prefixes and messages, ADV protobuf encode/decode, `validate_adv_with_identity_key` (Valid/Invalid/NoAccountKey, hosted prefixes, trusted-key pinning, empty in-blob key), key-index list decode and verification (ordinary, hosted, typed), device filtering by key index, effective account type and account-type change predicates, building signed companion identity and signed key-index list with explicit signing randomness, companion proof verification, and primary self-identity validation under both profiles. XEdDSA sign/verify over the parcel 3 curve model; X25519 and AES-GCM from Blood std. |
+| `wacore/src/mobile/primary/pair_code.rs`, `exchange.rs`, `wacore/src/pair_code.rs` utilities | C for the pure core: pair-code PBKDF2-HMAC-SHA256 derivation, AES-256-CTR ephemeral wrap/unwrap, primary hello preparation (code normalization, companion ephemeral DH with low-order rejection), bundle completion (HKDF bundle key, AES-256-GCM open, identity binding, ADV secret derivation), companion-side bundle sealing, and acknowledged-companion proof exchange decisions (reference/device binding, primary identity pinning, target selection, ambiguity, rejection, malformed and size-budget outcomes over explicit prekey-response records). IQ stanza building stays parcel 8; entropy, salt and IV are explicit inputs. |
+| `wacore/src/mobile/registration_wire/envelope.rs` | C: ephemeral X25519 registration envelope seal with form-limit, invalid server key and all-zero agreement rejection, zero-nonce AES-256-GCM under the raw shared secret, URL-safe padded base64 wire form, plus inverse open/decode helpers for hosts. HTTP transport and body attestation stay out. |
+
+Slice 10i divergences: proto decode lands in the slice 10e
+field-presence model with classification scalars, not full typed
+decode of every submessage (parcel 4 owns the typed schema); device
+resolution is pure decisions over explicit mappings, records and
+response records, with registry storage, memoization, guards and
+orchestration host-side; chunk resolution returns chunk order where
+the oracle collects a hash set; companion proof response parsing
+takes explicit prekey-response records (IQ stanza building stays
+parcel 8 and bundle parsing is not duplicated); signing randomness,
+pair-code salt/IV and envelope secret are explicit inputs, with live
+Random forms only where implemented; registration envelope
+open/decode are inverse host helpers where the oracle surface only
+seals; pair-code unwrap of a wrong-length blob maps to
+`Authentication` instead of exposing the oracle
+`PairCodeError::InvalidWrappedData` taxonomy; the primary hello
+normalized code is recomputed from the input because the existing
+pairing-code model's normalized form is private; the ADV builder
+produces regular E2EE/omitted types while hosted prefixes live in
+validation and message construction; envelope and exchange secrets
+are values, not linear consumed types, so callers must not reuse
+ephemeral material. No real HTTP, socket, timer, task, registry or
+transport behavior is modeled.
+
+Slice 10i out, declared: libsignal cipher operations, prekey bundle
+processing, reporting tokens, plaintext padding generation, response
+JSON parsing, typed history-sync decode, real HTTP transport,
+mediaconn refresh, signal-cache checkout and eviction, and client
+orchestration.

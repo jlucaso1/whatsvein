@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10g.
+"""Sealed-check runner for parcel 10 slices 10a through 10i.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -22,6 +22,7 @@ from gen_10d import gen_10d  # noqa: E402
 from gen_10e import gen_10e  # noqa: E402
 from gen_10f import gen_10f  # noqa: E402
 from gen_10g import gen_10g  # noqa: E402
+from gen_10i import gen_10i  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -173,6 +174,7 @@ class Fixtures:
         self.e10 = json.loads((contract / "fixtures/encrypt_stanza_ab_payload.json").read_text())
         self.mtpwh = json.loads((contract / "fixtures/mobile_token_primary_wire_history.json").read_text())
         self.mfe = json.loads((contract / "fixtures/media_flush_engines.json").read_text())
+        self.dpaee = json.loads((contract / "fixtures/device_proto_adv_exchange_envelope.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -204,6 +206,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10f(fx.mtpwh, check)
     if kind.startswith(("10g.", "invariant.10g.")):
         return gen_10g(fx.mfe, check)
+    if kind.startswith(("10i.", "invariant.10i.")):
+        return gen_10i(fx.dpaee, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)
