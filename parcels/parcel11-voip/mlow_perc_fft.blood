@@ -1,0 +1,391 @@
+namespace parcel11_voip
+
+// MLow perceptual model FFT (slice 11v): the mixed-radix
+// complex FFT from smpl_perc.rs, with precomputed twiddle
+// plans and the half-length real forward/backward
+// transforms in ordered layout, plus the full-length
+// reference twin. PERCW_NFFT is 576 = 2^6 * 3^2. Float
+// paths ride in f64 where the oracle uses f32, constants
+// at f32 precision. The recursion returns fresh vectors
+// where the oracle carves an arena; the arena length is
+// still computed and carried in the scratch.
+
+pub const SMPL_PERC_PI: f64 = 3.1415927410125732
+pub const PERCW_NFFT: u64 = 576
+
+pub struct SmplCpx {
+    pub re: f64,
+    pub im: f64,
+}
+
+pub fn smpl_cpx_zero() -> SmplCpx {
+    SmplCpx { re: 0.0, im: 0.0 }
+}
+
+pub fn smpl_cpx_add(a: SmplCpx, b: SmplCpx) -> SmplCpx {
+    SmplCpx { re: a.re + b.re, im: a.im + b.im }
+}
+
+pub fn smpl_cpx_mul(a: SmplCpx, b: SmplCpx) -> SmplCpx {
+    SmplCpx {
+        re: a.re * b.re - a.im * b.im,
+        im: a.re * b.im + a.im * b.re,
+    }
+}
+
+pub fn smpl_fft_smallest_factor(n: u64) -> u64 {
+    if n % 2 == 0 {
+        return 2
+    }
+    let p: u64 = 3
+    while p * p <= n {
+        if n % p == 0 {
+            return p
+        }
+        p += 2
+    }
+    n
+}
+
+pub struct SmplFftLevel {
+    pub n: u64,
+    pub p: u64,
+    pub m: u64,
+    pub tw: Vec<SmplCpx>,
+}
+
+pub struct SmplFftTwiddles {
+    pub levels: Vec<SmplFftLevel>,
+    pub base_n: u64,
+    pub base: Vec<SmplCpx>,
+}
+
+pub fn smpl_fft_combine_twiddle(
+    n: u64, k: u64, q: u64, sign: f64,
+) -> SmplCpx {
+    let ang = sign * 2.0 * SMPL_PERC_PI * k.to_f64()
+        * q.to_f64() / n.to_f64()
+    SmplCpx {
+        re: std.f64.cos(ang),
+        im: std.f64.sin(ang),
+    }
+}
+
+pub fn smpl_fft_base_twiddle(
+    n: u64, k: u64, j: u64, sign: f64,
+) -> SmplCpx {
+    let ang_k = sign * 2.0 * SMPL_PERC_PI * k.to_f64()
+        / n.to_f64()
+    let ang = ang_k * j.to_f64()
+    SmplCpx {
+        re: std.f64.cos(ang),
+        im: std.f64.sin(ang),
+    }
+}
+
+pub fn smpl_fft_twiddles_new(
+    top: u64, sign: f64,
+) -> SmplFftTwiddles {
+    let levels: Vec<SmplFftLevel> = []
+    let n = top
+    let base_n: u64 = 1
+    let base: Vec<SmplCpx> = []
+    while n > 1 {
+        let p = smpl_fft_smallest_factor(n)
+        if p == n {
+            base_n = n
+            for k in 0..n {
+                for j in 0..n {
+                    base.push(smpl_fft_base_twiddle(
+                        n, k, j, sign))
+                }
+            }
+            break
+        }
+        let tw: Vec<SmplCpx> = []
+        for k in 0..n {
+            for q in 0..p {
+                tw.push(smpl_fft_combine_twiddle(
+                    n, k, q, sign))
+            }
+        }
+        levels.push(SmplFftLevel {
+            n: n, p: p, m: n / p, tw: tw,
+        })
+        n /= p
+    }
+    SmplFftTwiddles {
+        levels: levels, base_n: base_n, base: base,
+    }
+}
+
+pub struct SmplFftScratch {
+    pub wn: Vec<SmplCpx>,
+    pub tw_fwd: SmplFftTwiddles,
+    pub tw_bwd: SmplFftTwiddles,
+    pub arena_len: u64,
+    pub z: Vec<SmplCpx>,
+    pub zt: Vec<SmplCpx>,
+}
+
+pub fn smpl_fft_arena_len(n: u64) -> u64 {
+    if n <= 1 {
+        return 0
+    }
+    let p = smpl_fft_smallest_factor(n)
+    if p == n {
+        return 0
+    }
+    n + smpl_fft_arena_len(n / p)
+}
+
+priv fn perc_cpx_zeros(n: u64) -> Vec<SmplCpx> {
+    let out: Vec<SmplCpx> = []
+    for _i in 0..n {
+        out.push(smpl_cpx_zero())
+    }
+    out
+}
+
+pub fn smpl_fft_scratch_new(n: u64) -> SmplFftScratch {
+    let m = n / 2
+    let wn: Vec<SmplCpx> = []
+    for k in 0..m {
+        wn.push(smpl_fft_combine_twiddle(n, k, 1, -1.0))
+    }
+    SmplFftScratch {
+        wn: wn,
+        tw_fwd: smpl_fft_twiddles_new(m, -1.0),
+        tw_bwd: smpl_fft_twiddles_new(m, 1.0),
+        arena_len: smpl_fft_arena_len(m),
+        z: perc_cpx_zeros(m),
+        zt: perc_cpx_zeros(m),
+    }
+}
+
+pub struct SmplRefFftScratch {
+    pub arena_len: u64,
+    pub cin: Vec<SmplCpx>,
+    pub spec: Vec<SmplCpx>,
+    pub tout: Vec<SmplCpx>,
+    pub tw_fwd: SmplFftTwiddles,
+    pub tw_bwd: SmplFftTwiddles,
+}
+
+pub fn smpl_ref_fft_scratch_new(
+    n: u64,
+) -> SmplRefFftScratch {
+    SmplRefFftScratch {
+        arena_len: smpl_fft_arena_len(n),
+        cin: perc_cpx_zeros(n),
+        spec: perc_cpx_zeros(n),
+        tout: perc_cpx_zeros(n),
+        tw_fwd: smpl_fft_twiddles_new(n, -1.0),
+        tw_bwd: smpl_fft_twiddles_new(n, 1.0),
+    }
+}
+
+pub fn smpl_fft_sp_len_matches(
+    sc: SmplFftScratch, m: u64,
+) -> bool {
+    sc.z.len() == m && sc.zt.len() == m
+        && sc.wn.len() == m
+}
+
+// Recursive mixed-radix DFT over x[off..] at stride,
+// returning the contiguous transform.
+pub fn smpl_fft_rec(
+    x: Vec<SmplCpx>, off: u64, stride: u64, depth: u64,
+    tw: SmplFftTwiddles,
+) -> Vec<SmplCpx> {
+    if depth >= tw.levels.len() {
+        let n = tw.base_n
+        if n <= 1 {
+            return [x[off].clone()]
+        }
+        let out: Vec<SmplCpx> = []
+        for k in 0..n {
+            let acc = smpl_cpx_zero()
+            for j in 0..n {
+                acc = smpl_cpx_add(acc, smpl_cpx_mul(
+                    x[off + j * stride].clone(),
+                    tw.base[k * n + j].clone()))
+            }
+            out.push(acc)
+        }
+        return out
+    }
+    let lvl = tw.levels[depth].clone()
+    let sub: Vec<SmplCpx> = []
+    for q in 0..lvl.p {
+        let part = smpl_fft_rec(
+            x.clone(), off + q * stride, stride * lvl.p,
+            depth + 1, tw.clone())
+        for v in part {
+            sub.push(v.clone())
+        }
+    }
+    let out: Vec<SmplCpx> = []
+    for k in 0..lvl.n {
+        let kmod = k % lvl.m
+        let acc = smpl_cpx_zero()
+        for q in 0..lvl.p {
+            acc = smpl_cpx_add(acc, smpl_cpx_mul(
+                sub[q * lvl.m + kmod].clone(),
+                lvl.tw[k * lvl.p + q].clone()))
+        }
+        out.push(acc)
+    }
+    out
+}
+
+pub fn smpl_cfft(
+    input: Vec<SmplCpx>, tw: SmplFftTwiddles,
+) -> Vec<SmplCpx> {
+    smpl_fft_rec(input, 0, 1, 0, tw)
+}
+
+// Forward real FFT in ordered layout: f[0]=DC, f[1]=
+// Nyquist, then [re, im] pairs for bins 1..n/2-1.
+pub fn smpl_rfft_forward_ordered_sc(
+    time: Vec<f64>, mut sc: SmplFftScratch,
+) -> Vec<f64> {
+    let n = time.len()
+    let m = n / 2
+    let z: Vec<SmplCpx> = []
+    for j in 0..m {
+        z.push(SmplCpx {
+            re: time[2 * j], im: time[2 * j + 1],
+        })
+    }
+    let zt = smpl_fft_rec(
+        z.clone(), 0, 1, 0, sc.tw_fwd.clone())
+    sc.z = z
+    sc.zt = zt.clone()
+    let f: Vec<f64> = []
+    for _i in 0..n {
+        f.push(0.0)
+    }
+    let z0 = zt[0].clone()
+    f[0] = z0.re + z0.im
+    f[1] = z0.re - z0.im
+    for k in 1..m {
+        let a = zt[k].clone()
+        let b = zt[m - k].clone()
+        let e_re = 0.5 * (a.re + b.re)
+        let e_im = 0.5 * (a.im - b.im)
+        let o_re = 0.5 * (a.im + b.im)
+        let o_im = 0.5 * (b.re - a.re)
+        let w = sc.wn[k].clone()
+        f[2 * k] = e_re + (o_re * w.re - o_im * w.im)
+        f[2 * k + 1] = e_im + (o_re * w.im + o_im * w.re)
+    }
+    f
+}
+
+// Inverse real FFT from ordered layout, unnormalized.
+pub fn smpl_rfft_backward_ordered_sc(
+    f: Vec<f64>, mut sc: SmplFftScratch,
+) -> Vec<f64> {
+    let n = f.len()
+    let m = n / 2
+    let z = perc_cpx_zeros(m)
+    z[0] = SmplCpx {
+        re: 0.5 * (f[0] + f[1]),
+        im: 0.5 * (f[0] - f[1]),
+    }
+    for k in 1..m {
+        let a_re = f[2 * k]
+        let a_im = f[2 * k + 1]
+        let c_re = f[2 * (m - k)]
+        let c_im = -f[2 * (m - k) + 1]
+        let e_re = 0.5 * (a_re + c_re)
+        let e_im = 0.5 * (a_im + c_im)
+        let d_re = 0.5 * (a_re - c_re)
+        let d_im = 0.5 * (a_im - c_im)
+        let w = sc.wn[k].clone()
+        let o_re = d_re * w.re + d_im * w.im
+        let o_im = d_im * w.re - d_re * w.im
+        z[k] = SmplCpx {
+            re: e_re - o_im, im: e_im + o_re,
+        }
+    }
+    let zt = smpl_fft_rec(
+        z.clone(), 0, 1, 0, sc.tw_bwd.clone())
+    sc.z = z
+    sc.zt = zt.clone()
+    let time: Vec<f64> = []
+    for _i in 0..n {
+        time.push(0.0)
+    }
+    for j in 0..m {
+        time[2 * j] = 2.0 * zt[j].re
+        time[2 * j + 1] = 2.0 * zt[j].im
+    }
+    time
+}
+
+pub fn smpl_rfft_forward_ordered(
+    time: Vec<f64>,
+) -> Vec<f64> {
+    let sc = smpl_fft_scratch_new(time.len())
+    smpl_rfft_forward_ordered_sc(time, mut sc)
+}
+
+pub fn smpl_rfft_backward_ordered(
+    f: Vec<f64>,
+) -> Vec<f64> {
+    let sc = smpl_fft_scratch_new(f.len())
+    smpl_rfft_backward_ordered_sc(f, mut sc)
+}
+
+// Full-length reference twins, kept as the second
+// independently written transform.
+pub fn smpl_rfft_forward_ordered_ref_sc(
+    time: Vec<f64>, mut sc: SmplRefFftScratch,
+) -> Vec<f64> {
+    let n = time.len()
+    let cin: Vec<SmplCpx> = []
+    for i in 0..n {
+        cin.push(SmplCpx { re: time[i], im: 0.0 })
+    }
+    let spec = smpl_cfft(cin.clone(), sc.tw_fwd.clone())
+    sc.cin = cin
+    sc.spec = spec.clone()
+    let f: Vec<f64> = []
+    for _i in 0..n {
+        f.push(0.0)
+    }
+    f[0] = spec[0].re
+    f[1] = spec[n / 2].re
+    for i in 1..n / 2 {
+        f[2 * i] = spec[i].re
+        f[2 * i + 1] = spec[i].im
+    }
+    f
+}
+
+pub fn smpl_rfft_backward_ordered_ref_sc(
+    f: Vec<f64>, mut sc: SmplRefFftScratch,
+) -> Vec<f64> {
+    let n = f.len()
+    let spec = perc_cpx_zeros(n)
+    spec[0] = SmplCpx { re: f[0], im: 0.0 }
+    spec[n / 2] = SmplCpx { re: f[1], im: 0.0 }
+    for i in 1..n / 2 {
+        spec[i] = SmplCpx {
+            re: f[2 * i], im: f[2 * i + 1],
+        }
+        spec[n - i] = SmplCpx {
+            re: f[2 * i], im: -f[2 * i + 1],
+        }
+    }
+    let tout = smpl_cfft(spec.clone(), sc.tw_bwd.clone())
+    sc.spec = spec
+    sc.tout = tout.clone()
+    let time: Vec<f64> = []
+    for i in 0..n {
+        time.push(tout[i].re)
+    }
+    time
+}

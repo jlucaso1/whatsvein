@@ -1,0 +1,302 @@
+namespace parcel11_voip
+
+// MLow bitrate controller (slice 11v): the per-subframe
+// pulse budget and importance from smpl_perc.rs over
+// explicit encoder inputs and controller state. Float
+// paths ride in f64 where the oracle uses f32, constants
+// at f32 precision; pulse budgets are exact.
+
+pub const SMPL_CELP_IDX_FEC: u64 = 0
+pub const SMPL_CELP_IDX_MAIN: u64 = 1
+pub const SMPL_CELP_MAX_RATES: u64 = 2
+pub const SMPL_RATE_CONT_SCALE: f64 = 26.0
+pub const SMPL_E: f64 = 2.7182817459106445
+pub const SMPL_FRAME_BACKGROUND_NOISE: u64 = 0
+pub const SMPL_FRAME_UNVOICED: u64 = 1
+pub const SMPL_FRAME_VOICED: u64 = 2
+
+// [low_rate][background/unvoiced/voiced]
+pub fn smpl_max_pulses_per_frame(
+    low_rate: u64, frame_type: u64,
+) -> i64 {
+    if low_rate == 0 {
+        if frame_type == 0 { 80 } else { 160 }
+    } else if frame_type == 0 {
+        16
+    } else {
+        32
+    }
+}
+
+// [framelen_idx * 2 + lowrate_idx][8], f32 precision.
+pub fn smpl_rate_control_model(
+    framelen_idx: u64, lr_idx: u64,
+) -> Vec<f64> {
+    let rows: Vec<Vec<f64>> = [
+        [5.166876792907715, -8.98169994354248, 0.07280811667442322, 0.13011963665485382,
+            -0.015976805239915848, 1.760146975517273, -3.816119432449341, 0.30386292934417725],
+        [-71.7123031616211, 14.197572708129883, -0.9863629937171936, 0.03212489187717438,
+            -0.00035384116927161813, 1.8037052754160676e-11, 10.0, 1.245466709136963],
+        [32.5371208190918, -41.270233154296875, 10.490270614624023, -1.1021212339401245,
+            0.03848319128155708, 3.4053268432617188, -5.102658271789551, 0.21419352293014526],
+        [-177.1048583984375, 43.952327728271484, -3.7049734592437744, 0.1423977166414261,
+            -0.0019199639791622758, 7.953695785545278e-06, 5.2203168869018555, 0.643536388874054],
+        [-79.26631927490234, 45.00981903076172, -10.063311576843262, 1.231153130531311,
+            -0.06023558974266052, 0.05920478701591492, 3.033961534500122, 1.0111383199691772],
+        [-122.04862213134766, 31.62096405029297, -2.613237142562866, 0.1005043312907219,
+            -0.0013233008794486523, 2.148594404616233e-07, 1.9077790975570679, 0.7059420347213745],
+        [-182.64254760742188, 122.90780639648438, -31.30879020690918, 3.7850563526153564,
+            -0.1750480681657791, 0.05399618297815323, 3.009451150894165, 1.12433660030365],
+        [-132.45654296875, 34.361297607421875, -2.795654535293579, 0.10428149253129959,
+            -0.0013226679293438792, 2.6787474780576304e-06, 6.994020938873291, 0.7551243901252747],
+    ]
+    rows[framelen_idx * 2 + lr_idx].clone()
+}
+
+pub fn smpl_rate_control_thrs(
+    framelen_idx: u64, lr_idx: u64,
+) -> i64 {
+    let rows: Vec<Vec<i64>> = [
+        [7500, 10000], [4500, 5750],
+        [4000, 5000], [4000, 4750],
+    ]
+    rows[framelen_idx][lr_idx]
+}
+
+pub fn smpl_bitrate2pulses(
+    rate_kbps: f64, coeff: Vec<f64>,
+) -> f64 {
+    coeff[0]
+        + coeff[1] * rate_kbps
+        + coeff[2] * rate_kbps * rate_kbps
+        + coeff[3] * std.f64.pow(rate_kbps, 3.0)
+        + coeff[4] * std.f64.pow(rate_kbps, 4.0)
+        + coeff[5] * std.f64.pow(
+            SMPL_E, (rate_kbps - coeff[6]) * coeff[7])
+}
+
+pub fn smpl_bitrate2pulses_hr_fec(
+    rate_kbps: f64, coeff: Vec<f64>,
+    one_pulse_rate_bps: f64,
+) -> f64 {
+    let thres = 9.0
+    if rate_kbps >= thres {
+        return smpl_bitrate2pulses(rate_kbps, coeff)
+    }
+    if one_pulse_rate_bps >= thres * 1000.0 {
+        return 1.0
+    }
+    let pulses_thres = smpl_bitrate2pulses(thres, coeff)
+    let sc = (thres - rate_kbps)
+        / (thres - one_pulse_rate_bps / 1000.0)
+    pulses_thres - sc * (pulses_thres - 1.0)
+}
+
+pub struct SmplBitrateControllerInputs {
+    pub internal_sample_rate: i64,
+    pub payload_size_ms: i64,
+    pub fec_bit_rate: i64,
+    pub main_bit_rate: i64,
+    pub complexity: i64,
+    pub use_fec_rate_compensation: i64,
+    pub use_dtx: i64,
+    pub sub_frame_importance_factor: f64,
+}
+
+pub struct SmplBitrateController {
+    pub prev_voiced: i64,
+    pub rate_cont_wnrg_smth: f64,
+    pub rate_cont_bitrate_scale: Vec<f64>,
+    pub bitrate_delta_smth: Vec<f64>,
+    pub rate_cont_bitrate: Vec<f64>,
+    pub adjustment_factor: Vec<f64>,
+}
+
+pub fn smpl_bitrate_controller_new(
+) -> SmplBitrateController {
+    SmplBitrateController {
+        prev_voiced: 0,
+        rate_cont_wnrg_smth: 0.0,
+        rate_cont_bitrate_scale: [0.0, 0.0],
+        bitrate_delta_smth: [0.0, 0.0],
+        rate_cont_bitrate: [0.0, 0.0],
+        adjustment_factor: [1.0, 1.0],
+    }
+}
+
+pub struct SmplBitrateControlResult {
+    pub max_pulses_per_subfr: Vec<i64>,
+    pub subfr_importance: Vec<f64>,
+}
+
+priv fn perc_fmin(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+priv fn perc_fmax(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+// Returns the pulse budget and importance per rate index;
+// the controller state advances in place.
+pub fn smpl_bitrate_controller_control(
+    mut state: SmplBitrateController,
+    enc: SmplBitrateControllerInputs,
+    dtx_sid_frame: i64, coded_as_active_voice: i64,
+    sp_act_prob: f64, nonflatness: f64,
+    voicing_strength: f64, voiced: i64, wnrg: f64,
+    wnrg_next: f64, low_rate: i64, framelen: i64,
+    subfrlen: i64,
+) -> SmplBitrateControlResult {
+    let bwe_bitrate: i64 = 0
+    if enc.internal_sample_rate > 16000 {
+        if low_rate != 0 {
+            bwe_bitrate += 450
+        } else {
+            bwe_bitrate += 750
+        }
+        if enc.payload_size_ms == 10 {
+            bwe_bitrate += 450
+        }
+    }
+    state.rate_cont_wnrg_smth += 0.6000000238418579
+        * (wnrg - state.rate_cont_wnrg_smth)
+    let framelen_idx: u64 = 3
+    if enc.payload_size_ms == 10 {
+        framelen_idx = 0
+    } else if enc.payload_size_ms == 20 {
+        framelen_idx = 1
+    } else if enc.payload_size_ms == 60 {
+        framelen_idx = 2
+    }
+    let max_pulses_per_subfr: Vec<i64> = [0, 0]
+    let subfr_importance: Vec<f64> = [0.0, 0.0]
+    let fec_zero: i64 = 0
+    if enc.fec_bit_rate == 0 {
+        fec_zero = 1
+    }
+    let start_r: u64 = 0
+    if fec_zero != 0
+        || enc.fec_bit_rate == enc.main_bit_rate {
+        start_r = 1
+    }
+    let lr_idx: u64 = 1
+    if low_rate != 0 {
+        lr_idx = 0
+    }
+    let r = start_r
+    while r <= SMPL_CELP_IDX_MAIN {
+        let bit_rate = enc.main_bit_rate.to_f64()
+        if r == SMPL_CELP_IDX_FEC {
+            bit_rate = enc.fec_bit_rate.to_f64()
+        }
+        bit_rate = perc_fmin(bit_rate, 30000.0)
+        let rate_kbps = (bit_rate - bwe_bitrate.to_f64())
+            / 1000.0
+        if low_rate == 0 {
+            if enc.complexity == 1 || enc.complexity == 2 {
+                rate_kbps *= 0.9900990128517151
+            } else if enc.complexity == 3
+                || enc.complexity == 4 {
+                rate_kbps *= 1.0101009607315063
+            }
+        }
+        let thrs = smpl_rate_control_thrs(
+            framelen_idx, lr_idx).to_f64()
+        let pulses_target = 1.0
+        if bit_rate - bwe_bitrate.to_f64() >= thrs {
+            let coeff = smpl_rate_control_model(
+                framelen_idx, lr_idx)
+            if r == SMPL_CELP_IDX_FEC && low_rate == 0
+                && enc.use_fec_rate_compensation != 0 {
+                pulses_target = perc_fmax(
+                    smpl_bitrate2pulses_hr_fec(
+                        rate_kbps, coeff, thrs), 1.0)
+            } else {
+                pulses_target = perc_fmax(
+                    smpl_bitrate2pulses(rate_kbps, coeff),
+                    1.0)
+            }
+        }
+        let rel_pulserate = pulses_target / 16.0
+            * (320.0 / framelen.to_f64())
+        let rel_log = std.f64.ln(rel_pulserate)
+        if state.rate_cont_bitrate[r] != bit_rate {
+            state.rate_cont_bitrate_scale[r] =
+                SMPL_RATE_CONT_SCALE * rel_pulserate
+                    * (1.0 + 0.4000000059604645
+                        * rel_log * rel_log)
+            state.rate_cont_bitrate[r] = bit_rate
+        }
+        let numsubfrs = framelen / subfrlen
+        let mpps = 1 + std.f64.round(
+            pulses_target * (1.0 + 0.5)
+                / numsubfrs.to_f64()).to_i64()
+        if enc.use_dtx != 0 && dtx_sid_frame != 0 {
+            mpps = 0
+        } else {
+            mpps = std.f64.round(mpps.to_f64()
+                * (0.5 + 0.5 * std.f64.sqrt(
+                    sp_act_prob + 9.999999960041972e-13)))
+                .to_i64()
+            let frame_type = SMPL_FRAME_UNVOICED
+            if coded_as_active_voice == 0 {
+                frame_type = SMPL_FRAME_BACKGROUND_NOISE
+            } else if voiced == 1 {
+                frame_type = SMPL_FRAME_VOICED
+            }
+            let max_pulses = smpl_max_pulses_per_frame(
+                low_rate.to_u64(), frame_type)
+                * framelen / 320
+            let cap = max_pulses / numsubfrs
+            if mpps > cap {
+                mpps = cap
+            }
+        }
+        max_pulses_per_subfr[r] = mpps
+        let imp = (wnrg + 0.009999999776482582 * wnrg_next)
+            / (state.rate_cont_wnrg_smth
+                + 0.019999999552965164 * wnrg_next
+                + 9.999999960041972e-13)
+        if voiced != 0 {
+            if bit_rate <= 9000.0 {
+                imp = std.f64.sqrt(
+                    imp + 9.999999960041972e-13)
+            }
+        } else {
+            imp *= 0.8999999761581421
+                + 0.30000001192092896
+                    * smpl_perc_sigmoid(nonflatness - 2.0)
+            imp *= 0.800000011920929
+        }
+        if voiced != state.prev_voiced {
+            imp *= 1.100000023841858
+        }
+        imp *= 0.8999999761581421
+            + 0.30000001192092896 * 1.0 / (1.0 + 25.0
+                * voicing_strength * voicing_strength)
+        let imp_factor = enc.sub_frame_importance_factor
+        if imp_factor <= 1.0 {
+            imp *= (1.0 - imp_factor) + imp_factor
+                * std.f64.sqrt(
+                    sp_act_prob + 9.999999960041972e-13)
+        } else if imp_factor <= 2.0 {
+            imp_factor -= 1.0
+            imp *= (1.0 - imp_factor)
+                + imp_factor * sp_act_prob
+        } else {
+            imp_factor -= 2.0
+            imp *= (1.0 - imp_factor) + imp_factor
+                * sp_act_prob * sp_act_prob
+        }
+        imp *= state.adjustment_factor[r]
+            * state.rate_cont_bitrate_scale[r]
+        subfr_importance[r] = imp
+        state.prev_voiced = voiced
+        r += 1
+    }
+    SmplBitrateControlResult {
+        max_pulses_per_subfr: max_pulses_per_subfr,
+        subfr_importance: subfr_importance,
+    }
+}

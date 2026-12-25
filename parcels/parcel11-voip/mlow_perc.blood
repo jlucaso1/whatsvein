@@ -1,0 +1,414 @@
+namespace parcel11_voip
+
+// MLow perceptual model (slice 11v): leaf helpers, MA2,
+// Levinson ac2rc/rc2a, windows, masking smooth, the
+// stateful perceptual autocorrelation model and the perc
+// ac2a response from smpl_perc.rs. The FFT is in
+// mlow_perc_fft.blood, the bitrate controller in
+// mlow_perc_rate.blood. Float paths ride in f64 where the
+// oracle uses f32, constants at f32 precision.
+
+pub const SMPL_PERCW_FS_KHZ: f64 = 16.0
+pub const SMPL_PERC_MASK_SMTH: f64 = 0.11580000072717667
+pub const SMPL_PERC_MEL_FC_HZ: f64 = 320.0
+pub const SMPL_WINNEXT_WB_LEN: u64 = 32
+pub const SMPL_WINNEXT_WB_LONG_LEN: u64 = 64
+pub const SMPL_WIN3_SHORT_LEN: u64 = 32
+pub const SMPL_WIN3_LONG_LEN: u64 = 64
+pub const SMPL_WINPREV_PERC_LEN: u64 = 192
+pub const SMPL_PERC_WIN1_10MS_LEN: u64 = 192
+pub const SMPL_PERC_WIN1_20MS_LEN: u64 = 352
+pub const SMPL_MAX_L_RESP: u64 = 33
+pub const SMPL_PERC_RESP_LEN: u64 = 32
+pub const SMPL_PERC_REG: f64 = 0.0010000000474974513
+pub const SMPL_TRUE: i64 = 1
+pub const SMPL_FALSE: i64 = 0
+
+pub fn smpl_perc_emph_v(i: u64) -> f64 {
+    if i == 0 {
+        -0.7200000286102295
+    } else {
+        -0.7699999809265137
+    }
+}
+
+pub fn smpl_perc_emph_uv(i: u64) -> f64 {
+    if i == 0 {
+        -0.550000011920929
+    } else {
+        -0.6000000238418579
+    }
+}
+
+priv fn perc_zeros(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+pub fn smpl_perc_nrg(x: Vec<f64>) -> f64 {
+    let nrg = 0.0
+    for v in x {
+        nrg += v * v
+    }
+    nrg
+}
+
+pub fn smpl_perc_mul_vec(
+    input: Vec<f64>, win: Vec<f64>, l: u64,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..l {
+        out.push(win[i] * input[i])
+    }
+    out
+}
+
+pub fn smpl_perc_scale_vec(
+    x: Vec<f64>, l: u64, g: f64,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..l {
+        out.push(x[i] * g)
+    }
+    out
+}
+
+pub fn smpl_perc_add_scale_vec(
+    x0: Vec<f64>, x1: Vec<f64>, l: u64, g: f64,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..l {
+        out.push(x0[i] + g * x1[i])
+    }
+    out
+}
+
+pub fn smpl_perc_add_scale_vec_inplace(
+    x: Vec<f64>, mut y: Vec<f64>, y_off: u64, l: u64,
+    g: f64,
+) {
+    for i in 0..l {
+        y[y_off + i] += g * x[i]
+    }
+}
+
+pub fn smpl_perc_sigmoid(x: f64) -> f64 {
+    if x > 80.0 {
+        return 1.0
+    }
+    if x < -80.0 {
+        return 0.0
+    }
+    1.0 / (1.0 + std.f64.exp(-x))
+}
+
+// 2nd-order MA filter, may be non-monic. State is
+// state[0..2]; the state update is dead for the single
+// call site and dropped, as in the oracle.
+pub fn smpl_perc_filt_ma2(
+    x: Vec<f64>, n: u64, coef: Vec<f64>,
+    state: Vec<f64>,
+) -> Vec<f64> {
+    let y = perc_zeros(n)
+    if coef[0] == 1.0 {
+        for i in 0..n - 1 {
+            y[1 + i] = x[1 + i] + coef[1] * x[i]
+        }
+    } else {
+        for i in 0..n {
+            y[i] = x[i] * coef[0]
+        }
+        smpl_perc_add_scale_vec_inplace(
+            x.clone(), mut y, 1, n - 1, coef[1])
+    }
+    smpl_perc_add_scale_vec_inplace(
+        x.clone(), mut y, 2, n - 2, coef[2])
+    y[0] = coef[0] * x[0] + coef[1] * state[0]
+        + coef[2] * state[1]
+    y[1] += coef[2] * state[0]
+    y
+}
+
+// Autocorrelation to reflection coefficients, Levinson.
+pub fn smpl_perc_ac2rc_dbl(
+    corr: Vec<f64>, order: u64, reg: f64,
+) -> Vec<f64> {
+    let c0 = perc_zeros(SMPL_MAX_L_RESP)
+    let c1 = perc_zeros(SMPL_MAX_L_RESP)
+    for i in 0..order + 1 {
+        c0[i] = corr[i]
+    }
+    c0[0] *= 1.0 + reg
+    for i in 0..order + 1 {
+        c1[i] = c0[i]
+    }
+    let rc = perc_zeros(order)
+    for k in 0..order {
+        if c0[k + 1] > c1[0] {
+            rc[k] = -1.0
+            break
+        }
+        if c0[k + 1] < -c1[0] {
+            rc[k] = 1.0
+            break
+        }
+        if c1[0] == 0.0 {
+            break
+        }
+        let rc_tmp = -c0[k + 1] / c1[0]
+        rc[k] = rc_tmp
+        for n in 0..order - k {
+            let ctmp1 = c0[n + k + 1]
+            let ctmp2 = c1[n]
+            c0[n + k + 1] = ctmp1 + ctmp2 * rc_tmp
+            c1[n] = ctmp2 + ctmp1 * rc_tmp
+        }
+    }
+    rc
+}
+
+pub fn smpl_perc_ac2rc(
+    corr: Vec<f64>, order: u64, reg: f64,
+) -> Vec<f64> {
+    smpl_perc_ac2rc_dbl(corr, order, reg)
+}
+
+// Reflection coefficients to LPC polynomial A[0..order].
+pub fn smpl_perc_rc2a(
+    rc: Vec<f64>, order: u64,
+) -> Vec<f64> {
+    let a = perc_zeros(order + 1)
+    a[0] = 1.0
+    for k in 0..order {
+        let rc_tmp = rc[k]
+        for n in 0..(k + 1) / 2 {
+            let tmp1 = a[n + 1]
+            let tmp2 = a[k - n]
+            a[n + 1] = tmp1 + tmp2 * rc_tmp
+            a[k - n] = tmp2 + tmp1 * rc_tmp
+        }
+        a[k + 1] = rc_tmp
+    }
+    a
+}
+
+pub struct SmplPercWindows {
+    pub perc_win1_10ms: Vec<f64>,
+    pub perc_win1_20ms: Vec<f64>,
+    pub win3_short: Vec<f64>,
+    pub win3_long: Vec<f64>,
+}
+
+pub fn smpl_perc_gen_sin_win(n: u64) -> Vec<f64> {
+    let w: Vec<f64> = []
+    for i in 0..n {
+        w.push(std.f64.sin(
+            (i.to_f64() + 1.0) / (n.to_f64() + 1.0)
+                * SMPL_PERC_PI / 2.0))
+    }
+    w
+}
+
+pub fn smpl_perc_gen_cos_win(n: u64) -> Vec<f64> {
+    let w: Vec<f64> = []
+    for i in 0..n {
+        w.push(std.f64.cos(
+            (i.to_f64() + 1.0) / (n.to_f64() + 1.0)
+                * SMPL_PERC_PI / 2.0))
+    }
+    w
+}
+
+pub fn smpl_perc_windows_new() -> SmplPercWindows {
+    SmplPercWindows {
+        perc_win1_10ms: smpl_perc_gen_sin_win(
+            SMPL_PERC_WIN1_10MS_LEN),
+        perc_win1_20ms: smpl_perc_gen_sin_win(
+            SMPL_PERC_WIN1_20MS_LEN),
+        win3_short: smpl_perc_gen_cos_win(
+            SMPL_WIN3_SHORT_LEN),
+        win3_long: smpl_perc_gen_cos_win(
+            SMPL_WIN3_LONG_LEN),
+    }
+}
+
+// Windowing for the perc case over input[0..len].
+pub fn smpl_perc_window(
+    win: SmplPercWindows, input: Vec<f64>, len: u64,
+    frame_ms: i64, use_long_win: bool,
+) -> Vec<f64> {
+    let win1len = SMPL_PERC_WIN1_20MS_LEN
+    let win1 = win.perc_win1_20ms.clone()
+    if frame_ms == 10 {
+        win1len = SMPL_PERC_WIN1_10MS_LEN
+        win1 = win.perc_win1_10ms.clone()
+    }
+    let win3len = SMPL_WIN3_SHORT_LEN
+    let win3 = win.win3_short.clone()
+    if use_long_win {
+        win3len = SMPL_WIN3_LONG_LEN
+        win3 = win.win3_long.clone()
+    }
+    let out = perc_zeros(len)
+    let head = smpl_perc_mul_vec(
+        input.clone(), win1, win1len)
+    for i in 0..win1len {
+        out[i] = head[i]
+    }
+    let mid = len - win1len - SMPL_WIN3_LONG_LEN
+    for i in 0..mid {
+        out[win1len + i] = input[win1len + i]
+    }
+    let tail = len - SMPL_WIN3_LONG_LEN
+    for i in 0..win3len {
+        out[tail + i] = win3[i] * input[tail + i]
+    }
+    if !use_long_win {
+        let start = tail + SMPL_WIN3_SHORT_LEN
+        for i in start..len {
+            out[i] = 0.0
+        }
+    }
+    out
+}
+
+// Bidirectional masking smooth across the power spectrum.
+pub fn smpl_perc_smth_filt(
+    f_in: Vec<f64>, smthcoef: Vec<f64>,
+) -> Vec<f64> {
+    let f = f_in.clone()
+    let half = PERCW_NFFT / 2
+    let f2smth = f[0]
+    for i in 1..half {
+        let f2new = f[2 * i]
+        f2smth = f2new + smthcoef[i] * (f2smth - f2new)
+        f[2 * i] = f2smth
+    }
+    f[1] = f[1] + smthcoef[half] * (f2smth - f[1])
+    f2smth = f[1]
+    let i = half - 1
+    while i > 0 {
+        let f2new = f[2 * i]
+        f2smth = f2new + smthcoef[i] * (f2smth - f2new)
+        f[2 * i] = f2smth
+        i -= 1
+    }
+    f[0] = f[0] + smthcoef[0] * (f2smth - f[0])
+    f
+}
+
+pub struct SmplPercModelState {
+    pub buf: Vec<f64>,
+    pub smthcoef: Vec<f64>,
+    pub windows: SmplPercWindows,
+    pub fft: SmplFftScratch,
+    pub buf_win: Vec<f64>,
+    pub f: Vec<f64>,
+}
+
+pub fn smpl_perc_model_state_new() -> SmplPercModelState {
+    let fs_step = (SMPL_PERCW_FS_KHZ * 1000.0)
+        / PERCW_NFFT.to_f64()
+    let smthcoef: Vec<f64> = []
+    for i in 0..PERCW_NFFT / 2 + 1 {
+        let width = SMPL_PERC_MASK_SMTH
+            * (fs_step * i.to_f64() + SMPL_PERC_MEL_FC_HZ)
+            / fs_step
+        smthcoef.push(width / (width + 1.0))
+    }
+    SmplPercModelState {
+        buf: perc_zeros(PERCW_NFFT),
+        smthcoef: smthcoef,
+        windows: smpl_perc_windows_new(),
+        fft: smpl_fft_scratch_new(PERCW_NFFT),
+        buf_win: perc_zeros(PERCW_NFFT),
+        f: perc_zeros(PERCW_NFFT),
+    }
+}
+
+// Windowed power spectrum, masking smooth, inverse and
+// 1/NFFT scale; returns the first len_r lags. The buf
+// history advances by the consumed subframe.
+pub fn smpl_perc_model(
+    mut state: SmplPercModelState, xsubfr: Vec<f64>,
+    xsubfr_len: u64, frame_ms: i64, is_last_subfr: i64,
+    len_r: u64,
+) -> Vec<f64> {
+    let src_off = xsubfr_len
+        - (SMPL_WINNEXT_WB_LONG_LEN - SMPL_WINNEXT_WB_LEN)
+    let keep = PERCW_NFFT - xsubfr_len
+    let buf = state.buf.clone()
+    for i in 0..keep {
+        buf[i] = state.buf[src_off + i]
+    }
+    for i in 0..xsubfr_len {
+        buf[keep + i] = xsubfr[i]
+    }
+    state.buf = buf.clone()
+    let winlen = SMPL_WINPREV_PERC_LEN
+        + frame_ms.to_u64() * 16 + SMPL_WIN3_LONG_LEN
+    let skip = PERCW_NFFT - winlen
+    let input: Vec<f64> = []
+    for i in 0..winlen {
+        input.push(buf[skip + i])
+    }
+    let windowed = smpl_perc_window(
+        state.windows.clone(), input, winlen, frame_ms,
+        is_last_subfr == SMPL_FALSE)
+    let buf_win = perc_zeros(PERCW_NFFT)
+    for i in 0..winlen {
+        buf_win[skip + i] = windowed[i]
+    }
+    state.buf_win = buf_win.clone()
+    let f = smpl_rfft_forward_ordered_sc(
+        buf_win, mut state.fft)
+    f[0] = f[0] * f[0]
+    f[1] = f[1] * f[1]
+    for i in 1..PERCW_NFFT / 2 {
+        f[2 * i] = f[2 * i] * f[2 * i]
+            + f[2 * i + 1] * f[2 * i + 1]
+        f[2 * i + 1] = 0.0
+    }
+    let smoothed = smpl_perc_smth_filt(
+        f, state.smthcoef.clone())
+    state.f = smoothed.clone()
+    let back = smpl_rfft_backward_ordered_sc(
+        smoothed, mut state.fft)
+    state.buf_win = back.clone()
+    smpl_perc_scale_vec(back, len_r, 1.0 / PERCW_NFFT.to_f64())
+}
+
+// MA2 on R[1..] then Levinson and rc2a into a[..resp_len],
+// leaving any destination tail untouched.
+pub fn smpl_perc_ac2a_into(
+    r: Vec<f64>, len_r: u64, perc_emph: f64,
+    perc_resp_len: u64, reg: f64, mut a: Vec<f64>,
+) {
+    let b: Vec<f64> = [perc_emph,
+        1.0 + perc_emph * perc_emph, perc_emph]
+    let ma_state: Vec<f64> = [r[0], r[1]]
+    let r_tail: Vec<f64> = []
+    for i in 1..r.len() {
+        r_tail.push(r[i])
+    }
+    let r_ = smpl_perc_filt_ma2(
+        r_tail, perc_resp_len, b, ma_state)
+    let rc = smpl_perc_ac2rc(r_, perc_resp_len - 1, reg)
+    let coeffs = smpl_perc_rc2a(rc, perc_resp_len - 1)
+    for i in 0..perc_resp_len {
+        a[i] = coeffs[i]
+    }
+}
+
+pub fn smpl_perc_ac2a(
+    r: Vec<f64>, len_r: u64, perc_emph: f64,
+    perc_resp_len: u64, reg: f64,
+) -> Vec<f64> {
+    let a = perc_zeros(perc_resp_len)
+    smpl_perc_ac2a_into(
+        r, len_r, perc_emph, perc_resp_len, reg, mut a)
+    a
+}

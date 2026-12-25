@@ -1,0 +1,137 @@
+namespace parcel11_voip
+
+priv fn perc11v_signal(n: u64, period: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let phase = i % period
+        let a = ((phase * 29) % 89).to_i64() - 44
+        let b = ((i * 13) % 31).to_i64() - 15
+        out.push(a.to_f64() / 44.0
+            + 0.3 * b.to_f64() / 15.0)
+    }
+    out
+}
+
+priv fn perc11v_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+test "mlow perc leaf and lpc helpers" {
+    assert perc11v_close(
+        smpl_perc_nrg([3.0, 4.0]), 25.0)
+    assert smpl_perc_sigmoid(100.0) == 1.0
+    assert smpl_perc_sigmoid(-100.0) == 0.0
+    assert perc11v_close(smpl_perc_sigmoid(0.0), 0.5)
+    let y = smpl_perc_filt_ma2(
+        [1.0, 2.0, 3.0, 4.0], 4, [0.5, 1.25, 0.5],
+        [0.25, 0.125])
+    assert y.len() == 4
+    let corr: Vec<f64> = []
+    for i in 0..33 {
+        corr.push(std.f64.pow(0.8, i.to_f64()))
+    }
+    let a = smpl_perc_ac2a(
+        corr, 33, smpl_perc_emph_v(0), 32, SMPL_PERC_REG)
+    assert a.len() == 32
+    assert a[0] == 1.0
+    let reused: Vec<f64> = []
+    for _i in 0..33 {
+        reused.push(9.0)
+    }
+    smpl_perc_ac2a_into(
+        corr.clone(), 33, smpl_perc_emph_v(0), 17,
+        SMPL_PERC_REG, mut reused)
+    assert reused[0] == 1.0
+    assert reused[17] == 9.0
+    assert reused[32] == 9.0
+}
+
+test "mlow perc fft roundtrip and reference" {
+    assert PERCW_NFFT == 576
+    assert smpl_fft_smallest_factor(576) == 2
+    assert smpl_fft_smallest_factor(9) == 3
+    assert smpl_fft_smallest_factor(7) == 7
+    assert smpl_fft_arena_len(288) > 0
+    let x = perc11v_signal(576, 80)
+    let f = smpl_rfft_forward_ordered(x.clone())
+    let back = smpl_rfft_backward_ordered(f.clone())
+    for i in 0..576 {
+        assert std.f64.abs(back[i] - x[i] * 576.0) <= 0.01
+    }
+    let sc = smpl_ref_fft_scratch_new(576)
+    let f_ref = smpl_rfft_forward_ordered_ref_sc(
+        x.clone(), mut sc)
+    for i in 0..576 {
+        assert std.f64.abs(f[i] - f_ref[i]) <= 0.001
+    }
+    let back_ref = smpl_rfft_backward_ordered_ref_sc(
+        f_ref, mut sc)
+    for i in 0..576 {
+        assert std.f64.abs(back_ref[i] - x[i] * 576.0) <= 0.01
+    }
+    let one = smpl_cfft(
+        [SmplCpx { re: 0.25, im: -0.5 }],
+        smpl_fft_twiddles_new(1, -1.0))
+    assert one[0].re == 0.25 && one[0].im == -0.5
+}
+
+test "mlow perc model smoke" {
+    let st = smpl_perc_model_state_new()
+    assert st.smthcoef.len() == 289
+    let zeros: Vec<f64> = []
+    for _i in 0..320 {
+        zeros.push(0.0)
+    }
+    let r = smpl_perc_model(
+        mut st, zeros, 320, 20, SMPL_FALSE, 33)
+    assert r.len() == 33
+    for v in r {
+        assert std.f64.abs(v) < 0.000001
+    }
+    let dc: Vec<f64> = []
+    for _i in 0..320 {
+        dc.push(1.0)
+    }
+    let r2 = smpl_perc_model(
+        mut st, dc, 320, 20, SMPL_TRUE, 33)
+    assert r2[0] > 0.0
+    let a = smpl_perc_ac2a(
+        r2, 33, smpl_perc_emph_v(0), SMPL_PERC_RESP_LEN,
+        SMPL_PERC_REG)
+    assert a[0] == 1.0
+}
+
+test "mlow perc bitrate controller" {
+    let bc = smpl_bitrate_controller_new()
+    let enc = SmplBitrateControllerInputs {
+        internal_sample_rate: 16000,
+        payload_size_ms: 20,
+        fec_bit_rate: 0,
+        main_bit_rate: 16000,
+        complexity: 5,
+        use_fec_rate_compensation: 0,
+        use_dtx: 0,
+        sub_frame_importance_factor: 1.0,
+    }
+    let res = smpl_bitrate_controller_control(
+        mut bc, enc.clone(), 0, 1, 0.9, 1.5, 0.3, 1,
+        100.0, 80.0, 0, 320, 80)
+    assert res.max_pulses_per_subfr[0] == 0
+    assert res.max_pulses_per_subfr[1] >= 1
+    assert std.f64.is_finite(res.subfr_importance[1])
+    let bc2 = smpl_bitrate_controller_new()
+    let enc2 = SmplBitrateControllerInputs {
+        internal_sample_rate: 16000,
+        payload_size_ms: 60,
+        fec_bit_rate: 0,
+        main_bit_rate: 20000,
+        complexity: 8,
+        use_fec_rate_compensation: 0,
+        use_dtx: 0,
+        sub_frame_importance_factor: 1.0,
+    }
+    let res2 = smpl_bitrate_controller_control(
+        mut bc2, enc2, 0, 1, 0.9961, 0.2, -0.18, 0,
+        0.00003, 0.00005, 0, 320, 80)
+    assert res2.max_pulses_per_subfr[1] == 23
+}
