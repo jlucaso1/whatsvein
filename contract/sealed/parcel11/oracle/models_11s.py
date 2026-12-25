@@ -282,7 +282,7 @@ def synthetic_cb():
     st1 = []
     for v in range(2):
         st1.append({
-            "cbhalf": [[0.02 * (c + 1) + 0.09 * (i + 1)
+            "cbhalf": [[0.005 * c + 0.085 * (i + 1)
                         + 0.01 * v for i in range(16)]
                        for c in range(16)],
             "c_inv": [[0.5 if i == j else 0.01 * (i - j)
@@ -296,7 +296,7 @@ def synthetic_cb():
             "we": [[[0.9 if i == j else 0.01 for j in range(16)]
                     for i in range(16)] for _ in range(16)],
             "bits": [2.0 + 0.05 * k for k in range(16)],
-            "wie": [[[1.1 if i == j else 0.02 for j in range(16)]
+            "wie": [[[0.5 if i == j else 0.02 for j in range(16)]
                      for i in range(16)] for _ in range(16)],
         })
     st2 = [[[{"num_qlvls": [6] * 16,
