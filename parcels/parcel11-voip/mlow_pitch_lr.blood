@@ -1,0 +1,74 @@
+namespace parcel11_voip
+
+// LR pitch heap-window encode (slice 11ai): the p6!=0
+// branch of encode_smpl_pitch. Gain/filter CDF rows and
+// ACB weights read through the explicit SmplMem heap
+// window at the oracle addresses; lag wire unchanged.
+
+pub fn smpl_encode_smpl_pitch_lr(
+    mut enc: RangeEncoder,
+    mem: SmplMem,
+    pitch_tbl: SmplPitchSeedTables,
+    mut st: SmplLsfState,
+    p3: i64,
+    subfr_counts: Vec<i64>,
+    pp: SmplPitchParams) {
+    let weight_tab: u64 = 951648
+    let gain_cdf_base = (mem.g_pitch + 192)
+        & 4294967295
+    let filt_cdf0 = (mem.g_pitch + 3524) & 4294967295
+    let filt_cdf1 = (mem.g_pitch + 3660) & 4294967295
+    let gain_accum: i64 = 0
+    let n = p3
+    if n > 4 {
+        n = 4
+    }
+    for sf in 0..n.to_u64() {
+        let gi = pp.gain_idx[sf]
+        let row = (gain_cdf_base.to_i64()
+            + st.prev_gain_idx * 34 + 34)
+            .to_u64() & 4294967295
+        range_encoder_encode_cdf(
+            mut enc, gi,
+            smpl_mem_cdf_at(mem.clone(), row, 17))
+        st.prev_gain_idx = gi
+        let w0 = smpl_mem_i16(
+            mem.clone(), weight_tab + (gi * 4).to_u64())
+        let w2 = smpl_mem_i16(
+            mem.clone(),
+            weight_tab + (gi * 4).to_u64() + 2)
+        gain_accum += w0 + 2 * w2
+        if subfr_counts[sf] > 0 {
+            let fi = pp.filt_idx[sf]
+            if st.prev_filt_idx == -1 {
+                range_encoder_encode_cdf(
+                    mut enc, fi,
+                    smpl_mem_cdf_at(
+                        mem.clone(), filt_cdf0, 35))
+            } else {
+                let addr = (filt_cdf1
+                    - (st.prev_filt_idx * 2).to_u64())
+                    & 4294967295
+                range_encoder_encode_cdf(
+                    mut enc, fi,
+                    smpl_mem_cdf_at(mem.clone(), addr, 35))
+            }
+            st.prev_filt_idx = fi
+        }
+    }
+    let avg_gain = gain_accum / p3
+    let mode: u64 = 2
+    if avg_gain < 10007 {
+        mode = 0
+    } else if avg_gain < 14085 {
+        mode = 1
+    }
+    smpl_pitch_encode_lags_wire(
+        pitch_tbl.clone(), mut enc, pp.blockseg_idx,
+        pp.laginds.clone(), st.prev_lagblk,
+        st.prev_lagidx, mode)
+    let pred = smpl_pitch_lags_predictor_after(
+        pitch_tbl, pp.blockseg_idx, pp.laginds.clone())
+    st.prev_lagblk = pred[0]
+    st.prev_lagidx = pred[1]
+}
