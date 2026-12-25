@@ -3033,3 +3033,8 @@ payloads plus real-table assembly:
 Declared out, honestly: bit-exact MLow encode/decode of
 real frames and live-call proof. This slice does not
 close parcel 11.
+
+Parcel 11 slice 11ak sealed at 14 appended checks
+(P11-3888..P11-3901; parcel 11 total 3901). Embedded
+lsf/pitch/cc seed payloads and real encode/decode bundle
+assembly. Bit-exact real frames stay out.
