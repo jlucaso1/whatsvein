@@ -1,0 +1,299 @@
+namespace parcel11_voip
+
+// MLow LPC analysis front end (slice 11ab): the unported
+// remainder of smpl_lpc.rs. Window generation and
+// smpl_window_lpc20, DCT cosine tables and brute_dct,
+// bandwidth expansion, smpl_lpc_analyze_with_f2 over the
+// sealed perc FFT/ac2rc/rc2a, lpc_stabilize, full
+// per-subframe LPC interpolation over the sealed
+// NLSF-to-A, and smpl_a2nlsf_16 over the sealed
+// fixed-point silk A2NLSF. Float paths ride in f64 where
+// the oracle uses f32; the Q15 NLSF is exact.
+
+pub const SMPL_LPC_PI: f64 = 3.1415926535897
+pub const SMPL_LPC_REG: f64 = 0.0000005
+pub const SMPL_LPC_BWE: f64 = 0.9985
+pub const SMPL_LPC_WIN1_20MS_LEN: u64 = 264
+pub const SMPL_LPC_WIN3_LONG_LEN: u64 = 64
+pub const SMPL_LPC_WIN3_SHORT_LEN: u64 = 32
+
+pub fn smpl_lpc_gen_sin_win(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        out.push(std.f64.sin(
+            (i.to_f64() + 1.0) / (n.to_f64() + 1.0)
+                * SMPL_LPC_PI / 2.0))
+    }
+    out
+}
+
+pub fn smpl_lpc_gen_cos_win(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        out.push(std.f64.cos(
+            (i.to_f64() + 1.0) / (n.to_f64() + 1.0)
+                * SMPL_LPC_PI / 2.0))
+    }
+    out
+}
+
+// 20 ms LPC window: leading sine taper, untouched
+// middle, trailing cosine taper (64 long, or 32 short
+// with the last 32 samples zeroed).
+pub fn smpl_window_lpc20(
+    input: Vec<f64>, use_long_win: bool) -> Vec<f64> {
+    let win1 = smpl_lpc_gen_sin_win(SMPL_LPC_WIN1_20MS_LEN)
+    let win3_len = SMPL_LPC_WIN3_SHORT_LEN
+    if use_long_win {
+        win3_len = SMPL_LPC_WIN3_LONG_LEN
+    }
+    let win3 = smpl_lpc_gen_cos_win(win3_len)
+    let out: Vec<f64> = []
+    for _i in 0..SMPL_LPC_BUF_LEN {
+        out.push(0.0)
+    }
+    for i in 0..SMPL_LPC_WIN1_20MS_LEN {
+        out[i] = input[i] * win1[i]
+    }
+    let mid = SMPL_LPC_BUF_LEN - SMPL_LPC_WIN1_20MS_LEN
+        - SMPL_LPC_WIN3_LONG_LEN
+    for i in 0..mid {
+        out[SMPL_LPC_WIN1_20MS_LEN + i] =
+            input[SMPL_LPC_WIN1_20MS_LEN + i]
+    }
+    let base = SMPL_LPC_BUF_LEN - SMPL_LPC_WIN3_LONG_LEN
+    for i in 0..win3_len {
+        out[base + i] = input[base + i] * win3[i]
+    }
+    out
+}
+
+// Cosine row with the running fmod accumulation of the
+// oracle (not cos(k*domega)).
+pub fn smpl_lpc_gen_cos_row(
+    domega: f64, scale: f64) -> Vec<f64> {
+    let row: Vec<f64> = []
+    let omega: f64 = 0.0
+    let two_pi = 2.0 * SMPL_LPC_PI
+    for _k in 0..SMPL_LPC_NFFT / 4 {
+        row.push(std.f64.cos(omega) * scale)
+        omega += domega
+        if omega >= two_pi {
+            omega -= two_pi
+        }
+    }
+    row
+}
+
+pub struct SmplDctTables {
+    pub cdif: Vec<Vec<f64>>,
+    pub csumdiff: Vec<Vec<f64>>,
+    pub csumsum: Vec<Vec<f64>>,
+}
+
+pub fn smpl_lpc_dct_tables_build() -> SmplDctTables {
+    let two_pi = 2.0 * SMPL_LPC_PI
+    let cdif: Vec<Vec<f64>> = []
+    for j in 0..SMPL_LPC_ORDER / 2 {
+        cdif.push(smpl_lpc_gen_cos_row(
+            (1 + j * 2).to_f64() * two_pi
+                / SMPL_LPC_NFFT.to_f64(),
+            2.0 / SMPL_LPC_NFFT.to_f64()))
+    }
+    let csumdiff: Vec<Vec<f64>> = []
+    for j in 0..SMPL_LPC_ORDER / 4 {
+        csumdiff.push(smpl_lpc_gen_cos_row(
+            (2 + j * 4).to_f64() * two_pi
+                / SMPL_LPC_NFFT.to_f64(),
+            1.0 / SMPL_LPC_NFFT.to_f64()))
+    }
+    let csumsum: Vec<Vec<f64>> = []
+    for j in 0..SMPL_LPC_ORDER / 4 {
+        csumsum.push(smpl_lpc_gen_cos_row(
+            (4 + j * 4).to_f64() * two_pi
+                / SMPL_LPC_NFFT.to_f64(),
+            1.0 / SMPL_LPC_NFFT.to_f64()))
+    }
+    SmplDctTables {
+        cdif: cdif,
+        csumdiff: csumdiff,
+        csumsum: csumsum,
+    }
+}
+
+// Autocorrelation R[0..order] from the power spectrum
+// F2[0..256] via the precomputed cosine sums.
+pub fn smpl_lpc_brute_dct(
+    t: SmplDctTables, f2: Vec<f64>, order: u64)
+    -> Vec<f64> {
+    let half = SMPL_LPC_NFFT / 2
+    let nfft4 = SMPL_LPC_NFFT / 4
+    let f2sum: f64 = 0.0
+    let f2_dif: Vec<f64> = []
+    let f2_sumsum: Vec<f64> = []
+    let f2_sumdif: Vec<f64> = []
+    for n in 0..nfft4 {
+        f2sum += f2[n] + f2[nfft4 + n]
+        f2_dif.push(f2[n] - f2[half - n])
+        f2_sumsum.push(f2[n] + f2[half - n]
+            + f2[nfft4 + n] + f2[nfft4 - n])
+        f2_sumdif.push(f2[n] + f2[half - n]
+            - f2[nfft4 + n] - f2[nfft4 - n])
+    }
+    f2_dif[0] *= 0.5
+    let r: Vec<f64> = []
+    for _i in 0..order + 1 {
+        r.push(0.0)
+    }
+    r[0] = (2.0 * f2sum - f2[0] + f2[half])
+        / SMPL_LPC_NFFT.to_f64()
+    for j in 0..order / 2 {
+        let rtmp: f64 = 0.0
+        for k in 0..nfft4 {
+            rtmp += t.cdif[j][k] * f2_dif[k]
+        }
+        r[1 + j * 2] = rtmp
+    }
+    for j in 0..order / 4 {
+        let rtmp: f64 = 0.0
+        for k in 0..nfft4 {
+            rtmp += t.csumdiff[j][k] * f2_sumdif[k]
+        }
+        r[2 + j * 4] = rtmp
+    }
+    for j in 0..order / 4 {
+        let rtmp: f64 = 0.0
+        for k in 0..nfft4 {
+            rtmp += t.csumsum[j][k] * f2_sumsum[k]
+        }
+        r[4 + j * 4] = rtmp
+    }
+    r
+}
+
+// Bandwidth expansion: A[i] *= bwe^i for i in 1..=order.
+pub fn smpl_lpc_bwe_expand(
+    a_in: Vec<f64>, order: u64, bwe: f64) -> Vec<f64> {
+    let a = a_in.clone()
+    let c = bwe
+    for i in 1..order + 1 {
+        a[i] *= c
+        c *= bwe
+    }
+    a
+}
+
+pub struct SmplLpcAnalyzeOutcome {
+    pub a: Vec<f64>,
+    pub f2: Vec<f64>,
+}
+
+// Full LPC analysis over a windowed 448-sample buffer:
+// 512-point real FFT, power spectrum, DCT
+// autocorrelation, reflection coefficients, post-BWE
+// monic A[0..16] and F2[0..256].
+pub fn smpl_lpc_analyze_with_f2(
+    windowed: Vec<f64>, mut fft: SmplFftScratch)
+    -> SmplLpcAnalyzeOutcome {
+    let xbuf: Vec<f64> = []
+    for i in 0..SMPL_LPC_NFFT {
+        if i < SMPL_LPC_BUF_LEN {
+            xbuf.push(windowed[i])
+        } else {
+            xbuf.push(0.0)
+        }
+    }
+    let f = smpl_rfft_forward_ordered_sc(xbuf, mut fft)
+    let f2: Vec<f64> = []
+    for _i in 0..SMPL_F_LEN {
+        f2.push(0.0)
+    }
+    f2[0] = f[0] * f[0]
+    f2[SMPL_LPC_NFFT / 2] = f[1] * f[1]
+    for i in 1..SMPL_LPC_NFFT / 2 {
+        f2[i] = f[2 * i] * f[2 * i]
+            + f[2 * i + 1] * f[2 * i + 1]
+    }
+    let r = smpl_lpc_brute_dct(
+        smpl_lpc_dct_tables_build(), f2.clone(),
+        SMPL_LPC_ORDER)
+    let rc = smpl_perc_ac2rc_dbl(
+        r, SMPL_LPC_ORDER, SMPL_LPC_REG)
+    let a = smpl_perc_rc2a(rc, SMPL_LPC_ORDER)
+    SmplLpcAnalyzeOutcome {
+        a: smpl_lpc_bwe_expand(a, SMPL_LPC_ORDER,
+                               SMPL_LPC_BWE),
+        f2: f2,
+    }
+}
+
+// Bandwidth-expand until stable, as in the oracle.
+pub fn smpl_lpc_stabilize(a_in: Vec<f64>) -> Vec<f64> {
+    let a = a_in.clone()
+    if smpl_lpc_is_stable(a.clone()) {
+        return a
+    }
+    let iter: i64 = 0
+    while true {
+        iter += 1
+        a = smpl_lpc_bwe_expand(
+            a.clone(), SMPL_LPC_ORDER,
+            1.0 - iter.to_f64() * 0.001)
+        if smpl_lpc_is_stable(a.clone()) {
+            return a
+        }
+    }
+    a
+}
+
+pub struct SmplLpcFrontInterpolOutcome {
+    pub predcoefs: Vec<Vec<f64>>,
+    pub ilsf: Vec<f64>,
+}
+
+// Per-subframe interpolated LPC predcoefs for an
+// explicit interpolation index (row clamped to 1), and
+// the last subframe's interpolated NLSF.
+pub fn smpl_lpc_interpol_idx(
+    lsf: Vec<f64>, prev_lsf: Vec<f64>, interpol_idx: u64)
+    -> SmplLpcFrontInterpolOutcome {
+    let ilsfs = smpl_interpol_lsf(
+        lsf.clone(), prev_lsf.clone(), interpol_idx)
+    let predcoefs: Vec<Vec<f64>> = []
+    for j in 0..4 {
+        let a = smpl_nlsf2a(ilsfs[j].clone())
+        let pc: Vec<f64> = []
+        for i in 0..SMPL_LPC_ORDER + 1 {
+            pc.push(a[i])
+        }
+        pc[0] = 1.0
+        predcoefs.push(smpl_lpc_stabilize(pc))
+    }
+    SmplLpcFrontInterpolOutcome {
+        predcoefs: predcoefs,
+        ilsf: ilsfs[3].clone(),
+    }
+}
+
+pub fn smpl_lpc_interpol(
+    lsf: Vec<f64>, prev_lsf: Vec<f64>)
+    -> SmplLpcFrontInterpolOutcome {
+    smpl_lpc_interpol_idx(lsf, prev_lsf, 0)
+}
+
+// Forward A -> NLSF (radians) over the fixed-point silk
+// A2NLSF sealed in 11f.
+pub fn smpl_a2nlsf_16(a: Vec<f64>) -> Vec<f64> {
+    let a_q16: Vec<i64> = []
+    for i in 0..SMPL_LPC_ORDER {
+        a_q16.push(std.f64.round(
+            -a[i + 1] * 65536.0).to_i64())
+    }
+    let lsf_q15 = silk_a2nlsf(a_q16)
+    let nlsf: Vec<f64> = []
+    for i in 0..SMPL_LPC_ORDER {
+        nlsf.push(lsf_q15[i].to_f64() / 32768.0
+            * SMPL_LPC_PI)
+    }
+    nlsf
+}

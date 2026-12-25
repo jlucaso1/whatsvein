@@ -1,0 +1,71 @@
+namespace parcel11_voip
+
+priv fn lpc11ab_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn lpc11ab_lsf() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..16 {
+        out.push((i + 1).to_f64() * SMPL_LPC_PI / 17.0)
+    }
+    out
+}
+
+test "mlow lpc window long and short" {
+    let buf = lpc11ab_signal(448)
+    let long = smpl_window_lpc20(buf.clone(), true)
+    let short = smpl_window_lpc20(buf.clone(), false)
+    assert std.f64.abs(long[0]
+        - -0.005927498597430397) < 0.000000001
+    assert long[264] == buf[264]
+    assert short[447] == 0.0
+    assert short[416] == 0.0
+    assert long[447] != 0.0
+}
+
+test "mlow lpc analyze with f2" {
+    let windowed = smpl_window_lpc20(
+        lpc11ab_signal(448), true)
+    let fft = smpl_fft_scratch_new(512)
+    let out = smpl_lpc_analyze_with_f2(windowed, mut fft)
+    assert out.a[0] == 1.0
+    assert std.f64.abs(out.a[1]
+        - 0.12001017049389211) < 0.000000001
+    assert std.f64.abs(out.f2[0]
+        - 0.010455005105460918) < 0.000000001
+    assert out.f2.len() == 257
+}
+
+test "mlow lpc a2nlsf 16" {
+    let windowed = smpl_window_lpc20(
+        lpc11ab_signal(448), true)
+    let fft = smpl_fft_scratch_new(512)
+    let out = smpl_lpc_analyze_with_f2(windowed, mut fft)
+    let nlsf = smpl_a2nlsf_16(out.a)
+    assert std.f64.abs(nlsf[0]
+        - 0.23623304133438172) < 0.000000001
+    assert nlsf[15] > nlsf[0]
+}
+
+test "mlow lpc interpol and stabilize" {
+    let out = smpl_lpc_interpol(lpc11ab_lsf(), [])
+    assert out.predcoefs.len() == 4
+    assert out.predcoefs[0][0] == 1.0
+    assert std.f64.abs(out.ilsf[0]
+        - 0.18479956785821763) < 0.000000001
+    let a: Vec<f64> = [1.0]
+    for _i in 0..15 {
+        a.push(0.0)
+    }
+    a.push(2.0)
+    let stable = smpl_lpc_stabilize(a)
+    assert std.f64.abs(stable[16]
+        - 0.9712769002474766) < 0.000000001
+    assert smpl_lpc_is_stable(stable)
+}
