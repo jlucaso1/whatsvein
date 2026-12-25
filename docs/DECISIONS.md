@@ -2069,3 +2069,31 @@ total 13737. The complete harmonic postfilter
 independent model in `oracle/models_11l.py` with a named
 1e-9 float tolerance. The rest of the MLow body and
 live-call proof stay declared out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11m declared: MLow synthesis core
+
+Slice 11m appends to parcel 11 after the 11l seal (3513
+checks, P11-0001..P11-3513), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with the synthesis core of
+`smpl_synth.rs`:
+- NLSF reconstruction (matrix and grid-16 paths), Laroia
+  weights, decorrelation apply and NLSF stabilization,
+  with the generated tables as explicit inputs, as with
+  the fcbgains table in 11g; the table generation itself
+  (LSF seeding) stays for its own slice.
+- NLSF2A, order-16 LPC synthesis, quantized gain to linear
+  gain with the fast pow2 bit-cast emulated, FIR16
+  fractional-delay interpolation, fractional LTP,
+  excitation gain apply, LTP subframe prediction, and
+  `synth_internal_frame` over explicit frame-synth state.
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a named tolerance.
+
+Declared out, honestly: LSF table generation/seeding, the
+rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization, analysis
+front end) and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
