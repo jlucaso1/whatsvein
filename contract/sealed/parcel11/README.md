@@ -140,3 +140,13 @@ MLow body stays out; see `coverage.md`.
   `oracle/seal_11k.py` from `oracle/models_11k.py`.
 - `checks/run_11k.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11k.
+
+# Sealed contract parcel 11 slice 11l
+
+Append-only after P11-3489. MLow harmonic postfilter with
+LP filter bank and pitch comb core. The rest of the MLow
+body stays out; see `coverage.md`.
+- `fixtures/voip11l.json` - appended cases computed by
+  `oracle/seal_11l.py` from `oracle/models_11l.py`.
+- `checks/run_11l.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11l.

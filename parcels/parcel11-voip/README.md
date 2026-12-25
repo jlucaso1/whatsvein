@@ -173,3 +173,9 @@ postfilter. The rest of the MLow body stays out; the sealed
 coverage names it.
 - `mlow_harmcomb.blood` - comb coefficients, FIR/ARMA2
   kernels, lag-change overlap-add, postfilter state.
+
+VoIP codec body, slice 11l: MLow harmonic postfilter. The
+rest of the MLow body stays out; the sealed coverage names
+it.
+- `mlow_harm_postfilter.blood` - LP filter bank, pitch comb
+  core, per-packet driver and state.

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l sealed checks
 
-3489 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k).
+3513 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3531,3 +3531,32 @@ Total: 3489 (appended 36 after P11-3453)
 - P11-3487 hp_frames: hp unvoiced to voiced
 - P11-3488 hp_frames: hp boundary lag ratio
 - P11-3489 hp_copy_state: hp copy state from
+
+## Slice 11l
+
+Total: 3513 (appended 24 after P11-3489)
+
+- P11-3490 constants11l: mlow harm postfilter constants
+- P11-3491 lag_to_filt_ix: lag to filt ix 0
+- P11-3492 lag_to_filt_ix: lag to filt ix 31
+- P11-3493 lag_to_filt_ix: lag to filt ix 32
+- P11-3494 lag_to_filt_ix: lag to filt ix 40
+- P11-3495 lag_to_filt_ix: lag to filt ix 50
+- P11-3496 lag_to_filt_ix: lag to filt ix 80
+- P11-3497 lag_to_filt_ix: lag to filt ix 100
+- P11-3498 lag_to_filt_ix: lag to filt ix 160
+- P11-3499 lag_to_filt_ix: lag to filt ix 250
+- P11-3500 lag_to_filt_ix: lag to filt ix 320
+- P11-3501 lag_to_filt_ix: lag to filt ix 321
+- P11-3502 lp_filter_row: lp filter row 0
+- P11-3503 lp_filter_row: lp filter row 5
+- P11-3504 lp_filter_row: lp filter row 12
+- P11-3505 lp_filter_row: lp filter row 20
+- P11-3506 lp_filter_row: lp filter row 24
+- P11-3507 harm_packets: harm unvoiced packets
+- P11-3508 harm_packets: harm voiced lag 40
+- P11-3509 harm_packets: harm voiced lag 100 noise
+- P11-3510 harm_packets: harm lag sweep
+- P11-3511 harm_packets: harm voiced then silence
+- P11-3512 harm_packets: harm bitrate extremes
+- P11-3513 harm_packets: harm fractional lags round

@@ -417,3 +417,29 @@ core) and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11k.py` from
   `oracle/models_11k.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11l coverage (appended after P11-3489)
+
+24 checks appended (P11-3490..P11-3513); parcel 11 total
+3513. This continues the MLow body with
+`smpl_harm_postfilter.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| Harmonic postfilter | C: lag-to-filter-bucket mapping at edges, LP filter bank rows, and full 960-sample packets: unvoiced, steady voiced lag, lag sweep 32..320, voiced-to-silence zero-input response, bitrate extremes, fractional lag rounding, and final persistent state including StateComb windows. |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization/seeding,
+generated tables, analysis front end) and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- State is an explicit value returned with each packet.
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a named 1e-9 tolerance.
+- Fixtures are computed by `oracle/seal_11l.py` from
+  `oracle/models_11l.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

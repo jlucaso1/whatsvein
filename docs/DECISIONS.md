@@ -2059,3 +2059,13 @@ excitation/synthesis, pitch estimation, perceptual model,
 LSF quantization/seeding, generated tables, analysis front
 end) and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11l sealed: 24 checks appended
+
+Slice 11l sealed append-only after P11-3489: 24 checks
+(P11-3490..P11-3513), parcel 11 total 3513, overall sealed
+total 13737. The complete harmonic postfilter
+(`smpl_harm_postfilter.rs`) is sealed against the
+independent model in `oracle/models_11l.py` with a named
+1e-9 float tolerance. The rest of the MLow body and
+live-call proof stay declared out. Parcel 11 remains open.
