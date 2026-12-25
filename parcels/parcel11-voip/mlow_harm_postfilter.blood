@@ -1,0 +1,332 @@
+namespace parcel11_voip
+
+// MLow harmonic postfilter (slice 11l):
+// smpl_harm_postfilter.rs complete. Lag-dependent LP filter
+// bank, 17-tap symmetric MA, per-40-block pitch comb core
+// with strength estimate and shipped tuning, zero-input
+// response, and the per-packet driver with StateComb
+// history and 48-sample group delay over explicit state.
+// Float paths ride in f64 where the oracle uses f32.
+
+pub const SMPL_HARM_FB_DELAY: u64 = 8
+pub const SMPL_HARM_LAG_SUBFR_LEN: u64 = 40
+pub const SMPL_HARM_TOT_POSTFILT_DELAY: u64 = 48
+pub const SMPL_HARM_MIN_PITCH_LAG: i64 = 32
+pub const SMPL_HARM_MAX_PITCH_LAG: i64 = 320
+
+priv fn harm_pi() -> f64 {
+    3.141592653589793
+}
+
+// Quantized lag bucket for the LP filter bank.
+pub fn smpl_harm_lag_to_filt_ix(lag: i64) -> u64 {
+    let denom = if lag + 30 > 80 { lag + 30 } else { 80 }
+    (2500 / denom - 2500 / 320).to_u64()
+}
+
+priv fn harm_create_lp_filter(
+    omega0: f64,
+    filt_win: Vec<f64>,
+) -> Vec<f64> {
+    let pi = harm_pi()
+    let blp: Vec<f64> = []
+    for _i in 0..17 {
+        blp.push(0.0)
+    }
+    let omega_c: f64 = 0.0
+    if omega0 * 6.3 < 4000.0 / 16000.0 * pi {
+        omega_c = omega0 * 6.3
+    } else {
+        omega_c = 4000.0 / 16000.0 * pi
+    }
+    let sum_b: f64 = 0.0
+    let omega_c_sum = omega_c
+    for i in 0..8 {
+        let b = filt_win[i] * std.f64.sin(omega_c_sum)
+        omega_c_sum = omega_c_sum + omega_c
+        blp[8 + i + 1] = b
+        blp[8 - i - 1] = b
+        sum_b = sum_b + 2.0 * b
+    }
+    blp[8] = omega_c
+    sum_b = sum_b + omega_c
+    let sc = 1.0 / sum_b
+    for i in 0..17 {
+        blp[i] = blp[i] * sc
+    }
+    blp
+}
+
+// LP filter bank: one symmetric 17-tap kernel per bucket.
+pub fn smpl_harm_lp_filters() -> Vec<Vec<f64>> {
+    let pi = harm_pi()
+    let filt_win: Vec<f64> = []
+    let d_omega = (0.5 * pi) / 9.0
+    let omega = d_omega
+    for i in 0..8 {
+        filt_win.push(std.f64.cos(omega) / (i + 1).to_f64())
+        omega = omega + d_omega
+    }
+    let lp: Vec<Vec<f64>> = []
+    for _i in 0..25 {
+        let row: Vec<f64> = []
+        for _j in 0..17 {
+            row.push(0.0)
+        }
+        lp.push(row)
+    }
+    let ix_prev: i64 = -1
+    let lag: i64 = 32
+    while lag <= 320 {
+        let ix = smpl_harm_lag_to_filt_ix(lag).to_i64()
+        if ix != ix_prev {
+            lp[ix.to_u64()] = harm_create_lp_filter(
+                2.0 * pi / lag.to_f64(),
+                filt_win.clone(),
+            )
+            ix_prev = ix
+        }
+        lag = lag + 1
+    }
+    lp
+}
+
+pub struct SmplHarmPostfilterState {
+    pub state1: Vec<f64>,
+    pub lpcoefs: Vec<f64>,
+    pub state_comb: Vec<f64>,
+    pub prev_lag: i64,
+    pub prev_did_filter: i64,
+}
+
+pub fn smpl_harm_postfilter_default() -> SmplHarmPostfilterState {
+    let state1: Vec<f64> = []
+    for _i in 0..16 {
+        state1.push(0.0)
+    }
+    let lpcoefs: Vec<f64> = []
+    for _i in 0..17 {
+        lpcoefs.push(0.0)
+    }
+    let state_comb: Vec<f64> = []
+    for _i in 0..2280 {
+        state_comb.push(0.0)
+    }
+    SmplHarmPostfilterState {
+        state1: state1,
+        lpcoefs: lpcoefs,
+        state_comb: state_comb,
+        prev_lag: 0,
+        prev_did_filter: 0,
+    }
+}
+
+priv fn harm_dot_prod(
+    a: Vec<f64>,
+    a_off: u64,
+    b: Vec<f64>,
+    b_off: u64,
+    length: u64,
+) -> f64 {
+    let r: f64 = 0.0
+    for i in 0..length {
+        r = r + a[a_off + i] * b[b_off + i]
+    }
+    r
+}
+
+priv fn harm_nrg(x: Vec<f64>, off: u64, n: u64) -> f64 {
+    let r: f64 = 0.0
+    for i in 0..n {
+        r = r + x[off + i] * x[off + i]
+    }
+    r
+}
+
+// 17-tap symmetric MA over a base offset into the buffer.
+priv fn harm_filt_ma16_sym(
+    buf: Vec<f64>,
+    x_base: u64,
+    n: u64,
+    coef: Vec<f64>,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    for nn in 0..n {
+        let c = x_base + nn
+        let res = buf[c - 8] * coef[8]
+        for i in 0..8 {
+            res = res + coef[i] * (buf[c - i] + buf[c - 16 + i])
+        }
+        out[nn] = res
+    }
+    out
+}
+
+priv struct HarmCoreOut {
+    pub state: SmplHarmPostfilterState,
+    pub diff: Vec<f64>,
+    pub out: Vec<f64>,
+}
+
+priv fn harm_core(
+    move st: SmplHarmPostfilterState,
+    comb_x: u64,
+    future_samples: i64,
+    lag: i64,
+    diff_in: Vec<f64>,
+    diff_base: u64,
+    out_in: Vec<f64>,
+    out_off: u64,
+    length: u64,
+    fb_strength: f64,
+    lp_filters: Vec<Vec<f64>>,
+) -> HarmCoreOut {
+    let diff = diff_in.clone()
+    let out = out_in.clone()
+    let xy: f64 = 0.0
+    if lag > 0 {
+        let lag_u = lag.to_u64()
+        let lookforward = length.to_i64() + lag - future_samples
+        if lookforward > 0 {
+            let l2i = length.to_i64() - lookforward
+            let l2 = if l2i > 0 { l2i.to_u64() } else { 0 }
+            for i in 0..l2 {
+                out[out_off + i] = st.state_comb[comb_x + i - lag_u]
+                    + st.state_comb[comb_x + i + lag_u]
+            }
+            for i in 0..length - l2 {
+                out[out_off + l2 + i] =
+                    st.state_comb[comb_x + l2 + i - lag_u]
+                    + st.state_comb[comb_x + l2 + i]
+            }
+        } else {
+            for i in 0..length {
+                out[out_off + i] = st.state_comb[comb_x + i - lag_u]
+                    + st.state_comb[comb_x + i + lag_u]
+            }
+        }
+        xy = harm_dot_prod(
+            st.state_comb.clone(), comb_x, out.clone(), out_off, length,
+        )
+    }
+    if lag > 0 && xy > 0.0 {
+        let xx = harm_nrg(st.state_comb.clone(), comb_x, length)
+        let yy = 0.25 * harm_nrg(out.clone(), out_off, length)
+        let denom = if yy > xx { yy } else { xx }
+        let strength = 0.5 * xy / denom
+        let reduction = 1.0 - 0.0579
+            * ((lag - 32).to_f64() / 288.0)
+        strength = strength * reduction * 0.713
+        for i in 0..length {
+            out[out_off + i] = out[out_off + i] * (0.5 * strength)
+        }
+        for i in 0..length {
+            diff[diff_base + i] = out[out_off + i]
+                + (-strength) * st.state_comb[comb_x + i]
+        }
+        let kernel = lp_filters[smpl_harm_lag_to_filt_ix(lag)]
+        for k in 0..17 {
+            st.lpcoefs[k] = kernel[k] * fb_strength
+        }
+        let yh = harm_filt_ma16_sym(
+            diff.clone(), diff_base, length, st.lpcoefs.clone(),
+        )
+        for i in 0..length {
+            out[out_off + i] = yh[i] + st.state_comb[comb_x - 8 + i]
+        }
+        st.prev_did_filter = 1
+    } else {
+        for i in 0..40 {
+            diff[diff_base + i] = 0.0
+        }
+        if st.prev_did_filter != 0 {
+            let yh = harm_filt_ma16_sym(
+                diff.clone(), diff_base, 16, st.lpcoefs.clone(),
+            )
+            for i in 0..16 {
+                out[out_off + i] = yh[i]
+                    + st.state_comb[comb_x - 8 + i]
+            }
+            for i in 16..length {
+                out[out_off + i] = st.state_comb[comb_x + 8 + i - 16]
+            }
+        } else {
+            for i in 0..length {
+                out[out_off + i] = st.state_comb[comb_x - 8 + i]
+            }
+        }
+        st.prev_did_filter = 0
+    }
+    HarmCoreOut { state: st, diff: diff, out: out }
+}
+
+pub struct SmplHarmOutcome {
+    pub state: SmplHarmPostfilterState,
+    pub out: Vec<f64>,
+}
+
+// Apply the harmonic postfilter to a full packet. Lags are
+// per-40-block; normalized_bitrate is the packet average.
+pub fn smpl_harm_postfilter(
+    move st: SmplHarmPostfilterState,
+    x_in: Vec<f64>,
+    lags: Vec<f64>,
+    normalized_bitrate: f64,
+) -> SmplHarmOutcome {
+    let x = x_in.clone()
+    let x_len = x.len()
+    let n_lags = lags.len()
+    let diff: Vec<f64> = []
+    for _i in 0..336 {
+        diff.push(0.0)
+    }
+    let lag = st.prev_lag
+    let comb_cur: u64 = 360
+    for i in 0..x_len {
+        st.state_comb[comb_cur + i] = x[i]
+    }
+    let fb_strength = 1.0 - 0.4 * normalized_bitrate
+    let lp_filters = smpl_harm_lp_filters()
+    let offset1: u64 = 0
+    let lag_ctr: u64 = 0
+    while lag_ctr < n_lags {
+        let offset2: u64 = 0
+        for i in 0..16 {
+            diff[i] = st.state1[i]
+        }
+        let lag_ctr_end = if lag_ctr + 8 < n_lags {
+            lag_ctr + 8
+        } else {
+            n_lags
+        }
+        while lag_ctr < lag_ctr_end {
+            let comb_x = 320 + offset1
+            let future_samples = 40 + x_len.to_i64()
+                - offset1.to_i64()
+            let core = harm_core(
+                move st, comb_x, future_samples, lag,
+                diff.clone(), 16 + offset2,
+                x.clone(), offset1, 40, fb_strength,
+                lp_filters.clone(),
+            )
+            st = core.state
+            diff = core.diff
+            x = core.out
+            offset1 = offset1 + 40
+            offset2 = offset2 + 40
+            lag = std.f64.round(lags[lag_ctr]).to_i64()
+            lag_ctr = lag_ctr + 1
+        }
+        for i in 0..16 {
+            st.state1[i] = diff[offset2 + i]
+        }
+    }
+    st.prev_lag = lag
+    for i in 0..comb_cur {
+        st.state_comb[i] = st.state_comb[x_len + i]
+    }
+    SmplHarmOutcome { state: st, out: x }
+}
