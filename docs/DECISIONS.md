@@ -2108,3 +2108,29 @@ sealed against the independent model in
 generated tables are explicit inputs. LSF table generation,
 the rest of the MLow body and live-call proof stay declared
 out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11n declared: MLow LSF and pulse decode
+
+Slice 11n appends to parcel 11 after the 11m seal (3558
+checks, P11-0001..P11-3558), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with two complete oracle files:
+- LSF parameter decode (`smpl_decode.rs`, complete):
+  stage-1 selector rows, match/no-match predictor reset,
+  grid CDF selection, 16 stage-2 residuals, interpolation
+  extra, and the advance-state mirror, over explicit LSF
+  state with CDF tables as explicit inputs.
+- Pulse decode (`smpl_pulse.rs`, complete): pulse-count
+  byte table, NB triangular prior and WB count CDF, split
+  levels including corrupt-split zeroing, run-length
+  magnitude positions and batched sign reads, over the
+  sealed range decoder with CC tables as explicit inputs.
+  Table generation/seeding stays for its own slice.
+
+Declared out, honestly: CDF table generation/seeding, the
+rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization, analysis
+front end) and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
