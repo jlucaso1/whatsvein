@@ -118,3 +118,25 @@ the connection lifecycle state machine), `exchange_retry.blood`
 retry budget, bootstrap word, disposition, recovery, pagination).
 Real HTTP transport, sockets, timers, and client orchestration stay
 host-side.
+
+Slice 10i adds device resolution, proto decode, ADV signing,
+DH/AEAD exchange and envelope encryption pure models:
+`curve25519_core.blood` (parcel 3 curve arithmetic model),
+`xeddsa_keys.blood` (Curve25519 key model, XEdDSA sign/verify,
+AES-256-GCM/CTR, HKDF/HMAC helpers), `proto_wire.blood` (protobuf
+wire reading/encoding and plaintext padding), `proto_decode.blood`
+(Message decode into the field-presence model), `adv_identity.blood`
+(ADV protobuf models, validation, key-index verification and
+filtering), `adv_signing.blood` (signed companion identity building,
+companion proof and primary self-identity validation),
+`primary_exchange.blood` (pair-code PBKDF2/CTR wrapping, primary
+hello DH/AEAD exchange, acknowledged companion proof decisions),
+`registration_envelope.blood` (ephemeral X25519 registration
+envelope seal/open), and `device_resolution.blood` (usync device
+projection, lookup keys, chunk resolution, cleanup merging,
+signed-bound migration, group normalization, resolver service effect
+with memory layer). Libsignal cipher operations, prekey bundle
+processing, reporting tokens, plaintext padding generation, response
+JSON parsing, typed history-sync decode, real HTTP transport,
+mediaconn refresh, signal-cache checkout/eviction, registry storage
+and client orchestration stay out.

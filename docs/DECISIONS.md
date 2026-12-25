@@ -764,3 +764,50 @@ processing, reporting tokens, plaintext padding generation,
 response JSON parsing, typed history-sync decode, real HTTP
 transport, mediaconn refresh, signal-cache checkout and eviction,
 registry storage and client orchestration.
+
+## 2026-12-24 Parcel 10 slice 10i closed: device resolution, proto decode, ADV signing, DH/AEAD exchange, envelope encryption
+
+Slice 10i lands the declared scope: device resolution (usync
+device-list projection, lookup keys, chunk resolution, cleanup
+merging, signed-bound migration, group normalization, resolver
+service effect), proto decode (padding removal, protobuf wire
+reading, Message decode into the field-presence model with
+classification scalars), ADV signing (prefixes and messages, ADV
+protobuf models, validation, key-index verification and filtering,
+signed companion identity building, companion proof and primary
+self-identity validation, XEdDSA over the parcel 3 curve model),
+DH/AEAD exchange (pair-code PBKDF2-HMAC-SHA256 and AES-256-CTR
+wrapping, primary hello preparation and bundle completion with ADV
+secret derivation, acknowledged companion proof decisions), and
+envelope encryption (ephemeral X25519 registration envelope seal
+with inverse open/decode helpers). The sealed contract is resealed
+by running `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`
+and `oracle/seal_10i.py` in that order: 2244 sealed checks in total
+(the 1883 checks of slices 10a to 10g unchanged and byte-identical,
+then 361 from 10i as P10-1884 to P10-2244). Expected values are
+computed in `oracle/seal_10i.py` independently of the candidate:
+X25519 and XEdDSA from RFC 7748 and the XEdDSA specification, AES
+from the slice 10g fixture implementation, GCM/HKDF/PBKDF2 from
+hashlib primitives; the oracle was read, not executed. The verifier
+passes: candidate `blood check` and `blood test` (50 tests) plus
+2244 of 2244 sealed checks, 66 Blood files, 26376 lines, every file
+under 800 lines; `tools/check_sizes.py` passes. Declared
+divergences are in `contract/sealed/parcel10/coverage.md`: proto
+decode lands in the field-presence model rather than full typed
+decode (parcel 4), device resolution is pure decisions over
+explicit mappings and records with registry storage and
+orchestration host-side, chunk resolution returns chunk order where
+the oracle collects a hash set, companion proof parsing takes
+explicit prekey-response records, signing randomness, pair-code
+salt/IV and envelope secret are explicit inputs, envelope
+open/decode are inverse host helpers, pair-code unwrap length
+errors map to `Authentication`, the normalized pairing code is
+recomputed from the input, the ADV builder produces regular
+E2EE/omitted types while hosted prefixes live in validation, and
+ephemeral secrets are values the caller must not reuse. Parcel 10
+stays open: libsignal cipher operations, prekey bundle processing,
+reporting tokens, plaintext padding generation, response JSON
+parsing, typed history-sync decode, real HTTP transport, mediaconn
+refresh, signal-cache checkout and eviction, and client
+orchestration are later slices.
