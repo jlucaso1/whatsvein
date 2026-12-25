@@ -1,0 +1,606 @@
+namespace parcel10_core
+
+// ADV (advanced device verification) signing and verification, and
+// primary-side signed companion identity building and proof checks.
+// Signature prefixes follow the signed device type for the account
+// signature and the device JID hosting for the device signature.
+// Signing randomness is explicit; live forms draw from Random.
+
+pub fn adv_encryption_type_code(t: AdvEncryptionType) -> str {
+    match t {
+        AdvEncryptionType.E2ee => "E2EE",
+        AdvEncryptionType.Hosted => "HOSTED",
+        AdvEncryptionType.NonE2ee => "NON_E2EE",
+    }
+}
+
+pub fn adv_account_signature_prefix(
+    device_type: Option<AdvEncryptionType>) -> Vec<u8> {
+    if device_type == Option.Some(AdvEncryptionType.Hosted) {
+        [6, 5]
+    } else {
+        [6, 0]
+    }
+}
+
+pub fn adv_device_signature_prefix(hosted: bool) -> Vec<u8> {
+    if hosted {
+        [6, 6]
+    } else {
+        [6, 1]
+    }
+}
+
+pub fn adv_key_index_signature_prefix() -> Vec<u8> {
+    [6, 2]
+}
+
+pub fn adv_account_signature_message(
+    details: Vec<u8>, identity: [u8; 32],
+    device_type: Option<AdvEncryptionType>) -> Vec<u8> {
+    curve_concat([adv_account_signature_prefix(device_type),
+                  details.clone(), identity.to_vec()])
+}
+
+pub fn adv_device_signature_message(
+    details: Vec<u8>, identity: [u8; 32],
+    device_type: Option<AdvEncryptionType>, account_key: [u8; 32],
+    hosted: bool) -> Vec<u8> {
+    let message = adv_account_signature_message(
+        details, identity, device_type)
+    let prefix = adv_device_signature_prefix(hosted)
+    message[0] = prefix[0]
+    message[1] = prefix[1]
+    for byte in account_key.to_vec() {
+        message.push(byte)
+    }
+    message
+}
+
+pub fn adv_key_index_signature_message(details: Vec<u8>) -> Vec<u8> {
+    curve_concat([adv_key_index_signature_prefix(), details.clone()])
+}
+
+// ADV protobuf models. Optional fields stay optional; encoding
+// writes present fields in number order, packed valid indexes.
+pub struct AdvDeviceIdentity {
+    pub raw_id: Option<u32>,
+    pub timestamp: Option<u64>,
+    pub key_index: Option<u32>,
+    pub account_type: Option<AdvEncryptionType>,
+    pub device_type: Option<AdvEncryptionType>,
+}
+
+pub struct AdvSignedDeviceIdentity {
+    pub details: Option<Vec<u8>>,
+    pub account_signature_key: Option<Vec<u8>>,
+    pub account_signature: Option<Vec<u8>>,
+    pub device_signature: Option<Vec<u8>>,
+}
+
+pub struct AdvSignedDeviceIdentityHmac {
+    pub details: Option<Vec<u8>>,
+    pub hmac: Option<Vec<u8>>,
+    pub account_type: Option<AdvEncryptionType>,
+}
+
+pub struct AdvKeyIndexList {
+    pub raw_id: Option<u32>,
+    pub timestamp: Option<u64>,
+    pub current_index: Option<u32>,
+    pub valid_indexes: Vec<u32>,
+    pub account_type: Option<AdvEncryptionType>,
+}
+
+pub struct AdvSignedKeyIndexList {
+    pub details: Option<Vec<u8>>,
+    pub account_signature: Option<Vec<u8>>,
+    pub account_signature_key: Option<Vec<u8>>,
+}
+
+priv fn adv_opt_u32(fields: Vec<ProtoField>, num: u64)
+    -> Option<u32> fails { ProtoDecodeError } {
+    match proto_get_varint(fields, num)? {
+        Option.Some(value) => Option.Some(value.to_u32()),
+        Option.None => Option.None,
+    }
+}
+
+priv fn adv_opt_type(fields: Vec<ProtoField>, num: u64)
+    -> Option<AdvEncryptionType> fails { ProtoDecodeError } {
+    match proto_get_varint(fields, num)? {
+        Option.Some(value) => AdvEncryptionType.parse_known(value.to_u32()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn adv_device_identity_encode(identity: AdvDeviceIdentity)
+    -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match identity.raw_id {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(1, value.to_u64())),
+        Option.None => {},
+    }
+    match identity.timestamp {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(2, value)),
+        Option.None => {},
+    }
+    match identity.key_index {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(3, value.to_u64())),
+        Option.None => {},
+    }
+    match identity.account_type {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(4, value.wire().to_u64())),
+        Option.None => {},
+    }
+    match identity.device_type {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(5, value.wire().to_u64())),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn adv_device_identity_decode(data: Vec<u8>)
+    -> AdvDeviceIdentity fails { ProtoDecodeError } {
+    let fields = proto_read_fields(data)?
+    AdvDeviceIdentity {
+        raw_id: adv_opt_u32(fields.clone(), 1)?,
+        timestamp: proto_get_varint(fields.clone(), 2)?,
+        key_index: adv_opt_u32(fields.clone(), 3)?,
+        account_type: adv_opt_type(fields.clone(), 4)?,
+        device_type: adv_opt_type(fields, 5)?,
+    }
+}
+
+pub fn adv_signed_device_identity_encode(
+    signed: AdvSignedDeviceIdentity) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match signed.details {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(1, value.clone())),
+        Option.None => {},
+    }
+    match signed.account_signature_key {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(2, value.clone())),
+        Option.None => {},
+    }
+    match signed.account_signature {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(3, value.clone())),
+        Option.None => {},
+    }
+    match signed.device_signature {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(4, value.clone())),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn adv_signed_device_identity_decode(data: Vec<u8>)
+    -> AdvSignedDeviceIdentity fails { ProtoDecodeError } {
+    let fields = proto_read_fields(data)?
+    AdvSignedDeviceIdentity {
+        details: proto_get_bytes(fields.clone(), 1)?,
+        account_signature_key: proto_get_bytes(fields.clone(), 2)?,
+        account_signature: proto_get_bytes(fields.clone(), 3)?,
+        device_signature: proto_get_bytes(fields, 4)?,
+    }
+}
+
+pub fn adv_signed_device_identity_hmac_encode(
+    wrapped: AdvSignedDeviceIdentityHmac) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match wrapped.details {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(1, value.clone())),
+        Option.None => {},
+    }
+    match wrapped.hmac {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(2, value.clone())),
+        Option.None => {},
+    }
+    match wrapped.account_type {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(3, value.wire().to_u64())),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn adv_signed_device_identity_hmac_decode(data: Vec<u8>)
+    -> AdvSignedDeviceIdentityHmac fails { ProtoDecodeError } {
+    let fields = proto_read_fields(data)?
+    AdvSignedDeviceIdentityHmac {
+        details: proto_get_bytes(fields.clone(), 1)?,
+        hmac: proto_get_bytes(fields.clone(), 2)?,
+        account_type: adv_opt_type(fields, 3)?,
+    }
+}
+
+pub fn adv_key_index_list_encode(list: AdvKeyIndexList) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match list.raw_id {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(1, value.to_u64())),
+        Option.None => {},
+    }
+    match list.timestamp {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(2, value)),
+        Option.None => {},
+    }
+    match list.current_index {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(3, value.to_u64())),
+        Option.None => {},
+    }
+    if !list.valid_indexes.is_empty() {
+        let packed: Vec<u8> = []
+        for index in list.valid_indexes {
+            for byte in proto_encode_varint(index.to_u64()) {
+                packed.push(byte)
+            }
+        }
+        parts.push(proto_encode_bytes_field(4, packed))
+    }
+    match list.account_type {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(5, value.wire().to_u64())),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn adv_key_index_list_decode(data: Vec<u8>) -> AdvKeyIndexList
+    fails { ProtoDecodeError } {
+    let fields = proto_read_fields(data)?
+    AdvKeyIndexList {
+        raw_id: adv_opt_u32(fields.clone(), 1)?,
+        timestamp: proto_get_varint(fields.clone(), 2)?,
+        current_index: adv_opt_u32(fields.clone(), 3)?,
+        valid_indexes: proto_get_packed_u32(fields.clone(), 4)?,
+        account_type: adv_opt_type(fields, 5)?,
+    }
+}
+
+pub fn adv_signed_key_index_list_encode(
+    signed: AdvSignedKeyIndexList) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match signed.details {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(1, value.clone())),
+        Option.None => {},
+    }
+    match signed.account_signature {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(2, value.clone())),
+        Option.None => {},
+    }
+    match signed.account_signature_key {
+        Option.Some(value) => parts.push(
+            proto_encode_bytes_field(3, value.clone())),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn adv_signed_key_index_list_decode(data: Vec<u8>)
+    -> AdvSignedKeyIndexList fails { ProtoDecodeError } {
+    let fields = proto_read_fields(data)?
+    AdvSignedKeyIndexList {
+        details: proto_get_bytes(fields.clone(), 1)?,
+        account_signature: proto_get_bytes(fields.clone(), 2)?,
+        account_signature_key: proto_get_bytes(fields, 3)?,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AdvValidation {
+    Valid,
+    Invalid,
+    NoAccountKey,
+}
+
+pub fn AdvValidation.code(v: AdvValidation) -> str {
+    match v {
+        AdvValidation.Valid => "Valid",
+        AdvValidation.Invalid => "Invalid",
+        AdvValidation.NoAccountKey => "NoAccountKey",
+    }
+}
+
+// Verify a fetched companion identity binds the fetched identity
+// key to the account ADV chain. An in-blob account key must match a
+// known trusted fallback; an empty field counts as absent.
+pub fn validate_adv_with_identity_key(
+    device_identity_bytes: Vec<u8>, fetched_identity_key: [u8; 32],
+    account_identity_fallback: Option<[u8; 32]>, device_jid: Jid)
+    -> AdvValidation {
+    let signed = try {
+        adv_signed_device_identity_decode(
+            device_identity_bytes.clone())?
+    } catch {
+        _ => return AdvValidation.Invalid
+    }
+    let details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => return AdvValidation.Invalid,
+    }
+    let account_sig = match signed.account_signature {
+        Option.Some(value) => value.clone(),
+        Option.None => return AdvValidation.Invalid,
+    }
+    let device_sig = match signed.device_signature {
+        Option.Some(value) => value.clone(),
+        Option.None => return AdvValidation.Invalid,
+    }
+    if account_sig.len() != 64 || device_sig.len() != 64 {
+        return AdvValidation.Invalid
+    }
+    let identity_details = try {
+        adv_device_identity_decode(details.clone())?
+    } catch {
+        _ => return AdvValidation.Invalid
+    }
+    let account_key: Vec<u8> = match signed.account_signature_key {
+        Option.Some(key) => {
+            if key.is_empty() {
+                match account_identity_fallback {
+                    Option.Some(fallback) => fallback.to_vec(),
+                    Option.None => return AdvValidation.NoAccountKey,
+                }
+            } else {
+                key.clone()
+            }
+        },
+        Option.None => match account_identity_fallback {
+            Option.Some(fallback) => fallback.to_vec(),
+            Option.None => return AdvValidation.NoAccountKey,
+        },
+    }
+    match account_identity_fallback {
+        Option.Some(trusted) => {
+            if !curve_ct_eq(account_key.clone(), trusted.to_vec()) {
+                return AdvValidation.Invalid
+            }
+        },
+        Option.None => {},
+    }
+    let account_pub = try {
+        curve_bytes32(account_key.clone())?
+    } catch {
+        _ => return AdvValidation.Invalid
+    }
+    let account_msg = adv_account_signature_message(
+        details.clone(), fetched_identity_key,
+        identity_details.device_type)
+    if !xeddsa_verify(account_pub, account_msg, account_sig) {
+        return AdvValidation.Invalid
+    }
+    let device_msg = adv_device_signature_message(
+        details, fetched_identity_key, identity_details.device_type,
+        account_pub, device_jid.is_hosted())
+    if xeddsa_verify(fetched_identity_key, device_msg, device_sig) {
+        AdvValidation.Valid
+    } else {
+        AdvValidation.Invalid
+    }
+}
+
+pub struct DecodedKeyIndex {
+    pub raw_id: u32,
+    pub timestamp: u64,
+    pub current_index: u32,
+    pub valid_indexes: Vec<u32>,
+}
+
+pub fn decoded_key_index_summary(decoded: DecodedKeyIndex) -> str {
+    let indexes: Vec<u64> = []
+    for index in decoded.valid_indexes {
+        indexes.push(index.to_u64())
+    }
+    "raw=${decoded.raw_id} ts=${decoded.timestamp} cur=${decoded.current_index} valid=${u64_list_join(indexes, ",")}"
+}
+
+// Decode a key-index list without authenticating it. Diagnostics
+// only; network lists go through the verify forms.
+pub fn decode_key_index_list(signed_bytes: Vec<u8>)
+    -> Option<DecodedKeyIndex> {
+    let signed = try {
+        adv_signed_key_index_list_decode(signed_bytes.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    let list = try {
+        adv_key_index_list_decode(details)?
+    } catch {
+        _ => return Option.None
+    }
+    let raw_id = match list.raw_id {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let timestamp = match list.timestamp {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    Option.Some(DecodedKeyIndex {
+        raw_id,
+        timestamp,
+        current_index: match list.current_index {
+            Option.Some(value) => value,
+            Option.None => 0,
+        },
+        valid_indexes: list.valid_indexes.clone(),
+    })
+}
+
+pub struct VerifiedKeyIndexList {
+    pub decoded: DecodedKeyIndex,
+    pub account_type: Option<AdvEncryptionType>,
+}
+
+priv fn verify_key_index_list_inner(
+    signed_bytes: Vec<u8>, account_identity: [u8; 32])
+    -> Option<VerifiedKeyIndexList> {
+    let signed = try {
+        adv_signed_key_index_list_decode(signed_bytes.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    let signature = match signed.account_signature {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    if signature.len() != 64 {
+        return Option.None
+    }
+    let message = adv_key_index_signature_message(details.clone())
+    if !xeddsa_verify(account_identity, message, signature) {
+        return Option.None
+    }
+    let list = try {
+        adv_key_index_list_decode(details)?
+    } catch {
+        _ => return Option.None
+    }
+    let raw_id = match list.raw_id {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let timestamp = match list.timestamp {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    Option.Some(VerifiedKeyIndexList {
+        decoded: DecodedKeyIndex {
+            raw_id,
+            timestamp,
+            current_index: match list.current_index {
+                Option.Some(value) => value,
+                Option.None => 0,
+            },
+            valid_indexes: list.valid_indexes.clone(),
+        },
+        account_type: list.account_type,
+    })
+}
+
+// Ordinary lists ignore the envelope key; only the supplied trusted
+// key authenticates them.
+pub fn verify_key_index_list(signed_bytes: Vec<u8>,
+                             account_identity: [u8; 32])
+    -> Option<DecodedKeyIndex> {
+    match verify_key_index_list_inner(signed_bytes, account_identity) {
+        Option.Some(verified) => Option.Some(verified.decoded.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn verify_key_index_list_typed(signed_bytes: Vec<u8>,
+                                   account_identity: [u8; 32])
+    -> Option<VerifiedKeyIndexList> {
+    verify_key_index_list_inner(signed_bytes, account_identity)
+}
+
+// Hosted branch: the envelope key authenticates, and a valid result
+// authorizes saving that account identity.
+pub fn verify_hosted_key_index_list_typed(signed_bytes: Vec<u8>)
+    -> Option<(VerifiedKeyIndexList, [u8; 32])> {
+    let signed = try {
+        adv_signed_key_index_list_decode(signed_bytes.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let identity = match signed.account_signature_key {
+        Option.Some(value) => try {
+            curve_bytes32(value.clone())?
+        } catch {
+            _ => return Option.None
+        },
+        Option.None => return Option.None,
+    }
+    match verify_key_index_list_inner(signed_bytes, identity) {
+        Option.Some(verified) => Option.Some((verified, identity)),
+        Option.None => Option.None,
+    }
+}
+
+pub fn verify_hosted_key_index_list(signed_bytes: Vec<u8>)
+    -> Option<(DecodedKeyIndex, [u8; 32])> {
+    match verify_hosted_key_index_list_typed(signed_bytes) {
+        Option.Some(pair) => Option.Some((pair.0.decoded.clone(), pair.1)),
+        Option.None => Option.None,
+    }
+}
+
+pub fn is_key_index_valid(key_index: Option<u32>,
+                          decoded: DecodedKeyIndex) -> bool {
+    match key_index {
+        Option.Some(index) => {
+            decoded.valid_indexes.contains(index)
+                || index > decoded.current_index
+        },
+        Option.None => false,
+    }
+}
+
+pub fn filter_devices_by_key_index(devices: Vec<DeviceInfo>,
+                                   decoded: DecodedKeyIndex)
+    -> Vec<DeviceInfo> {
+    let out: Vec<DeviceInfo> = []
+    for device in devices {
+        if device.device_id() == 0
+            || is_key_index_valid(device.key_index(),
+                                  decoded.clone()) {
+            out.push(device.clone())
+        }
+    }
+    out
+}
+
+pub fn effective_adv_account_type(
+    wire: Option<AdvEncryptionType>) -> AdvEncryptionType {
+    match wire {
+        Option.Some(value) => value,
+        Option.None => AdvEncryptionType.E2ee,
+    }
+}
+
+pub fn notification_adv_account_type_changed(
+    stored: Option<AdvEncryptionType>,
+    incoming_wire: Option<AdvEncryptionType>) -> bool {
+    match stored {
+        Option.Some(value) =>
+            value != effective_adv_account_type(incoming_wire),
+        Option.None => false,
+    }
+}
+
+pub fn usync_adv_account_type_changed(
+    stored: Option<AdvEncryptionType>,
+    incoming_wire: Option<AdvEncryptionType>) -> bool {
+    let incoming = effective_adv_account_type(incoming_wire)
+    let differs = match stored {
+        Option.Some(value) => value != incoming,
+        Option.None => false,
+    }
+    differs || (incoming == AdvEncryptionType.Hosted
+        && stored != Option.Some(AdvEncryptionType.Hosted))
+}
