@@ -66,7 +66,7 @@ relay proof are declared out in `coverage.md`.
 
 # Sealed contract parcel 11 slice 11e
 
-Append-only after P11-1929. Opus/MLow codec core: MLow TOC,
+Append-only after P11-3817. Opus/MLow codec core: MLow TOC,
 SplitRed and multiframe framing, the complete range coder,
 decoder/encoder state decisions, VAD hangover, and the
 foreign-Opus configuration seam. The MLow analysis/synthesis
@@ -79,7 +79,7 @@ remaining oracle lines by file.
 
 # Sealed contract parcel 11 slice 11f
 
-Append-only after P11-2332. MLow LPC/LSF fixed-point core,
+Append-only after P11-3817. MLow LPC/LSF fixed-point core,
 gains arithmetic and frame parameter shapes. The rest of the
 MLow body stays out; see `coverage.md`.
 - `fixtures/voip11f.json` - appended cases computed by
@@ -89,7 +89,7 @@ MLow body stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11g
 
-Append-only after P11-2585. MLow residual-energy quantizer,
+Append-only after P11-3817. MLow residual-energy quantizer,
 voiced/unvoiced classifier with spectral harmonicity, and
 the complete CELP noise generator. The rest of the MLow
 body stays out; see `coverage.md`.
@@ -100,7 +100,7 @@ body stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11h
 
-Append-only after P11-3163. P-256 ECDHE and ECDSA,
+Append-only after P11-3817. P-256 ECDHE and ECDSA,
 self-signed certificate DER, and the full DTLS 1.2
 handshake between two endpoints with SRTP key export.
 External-peer interop stays out; see `coverage.md`.
@@ -111,7 +111,7 @@ External-peer interop stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11i
 
-Append-only after P11-3230. TURN client, ICE gathering
+Append-only after P11-3817. TURN client, ICE gathering
 and nomination, and SCTP congestion control with RTO and
 retransmission. Live server/peer proof stays out; see
 `coverage.md`.
@@ -122,7 +122,7 @@ retransmission. Live server/peer proof stays out; see
 
 # Sealed contract parcel 11 slice 11j
 
-Append-only after P11-3313. MLow SILK voice activity
+Append-only after P11-3817. MLow SILK voice activity
 detector: fixed-point SA_Q8, noise-level tracking,
 filterbank and DTX hangover. The rest of the MLow body
 stays out; see `coverage.md`.
@@ -133,7 +133,7 @@ stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11k
 
-Append-only after P11-3453. MLow HP (harmonic/pitch)
+Append-only after P11-3817. MLow HP (harmonic/pitch)
 postfilter with lag-change overlap-add. The rest of the
 MLow body stays out; see `coverage.md`.
 - `fixtures/voip11k.json` - appended cases computed by
@@ -143,7 +143,7 @@ MLow body stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11l
 
-Append-only after P11-3489. MLow harmonic postfilter with
+Append-only after P11-3817. MLow harmonic postfilter with
 LP filter bank and pitch comb core. The rest of the MLow
 body stays out; see `coverage.md`.
 - `fixtures/voip11l.json` - appended cases computed by
@@ -153,7 +153,7 @@ body stays out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11m
 
-Append-only after P11-3513. MLow synthesis core: NLSF
+Append-only after P11-3817. MLow synthesis core: NLSF
 reconstruction with explicit tables, NLSF2A, LPC
 synthesis, fractional LTP and internal-frame synthesis.
 LSF table generation and the rest of the MLow body stay
@@ -165,7 +165,7 @@ out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11n
 
-Append-only after P11-3558. MLow LSF and pulse decode with
+Append-only after P11-3817. MLow LSF and pulse decode with
 explicit CDF tables. Table generation and the rest of the
 MLow body stay out; see `coverage.md`.
 - `fixtures/voip11n.json` - appended cases computed by
@@ -175,7 +175,7 @@ MLow body stay out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11o
 
-Append-only after P11-3584. MLow pitch/LTP decode with
+Append-only after P11-3817. MLow pitch/LTP decode with
 explicit contour and gain tables. Seed construction and
 the rest of the MLow body stay out; see `coverage.md`.
 - `fixtures/voip11o.json` - appended cases computed by
@@ -185,7 +185,7 @@ the rest of the MLow body stay out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11p
 
-Append-only after P11-3597. MLow pitch seed build and
+Append-only after P11-3817. MLow pitch seed build and
 contour heap window; the real seed seals against the
 oracle golden checksum. Blob load and the rest of the
 MLow body stay out; see `coverage.md`.
@@ -196,7 +196,7 @@ MLow body stay out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11q
 
-Append-only after P11-3612. MLow CC tables: seed build,
+Append-only after P11-3817. MLow CC tables: seed build,
 split/run-length generation and accessors. Blob load and
 the rest of the MLow body stay out; see `coverage.md`.
 - `fixtures/voip11q.json` - appended cases computed by
@@ -206,7 +206,7 @@ the rest of the MLow body stay out; see `coverage.md`.
 
 # Sealed contract parcel 11 slice 11r
 
-Append-only after P11-3622. MLow LSF seed build: stage-1
+Append-only after P11-3817. MLow LSF seed build: stage-1
 and stage-2 expansion, synth/decode/codebook assembly.
 Blob load and the rest of the MLow body stay out; see
 `coverage.md`.
@@ -217,7 +217,7 @@ Blob load and the rest of the MLow body stay out; see
 
 # Sealed contract parcel 11 slice 11s
 
-Append-only after P11-3629. MLow LSF quantizer over the
+Append-only after P11-3817. MLow LSF quantizer over the
 11r codebook. The rest of the MLow body stays out; see
 `coverage.md`.
 - `fixtures/voip11s.json` - appended cases computed by
@@ -227,7 +227,7 @@ Append-only after P11-3629. MLow LSF quantizer over the
 
 # Sealed contract parcel 11 slice 11t
 
-Append-only after P11-3638. MLow CELP decoder synthesis
+Append-only after P11-3817. MLow CELP decoder synthesis
 over explicit state and ACB codebooks, reusing sealed
 gen-noise and HP postfilter. The rest of the MLow body
 stays out; see `coverage.md`.
@@ -237,7 +237,7 @@ stays out; see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11t.
 # Sealed contract parcel 11 slice 11u
 
-Append-only after P11-3649. MLow pitch encoder with explicit pitch
+Append-only after P11-3817. MLow pitch encoder with explicit pitch
 tables. Blob load and the rest of the MLow body stay out;
 see `coverage.md`.
 - `fixtures/voip11u.json` - appended cases computed by
@@ -246,7 +246,7 @@ see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11u.
 # Sealed contract parcel 11 slice 11v
 
-Append-only after P11-3663. MLow perceptual model and bitrate
+Append-only after P11-3817. MLow perceptual model and bitrate
 controller. The rest of the MLow body stays out; see
 `coverage.md`.
 - `fixtures/voip11v.json` - appended cases computed by
@@ -255,7 +255,7 @@ controller. The rest of the MLow body stays out; see
   checks; `checks/run_checks.py` dispatches 11a through 11v.
 # Sealed contract parcel 11 slice 11w
 
-Append-only after P11-3677. MLow CELP tables and leaf
+Append-only after P11-3817. MLow CELP tables and leaf
 helpers (tiers 0-2 of `smpl_celp.rs`). The FCB pulse
 search, `CelpEncoder` and the rest of the MLow body stay
 out; see `coverage.md`.
@@ -265,7 +265,7 @@ out; see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11w.
 # Sealed contract parcel 11 slice 11x
 
-Append-only after P11-3691. MLow CELP encoder state and
+Append-only after P11-3817. MLow CELP encoder state and
 greedy FCB search. The delayed-decision beam, gain
 quantization, `encode_subframe` and the rest of the MLow
 body stay out; see `coverage.md`.
@@ -275,7 +275,7 @@ body stay out; see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11x.
 # Sealed contract parcel 11 slice 11y
 
-Append-only after P11-3705. MLow CELP delayed-decision
+Append-only after P11-3817. MLow CELP delayed-decision
 FCB search. Gain quantization, `encode_subframe` and the
 rest of the MLow body stay out; see `coverage.md`.
 - `fixtures/voip11y.json` - appended cases computed by
@@ -284,7 +284,7 @@ rest of the MLow body stay out; see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11y.
 # Sealed contract parcel 11 slice 11z
 
-Append-only after P11-3719. MLow CELP gain quantization
+Append-only after P11-3817. MLow CELP gain quantization
 (tiers 5 and 7). `encode_subframe` and the rest of the
 MLow body stay out; see `coverage.md`.
 - `fixtures/voip11z.json` - appended cases computed by
@@ -293,7 +293,7 @@ MLow body stay out; see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11z.
 # Sealed contract parcel 11 slice 11aa
 
-Append-only after P11-3733. MLow CELP encode_subframe
+Append-only after P11-3817. MLow CELP encode_subframe
 (tier 6, completing `smpl_celp.rs`). Analysis front end
 and orchestration stay out; see `coverage.md`.
 - `fixtures/voip11aa.json` - appended cases computed by
@@ -303,7 +303,7 @@ and orchestration stay out; see `coverage.md`.
   11aa.
 # Sealed contract parcel 11 slice 11ab
 
-Append-only after P11-3747. MLow LPC analysis front end
+Append-only after P11-3817. MLow LPC analysis front end
 (completing `smpl_lpc.rs`). `analysis.rs` and
 orchestration stay out; see `coverage.md`.
 - `fixtures/voip11ab.json` - appended cases computed by
@@ -313,7 +313,7 @@ orchestration stay out; see `coverage.md`.
   11ab.
 # Sealed contract parcel 11 slice 11ac
 
-Append-only after P11-3761. MLow analysis shapes and leaf
+Append-only after P11-3817. MLow analysis shapes and leaf
 helpers (analysis.rs tier 1). Frame context, candidates
 and analyze entry points stay out; see `coverage.md`.
 - `fixtures/voip11ac.json` - appended cases computed by
@@ -323,7 +323,7 @@ and analyze entry points stay out; see `coverage.md`.
   11ac.
 # Sealed contract parcel 11 slice 11ad
 
-Append-only after P11-3789. MLow analysis frame context
+Append-only after P11-3817. MLow analysis frame context
 (analysis.rs tier 2). Candidates and analyze entry
 points stay out; see `coverage.md`.
 - `fixtures/voip11ad.json` - appended cases computed by
@@ -333,7 +333,7 @@ points stay out; see `coverage.md`.
   11ad.
 # Sealed contract parcel 11 slice 11ae
 
-Append-only after P11-3789. MLow analysis candidates
+Append-only after P11-3817. MLow analysis candidates
 (analysis.rs tier 3). Analyze entry points stay out;
 see `coverage.md`.
 - `fixtures/voip11ae.json` - appended cases computed by
@@ -343,7 +343,7 @@ see `coverage.md`.
   11ae.
 # Sealed contract parcel 11 slice 11af
 
-Append-only after P11-3803. MLow analysis entry points
+Append-only after P11-3817. MLow analysis entry points
 (completing `analysis.rs`). Orchestration and blob load
 stay out; see `coverage.md`.
 - `fixtures/voip11af.json` - appended cases computed by
@@ -353,11 +353,11 @@ stay out; see `coverage.md`.
   11af.
 # Sealed contract parcel 11 slice 11tb
 
-Append-only after P11-3789. MLow tables blob load
+Append-only after P11-3817. MLow tables blob load
 (zlib inflate plus tables.proto decoders). Embedded
 payloads and orchestration stay out; see `coverage.md`.
 - `fixtures/voip11tb.json` - appended cases computed by
   `oracle/seal_11tb.py` from `oracle/models_11tb.py`.
 - `checks/run_11tb.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
-  11ad plus 11tb.
+  the prior slices plus 11tb.

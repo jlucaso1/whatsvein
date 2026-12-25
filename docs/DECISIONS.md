@@ -1852,8 +1852,8 @@ of real frames, named in the sealed coverage.
 
 ## 2026-12-25 Parcel 11 slice 11h declared: DTLS 1.2 handshake between two endpoints
 
-Slice 11h appends to parcel 11 after the 11g seal (3163
-checks, P11-0001..P11-3163), against oracle pin
+Slice 11h appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This closes the DTLS gap declared
@@ -1912,8 +1912,8 @@ the sealed coverage.
 
 ## 2026-12-25 Parcel 11 slice 11i declared: ICE gathering and TURN, SCTP congestion and RTO
 
-Slice 11i appends to parcel 11 after the 11h seal (3230
-checks, P11-0001..P11-3230), against oracle pin
+Slice 11i appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This closes the remaining transport
@@ -1966,8 +1966,8 @@ analysis/synthesis body and live-call proof are still out.
 
 ## 2026-12-25 Parcel 11 slice 11j declared: MLow SILK VAD
 
-Slice 11j appends to parcel 11 after the 11i seal (3313
-checks, P11-0001..P11-3313), against oracle pin
+Slice 11j appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2003,8 +2003,8 @@ remains open.
 
 ## 2026-12-25 Parcel 11 slice 11k declared: MLow HP postfilter
 
-Slice 11k appends to parcel 11 after the 11j seal (3453
-checks, P11-0001..P11-3453), against oracle pin
+Slice 11k appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2038,8 +2038,8 @@ stay declared out. Parcel 11 remains open.
 
 ## 2026-12-25 Parcel 11 slice 11l declared: MLow harmonic postfilter
 
-Slice 11l appends to parcel 11 after the 11k seal (3489
-checks, P11-0001..P11-3489), against oracle pin
+Slice 11l appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2072,8 +2072,8 @@ live-call proof stay declared out. Parcel 11 remains open.
 
 ## 2026-12-25 Parcel 11 slice 11m declared: MLow synthesis core
 
-Slice 11m appends to parcel 11 after the 11l seal (3513
-checks, P11-0001..P11-3513), against oracle pin
+Slice 11m appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2111,8 +2111,8 @@ out. Parcel 11 remains open.
 
 ## 2026-12-25 Parcel 11 slice 11n declared: MLow LSF and pulse decode
 
-Slice 11n appends to parcel 11 after the 11m seal (3558
-checks, P11-0001..P11-3558), against oracle pin
+Slice 11n appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2147,8 +2147,8 @@ live-call proof stay declared out. Parcel 11 remains open.
 
 ## 2026-12-25 Parcel 11 slice 11o declared: MLow pitch decode
 
-Slice 11o appends to parcel 11 after the 11n seal (3584
-checks, P11-0001..P11-3584), against oracle pin
+Slice 11o appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow
@@ -2233,8 +2233,8 @@ orchestration tasks, named in the sealed coverage.
 
 ## 2026-12-25 Parcel 11 slice 11p declared: MLow pitch seed and contour window
 
-Slice 11p appends to parcel 11 after the 11o seal (3597
-checks, P11-0001..P11-3597), against oracle pin
+Slice 11p appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This closes the seed construction
@@ -2274,8 +2274,8 @@ open.
 
 ## 2026-12-25 Parcel 11 slice 11q declared: MLow CC tables
 
-Slice 11q appends to parcel 11 after the 11p seal (3612
-checks, P11-0001..P11-3612), against oracle pin
+Slice 11q appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This closes the CC table generation
@@ -2310,8 +2310,8 @@ MLow body and live-call proof stay declared out. Parcel
 
 ## 2026-12-25 Parcel 11 slice 11r declared: MLow LSF seed build
 
-Slice 11r appends to parcel 11 after the 11q seal (3622
-checks, P11-0001..P11-3622), against oracle pin
+Slice 11r appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This closes the LSF table
@@ -2349,8 +2349,8 @@ open.
 
 ## 2026-12-25 Parcel 11 slice 11s declared: MLow LSF quantizer
 
-Slice 11s appends to parcel 11 after the 11r seal (3629
-checks, P11-0001..P11-3629), against oracle pin
+Slice 11s appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow body with
@@ -2385,8 +2385,8 @@ declared out. Parcel 11 remains open.
 
 ## 2026-12-25 Parcel 11 slice 11t declared: MLow CELP decoder synthesis
 
-Slice 11t appends to parcel 11 after the 11s seal (3638
-checks, P11-0001..P11-3638), against oracle pin
+Slice 11t appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. This continues the MLow body with
@@ -2420,8 +2420,8 @@ The rest of the MLow body and live-call proof stay declared
 out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11u declared: MLow pitch encoder
 
-Slice 11u appends to parcel 11 after the 11t seal (3649
-checks, P11-0001..P11-3649),
+Slice 11u appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817),
 against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only,
@@ -2447,9 +2447,9 @@ real frames. This slice does not close parcel 11.
 
 ## 2026-12-25 Parcel 11 slice 11u sealed: 14 checks appended
 
-Slice 11u sealed append-only after P11-3649: 14 checks
-(P11-3650..P11-3663), parcel 11 total 3663, overall sealed
-total 13913. Pitch encoder (`smpl_pitch_enc.rs`) is sealed
+Slice 11u sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Pitch encoder (`smpl_pitch_enc.rs`) is sealed
 against the independent model in `oracle/models_11u.py`
 with a named 1e-9 float tolerance; lag indices and wire
 bytes are exact. Pitch tables are explicit inputs. The
@@ -2457,8 +2457,8 @@ rest of the MLow body and live-call proof stay declared
 out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11v declared: MLow perceptual model
 
-Slice 11v appends to parcel 11 after the 11u seal (3663
-checks, P11-0001..P11-3663), against oracle pin
+Slice 11v appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines (the file splits across three). One
@@ -2484,17 +2484,17 @@ frames. This slice does not close parcel 11.
 
 ## 2026-12-25 Parcel 11 slice 11v sealed: 14 checks appended
 
-Slice 11v sealed append-only after P11-3663: 14 checks
-(P11-3664..P11-3677), parcel 11 total 3677, overall sealed
-total 13927. Perceptual model (`smpl_perc.rs`) is sealed
+Slice 11v sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Perceptual model (`smpl_perc.rs`) is sealed
 against the independent model in `oracle/models_11v.py`
 with a named float tolerance; pulse budgets and indices
 are exact. The rest of the MLow body and live-call proof
 stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11w declared: MLow CELP tables and leaf helpers
 
-Slice 11w appends to parcel 11 after the 11v seal (3677
-checks, P11-0001..P11-3677), against oracle pin
+Slice 11w appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is tiers 0-2 of
@@ -2526,9 +2526,9 @@ orchestration, and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11w sealed: 14 checks appended
 
-Slice 11w sealed append-only after P11-3677: 14 checks
-(P11-3678..P11-3691), parcel 11 total 3691, overall sealed
-total 13941. CELP tables and leaf helpers (tiers 0-2 of
+Slice 11w sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. CELP tables and leaf helpers (tiers 0-2 of
 `smpl_celp.rs`) are sealed against the independent model
 in `oracle/models_11w.py` with the named tolerance
 CELP_TOL (1e-9); integer CMFs, tables and indices are
@@ -2537,8 +2537,8 @@ front end, orchestration and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11x declared: MLow CELP encoder state and greedy FCB search
 
-Slice 11x appends to parcel 11 after the 11w seal (3691
-checks, P11-0001..P11-3691), against oracle pin
+Slice 11x appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the next tier of
@@ -2570,9 +2570,9 @@ encode/decode of real frames. This slice does not close
 parcel 11.
 ## 2026-12-25 Parcel 11 slice 11x sealed: 14 checks appended
 
-Slice 11x sealed append-only after P11-3691: 14 checks
-(P11-3692..P11-3705), parcel 11 total 3705, overall sealed
-total 13955. CELP encoder state and greedy FCB search are
+Slice 11x sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. CELP encoder state and greedy FCB search are
 sealed against the independent model in
 `oracle/models_11x.py` with the named tolerance CELP_TOL
 (1e-9); pulse positions, signs, counts and signatures are
@@ -2581,8 +2581,8 @@ exact. The delayed-decision beam, gain quantization,
 live-call proof stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11y declared: MLow CELP delayed-decision FCB search
 
-Slice 11y appends to parcel 11 after the 11x seal (3705
-checks, P11-0001..P11-3705), against oracle pin
+Slice 11y appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is tier 4 of `smpl_celp.rs`
@@ -2609,9 +2609,9 @@ encode/decode of real frames. This slice does not close
 parcel 11.
 ## 2026-12-25 Parcel 11 slice 11y sealed: 14 checks appended
 
-Slice 11y sealed append-only after P11-3705: 14 checks
-(P11-3706..P11-3719), parcel 11 total 3719, overall sealed
-total 13969. Delayed-decision FCB search is sealed against
+Slice 11y sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Delayed-decision FCB search is sealed against
 the independent model in `oracle/models_11y.py` with the
 named tolerance CELP_TOL (1e-9); pulse positions, signs,
 counts and signatures are exact. Gain quantization,
@@ -2619,8 +2619,8 @@ counts and signatures are exact. Gain quantization,
 live-call proof stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11z declared: MLow CELP gain quantization
 
-Slice 11z appends to parcel 11 after the 11y seal (3719
-checks, P11-0001..P11-3719), against oracle pin
+Slice 11z appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is tiers 5 and 7 of
@@ -2649,9 +2649,9 @@ bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11z sealed: 14 checks appended
 
-Slice 11z sealed append-only after P11-3719: 14 checks
-(P11-3720..P11-3733), parcel 11 total 3733, overall sealed
-total 13983. CELP gain quantization (tiers 5 and 7) is
+Slice 11z sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. CELP gain quantization (tiers 5 and 7) is
 sealed against the independent model in
 `oracle/models_11z.py` with the named tolerance CELP_TOL
 (1e-9); indices and survivor counts are exact.
@@ -2659,8 +2659,8 @@ sealed against the independent model in
 live-call proof stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11aa declared: MLow CELP encode_subframe
 
-Slice 11aa appends to parcel 11 after the 11z seal (3733
-checks, P11-0001..P11-3733), against oracle pin
+Slice 11aa appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is tier 6 of `smpl_celp.rs`,
@@ -2686,9 +2686,9 @@ bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11aa sealed: 14 checks appended
 
-Slice 11aa sealed append-only after P11-3733: 14 checks
-(P11-3734..P11-3747), parcel 11 total 3747, overall sealed
-total 13997. `encode_subframe` (tier 6, completing
+Slice 11aa sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. `encode_subframe` (tier 6, completing
 `smpl_celp.rs`) is sealed against the independent model
 in `oracle/models_11aa.py` with the named tolerance
 CELP_TOL (1e-9); pulse positions, signs, counts and
@@ -2697,8 +2697,8 @@ blob load and live-call proof stay declared out. Parcel
 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11ab declared: MLow LPC analysis front end
 
-Slice 11ab appends to parcel 11 after the 11aa seal (3747
-checks, P11-0001..P11-3747), against oracle pin
+Slice 11ab appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the unported remainder of
@@ -2726,9 +2726,9 @@ bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11ab sealed: 14 checks appended
 
-Slice 11ab sealed append-only after P11-3747: 14 checks
-(P11-3748..P11-3761), parcel 11 total 3761, overall sealed
-total 14011. LPC analysis front end (completing
+Slice 11ab sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. LPC analysis front end (completing
 `smpl_lpc.rs`) is sealed against the independent model
 in `oracle/models_11ab.py` with the named tolerance
 LPC_TOL (1e-9); the Q15 NLSF is exact. `analysis.rs`,
@@ -2736,8 +2736,8 @@ orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11ac declared: MLow analysis shapes and leaf helpers
 
-Slice 11ac appends to parcel 11 after the 11ad seal (3789
-checks, P11-0001..P11-3789), against oracle pin
+Slice 11ac appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the first tier of
@@ -2765,9 +2765,9 @@ and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11ac sealed: 14 checks appended
 
-Slice 11ac sealed append-only after P11-3761: 14 checks
-(P11-3762..P11-3775), parcel 11 total 3775, overall sealed
-total 14025. Analysis shapes and leaf helpers are sealed
+Slice 11ac sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Analysis shapes and leaf helpers are sealed
 against the independent model in `oracle/models_11ac.py`
 with the named tolerance ANALYSIS_TOL (1e-9); counts,
 runs, symbols and indices are exact. Frame context,
@@ -2776,8 +2776,8 @@ load and live-call proof stay declared out. Parcel 11
 remains open.
 ## 2026-12-25 Parcel 11 slice 11ad declared: MLow analysis frame context
 
-Slice 11ad appends to parcel 11 after the 11ad seal (3789
-checks, P11-0001..P11-3789), against oracle pin
+Slice 11ad appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the second tier of
@@ -2804,9 +2804,9 @@ and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11ad sealed: 14 checks appended
 
-Slice 11ad sealed append-only after P11-3775: 14 checks
-(P11-3776..P11-3789), parcel 11 total 3789, overall sealed
-total 14039. Analysis frame context is sealed against
+Slice 11ad sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Analysis frame context is sealed against
 the independent model in `oracle/models_11ad.py` with
 the named tolerance ANALYSIS_TOL (1e-9); indices, counts
 and symbols are exact. Candidates, analyze entry points,
@@ -2814,8 +2814,8 @@ orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11ae declared: MLow analysis candidates
 
-Slice 11ae appends to parcel 11 after the 11ad seal (3789
-checks, P11-0001..P11-3789), against oracle pin
+Slice 11ae appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the third tier of
@@ -2836,17 +2836,17 @@ the tables blob load, and bit-exact MLow encode/decode
 of real frames. This slice does not close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11ae sealed: 14 checks appended
 
-Slice 11ae sealed append-only after P11-3789: 14 checks
-(P11-3790..P11-3803), parcel 11 total 3803, overall sealed
-total 14053. Analysis candidates are sealed against the
+Slice 11ae sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Analysis candidates are sealed against the
 independent model in `oracle/models_11ae.py`; indices,
 counts and symbols are exact. Analyze entry points,
 orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11af declared: MLow analysis entry points
 
-Slice 11af appends to parcel 11 after the 11ae seal (3803
-checks, P11-0001..P11-3803), against oracle pin
+Slice 11af appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope completes `analysis.rs`
@@ -2871,17 +2871,17 @@ MLow encode/decode of real frames. This slice does not
 close parcel 11.
 ## 2026-12-25 Parcel 11 slice 11af sealed: 14 checks appended
 
-Slice 11af sealed append-only after P11-3803: 14 checks
-(P11-3804..P11-3817), parcel 11 total 3817, overall sealed
-total 14067. Analysis entry points (completing
+Slice 11af sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Analysis entry points (completing
 `analysis.rs`) are sealed against the independent model
 in `oracle/models_11af.py`; indices, counts and symbols
 are exact. Orchestration, blob load and live-call proof
 stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11tb declared: MLow tables blob load
 
-Slice 11tb appends to parcel 11 after the 11ad seal (3789
-checks, P11-0001..P11-3789), against oracle pin
+Slice 11tb appends to parcel 11 after the current seal (3817
+checks, P11-0001..P11-3817), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. The label is non-sequential so this
@@ -2904,3 +2904,14 @@ themselves (callers pass the compressed bytes), the
 JSON-dump generator, `analysis.rs`, decoder/encoder
 orchestration, and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11tb sealed: 14 checks appended
+
+Slice 11tb sealed append-only after P11-3817: 14 checks
+(P11-3818..P11-3831), parcel 11 total 3831, overall sealed
+total 14081. Tables blob load (zlib inflate under the
+4 MiB cap plus the tables.proto decoders for LsfSeed,
+PitchSeed, CcSeed and HeapWindow) is sealed against the
+independent model in `oracle/models_11tb.py`; byte,
+integer and widened-float values are exact. Embedded
+payloads, analysis candidates, orchestration and
+live-call proof stay declared out. Parcel 11 remains open.

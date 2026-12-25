@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb sealed checks
 
-3817 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af).
+3831 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3964,3 +3964,22 @@ Total: 3817 (appended 14 after P11-3803)
 - P11-3815 frame_mid: mlow analysis frame mid
 - P11-3816 frame_neg: mlow analysis frame negative
 - P11-3817 frame_alt: mlow analysis frame alternating
+
+## Slice 11tb
+
+Total: 3831 (appended 14 after P11-3817)
+
+- P11-3818 lsf_bytes: mlow blob lsf seed bytes
+- P11-3819 lsf_packed_u32: mlow blob lsf packed uint32
+- P11-3820 lsf_floats: mlow blob lsf packed float
+- P11-3821 pitch_bytes: mlow blob pitch seed bytes
+- P11-3822 cc_bytes: mlow blob cc seed bytes
+- P11-3823 cc_sint32: mlow blob cc packed sint32
+- P11-3824 heap_window: mlow blob heap window
+- P11-3825 unknown_skip: mlow blob unknown fields skip
+- P11-3826 repeated_fields: mlow blob repeated fields
+- P11-3827 empty_defaults: mlow blob empty defaults
+- P11-3828 truncated: mlow blob truncated rejection
+- P11-3829 malformed: mlow blob malformed rejection
+- P11-3830 zlib_load: mlow blob zlib cc load
+- P11-3831 zlib_reject: mlow blob zlib rejection and cap

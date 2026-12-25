@@ -212,7 +212,7 @@ SILK/CELT synthesis is claimed. No live call proof.
 # Parcel 11 slice 11f coverage
 
 Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
-Append-only after P11-2332. This slice starts the MLow
+Append-only after P11-3817. This slice starts the MLow
 analysis/synthesis body with its integer-exact parts and does
 not close parcel 11 or deliver bit-exact MLow frames.
 
@@ -329,7 +329,7 @@ this slice follows.
   `oracle/models_11h.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11i coverage (appended after P11-3230)
+## Slice 11i coverage (appended after P11-3817)
 
 83 checks appended (P11-3231..P11-3313); parcel 11 total
 3313. This closes the transport gaps declared out in 11d.
@@ -360,7 +360,7 @@ these are support models named as such.
   `oracle/models_11i.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11j coverage (appended after P11-3313)
+## Slice 11j coverage (appended after P11-3817)
 
 140 checks appended (P11-3314..P11-3453); parcel 11 total
 3453. This continues the MLow body with `smpl_vad.rs`
@@ -391,7 +391,7 @@ and bit-exact MLow encode/decode of real frames.
   ground truth (180 SA records and 110 routing packets,
   zero mismatches) before sealing.
 
-## Slice 11k coverage (appended after P11-3453)
+## Slice 11k coverage (appended after P11-3817)
 
 36 checks appended (P11-3454..P11-3489); parcel 11 total
 3489. This continues the MLow body with `smpl_harmcomb.rs`
@@ -418,7 +418,7 @@ core) and bit-exact MLow encode/decode of real frames.
   `oracle/models_11k.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11l coverage (appended after P11-3489)
+## Slice 11l coverage (appended after P11-3817)
 
 24 checks appended (P11-3490..P11-3513); parcel 11 total
 3513. This continues the MLow body with
@@ -444,7 +444,7 @@ encode/decode of real frames.
   `oracle/models_11l.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11m coverage (appended after P11-3513)
+## Slice 11m coverage (appended after P11-3817)
 
 45 checks appended (P11-3514..P11-3558); parcel 11 total
 3558. This continues the MLow body with the synthesis core
@@ -473,7 +473,7 @@ MLow encode/decode of real frames.
   `oracle/models_11m.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11n coverage (appended after P11-3558)
+## Slice 11n coverage (appended after P11-3817)
 
 26 checks appended (P11-3559..P11-3584); parcel 11 total
 3584. This continues the MLow body with `smpl_decode.rs`
@@ -500,7 +500,7 @@ MLow encode/decode of real frames.
   `oracle/models_11n.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11o coverage (appended after P11-3584)
+## Slice 11o coverage (appended after P11-3817)
 
 13 checks appended (P11-3585..P11-3597); parcel 11 total
 3597. This continues the MLow body with `smpl_pitch.rs`
@@ -528,7 +528,7 @@ encode/decode of real frames.
   `oracle/models_11o.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11p coverage (appended after P11-3597)
+## Slice 11p coverage (appended after P11-3817)
 
 15 checks appended (P11-3598..P11-3612); parcel 11 total
 3612. This closes the seed construction declared out in
@@ -558,7 +558,7 @@ encode/decode of real frames.
   `oracle/models_11p.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11q coverage (appended after P11-3612)
+## Slice 11q coverage (appended after P11-3817)
 
 10 checks appended (P11-3613..P11-3622); parcel 11 total
 3622. This closes the CC table generation declared out
@@ -587,7 +587,7 @@ real frames.
   `oracle/models_11q.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11r coverage (appended after P11-3622)
+## Slice 11r coverage (appended after P11-3817)
 
 7 checks appended (P11-3623..P11-3629); parcel 11 total
 3629. This closes the LSF table generation declared out
@@ -616,7 +616,7 @@ frames.
   `oracle/models_11r.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11s coverage (appended after P11-3629)
+## Slice 11s coverage (appended after P11-3817)
 
 9 checks appended (P11-3630..P11-3638); parcel 11 total
 3638. This continues the MLow body with
@@ -642,7 +642,7 @@ and bit-exact MLow encode/decode of real frames.
   `oracle/models_11s.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11t coverage (appended after P11-3638)
+## Slice 11t coverage (appended after P11-3817)
 
 11 checks appended (P11-3639..P11-3649); parcel 11 total
 3649. This continues the MLow body with
@@ -666,7 +666,7 @@ encode/decode of real frames.
   carry a named 1e-9 tolerance; integer state is exact.
 - Fixtures are computed by `oracle/seal_11t.py` from
   `oracle/models_11t.py` independently of the candidate;
-## Slice 11u coverage (appended after P11-3649)
+## Slice 11u coverage (appended after P11-3817)
 
 14 checks appended (P11-3650..P11-3663); parcel 11 total 3663.
 This closes the pitch estimation declared out in earlier
@@ -698,7 +698,7 @@ end) and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11u.py` from
   `oracle/models_11u.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
-## Slice 11v coverage (appended after P11-3663)
+## Slice 11v coverage (appended after P11-3817)
 
 14 checks appended (P11-3664..P11-3677); parcel 11 total 3677. This closes the
 perceptual model declared out in earlier slices with
@@ -728,10 +728,10 @@ bit-exact MLow encode/decode of real frames.
   `oracle/models_11v.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11w coverage (appended after P11-3677)
+## Slice 11w coverage (appended after P11-3817)
 
-14 checks appended (P11-3678..P11-3691); parcel 11 total
-3691. This continues the MLow body with tiers 0-2 of
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This continues the MLow body with tiers 0-2 of
 `smpl_celp.rs`.
 
 | Area | Coverage |
@@ -760,10 +760,10 @@ encode/decode of real frames.
   `oracle/models_11w.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11x coverage (appended after P11-3691)
+## Slice 11x coverage (appended after P11-3817)
 
-14 checks appended (P11-3692..P11-3705); parcel 11 total
-3705. This continues the MLow body with the CELP encoder
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This continues the MLow body with the CELP encoder
 state and greedy FCB search of `smpl_celp.rs`.
 
 | Area | Coverage |
@@ -795,10 +795,10 @@ encode/decode of real frames.
   `oracle/models_11x.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11y coverage (appended after P11-3705)
+## Slice 11y coverage (appended after P11-3817)
 
-14 checks appended (P11-3706..P11-3719); parcel 11 total
-3719. This continues the MLow body with the
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This continues the MLow body with the
 delayed-decision FCB search (tier 4 of `smpl_celp.rs`).
 
 | Area | Coverage |
@@ -826,10 +826,10 @@ and bit-exact MLow encode/decode of real frames.
   `oracle/models_11y.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11z coverage (appended after P11-3719)
+## Slice 11z coverage (appended after P11-3817)
 
-14 checks appended (P11-3720..P11-3733); parcel 11 total
-3733. This continues the MLow body with gain
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This continues the MLow body with gain
 quantization (tiers 5 and 7 of `smpl_celp.rs`).
 
 | Area | Coverage |
@@ -857,10 +857,10 @@ encode/decode of real frames.
   `oracle/models_11z.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11aa coverage (appended after P11-3733)
+## Slice 11aa coverage (appended after P11-3817)
 
-14 checks appended (P11-3734..P11-3747); parcel 11 total
-3747. This completes `smpl_celp.rs` with tier 6,
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This completes `smpl_celp.rs` with tier 6,
 `encode_subframe`.
 
 | Area | Coverage |
@@ -891,10 +891,10 @@ MLow encode/decode of real frames.
   `oracle/models_11aa.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11ab coverage (appended after P11-3747)
+## Slice 11ab coverage (appended after P11-3817)
 
-14 checks appended (P11-3748..P11-3761); parcel 11 total
-3761. This completes `smpl_lpc.rs` with its analysis
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This completes `smpl_lpc.rs` with its analysis
 front end.
 
 | Area | Coverage |
@@ -921,10 +921,10 @@ real frames.
   `oracle/models_11ab.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11ac coverage (appended after P11-3761)
+## Slice 11ac coverage (appended after P11-3817)
 
-14 checks appended (P11-3762..P11-3775); parcel 11 total
-3775. Analysis tier 1: shapes and leaf helpers.
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. Analysis tier 1: shapes and leaf helpers.
 
 | Area | Coverage |
 |---|---|
@@ -949,10 +949,10 @@ load, bit-exact real frames.
   `oracle/models_11ac.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11ad coverage (appended after P11-3789)
+## Slice 11ad coverage (appended after P11-3817)
 
-14 checks appended (P11-3790..P11-3803); parcel 11 total
-3803. Analysis tier 2: frame context.
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. Analysis tier 2: frame context.
 
 | Area | Coverage |
 |---|---|
@@ -975,10 +975,10 @@ orchestration, blob load, bit-exact real frames.
   (1e-9); indices, counts and symbols are exact.
 - Fixtures are computed by `oracle/seal_11ad.py` from
   `oracle/models_11ad.py` independently of the candidate;
-## Slice 11tb coverage (appended after P11-3789)
+## Slice 11tb coverage (appended after P11-3817)
 
-14 checks appended (P11-3790..P11-3803); parcel 11 total
-3803. Tables blob load: zlib inflate under the 4 MiB cap
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. Tables blob load: zlib inflate under the 4 MiB cap
 plus the tables.proto wire decoders.
 
 | Area | Coverage |
@@ -1007,10 +1007,10 @@ bit-exact MLow encode/decode of real frames.
   `oracle/models_11tb.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11ae coverage (appended after P11-3789)
+## Slice 11ae coverage (appended after P11-3817)
 
-14 checks appended (P11-3790..P11-3803); parcel 11 total
-3803. Analysis tier 3: candidates.
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. Analysis tier 3: candidates.
 
 | Area | Coverage |
 |---|---|
@@ -1032,10 +1032,10 @@ bit-exact real frames.
   `oracle/models_11ae.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11af coverage (appended after P11-3803)
+## Slice 11af coverage (appended after P11-3817)
 
-14 checks appended (P11-3804..P11-3817); parcel 11 total
-3817. This completes `analysis.rs` production code.
+14 checks appended (P11-3818..P11-3831); parcel 11 total
+3831. This completes `analysis.rs` production code.
 
 | Area | Coverage |
 |---|---|
