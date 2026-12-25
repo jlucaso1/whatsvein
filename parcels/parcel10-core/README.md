@@ -171,3 +171,18 @@ decode with stream split and remainder), `mediaconn_refresh.blood`
 restores, eviction candidates, `SessionCheckoutBackend` service
 effect with memory layer). Real HTTP transport and client
 orchestration stay out.
+
+Slice 10m adds registry storage, the identity continuity
+journal and backend I/O pure models: `registry_topology.blood`
+(member index, topology change log, group and DM memo validity),
+`registry_storage.blood` (registry cache write decisions,
+durable row reads and selection, error classification,
+`RegistryStore` service effect with memory layer),
+`identity_journal.blood` (append through changing guards,
+snapshot, unchanged replay, compaction, checked primary change),
+`backend_io.blood` (load/save/delete batch semantics, typed
+device-list batches, account types, flush ordering,
+`BackendIo` service effect with memory layer), and
+`backend_chaos.blood` (chaos action table, failure selection,
+gate release). Real SQLite, client orchestration and real HTTP
+transport stay out.

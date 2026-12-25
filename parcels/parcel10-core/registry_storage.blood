@@ -1,0 +1,643 @@
+namespace parcel10_core
+
+// Device registry cache and durable-read decisions, plus the
+// registry store effect. Topology and memo validity live in
+// registry_topology.blood.
+
+// --- Registry cache decisions ---
+
+pub struct RegistryCache {
+    pub entries: Vec<(str, DeviceListRecord)>,
+    pub suppressed: Vec<str>,
+    pub topology: DeviceTopology,
+    pub custom: bool,
+}
+
+pub fn registry_cache_new(custom: bool) -> RegistryCache {
+    RegistryCache {
+        entries: [], suppressed: [],
+        topology: device_topology_new(), custom,
+    }
+}
+
+priv fn registry_cache_set(
+    cache: RegistryCache, key: str,
+    record: DeviceListRecord) -> RegistryCache {
+    let out = cache.clone()
+    let found = false
+    for i in 0..out.entries.len() {
+        if out.entries[i].0 == key {
+            out.entries[i] = (key.clone(), record.clone())
+            found = true
+        }
+    }
+    if !found {
+        out.entries.push((key.clone(), record.clone()))
+    }
+    let kept: Vec<str> = []
+    for item in out.suppressed {
+        if item != key {
+            kept.push(item.clone())
+        }
+    }
+    out.suppressed = kept
+    out
+}
+
+priv fn registry_cache_remove(
+    cache: RegistryCache, key: str) -> RegistryCache {
+    let out = cache.clone()
+    let kept: Vec<(str, DeviceListRecord)> = []
+    for entry in out.entries {
+        if entry.0 != key {
+            kept.push(entry.clone())
+        }
+    }
+    out.entries = kept
+    out
+}
+
+pub fn registry_cache_get(
+    cache: RegistryCache, key: str) -> Option<DeviceListRecord> {
+    if cache.suppressed.contains(key.clone()) {
+        return Option.None
+    }
+    for entry in cache.entries {
+        if entry.0 == key {
+            return Option.Some(entry.1.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct RegistryWriteOutcome {
+    pub cache: RegistryCache,
+    pub confirmed: bool,
+}
+
+// Write a record and log the touched users only after the
+// cache write confirms. A failed guarded insert records
+// nothing, so the caller can retry or abort.
+pub fn registry_cache_try_insert(
+    cache: RegistryCache, key: str, record: DeviceListRecord,
+    touched: MemberIndex, write_confirmed: bool)
+    -> RegistryWriteOutcome {
+    if !write_confirmed {
+        return RegistryWriteOutcome { cache: cache.clone(), confirmed: false }
+    }
+    let out = registry_cache_set(cache, key, record)
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    RegistryWriteOutcome { cache: out, confirmed: true }
+}
+
+// Fallible batch insert: every row is attempted, failed
+// positions and the first failure are reported, and topology
+// recording stays with the caller.
+pub struct RegistryBatchOutcome {
+    pub cache: RegistryCache,
+    pub failed: Vec<u64>,
+    pub first_failure: Option<u64>,
+}
+
+pub fn registry_cache_try_insert_batch(
+    cache: RegistryCache,
+    records: Vec<(str, DeviceListRecord)>,
+    confirmed: Vec<bool>) -> RegistryBatchOutcome {
+    let out = cache.clone()
+    let failed: Vec<u64> = []
+    let first_failure: Option<u64> = Option.None
+    for i in 0..records.len() {
+        if i < confirmed.len() && confirmed[i] {
+            out = registry_cache_set(
+                out, records[i].0.clone(), records[i].1.clone())
+        } else {
+            failed.push(i)
+            if first_failure.is_none() {
+                first_failure = Option.Some(i)
+            }
+        }
+    }
+    RegistryBatchOutcome { cache: out, failed, first_failure }
+}
+
+// Cache-only eviction with no topology record; a failed
+// eviction suppresses the key so the stale entry is not served
+// until a confirmed replacement or deletion lands.
+pub fn registry_cache_try_evict(
+    cache: RegistryCache, key: str,
+    evict_confirmed: bool) -> RegistryWriteOutcome {
+    if evict_confirmed {
+        return RegistryWriteOutcome {
+            cache: registry_cache_remove(cache, key),
+            confirmed: true,
+        }
+    }
+    let out = cache.clone()
+    if !out.suppressed.contains(key.clone()) {
+        out.suppressed.push(key.clone())
+    }
+    RegistryWriteOutcome { cache: out, confirmed: false }
+}
+
+// Invalidate and record, in that order; the fallible form
+// records only after the removal confirms.
+pub fn registry_cache_invalidate(
+    cache: RegistryCache, key: str) -> RegistryCache {
+    let out = registry_cache_remove(cache, key.clone())
+    out.topology = device_topology_record(
+        out.topology.clone(),
+        member_index_from_fingerprints([registry_key_fingerprint(key)]),
+        TopologyTouch.Data)
+    out
+}
+
+pub fn registry_cache_try_invalidate(
+    cache: RegistryCache, key: str, touched: MemberIndex,
+    evict_confirmed: bool) -> RegistryWriteOutcome {
+    if !evict_confirmed {
+        return RegistryWriteOutcome { cache: cache.clone(), confirmed: false }
+    }
+    let out = registry_cache_remove(cache, key)
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    RegistryWriteOutcome { cache: out, confirmed: true }
+}
+
+// Record one invalidation without touching the cache, for a
+// durable delete whose cache removal stayed unconfirmed.
+pub fn registry_cache_record_invalidation(
+    cache: RegistryCache, touched: MemberIndex) -> RegistryCache {
+    let out = cache.clone()
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    out
+}
+
+// Unguarded publication: a failed host set evicts the key, and
+// suppresses it when that eviction also fails; topology records
+// either way, because the answer changed or became unprovable.
+pub fn registry_cache_insert_published(
+    cache: RegistryCache, key: str, record: DeviceListRecord,
+    touched: MemberIndex, set_confirmed: bool,
+    evict_confirmed: bool) -> RegistryWriteOutcome {
+    if set_confirmed {
+        let out = registry_cache_set(cache, key, record)
+        out.topology = device_topology_record(
+            out.topology.clone(), touched, TopologyTouch.Data)
+        return RegistryWriteOutcome { cache: out, confirmed: true }
+    }
+    let evicted = registry_cache_try_evict(cache, key, evict_confirmed)
+    let out = evicted.cache
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    RegistryWriteOutcome { cache: out, confirmed: false }
+}
+
+pub fn registry_cache_invalidate_published(
+    cache: RegistryCache, key: str, touched: MemberIndex,
+    delete_confirmed: bool) -> RegistryWriteOutcome {
+    if delete_confirmed {
+        let out = registry_cache_remove(cache, key)
+        out.topology = device_topology_record(
+            out.topology.clone(), touched, TopologyTouch.Data)
+        return RegistryWriteOutcome { cache: out, confirmed: true }
+    }
+    let out = cache.clone()
+    if !out.suppressed.contains(key.clone()) {
+        out.suppressed.push(key.clone())
+    }
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    RegistryWriteOutcome { cache: out, confirmed: false }
+}
+
+// Every key is evicted before the batch is logged as one
+// topology change.
+pub fn registry_cache_invalidate_batch(
+    cache: RegistryCache, keys: Vec<str>,
+    touched: MemberIndex) -> RegistryCache {
+    let out = cache.clone()
+    for key in keys {
+        out = registry_cache_remove(out, key)
+    }
+    out.topology = device_topology_record(
+        out.topology.clone(), touched, TopologyTouch.Data)
+    out
+}
+
+// Fill the local tier from the durable row without changing
+// topology; custom stores receive authoritative writes only.
+pub fn registry_cache_promote(
+    cache: RegistryCache, key: str,
+    record: DeviceListRecord) -> RegistryCache {
+    registry_cache_set(cache, key, record)
+}
+
+// A deterministic stand-in fingerprint for a registry key, for
+// callers that record a single key. The oracle hashes with a
+// process-local seed; the model keeps the mapping explicit and
+// stable so checks can pin it.
+pub fn registry_key_fingerprint(key: str) -> u64 {
+    let hash: u64 = 1469598103934665603
+    for byte in bytes_of_str(key) {
+        hash = (hash ^ byte.to_u64()) * 1099511628211
+    }
+    hash
+}
+
+pub fn registry_cache_summary(cache: RegistryCache) -> str {
+    let out = "keys="
+    for i in 0..cache.entries.len() {
+        if i != 0 {
+            out.push(",")
+        }
+        out.push(cache.entries[i].0.clone())
+        out.push(":${cache.entries[i].1.devices.len()}")
+    }
+    out.push(";suppressed=")
+    for i in 0..cache.suppressed.len() {
+        if i != 0 {
+            out.push(",")
+        }
+        out.push(cache.suppressed[i].clone())
+    }
+    out.push(";")
+    out.push(device_topology_summary(cache.topology))
+    out
+}
+
+// --- Durable reads ---
+
+// Typed classification for backend errors in logs: only the
+// variant, and for I/O the OS kind, are formatted. The model
+// takes the kind as an explicit label.
+pub fn store_error_classification(
+    error: StoreError, io_kind: Option<str>) -> str {
+    match error {
+        StoreError.Io(_) => match io_kind {
+            Option.Some(kind) => "io (${kind})",
+            Option.None => "io (Other)",
+        },
+        StoreError.Serialization(_) => "serialization",
+        StoreError.Validation(_) => "validation",
+        StoreError.InvalidMessageSecret(_) => "invalid stored secret",
+        StoreError.Connection(_) => "connection",
+        StoreError.Database(_) => "database",
+        StoreError.RetriesExhausted(_, _, _) => "database contention",
+        StoreError.Migration(_) => "migration",
+        StoreError.InvalidConfig(_) => "invalid config",
+        StoreError.DeviceNotFound(_) => "device not found",
+    }
+}
+
+pub enum RegistryReadKind {
+    Single(bool, bool),
+    Batch,
+}
+
+pub fn RegistryReadKind.code(kind: RegistryReadKind) -> str {
+    match kind {
+        RegistryReadKind.Single(_, _) => "Single",
+        RegistryReadKind.Batch => "Batch",
+    }
+}
+
+// One durable read answer per key: a record, an absent row, or
+// a failure carrying its log classification.
+pub enum DurableRowAnswer {
+    Row(DeviceListRecord),
+    Absent,
+    Failed(str),
+}
+
+pub struct DurableReadOutcome {
+    pub records: Vec<DeviceListRecord>,
+    pub promoted: Vec<str>,
+    pub error: Option<str>,
+    pub warnings: Vec<str>,
+}
+
+// Select durable rows: single reads take the first usable row
+// in key order, checked reads propagate a failure instead of
+// falling through, unchecked failures warn and continue, empty
+// records count only when included, and batch reads keep every
+// usable row. Selected rows promote into the local cache tier.
+pub fn durable_read_select(
+    answers: Vec<DurableRowAnswer>, kind: RegistryReadKind,
+    fill: bool) -> DurableReadOutcome {
+    let records: Vec<DeviceListRecord> = []
+    let warnings: Vec<str> = []
+    let include_empty = match kind {
+        RegistryReadKind.Single(empty, _) => empty,
+        RegistryReadKind.Batch => false,
+    }
+    match kind {
+        RegistryReadKind.Batch => {
+            for answer in answers {
+                match answer {
+                    DurableRowAnswer.Row(record) => {
+                        if !record.devices.is_empty() {
+                            records.push(record.clone())
+                        }
+                    },
+                    DurableRowAnswer.Absent => {},
+                    DurableRowAnswer.Failed(message) => {
+                        return DurableReadOutcome {
+                            records: [], promoted: [],
+                            error: Option.Some(message.clone()),
+                            warnings,
+                        }
+                    },
+                }
+            }
+        },
+        RegistryReadKind.Single(_, checked) => {
+            let done = false
+            for answer in answers {
+                if !done {
+                    match answer {
+                        DurableRowAnswer.Row(record) => {
+                            if include_empty
+                                || !record.devices.is_empty() {
+                                records.push(record.clone())
+                                done = true
+                            }
+                        },
+                        DurableRowAnswer.Absent => {},
+                        DurableRowAnswer.Failed(message) => {
+                            if checked {
+                                return DurableReadOutcome {
+                                    records: [], promoted: [],
+                                    error: Option.Some(message.clone()),
+                                    warnings,
+                                }
+                            }
+                            warnings.push(message.clone())
+                        },
+                    }
+                }
+            }
+        },
+    }
+    let promoted: Vec<str> = []
+    if fill {
+        for record in records {
+            promoted.push(record.user.clone())
+        }
+    }
+    DurableReadOutcome {
+        records, promoted, error: Option.None, warnings,
+    }
+}
+
+// Durable row selection over owned rows: selected positions
+// index the rows for the record chosen under any alias.
+pub struct DurableRowSelection {
+    pub rows: Vec<DeviceListRecord>,
+    pub selected: Vec<Option<u64>>,
+}
+
+pub fn durable_row_selection_get(
+    selection: DurableRowSelection,
+    position: u64) -> Option<DeviceListRecord> {
+    if position >= selection.selected.len() {
+        return Option.None
+    }
+    match selection.selected[position] {
+        Option.Some(index) => {
+            if index < selection.rows.len() {
+                Option.Some(selection.rows[index].clone())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Pick, per lookup, the first alias with a durable row.
+pub fn durable_rows_select(
+    rows: Vec<DeviceListRecord>,
+    lookups: Vec<Vec<str>>) -> DurableRowSelection {
+    let selected: Vec<Option<u64>> = []
+    for keys in lookups {
+        let found: Option<u64> = Option.None
+        for key in keys {
+            if found.is_none() {
+                for i in 0..rows.len() {
+                    if found.is_none() && rows[i].user == key {
+                        found = Option.Some(i)
+                    }
+                }
+            }
+        }
+        selected.push(found)
+    }
+    DurableRowSelection { rows: rows.clone(), selected }
+}
+
+// The primary device always exists; companions need a record.
+pub fn registry_has_device(
+    record: Option<DeviceListRecord>, device_id: u16) -> bool {
+    if device_id == 0 {
+        return true
+    }
+    match record {
+        Option.Some(found) => {
+            for device in found.devices {
+                if DeviceInfo.device_id(device) == device_id {
+                    return true
+                }
+            }
+            false
+        },
+        Option.None => false,
+    }
+}
+
+// --- Registry store effect ---
+
+pub service RegistryStore {
+    fn get_devices(user: str) -> Option<DeviceListRecord>
+        fails { StoreError };
+    fn get_devices_batch(users: Vec<str>) -> Vec<DeviceListRecord>
+        fails { StoreError };
+    fn update_device_list(record: DeviceListRecord)
+        fails { StoreError };
+    fn delete_devices(user: str) fails { StoreError };
+}
+
+pub struct RegistryStoreScript {
+    pub rows: Vec<DeviceListRecord>,
+    pub failure: Option<str>,
+    pub calls: Vec<str>,
+}
+
+pub fn registry_store_memory(
+    rows: Vec<DeviceListRecord>, failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<RegistryStoreScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(RegistryStoreScript {
+        rows: rows.clone(), failure: failure.clone(), calls: [],
+    }))
+}
+
+pub fn registry_store_calls(
+    cell: std.sync.Shared<std.sync.Mutex<RegistryStoreScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub layer RegistryStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<RegistryStoreScript>>,
+): RegistryStore {
+    fn get_devices(user: str) -> Option<DeviceListRecord>
+        fails { StoreError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push("get:${user}")
+            let found: Option<DeviceListRecord> = Option.None
+            for row in script.rows {
+                if row.user == user {
+                    found = Option.Some(row.clone())
+                }
+            }
+            (found, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail StoreError.Database(
+                message.clone()),
+            Option.None => outcome.0.clone(),
+        }
+    }
+
+    fn get_devices_batch(users: Vec<str>) -> Vec<DeviceListRecord>
+        fails { StoreError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push("batch:${users.len()}")
+            let found: Vec<DeviceListRecord> = []
+            for user in users {
+                for row in script.rows {
+                    if row.user == user {
+                        found.push(row.clone())
+                    }
+                }
+            }
+            (found, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail StoreError.Database(
+                message.clone()),
+            Option.None => outcome.0.clone(),
+        }
+    }
+
+    fn update_device_list(record: DeviceListRecord)
+        fails { StoreError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls.push("update:${record.user}")
+            if script.failure.is_none() {
+                let replaced = false
+                for i in 0..script.rows.len() {
+                    if script.rows[i].user == record.user {
+                        script.rows[i] = record.clone()
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    script.rows.push(record.clone())
+                }
+            }
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail StoreError.Database(
+                message.clone()),
+            Option.None => {},
+        }
+    }
+
+    fn delete_devices(user: str) fails { StoreError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls.push("delete:${user}")
+            if script.failure.is_none() {
+                let kept: Vec<DeviceListRecord> = []
+                for row in script.rows {
+                    if row.user != user {
+                        kept.push(row.clone())
+                    }
+                }
+                script.rows = kept
+            }
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail StoreError.Database(
+                message.clone()),
+            Option.None => {},
+        }
+    }
+}
+
+// Read durable rows through the effect and promote the
+// selection into the cache. Empty keys read nothing.
+pub fn registry_read_rows_run(
+    cache: RegistryCache, keys: Vec<str>, kind: RegistryReadKind)
+    -> (RegistryCache, Vec<DeviceListRecord>)
+    needs { RegistryStore } fails { StoreError } {
+    if keys.is_empty() {
+        return (cache.clone(), [] )
+    }
+    let answers: Vec<DurableRowAnswer> = []
+    match kind {
+        RegistryReadKind.Batch => {
+            let rows = RegistryStore.get_devices_batch(keys.clone())?
+            for row in rows {
+                answers.push(DurableRowAnswer.Row(row.clone()))
+            }
+        },
+        RegistryReadKind.Single(_, checked) => {
+            for key in keys {
+                let answer = try {
+                    match RegistryStore.get_devices(key.clone())? {
+                        Option.Some(record) =>
+                            DurableRowAnswer.Row(record.clone()),
+                        Option.None => DurableRowAnswer.Absent,
+                    }
+                } catch {
+                    e => DurableRowAnswer.Failed(
+                        store_error_classification(e, Option.None))
+                }
+                answers.push(answer.clone())
+                if checked {
+                    match answer {
+                        DurableRowAnswer.Failed(_) => {
+                            let selected = durable_read_select(
+                                answers.clone(), kind.clone(), true)
+                            match selected.error {
+                                Option.Some(message) => {
+                                    fail StoreError.Database(
+                                        message.clone())
+                                },
+                                Option.None => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+        },
+    }
+    let selected = durable_read_select(answers, kind, true)
+    match selected.error {
+        Option.Some(message) => {
+            fail StoreError.Database(message.clone())
+        },
+        Option.None => {},
+    }
+    let out = cache.clone()
+    for record in selected.records {
+        out = registry_cache_promote(
+            out, record.user.clone(), record.clone())
+    }
+    (out, selected.records.clone())
+}
