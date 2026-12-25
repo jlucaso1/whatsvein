@@ -1,0 +1,236 @@
+namespace parcel11_voip
+
+// MLow contour heap window (slice 11p): smpl_mem.rs
+// complete. The pitch lag/contour window built from the
+// seed at the fixed WASM addresses the pitch decode reads,
+// plus the region readers with zero-fill outside the
+// window. Blob load and the test-only JSON parser stay
+// out; the seed fields are explicit inputs.
+
+pub const SMPL_G_CLK: u64 = 12188072
+pub const SMPL_G_PITCH: u64 = 12178296
+pub const SMPL_PCFG: u64 = 12210348
+pub const SMPL_HDR_CONTOUR_MAP: u64 = 949264
+pub const SMPL_HDR_LAG_CDF: u64 = 12232624
+pub const SMPL_HDR_FRAC_BASE: u64 = 12233150
+pub const SMPL_HDR_DELTA_CDF: u64 = 12235070
+pub const SMPL_DELTA_BOUNDS_ADDR: u64 = 950000
+pub const SMPL_NUM_CONTOURS: u64 = 217
+
+pub struct SmplMemRegion {
+    pub base: u64,
+    pub data: Vec<u8>,
+}
+
+pub struct SmplMem {
+    pub regions: Vec<SmplMemRegion>,
+    pub g_cc: u64,
+    pub g_nrg: u64,
+    pub g_pitch: u64,
+    pub g_clk: u64,
+}
+
+pub struct SmplCdfBytes {
+    pub present: bool,
+    pub data: Vec<u8>,
+}
+
+priv fn smpl_mem_push_i32(
+    move out: Vec<u8>, v: i64) -> Vec<u8> {
+    let u = v & 4294967295
+    out.push((u & 255).to_u8())
+    out.push(((u >> 8) & 255).to_u8())
+    out.push(((u >> 16) & 255).to_u8())
+    out.push(((u >> 24) & 255).to_u8())
+    out
+}
+
+priv fn smpl_mem_push_u32(
+    move out: Vec<u8>, v: u64) -> Vec<u8> {
+    smpl_mem_push_i32(move out, v.to_i64())
+}
+
+priv fn smpl_mem_u16_bytes(values: Vec<u64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in values {
+        out.push((v & 255).to_u8())
+        out.push(((v >> 8) & 255).to_u8())
+    }
+    out
+}
+
+priv fn smpl_mem_flatten(
+    rows: Vec<Vec<u64>>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for row in rows {
+        for v in row {
+            out.push(v)
+        }
+    }
+    out
+}
+
+// Build the pitch lag/contour window from the seed at the
+// fixed addresses.
+pub fn smpl_build_mem(seed: SmplPitchSeed) -> SmplMem {
+    let w = smpl_pitch_seed_contour_window(seed)
+    let regions: Vec<SmplMemRegion> = []
+
+    let r0: Vec<u8> = []
+    for c in 0..w.records_lags.len() {
+        let lags = w.records_lags[c].clone()
+        let seglens = w.records_seglens[c].clone()
+        for i in 0..8 {
+            let v: i64 = 0
+            if i < lags.len() {
+                v = lags[i]
+            }
+            r0 = smpl_mem_push_i32(move r0, v)
+        }
+        for i in 0..8 {
+            let v: i64 = 0
+            if i < seglens.len() {
+                v = seglens[i]
+            }
+            r0 = smpl_mem_push_i32(move r0, v)
+        }
+        r0 = smpl_mem_push_i32(move r0, lags.len().to_i64())
+    }
+    r0 = smpl_mem_push_u32(move r0, 187)
+    let header: Vec<u64> = [
+        SMPL_NUM_CONTOURS, SMPL_HDR_CONTOUR_MAP,
+        SMPL_HDR_LAG_CDF, SMPL_HDR_FRAC_BASE,
+        949536, SMPL_DELTA_BOUNDS_ADDR, 950422,
+        SMPL_HDR_DELTA_CDF,
+    ]
+    for hdr in header {
+        r0 = smpl_mem_push_u32(move r0, hdr)
+    }
+    regions.push(SmplMemRegion {
+        base: SMPL_PCFG + 7480,
+        data: r0,
+    })
+    regions.push(SmplMemRegion {
+        base: SMPL_HDR_LAG_CDF,
+        data: smpl_mem_u16_bytes(w.lag_cdf.clone()),
+    })
+    regions.push(SmplMemRegion {
+        base: SMPL_HDR_FRAC_BASE,
+        data: smpl_mem_u16_bytes(
+            smpl_mem_flatten(w.frac_cmfs.clone())),
+    })
+    regions.push(SmplMemRegion {
+        base: SMPL_HDR_DELTA_CDF,
+        data: smpl_mem_u16_bytes(
+            smpl_mem_flatten(w.delta_cmfs.clone())),
+    })
+    regions.push(SmplMemRegion {
+        base: SMPL_HDR_CONTOUR_MAP,
+        data: w.contour_map.clone(),
+    })
+    let bounds: Vec<u8> = []
+    for p in w.firstblock_range {
+        bounds.push((p[0] & 255).to_u8())
+        bounds.push((p[1] & 255).to_u8())
+    }
+    bounds.push(0)
+    bounds.push(0)
+    regions.push(SmplMemRegion {
+        base: SMPL_DELTA_BOUNDS_ADDR,
+        data: bounds,
+    })
+    SmplMem {
+        regions: regions,
+        g_cc: 0,
+        g_nrg: 0,
+        g_pitch: SMPL_G_PITCH,
+        g_clk: SMPL_G_CLK,
+    }
+}
+
+priv fn smpl_mem_region_index(
+    mem: SmplMem, addr: u64, n: u64) -> i64 {
+    for i in 0..mem.regions.len() {
+        let r = mem.regions[i]
+        if addr >= r.base
+            && (addr - r.base) + n <= r.data.len() {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+pub fn smpl_mem_u8(mem: SmplMem, addr: u64) -> u64 {
+    let a = addr & 4294967295
+    let idx = smpl_mem_region_index(mem.clone(), a, 1)
+    if idx < 0 {
+        return 0
+    }
+    let r = mem.regions[idx.to_u64()]
+    r.data[(a - r.base)].to_u64()
+}
+
+pub fn smpl_mem_u16(mem: SmplMem, addr: u64) -> u64 {
+    let a = addr & 4294967295
+    let idx = smpl_mem_region_index(mem.clone(), a, 2)
+    if idx < 0 {
+        return 0
+    }
+    let r = mem.regions[idx.to_u64()]
+    let off = a - r.base
+    r.data[off].to_u64() + r.data[off + 1].to_u64() * 256
+}
+
+pub fn smpl_mem_i16(mem: SmplMem, addr: u64) -> i64 {
+    let v = smpl_mem_u16(mem, addr).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+pub fn smpl_mem_u32(mem: SmplMem, addr: u64) -> u64 {
+    let a = addr & 4294967295
+    let idx = smpl_mem_region_index(mem.clone(), a, 4)
+    if idx < 0 {
+        return 0
+    }
+    let r = mem.regions[idx.to_u64()]
+    let off = a - r.base
+    r.data[off].to_u64()
+        + r.data[off + 1].to_u64() * 256
+        + r.data[off + 2].to_u64() * 65536
+        + r.data[off + 3].to_u64() * 16777216
+}
+
+pub fn smpl_mem_i32(mem: SmplMem, addr: u64) -> i64 {
+    let v = smpl_mem_u32(mem, addr).to_i64()
+    if v >= 2147483648 { v - 4294967296 } else { v }
+}
+
+// Materialize the n-entry cumulative u16 CDF at addr;
+// entries outside the window read as 0.
+pub fn smpl_mem_cdf_at(
+    mem: SmplMem, addr: u64, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n {
+        out.push(smpl_mem_u16(
+            mem.clone(), (addr + i * 2) & 4294967295))
+    }
+    out
+}
+
+// Raw CDF bytes when the whole window sits inside one
+// region; absent at a boundary or out of range.
+pub fn smpl_mem_cdf_bytes(
+    mem: SmplMem, addr: u64, n: u64) -> SmplCdfBytes {
+    let a = addr & 4294967295
+    let idx = smpl_mem_region_index(mem.clone(), a, n * 2)
+    if idx < 0 {
+        return SmplCdfBytes { present: false, data: [] }
+    }
+    let r = mem.regions[idx.to_u64()]
+    let off = a - r.base
+    let out: Vec<u8> = []
+    for i in 0..n * 2 {
+        out.push(r.data[off + i])
+    }
+    SmplCdfBytes { present: true, data: out }
+}
