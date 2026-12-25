@@ -1,0 +1,73 @@
+namespace parcel11_voip
+
+// MLow PCM quality metrics (slice 11an): RMS and
+// delay-aligned Pearson correlation against a reference
+// decode, mirroring the oracle quality harness.
+
+pub fn mlow_pcm_rms(x: Vec<f64>) -> f64 {
+    if x.len() == 0 {
+        return 0.0
+    }
+    let ss: f64 = 0.0
+    for v in x {
+        ss += v * v
+    }
+    std.f64.sqrt(ss / x.len().to_f64())
+}
+
+pub fn mlow_pcm_corr_at_lag(
+    refp: Vec<f64>, out: Vec<f64>, lag: u64) -> f64 {
+    let n: u64 = 0
+    if refp.len() > lag {
+        n = refp.len() - lag
+    }
+    if out.len() < n {
+        n = out.len()
+    }
+    if n < 16 {
+        return 0.0
+    }
+    let mr: f64 = 0.0
+    let mo: f64 = 0.0
+    for i in 0..n {
+        mr += refp[lag + i]
+        mo += out[i]
+    }
+    mr = mr / n.to_f64()
+    mo = mo / n.to_f64()
+    let sxy: f64 = 0.0
+    let sxx: f64 = 0.0
+    let syy: f64 = 0.0
+    for i in 0..n {
+        let dr = refp[lag + i] - mr
+        let dz = out[i] - mo
+        sxy += dr * dz
+        sxx += dr * dr
+        syy += dz * dz
+    }
+    if sxx < 0.000000000001 || syy < 0.000000000001 {
+        return 0.0
+    }
+    sxy / std.f64.sqrt(sxx * syy)
+}
+
+pub struct MlowPcmCorr {
+    pub lag: u64,
+    pub corr: f64,
+}
+
+pub fn mlow_pcm_best_delay_corr(
+    refp: Vec<f64>, out: Vec<f64>,
+    max_lag: u64) -> MlowPcmCorr {
+    let best_lag: u64 = 0
+    let best: f64 = -2.0
+    for lag in 0..max_lag + 1 {
+        let c = mlow_pcm_corr_at_lag(
+            refp.clone(), out.clone(), lag)
+        if c > best {
+            best = c
+            best_lag = lag
+        }
+    }
+    MlowPcmCorr { lag: best_lag, corr: best }
+}
