@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac sealed checks
 
-3761 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab).
+3775 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3888,3 +3888,22 @@ Total: 3761 (appended 14 after P11-3747)
 - P11-3759 interpol0: mlow lpc interpol idx0 reset
 - P11-3760 interpol1: mlow lpc interpol idx1 prev
 - P11-3761 stabilize: mlow lpc stabilize
+
+## Slice 11ac
+
+Total: 3775 (appended 14 after P11-3761)
+
+- P11-3762 pulse: mlow analysis pulse params
+- P11-3763 pulse_empty: mlow analysis pulse params empty
+- P11-3764 pulse_dense: mlow analysis pulse sign batches
+- P11-3765 pulse_big: mlow analysis pulse magnitude runs
+- P11-3766 autocorr: mlow analysis autocorr
+- P11-3767 rate_zero: mlow analysis rate gains zero
+- P11-3768 rate_small: mlow analysis rate gains small
+- P11-3769 rate_one: mlow analysis rate gains one
+- P11-3770 silent: mlow analysis silent internal
+- P11-3771 silent_varied: mlow analysis silent varied lens
+- P11-3772 residual: mlow analysis residual subfr
+- P11-3773 interpol_search: mlow analysis lsf interpol search
+- P11-3774 perc_wght: mlow analysis perc corrs wght
+- P11-3775 shapes: mlow analysis shapes constants

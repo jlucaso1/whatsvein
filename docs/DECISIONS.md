@@ -2763,3 +2763,14 @@ subframe runner, voiced/unvoiced candidates,
 decoder/encoder orchestration, the tables blob load,
 and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11ac sealed: 14 checks appended
+
+Slice 11ac sealed append-only after P11-3761: 14 checks
+(P11-3762..P11-3775), parcel 11 total 3775, overall sealed
+total 14025. Analysis shapes and leaf helpers are sealed
+against the independent model in `oracle/models_11ac.py`
+with the named tolerance ANALYSIS_TOL (1e-9); counts,
+runs, symbols and indices are exact. Frame context,
+candidates, analyze entry points, orchestration, blob
+load and live-call proof stay declared out. Parcel 11
+remains open.
