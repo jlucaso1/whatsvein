@@ -1,0 +1,266 @@
+namespace parcel11_voip
+
+// MLow voiced/unvoiced classifier (slice 11g):
+// smpl_signal_mode.rs complete. State is an explicit value;
+// float paths ride in f64 where the oracle uses f32.
+
+pub const SMPL_VUV_BIAS: f64 = -0.13
+pub const SMPL_VUV_HYST: f64 = 0.05
+pub const SMPL_VUV_TRANSITION_IX: u64 = 85
+pub const SMPL_HARMONICITY_UNDEF: f64 = -10000.0
+
+pub fn smpl_vuv_weights() -> Vec<f64> {
+    [1.0, 0.5, 0.5, 0.7, 0.3]
+}
+
+pub struct SmplVuvMode {
+    pub nrg_lo_bgn: f64,
+    pub nrg_hi_bgn: f64,
+    pub voicing_prev: f64,
+    pub last_lag_prev: f64,
+}
+
+pub fn smpl_vuv_mode_default() -> SmplVuvMode {
+    SmplVuvMode {
+        nrg_lo_bgn: 0.0,
+        nrg_hi_bgn: 0.0,
+        voicing_prev: 0.0,
+        last_lag_prev: 0.0,
+    }
+}
+
+pub struct SmplSignalModeOutcome {
+    pub voicing_strength: f64,
+    pub vuv: SmplVuvMode,
+}
+
+pub struct SmplHarmonicityOutcome {
+    pub value: f64,
+    pub cache: Vec<f64>,
+}
+
+pub fn smpl_sigmoid(x: f64) -> f64 {
+    if x > 80.0 {
+        return 1.0
+    }
+    if x < -80.0 {
+        return 0.0
+    }
+    1.0 / (1.0 + std.f64.exp(-x))
+}
+
+pub fn smpl_inv_sigmoid(x: f64) -> f64 {
+    -std.f64.ln(1.0 / x - 1.0)
+}
+
+pub fn smpl_dot_prod(a: Vec<f64>, b: Vec<f64>, l: u64) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..l {
+        s = s + a[i] * b[i]
+    }
+    s
+}
+
+pub fn smpl_sum_vec(x: Vec<f64>, l: u64) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..l {
+        s = s + x[i]
+    }
+    s
+}
+
+priv fn recompute_harmonicity(
+    harm_hz: f64,
+    inv_f2_step_hz: f64,
+    f2w: Vec<f64>,
+) -> f64 {
+    let harm_width = harm_hz * inv_f2_step_hz
+    let harm_strength: f64 = 0.1
+    if harm_width > 1.97 {
+        let mags: Vec<f64> = []
+        for _i in 0..9 {
+            mags.push(0.0)
+        }
+        for num_harm in 0..9 {
+            let ix_start = 0.5 * num_harm.to_f64() * harm_width
+            let ix_end = ix_start + harm_width
+            let idx_start = std.f64.ceil(ix_start).to_i64()
+            let idx_end = std.f64.floor(ix_end).to_i64()
+            let weights_len_i = idx_end - idx_start + 1
+            let weights_len: u64 = if weights_len_i > 0 {
+                weights_len_i.to_u64()
+            } else {
+                0
+            }
+            let weights: Vec<f64> = []
+            for _i in 0..20 {
+                weights.push(0.0)
+            }
+            let inv_harm_width = 1.0 / harm_width
+            for i in 0..weights_len {
+                let tmp = (idx_start.to_f64() - ix_start
+                    + i.to_f64()) * inv_harm_width
+                let t = tmp - tmp * tmp
+                weights[i] = t * t
+            }
+            let base_i = if idx_start > 0 { idx_start } else { 0 }
+            let base: u64 = if base_i.to_u64() < f2w.len() {
+                base_i.to_u64()
+            } else {
+                f2w.len()
+            }
+            let avail = if f2w.len() - base < weights_len {
+                f2w.len() - base
+            } else {
+                weights_len
+            }
+            let dot: f64 = 0.0
+            for i in 0..avail {
+                dot = dot + f2w[base + i] * weights[i]
+            }
+            let nrg = dot / smpl_sum_vec(weights.clone(), weights_len)
+            mags[num_harm] = std.f64.sqrt(nrg + 1e-30)
+        }
+        let ratios: Vec<f64> = []
+        let mag_weights: Vec<f64> = []
+        for num_harm in 0..4 {
+            let peak = 1.0 * mags[2 * num_harm]
+                + 10.0 * mags[2 * num_harm + 1]
+                + 1.0 * mags[2 * num_harm + 2]
+            let valley = 5.0 * mags[2 * num_harm]
+                + 2.0 * mags[2 * num_harm + 1]
+                + 5.0 * mags[2 * num_harm + 2]
+            ratios.push(std.f64.ln(peak / valley))
+            mag_weights.push(std.f64.sqrt(peak + valley + 1e-30))
+        }
+        harm_strength = smpl_dot_prod(
+            mag_weights.clone(), ratios, 4)
+            / smpl_sum_vec(mag_weights, 4)
+    }
+    harm_strength
+}
+
+pub fn smpl_spectral_harmonicity(
+    avg_lag: f64,
+    f2w: Vec<f64>,
+    cache: Vec<f64>,
+    reset: bool,
+) -> SmplHarmonicityOutcome {
+    let out_cache = cache.clone()
+    if reset {
+        for i in 0..out_cache.len() {
+            out_cache[i] = SMPL_HARMONICITY_UNDEF
+        }
+    }
+    let inv_f2_step_hz = 2.0 * 256.0 / 16000.0
+    let harm_hz = 16000.0 / avg_lag
+    let harm_ix = std.f64.round(harm_hz * 2.0 * inv_f2_step_hz)
+        .to_i64()
+    if harm_ix >= out_cache.len().to_i64() {
+        return SmplHarmonicityOutcome {
+            value: recompute_harmonicity(
+                harm_hz, inv_f2_step_hz, f2w),
+            cache: out_cache,
+        }
+    }
+    let ix = harm_ix.to_u64()
+    if out_cache[ix] > SMPL_HARMONICITY_UNDEF {
+        return SmplHarmonicityOutcome {
+            value: out_cache[ix],
+            cache: out_cache,
+        }
+    }
+    let hs = recompute_harmonicity(harm_hz, inv_f2_step_hz, f2w)
+    out_cache[ix] = hs
+    SmplHarmonicityOutcome { value: hs, cache: out_cache }
+}
+
+pub fn smpl_build_f2w(f2: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..257 {
+        out.push(0.0)
+    }
+    for i in 2..257 {
+        out[i] = f2[i] * (i + 3).to_f64()
+    }
+    out
+}
+
+pub fn smpl_harm_strength_at(avg_lag: f64, f2w: Vec<f64>) -> f64 {
+    let cache: Vec<f64> = []
+    for _i in 0..50 {
+        cache.push(0.0)
+    }
+    smpl_spectral_harmonicity(avg_lag, f2w, cache, true).value
+}
+
+pub fn smpl_get_signal_mode(
+    pitchcorr: f64,
+    lags: Vec<f64>,
+    avg_lag: f64,
+    harm_strength: f64,
+    f2: Vec<f64>,
+    sp_act_prob: f64,
+    move vuv: SmplVuvMode,
+) -> SmplSignalModeOutcome {
+    smpl_get_signal_mode_with_bias(
+        pitchcorr, lags, avg_lag, harm_strength, f2,
+        sp_act_prob, move vuv, SMPL_VUV_BIAS)
+}
+
+pub fn smpl_get_signal_mode_with_bias(
+    pitchcorr: f64,
+    lags: Vec<f64>,
+    avg_lag: f64,
+    harm_strength: f64,
+    f2: Vec<f64>,
+    sp_act_prob: f64,
+    move vuv: SmplVuvMode,
+    bias: f64,
+) -> SmplSignalModeOutcome {
+    let clamped = pitchcorr.max(0.0).min(1.0)
+    let corr_strength = smpl_inv_sigmoid(0.1 + 0.75 * clamped)
+    let vad_strength = 0.04 * (1.0 - 1.04 / (sp_act_prob + 0.04))
+    let nrg_lo: f64 = 0.0
+    for i in 2..SMPL_VUV_TRANSITION_IX {
+        let tmp = f2[i] * (i + 3).to_f64()
+        nrg_lo = nrg_lo
+            + tmp * (SMPL_VUV_TRANSITION_IX - i).to_f64()
+    }
+    let nrg_hi: f64 = 0.0
+    for i in SMPL_VUV_TRANSITION_IX..257 {
+        let tmp = f2[i] * (i + 3).to_f64()
+        nrg_hi = nrg_hi
+            + tmp * (i - SMPL_VUV_TRANSITION_IX).to_f64()
+    }
+    if vad_strength < -0.1 {
+        let smth_coef = -0.5 * vad_strength
+        vuv.nrg_lo_bgn = vuv.nrg_lo_bgn
+            + smth_coef * (nrg_lo - vuv.nrg_lo_bgn)
+        vuv.nrg_hi_bgn = vuv.nrg_hi_bgn
+            + smth_coef * (nrg_hi - vuv.nrg_hi_bgn)
+    }
+    let tilt_lin = ((nrg_lo - vuv.nrg_lo_bgn).max(0.0)
+        - (nrg_hi - vuv.nrg_hi_bgn).max(0.0))
+        / (nrg_lo + nrg_hi + 1e-9)
+    let tilt_strength = tilt_lin * tilt_lin * tilt_lin
+    let lag_strength = -smpl_sigmoid(0.25 * (38.0 - avg_lag))
+    let w = smpl_vuv_weights()
+    let voicing_strength = (w[0] * corr_strength
+        + w[1] * vad_strength
+        + w[2] * tilt_strength
+        + w[3] * harm_strength
+        + w[4] * lag_strength)
+        / smpl_sum_vec(w, 5)
+        + bias
+    if vuv.last_lag_prev > 0.0 {
+        let tmp = std.f64.log2(lags[0] / vuv.last_lag_prev)
+        let t = if tmp > 0.0 { tmp * 0.5 } else { tmp }
+        vuv.voicing_prev = vuv.voicing_prev / (0.4 + t * t)
+    }
+    let strength = voicing_strength
+        + vuv.voicing_prev * SMPL_VUV_HYST
+    vuv.voicing_prev = std.f64.tanh(3.0 * strength)
+    vuv.last_lag_prev = lags[lags.len() - 1]
+    SmplSignalModeOutcome { voicing_strength: strength, vuv }
+}

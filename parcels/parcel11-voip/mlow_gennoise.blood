@@ -1,0 +1,659 @@
+namespace parcel11_voip
+
+// MLow CELP noise generator (slice 11g): smpl_gennoise.rs
+// complete. Generator state is an explicit value returned
+// with the noise; float paths ride in f64 where the oracle
+// uses f32. The RAND seed transition stays integer-exact.
+
+pub const SMPL_MAX_SF_LEN: u64 = 160
+pub const SMPL_NOISE_CORR_ORDER: u64 = 2
+pub const SMPL_NOISE_DCT_ORDER: u64 = 16
+pub const SMPL_CELP_FS_KHZ: u64 = 16
+pub const SMPL_PI: f64 = 3.1415926535897
+pub const SMPL_DEC_NOISE_V_NOISE_GAIN: f64 = 0.35
+pub const SMPL_DEC_NOISE_UV_NOISE_GAIN: f64 = 0.8
+pub const SMPL_DEC_NOISE_UV_FCORNER_HZ: f64 = 800.0
+pub const SMPL_ENV_SMTH_COEF_V: f64 = 0.95
+pub const SMPL_ENV_SMTH_COEF_UV: f64 = 0.995
+pub const SMPL_ENV_SMTH_COEF_UV_V: f64 = 0.99
+
+pub struct SmplNoiseGenerator {
+    pub env_smth: f64,
+    pub env_last: f64,
+    pub out_state_uv: Vec<f64>,
+    pub out_state_v: Vec<f64>,
+    pub corr_smth: Vec<f64>,
+    pub shape_state: Vec<f64>,
+    pub prev_voiced: bool,
+    pub since_unvoiced: i64,
+    pub rand_seed: i64,
+}
+
+pub fn smpl_noise_generator_default() -> SmplNoiseGenerator {
+    SmplNoiseGenerator {
+        env_smth: 0.0,
+        env_last: 0.0,
+        out_state_uv: [0.0, 0.0],
+        out_state_v: [0.0, 0.0],
+        corr_smth: [0.0, 0.0, 0.0],
+        shape_state: [0.0, 0.0],
+        prev_voiced: false,
+        since_unvoiced: 0,
+        rand_seed: 0,
+    }
+}
+
+pub struct SmplGenNoiseOutcome {
+    pub noise: Vec<f64>,
+    pub ng: SmplNoiseGenerator,
+}
+
+pub struct SmplRandPulses {
+    pub noise: Vec<f64>,
+    pub seed: i64,
+}
+
+pub struct SmplEnvOutcome {
+    pub env: Vec<f64>,
+    pub state: f64,
+}
+
+pub struct SmplFilterOutcome {
+    pub y: Vec<f64>,
+    pub state: Vec<f64>,
+}
+
+priv fn zeros_f(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn wrap_i32(v: i64) -> i64 {
+    let m = v & 4294967295
+    if m >= 2147483648 { m - 4294967296 } else { m }
+}
+
+// smpl_RAND: wrapping LCG.
+pub fn smpl_rand(seed: i64) -> i64 {
+    let u = seed & 4294967295
+    wrap_i32(907633515 + ((u * 196314165) & 4294967295))
+}
+
+pub fn smpl_noise_nrg(x: Vec<f64>) -> f64 {
+    let nrg: f64 = 0.0
+    for i in 0..x.len() {
+        nrg = nrg + x[i] * x[i]
+    }
+    nrg
+}
+
+pub fn smpl_noise_sum(x: Vec<f64>) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..x.len() {
+        s = s + x[i]
+    }
+    s
+}
+
+pub fn smpl_noise_maximum(x: Vec<f64>) -> f64 {
+    let m = x[0]
+    for i in 1..x.len() {
+        if x[i] > m {
+            m = x[i]
+        }
+    }
+    m
+}
+
+pub fn smpl_gen_rand_pulses(l: u64, seed_in: i64) -> SmplRandPulses {
+    let sc: f64 = 8.1e-10
+    let noise = zeros_f(l)
+    let seed = seed_in
+    let i: u64 = 0
+    while i + 3 < l {
+        seed = smpl_rand(seed)
+        let s = seed & 4294967295
+        noise[i] = sc * seed.to_f64()
+        noise[i + 1] = sc * wrap_i32(s << 8).to_f64()
+        noise[i + 2] = sc * wrap_i32(s << 16).to_f64()
+        noise[i + 3] = sc * wrap_i32(s << 24).to_f64()
+        i = i + 4
+    }
+    while i < l {
+        seed = smpl_rand(seed)
+        noise[i] = sc * seed.to_f64()
+        i = i + 1
+    }
+    SmplRandPulses { noise, seed }
+}
+
+pub fn smpl_get_env(
+    exc: Vec<f64>,
+    len: u64,
+    smth_coef_in: f64,
+    smth_state: f64,
+) -> SmplEnvOutcome {
+    let smth_coef = smth_coef_in * smth_coef_in
+    let state0 = smth_state + 1e-8
+    let state = state0 * state0
+    let gain_coef = 1.0 - smth_coef
+    let smth_coef2 = smth_coef * smth_coef
+    let gain_smth_coef = gain_coef * smth_coef
+    let env = zeros_f(len)
+    let i: u64 = 0
+    while i + 3 < len {
+        let tmp0 = exc[i] * exc[i] + exc[i + 1] * exc[i + 1]
+        let tmp1 = exc[i + 2] * exc[i + 2]
+            + exc[i + 3] * exc[i + 3]
+        let y1 = gain_coef * tmp1 + gain_smth_coef * tmp0
+            + smth_coef2 * state
+        let y0 = gain_coef * tmp0 + smth_coef * state
+        env[i] = std.f64.sqrt(y0)
+        env[i + 1] = env[i]
+        env[i + 2] = std.f64.sqrt(y1)
+        env[i + 3] = env[i + 2]
+        state = y1
+        i = i + 4
+    }
+    SmplEnvOutcome { env: env.clone(), state: env[len - 1] }
+}
+
+pub fn smpl_get_env0(
+    len: u64,
+    smth_coef: f64,
+    smth_state: f64,
+) -> SmplEnvOutcome {
+    let smth_coef2 = smth_coef * smth_coef
+    let env = zeros_f(len)
+    env[0] = (smth_state + 1e-8) * smth_coef
+    env[1] = env[0]
+    let i: u64 = 2
+    while i + 2 < len {
+        env[i + 2] = env[i - 1] * smth_coef2
+        env[i + 3] = env[i + 2]
+        env[i] = env[i - 1] * smth_coef
+        env[i + 1] = env[i]
+        i = i + 4
+    }
+    env[len - 2] = env[len - 3] * smth_coef
+    env[len - 1] = env[len - 2]
+    SmplEnvOutcome { env: env.clone(), state: env[len - 1] }
+}
+
+pub fn smpl_filt_ma1(
+    x: Vec<f64>,
+    n: u64,
+    coef: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFilterOutcome {
+    let y = zeros_f(n)
+    if coef[0] == 1.0 {
+        for k in 1..n {
+            y[k] = x[k] + coef[1] * x[k - 1]
+        }
+    } else {
+        for k in 0..n {
+            y[k] = coef[0] * x[k]
+        }
+        for k in 1..n {
+            y[k] = y[k] + coef[1] * x[k - 1]
+        }
+    }
+    y[0] = coef[0] * x[0] + coef[1] * state[0]
+    SmplFilterOutcome { y, state: [x[n - 1]] }
+}
+
+pub fn smpl_filt_ar1(
+    x: Vec<f64>,
+    n: u64,
+    coef: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFilterOutcome {
+    let ar1 = -coef[1]
+    let ytmp = state[0]
+    let y = zeros_f(n)
+    for nn in 0..n {
+        ytmp = x[nn] + ytmp * ar1
+        y[nn] = ytmp
+    }
+    SmplFilterOutcome { y, state: [ytmp] }
+}
+
+pub fn smpl_filt_arma1(
+    x: Vec<f64>,
+    n: u64,
+    coef_ma: Vec<f64>,
+    coef_ar: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFilterOutcome {
+    let ma = smpl_filt_ma1(x, n, coef_ma, [state[0]])
+    let ar = smpl_filt_ar1(ma.y, n, coef_ar, [state[1]])
+    SmplFilterOutcome {
+        y: ar.y,
+        state: [ma.state[0], ar.state[0]],
+    }
+}
+
+pub fn smpl_filt_ma2(
+    x: Vec<f64>,
+    n: u64,
+    coef: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFilterOutcome {
+    let y = zeros_f(n)
+    if coef[0] == 1.0 {
+        for i in 1..n {
+            y[i] = x[i] + coef[1] * x[i - 1]
+        }
+    } else {
+        for i in 0..n {
+            y[i] = coef[0] * x[i]
+        }
+        for i in 1..n {
+            y[i] = y[i] + coef[1] * x[i - 1]
+        }
+    }
+    for i in 2..n {
+        y[i] = y[i] + coef[2] * x[i - 2]
+    }
+    y[0] = coef[0] * x[0] + coef[1] * state[0]
+        + coef[2] * state[1]
+    y[1] = y[1] + coef[2] * state[0]
+    SmplFilterOutcome { y, state: [x[n - 1], x[n - 2]] }
+}
+
+pub fn smpl_spec_fact2(c_in: Vec<f64>) -> Vec<f64> {
+    let c = c_in.clone()
+    c[0] = c[0] + 1e-30
+    let inv_c0 = 1.0 / c[0]
+    let r2 = c[2] * inv_c0
+    let r1 = c[1] / (c[0] * (1.0 + r2))
+    for _iter in 0..2 {
+        let v0 = 1.0 + r1 * r1 + r2 * r2
+        let v1 = r1 + r1 * r2
+        let s0 = -2.0 / v0
+        let da0 = s0 * r1
+        let da1 = s0 * r2
+        let s = v0 * inv_c0
+        let e1 = s * c[1] - v1
+        let e2 = s * c[2] - r2
+        let r0 = 2.0 * r1 + v0 * da0
+        let r3 = 2.0 * r2 + v0 * da1
+        let rr00 = r0 * r0
+        let rr01 = r0 * r3
+        let rr11 = r3 * r3
+        let rcap1 = 1.0 + r2 + v1 * da0
+        let r4 = r1 + v1 * da1
+        rr00 = rr00 + rcap1 * rcap1
+        rr01 = rr01 + rcap1 * r4
+        rr11 = rr11 + r4 * r4
+        let re0 = rcap1 * e1
+        let re1 = r4 * e1
+        let r2c = r2 * da0
+        let r5 = 1.0 + r2 * da1
+        rr00 = rr00 + r2c * r2c
+        rr01 = rr01 + r2c * r5
+        rr11 = rr11 + r5 * r5
+        re0 = re0 + r2c * e2
+        re1 = re1 + r5 * e2
+        let det = rr00 * rr11 - rr01 * rr01
+        if det < 1e-4 {
+            break
+        }
+        let inv = 1.0 / det
+        r1 = r1 + (rr11 * re0 - rr01 * re1) * inv
+        r2 = r2 + (-rr01 * re0 + rr00 * re1) * inv
+    }
+    let sc = std.f64.sqrt(c[0] / (1.0 + r1 * r1 + r2 * r2))
+    [sc, sc * r1, sc * r2]
+}
+
+pub fn smpl_noise_dct() -> Vec<Vec<f64>> {
+    let m: Vec<Vec<f64>> = []
+    for _j in 0..3 {
+        m.push(zeros_f(16))
+    }
+    let sc = 1.0 / std.f64.sqrt(16.0)
+    for i in 0..16 {
+        let d_omega = (0.5 + i.to_f64()) * SMPL_PI / 16.0
+        let omega: f64 = 0.0
+        for j in 0..3 {
+            m[j][i] = std.f64.cos(omega) * sc
+            omega = omega + d_omega
+        }
+    }
+    m
+}
+
+pub fn smpl_matrix_mult_transp_16(
+    c: Vec<Vec<f64>>,
+    x: Vec<f64>,
+    len_x: u64,
+) -> Vec<f64> {
+    let yt = zeros_f(16)
+    for i in 0..16 {
+        yt[i] = c[0][i] * x[0]
+    }
+    for j in 1..len_x {
+        for i in 0..16 {
+            yt[i] = yt[i] + c[j][i] * x[j]
+        }
+    }
+    yt
+}
+
+pub fn smpl_matrix_mult(
+    c: Vec<Vec<f64>>,
+    x: Vec<f64>,
+) -> Vec<f64> {
+    let y = zeros_f(3)
+    for i in 0..3 {
+        let acc: f64 = 0.0
+        for k in 0..16 {
+            acc = acc + c[i][k] * x[k]
+        }
+        y[i] = acc
+    }
+    y
+}
+
+pub fn smpl_get_normalized_bitrate(
+    num_pulses: i64,
+    frame_length_16: i64,
+) -> f64 {
+    let pulses_per_20ms = (num_pulses * frame_length_16)
+        .to_f64() / (20.0 * 16.0)
+    smpl_sigmoid(
+        1.4 * std.f64.log2(pulses_per_20ms + 1.0) - 6.5)
+}
+
+pub fn smpl_decode_resnrg(
+    nrgres_frame_dbq_q14: i64,
+    fcb_subfrlen: i64,
+) -> f64 {
+    let exp = 0.1 * (nrgres_frame_dbq_q14.to_f64() / 16384.0)
+    let resnrg = std.f64.pow(10.0, exp) - SMPL_RES_NRG_BIAS
+    let clamped = if resnrg < 0.0 { 0.0 } else { resnrg }
+    clamped * fcb_subfrlen.to_f64()
+}
+
+pub struct SmplAddNoiseUvOutcome {
+    pub noise: Vec<f64>,
+    pub exc_noise_uv: Vec<f64>,
+    pub ng: SmplNoiseGenerator,
+}
+
+pub fn smpl_add_noise_uv(
+    move ng: SmplNoiseGenerator,
+    exc_noise_uv: Vec<f64>,
+    l: u64,
+    lsf: Vec<f64>,
+    nrg_ratio: f64,
+    noise: Vec<f64>,
+) -> SmplAddNoiseUvOutcome {
+    let lsf_hz = 16000.0 * (lsf[0] + lsf[1]) / (4.0 * SMPL_PI)
+    let min_uv_fcorner_hz = lsf_hz * 3.0 * smpl_sigmoid(
+        0.2 / (lsf[1] - lsf[0] + 1e-30) - 3.0)
+    let uv0 = SMPL_DEC_NOISE_UV_FCORNER_HZ
+        * (0.6 + 0.4 * nrg_ratio).min(1.0)
+    let uv1 = uv0.max(min_uv_fcorner_hz)
+    let uv_fcorner_hz = uv1.min(1500.0)
+    let coef_tmp = 6.0 * uv_fcorner_hz / 16000.0
+    let coef_ma_uv: Vec<f64> = [
+        (1.0 - 0.5 * coef_tmp) * SMPL_DEC_NOISE_UV_NOISE_GAIN,
+        -((1.0 - 0.5 * coef_tmp)
+            * SMPL_DEC_NOISE_UV_NOISE_GAIN),
+    ]
+    let coef_ar_uv: Vec<f64> = [1.0, -1.0 + coef_tmp]
+    let filtered = smpl_filt_arma1(
+        exc_noise_uv.clone(), l, coef_ma_uv, coef_ar_uv,
+        ng.out_state_uv.clone())
+    ng.out_state_uv = filtered.state
+    let exc_out = exc_noise_uv.clone()
+    let noise_out = noise.clone()
+    for i in 0..l {
+        exc_out[i] = filtered.y[i]
+        noise_out[i] = noise_out[i] + exc_out[i]
+    }
+    SmplAddNoiseUvOutcome {
+        noise: noise_out,
+        exc_noise_uv: exc_out,
+        ng,
+    }
+}
+
+pub fn smpl_celp_gen_noise(
+    move ng: SmplNoiseGenerator,
+    exc_lpc: Vec<f64>,
+    l: u64,
+    voiced: bool,
+    num_pulses: i64,
+    nrgres: f64,
+    fcbg_idx: i64,
+    lsf: Vec<f64>,
+    normalized_bitrate: f64,
+    fcbgains_uv: Vec<f64>,
+) -> SmplGenNoiseOutcome {
+    let nrg_ratio: f64 = 1.0
+    let noise_uv = zeros_f(SMPL_MAX_SF_LEN)
+    let noise_v = zeros_f(SMPL_MAX_SF_LEN)
+    let noise_v2 = zeros_f(SMPL_MAX_SF_LEN)
+    let env = zeros_f(SMPL_MAX_SF_LEN)
+    if voiced {
+        let corrs = zeros_f(3)
+        for i in 0..3 {
+            let acc: f64 = 0.0
+            for k in 0..l - i {
+                acc = acc + exc_lpc[k] * exc_lpc[k + i]
+            }
+            corrs[i] = acc
+        }
+        corrs[0] = corrs[0] + 1e-12
+        let corr_smth_coef = if l == SMPL_CELP_FS_KHZ * 10 {
+            0.4
+        } else {
+            0.16
+        }
+        for i in 0..3 {
+            ng.corr_smth[i] = ng.corr_smth[i]
+                + corr_smth_coef * (corrs[i] - ng.corr_smth[i])
+        }
+        let scale = SMPL_DEC_NOISE_V_NOISE_GAIN
+            * SMPL_DEC_NOISE_V_NOISE_GAIN * corrs[0]
+            / ng.corr_smth[0]
+        let c = zeros_f(3)
+        for i in 0..3 {
+            c[i] = ng.corr_smth[i] * scale
+        }
+        c[1] = c[1] * 2.0
+        c[2] = c[2] * 2.0
+        let dct = smpl_noise_dct()
+        let f2 = smpl_matrix_mult_transp_16(dct.clone(), c, 3)
+        let m = smpl_noise_maximum(f2.clone()) * 1.5
+        let f2_tgt = zeros_f(16)
+        for i in 0..16 {
+            f2_tgt[i] = m - f2[i]
+        }
+        let ctgt = smpl_matrix_mult(dct, f2_tgt)
+        let pulses = smpl_gen_rand_pulses(l, ng.rand_seed)
+        ng.rand_seed = pulses.seed
+        for i in 0..l {
+            noise_v[i] = pulses.noise[i]
+        }
+        if !ng.prev_voiced {
+            ng.env_smth = ng.env_last
+        }
+        let env_out = smpl_get_env(
+            exc_lpc.clone(), l, SMPL_ENV_SMTH_COEF_V,
+            ng.env_smth)
+        ng.env_smth = env_out.state
+        for i in 0..l {
+            env[i] = env_out.env[i]
+            noise_v[i] = noise_v[i] * env[i]
+        }
+        let nrg_noise = smpl_noise_nrg(noise_v.slice(0, l))
+        let inv = 1.0 / (nrg_noise + 1e-12)
+        for i in 0..3 {
+            ctgt[i] = ctgt[i] * inv
+        }
+        let coef_ma = smpl_spec_fact2(ctgt)
+        let shaped = smpl_filt_ma2(
+            noise_v.clone(), l, coef_ma, ng.shape_state.clone())
+        ng.shape_state = shaped.state
+        for i in 0..l {
+            noise_v2[i] = shaped.y[i]
+        }
+        if !ng.prev_voiced {
+            let uv = smpl_gen_rand_pulses(l, ng.rand_seed)
+            ng.rand_seed = uv.seed
+            for i in 0..l {
+                noise_uv[i] = uv.noise[i]
+            }
+            let env_val = ng.env_last * SMPL_ENV_SMTH_COEF_UV_V
+            let i: u64 = 0
+            while i < l {
+                noise_uv[i] = noise_uv[i] * env_val
+                noise_uv[i + 1] = noise_uv[i + 1]
+                    * env_val * SMPL_ENV_SMTH_COEF_UV_V
+                env_val = env_val * SMPL_ENV_SMTH_COEF_UV_V
+                    * SMPL_ENV_SMTH_COEF_UV_V
+                i = i + 2
+            }
+        } else if ng.since_unvoiced < 2 {
+            for i in 0..l {
+                noise_uv[i] = 0.0
+            }
+        }
+        ng.env_last = env[l - 1]
+    } else {
+        for i in 0..3 {
+            ng.corr_smth[i] = 0.0
+        }
+        for i in 0..2 {
+            ng.shape_state[i] = 0.0
+        }
+        for i in 0..l {
+            noise_v2[i] = 0.0
+        }
+        let nrg_tgt0: f64 = 0.0
+        if num_pulses > 0 {
+            nrg_ratio = smpl_noise_nrg(exc_lpc.slice(0, l))
+                / (nrgres + 1e-20)
+            let hardness = 10.0 + 20.0 * normalized_bitrate
+            nrg_tgt0 = nrgres
+                * std.f64.ln(
+                    std.f64.exp(hardness * (1.0 - nrg_ratio))
+                        + 1.0)
+                / hardness
+            let env_out = smpl_get_env(
+                exc_lpc.clone(), l, SMPL_ENV_SMTH_COEF_UV,
+                ng.env_smth)
+            ng.env_smth = env_out.state
+            for i in 0..l {
+                env[i] = env_out.env[i]
+            }
+        } else {
+            nrg_ratio = 0.0
+            nrg_tgt0 = nrgres
+            let env_out = smpl_get_env0(
+                l, SMPL_ENV_SMTH_COEF_UV, ng.env_smth)
+            ng.env_smth = env_out.state
+            for i in 0..l {
+                env[i] = env_out.env[i]
+            }
+        }
+        let scale = 1.0 / l.to_f64()
+        let nrg_tgt = nrg_tgt0 * scale + 1e-30
+        let nrg_env = smpl_noise_nrg(env.slice(0, l)) * scale
+        let f = std.f64.sqrt(nrg_tgt)
+        let g = std.f64.sqrt(nrg_tgt / nrg_env)
+        let ge = g * env[0]
+        let env_last = ng.env_last
+        if env_last < f.min(ge) {
+            if f < ge {
+                g = 0.0
+            } else {
+                f = 0.0
+            }
+        } else if env_last > f.max(ge) {
+            if f > ge {
+                g = 0.0
+            } else {
+                f = 0.0
+            }
+        } else {
+            let sum_env = smpl_noise_sum(env.slice(0, l)) * scale
+            let a = nrg_env + env[0] * env[0]
+                - 2.0 * sum_env * env[0]
+            let b = 2.0 * env_last * (sum_env - env[0])
+            let cc = env_last * env_last - nrg_tgt
+            let tmp0 = b * b - 4.0 * a * cc
+            if tmp0 < 1e-35 || a < 1e-25 {
+                f = 0.0
+                g = 0.0
+            } else {
+                let tmp = std.f64.sqrt(tmp0)
+                let sc = 0.5 / a
+                g = (-b + tmp) * sc
+                f = env_last - env[0] * g
+                if f < 0.0 {
+                    g = (-b - tmp) * sc
+                    f = env_last - env[0] * g
+                }
+            }
+        }
+        let uv = smpl_gen_rand_pulses(l, ng.rand_seed)
+        ng.rand_seed = uv.seed
+        for i in 0..l {
+            noise_uv[i] = uv.noise[i]
+        }
+        if num_pulses > 0 {
+            let max_val = fcbgains_uv[fcbg_idx.to_u64()] * 0.5
+            for i in 0..l {
+                if exc_lpc[i] == 0.0 {
+                    noise_uv[i] = noise_uv[i]
+                        * (f + g * env[i]).min(max_val)
+                } else {
+                    noise_uv[i] = 0.0
+                }
+            }
+            ng.env_last = (f + g * env[l - 1]).min(max_val)
+        } else {
+            for i in 0..l {
+                noise_uv[i] = noise_uv[i] * (f + g * env[i])
+            }
+            ng.env_last = f + g * env[l - 1]
+        }
+    }
+    let noise = zeros_f(l)
+    if ng.prev_voiced || voiced {
+        let coef_ma_v: Vec<f64> = [0.25, -0.496, 0.25]
+        let out = smpl_filt_ma2(
+            noise_v2.clone(), l, coef_ma_v,
+            ng.out_state_v.clone())
+        ng.out_state_v = out.state
+        for i in 0..l {
+            noise[i] = out.y[i]
+        }
+    }
+    if ng.since_unvoiced < 2 || !voiced {
+        let added = smpl_add_noise_uv(
+            move ng, noise_uv, l, lsf, nrg_ratio, noise)
+        ng = added.ng
+        for i in 0..l {
+            noise[i] = added.noise[i]
+        }
+    } else {
+        ng.out_state_uv = [0.0, 0.0]
+    }
+    ng.prev_voiced = voiced
+    if voiced {
+        ng.since_unvoiced = ng.since_unvoiced + 1
+    } else {
+        ng.since_unvoiced = 0
+    }
+    SmplGenNoiseOutcome { noise, ng }
+}

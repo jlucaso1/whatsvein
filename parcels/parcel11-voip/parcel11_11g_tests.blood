@@ -1,0 +1,64 @@
+namespace parcel11_voip
+
+test "mlow nrgres quantizer" {
+    let cb = smpl_nrgres_shape_cb_4_q10()
+    assert cb.len() == 392
+    assert cb[0] == -2515 && cb[391] == 8303
+    let dbq = smpl_nrgres_dbq_from_indices(0, 8)
+    assert dbq[0] == -1390064 && dbq[1] == -1392336
+    assert dbq[2] == -1394000 && dbq[3] == -1394176
+    let q = smpl_quant_nrg_res_4([0.01, 0.02, 0.005, 0.03])
+    let again = smpl_nrgres_dbq_from_indices(
+        q.frame_qi, q.shape_qi.to_u64())
+    for i in 0..4 {
+        assert q.dbq_q14[i] == again[i]
+    }
+}
+
+test "mlow signal mode" {
+    assert smpl_sigmoid(100.0) == 1.0
+    assert smpl_sigmoid(-100.0) == 0.0
+    assert smpl_sigmoid(0.0) == 0.5
+    let f2: Vec<f64> = []
+    for i in 0..257 {
+        f2.push(if i < 40 { 1.0 } else { 0.001 })
+    }
+    let f2w = smpl_build_f2w(f2.clone())
+    assert f2w[0] == 0.0 && f2w[1] == 0.0 && f2w[2] == 5.0
+    let harm = smpl_harm_strength_at(100.0, f2w)
+    assert harm > -2.0 && harm < 2.0
+    let out = smpl_get_signal_mode(
+        0.9, [100.0, 100.0], 100.0, harm, f2, 0.9,
+        move smpl_vuv_mode_default())
+    assert out.voicing_strength > 0.0
+    assert out.vuv.last_lag_prev == 100.0
+}
+
+test "mlow noise generator" {
+    assert smpl_rand(0) == 907633515
+    let pulses = smpl_gen_rand_pulses(8, 0)
+    assert pulses.noise.len() == 8
+    assert pulses.seed == smpl_rand(smpl_rand(0))
+    let exc: Vec<f64> = []
+    for i in 0..80 {
+        exc.push(if i % 8 == 0 { 0.5 } else { 0.0 })
+    }
+    let gains: Vec<f64> = []
+    for _i in 0..91 {
+        gains.push(1.0)
+    }
+    let lsf: Vec<f64> = [0.2, 0.4, 0.6, 0.8]
+    let uv = smpl_celp_gen_noise(
+        move smpl_noise_generator_default(), exc.clone(), 80,
+        false, 0, 0.001, 45, lsf.clone(), 0.5, gains.clone())
+    assert uv.noise.len() == 80
+    assert !uv.ng.prev_voiced && uv.ng.since_unvoiced == 0
+    let v = smpl_celp_gen_noise(
+        move uv.ng, exc, 80, true, 10, 0.001, 45, lsf, 0.5,
+        gains)
+    assert v.noise.len() == 80
+    assert v.ng.prev_voiced && v.ng.since_unvoiced == 1
+    assert smpl_decode_resnrg(-1390064, 80) > 0.0
+    let nbr = smpl_get_normalized_bitrate(40, 320)
+    assert nbr > 0.0 && nbr < 1.0
+}
