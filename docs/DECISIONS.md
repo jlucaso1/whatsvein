@@ -2774,3 +2774,31 @@ runs, symbols and indices are exact. Frame context,
 candidates, analyze entry points, orchestration, blob
 load and live-call proof stay declared out. Parcel 11
 remains open.
+## 2026-12-25 Parcel 11 slice 11ad declared: MLow analysis frame context
+
+Slice 11ad appends to parcel 11 after the 11ac seal (3775
+checks, P11-0001..P11-3775), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the second tier of
+`analysis.rs`:
+- `CelpFrameCtx` shape over the sealed CELP encoder and
+  the explicit table bundles (synth selection, LSF
+  codebook, CC, CELP, pitch seed).
+- `run_celp_subframes`: per-subframe CELP encode with
+  pulse/gain/filt accumulation and importance update.
+- `compute_perc_corrs` over explicit perc-model state,
+  `build_ltp_buf`, `voiced_decision_for_lag`,
+  `replay_pitch_state`.
+- `FrontEndLsf::quantize` (plain and conditional LSF
+  quantization plus interpolation search) and
+  `commit_candidate` (synth commit, prev-LSF update).
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; indices,
+counts and symbols are exact.
+
+Declared out, honestly: voiced/unvoiced candidates,
+`smpl_analyze_internal`, `smpl_analyze_frame_st`,
+decoder/encoder orchestration, the tables blob load,
+and bit-exact MLow encode/decode of real frames. This
+slice does not close parcel 11.
