@@ -1107,3 +1107,34 @@ In scope, from the oracle pin:
 Declared out: real SQLite and every other real backend, client
 orchestration (slice 10l), real HTTP transport (slice 10k),
 sockets, timers and tasks.
+
+## 2026-12-24 Parcel 10 slice 10m sealed: 3191 checks
+
+Slice 10m is sealed append-only after P10-2911: 280 new checks
+(P10-2912..P10-3191), 3191 total, first 2911 byte-identical.
+Five new Blood files (`registry_topology.blood`,
+`registry_storage.blood`, `identity_journal.blood`,
+`backend_io.blood`, `backend_chaos.blood`), all under 800
+lines, zero dependencies, effects needs/fails for the registry
+store and backend I/O services. Candidate `blood test` passes
+75 tests; the 280 slice checks pass against the sealed
+fixtures computed by `oracle/seal_10m.py` independently of the
+candidate.
+
+Delivered: topology change log and member index with memo
+validity, registry cache write decisions and durable row
+reads, the identity continuity journal with compaction and
+replay, backend load/save/delete batch semantics with typed
+device-list batches and account types, flush ordering and
+durability-chaos outcomes as models.
+
+Divergences are recorded in the sealed coverage: explicit
+fingerprints instead of the process-local hash seed, explicit
+capacity fields defaulting to the oracle constants, live-entry
+journal heap bytes, scanning member probes, explicit batch
+failure points and cache confirmations, and chaos as decision
+models rather than a running harness.
+
+Remaining parcel 10 gaps: real HTTP transport (slice 10k),
+client orchestration (slice 10l), and real SQLite or any other
+real backend host-side.

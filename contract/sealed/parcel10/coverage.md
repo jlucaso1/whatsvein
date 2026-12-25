@@ -238,3 +238,33 @@ oracle iterates hash maps; the mediaconn refresh runner collapses a
 fetch failure to the shared-attempt class without the original
 message; lock availability and timestamps are explicit inputs where
 the oracle reads mutexes and clocks.
+
+## Slice 10m covered
+
+| Oracle file | Status |
+|---|---|
+| `src/client/device_topology.rs`, `src/client/member_index.rs` | P: topology generation and bounded fingerprint log with floor eviction, data and forget entries, global poison and oversized-change poison, `unchanged_for`, `touched_since` (data only), `touch_count_since`, member index sorted deduplication and intersection, large-change filter with exact verification, registry cache write decisions (guarded insert, batch insert failed positions, invalidate, evict with suppression, unguarded publish and invalidate-published, batch invalidate as one change, promote without topology). Registry mutex leases, sender-key pending state and host cache callbacks stay out. |
+| `src/client/device_registry.rs` storage and memoization | P: group and DM memo validity (bypass, hit, restamp with fetch-max, miss absent/group-info/identity/topology, complete-only store admission, member-set construction in both namespaces), durable row reads (single first usable row, checked propagation, unchecked warn-and-continue, include-empty, batch filtering, cache promotion), durable row selection over aliases, backend error classification for logs, primary-device existence, `RegistryStore` service effect with memory layer. Guarded-write publication phases, patch add/remove orchestration and migration stay with client orchestration (slice 10l). |
+| `wacore/src/store/signal_cache.rs` identity continuity | C for the journal core: changing and changing-primary append, snapshot pinning during active mutations, primary snapshot, unchanged and unchanged-primary replay, compaction at capacity with floor and primary-floor metadata, active-primary survival, unscoped reset, guard drop, checked primary change, unavailable continuity, bootstrap epoch check. Fingerprints are explicit inputs; the process-local hash seed stays host-side. Identity persistence workers and batch bootstrap storage stay with backend I/O below. |
+| `wacore/src/store/traits.rs` backend batch defaults | P: load/save/delete batch semantics over explicit backend state (present-only loads in request order, aligned loads, default-loop failure keeps earlier writes, transactional all-or-nothing override model, duplicate keys last-wins, absent deletes are not errors), prekey batch store/mark-uploaded update-only/remove/max-id, atomic Kyber retirement refusal on the default backend, device-list batch reads, typed device-list batch count validation before any write, account-type preserve/store/clear beside the row with unknown never read as E2EE, delete clearing the type, conservative signal-state default and fail-closed enumeration default, `BackendIo` service effect with memory layer and scripted failure points. |
+| `wacore/src/store/signal_cache.rs` flush order, `signal_cache_durability_chaos.rs` | P: flush phase order with prekey retirement after sessions durable, phase admission, gate release only after a successful pre-wire flush, crash reload keeping durable rows only, busy retry decision, chaos action table over SplitMix64 draws, failure selection for a pending gate, pending-flush failure choice, chaos publish rule. The chaos harness itself (real cache, backend and ratchets) stays out. |
+
+Slice 10m divergences: fingerprints are explicit inputs where
+the oracle hashes with a process-local seed, so collision
+behavior is modeled by equal inputs rather than reproduced;
+registry key fingerprinting is a stable model hash for the
+single-key record path; journal and topology capacities are
+explicit state fields defaulting to the oracle constants so
+compaction is checkable at small bounds; journal heap bytes
+charge live entries where the oracle charges vector capacity;
+member-index probes scan where the oracle binary-searches, with
+identical answers; batch failure points and cache-write
+confirmations are explicit inputs where the oracle calls host
+backends; the backend state is one explicit record where the
+oracle spreads tables across trait implementations; chaos
+outcomes are decision models, not a running harness. No real
+SQLite, socket, timer, task or file I/O is modeled.
+
+Slice 10m out, declared: real SQLite and every other real
+backend, client orchestration (slice 10l), real HTTP transport
+(slice 10k).
