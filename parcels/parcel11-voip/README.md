@@ -132,3 +132,12 @@ sealed coverage names it.
 - `mlow_lpc.blood` - silk_A2NLSF, cos table, stability, interpol.
 - `mlow_gains.blood` - gain_q reconstruction, nrgres bucket/clamp.
 - `mlow_params.blood` - frame parameter shapes and defaults.
+
+VoIP codec body, slice 11g: MLow residual-energy
+quantizer, voiced/unvoiced classifier, and the complete
+CELP noise generator. The rest of the MLow body stays
+out; the sealed coverage names it.
+- `mlow_nrgres.blood` - shape codebook, quantizer, dbq.
+- `mlow_signal.blood` - harmonicity, signal mode, VUV state.
+- `mlow_gennoise.blood` - RAND, envelopes, filters, DCT,
+  celp_gen_noise over explicit generator state.

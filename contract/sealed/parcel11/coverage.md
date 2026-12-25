@@ -245,3 +245,43 @@ encode/decode of real frames. No live call proof.
 - Fixtures are computed by `oracle/seal_11f.py` from
   `oracle/models_11f.py` independently of the candidate; the
   Rust oracle was read, not executed, for this slice.
+
+# Parcel 11 slice 11g coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Append-only after P11-2585 (578 checks, parcel total 3163).
+This slice continues the MLow analysis/synthesis body and
+does not close parcel 11 or deliver bit-exact MLow frames.
+
+## Covered
+
+| Oracle file | Lines | Status |
+|---|---:|---|
+| `wacore/src/voip/mlow/smpl_nrgres.rs` | 133 | C: 98x4 shape codebook verbatim, frame/shape quantization, dbq reconstruction including the oracle's reference-dump vector. |
+| `wacore/src/voip/mlow/smpl_signal_mode.rs` | 381 | C: sigmoid/inv-sigmoid, spectral harmonicity with cache, f2w build, five-strength classifier with tilt background, hysteresis, and the auditor-bias variant. Ground-truth fixture tests stay out (test data, not code). |
+| `wacore/src/voip/mlow/smpl_gennoise.rs` | 758 | C: RAND LCG, random pulses, envelopes, MA/AR/ARMA filters, spectral factorization, noise DCT and matrix products, normalized bitrate, residual-energy decode, add_noise_uv, and the full voiced/unvoiced celp_gen_noise. Reference-vector tests stay out. |
+
+## Out, declared
+
+The rest of the MLow body named in slice 11e (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end, harmonic postfilter) and bit-exact MLow encode/decode
+of real frames. The harmonicity cache-overflow branch
+(harm_ix >= cache length) is unreachable in the oracle's
+valid lag domain: it needs avg_lag <= 20.48, where the
+20-entry weights buffer in recompute_harmonicity overflows
+first, so no sealed case exercises it. No live call proof.
+
+## Divergences
+
+- Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a 1e-9 absolute-plus-relative
+  tolerance; integer, index, and seed outputs are exact.
+- Generator and classifier state are explicit values
+  returned with the output, where the oracle mutates in
+  place; the noise result is the written slice, not the
+  caller's whole buffer.
+- Fixtures are computed by `oracle/seal_11g.py` from
+  `oracle/models_11g.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

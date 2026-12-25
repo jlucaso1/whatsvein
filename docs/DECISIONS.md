@@ -1830,3 +1830,22 @@ of real frames. Float paths are f64 where the oracle is
 f32, so sealed float checks carry a named tolerance instead
 of bit equality; integer and index outputs stay exact.
 This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11g sealed: 578 checks appended
+
+Slice 11g is sealed append-only after P11-2585: 578 checks
+(P11-2586..P11-3163, parcel total 3163), computed by
+`contract/sealed/parcel11/oracle/seal_11g.py` from
+`models_11g.py` independently of the candidate; the first
+2585 check entries are byte-identical to the integrated
+seal. Delivered: the complete residual-energy quantizer
+with its 98x4 codebook, the complete voiced/unvoiced
+classifier with spectral harmonicity and hysteresis, and
+the complete CELP noise generator (voiced and unvoiced).
+Three new Blood files plus tests, all under 800 lines,
+zero dependencies. Float checks carry a named 1e-9
+tolerance (f64 here, f32 in the oracle); integer, index
+and seed outputs are exact.
+Declared out, not a complete codec: the rest of the MLow
+analysis/synthesis body and bit-exact MLow encode/decode
+of real frames, named in the sealed coverage.

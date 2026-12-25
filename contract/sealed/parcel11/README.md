@@ -86,3 +86,14 @@ MLow body stays out; see `coverage.md`.
   `oracle/seal_11f.py` from `oracle/models_11f.py`.
 - `checks/run_11f.py` - sealed runner for the appended checks;
   `checks/run_checks.py` dispatches 11a through 11f.
+
+# Sealed contract parcel 11 slice 11g
+
+Append-only after P11-2585. MLow residual-energy quantizer,
+voiced/unvoiced classifier with spectral harmonicity, and
+the complete CELP noise generator. The rest of the MLow
+body stays out; see `coverage.md`.
+- `fixtures/voip11g.json` - appended cases computed by
+  `oracle/seal_11g.py` from `oracle/models_11g.py`.
+- `checks/run_11g.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11g.

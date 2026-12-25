@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g sealed checks
 
-2585 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f).
+3163 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -2602,3 +2602,586 @@ Total: 2585 (appended 253 after P11-2332)
 - P11-2583 nrg_min_offset: nrg min offset 100000
 - P11-2584 nrg_min_offset: nrg min offset 274172
 - P11-2585 params_default: params defaults
+
+## Slice 11g
+
+Total: 3163 (appended 578 after P11-2585)
+
+- P11-2586 constants11g: nrgres signal gennoise constants
+- P11-2587 shape_cb: nrgres shape cb 0
+- P11-2588 shape_cb: nrgres shape cb 1
+- P11-2589 shape_cb: nrgres shape cb 2
+- P11-2590 shape_cb: nrgres shape cb 3
+- P11-2591 shape_cb: nrgres shape cb 4
+- P11-2592 shape_cb: nrgres shape cb 5
+- P11-2593 shape_cb: nrgres shape cb 6
+- P11-2594 shape_cb: nrgres shape cb 7
+- P11-2595 shape_cb: nrgres shape cb 8
+- P11-2596 shape_cb: nrgres shape cb 9
+- P11-2597 shape_cb: nrgres shape cb 10
+- P11-2598 shape_cb: nrgres shape cb 11
+- P11-2599 shape_cb: nrgres shape cb 12
+- P11-2600 shape_cb: nrgres shape cb 13
+- P11-2601 shape_cb: nrgres shape cb 14
+- P11-2602 shape_cb: nrgres shape cb 15
+- P11-2603 shape_cb: nrgres shape cb 16
+- P11-2604 shape_cb: nrgres shape cb 17
+- P11-2605 shape_cb: nrgres shape cb 18
+- P11-2606 shape_cb: nrgres shape cb 19
+- P11-2607 shape_cb: nrgres shape cb 20
+- P11-2608 shape_cb: nrgres shape cb 21
+- P11-2609 shape_cb: nrgres shape cb 22
+- P11-2610 shape_cb: nrgres shape cb 23
+- P11-2611 shape_cb: nrgres shape cb 24
+- P11-2612 shape_cb: nrgres shape cb 25
+- P11-2613 shape_cb: nrgres shape cb 26
+- P11-2614 shape_cb: nrgres shape cb 27
+- P11-2615 shape_cb: nrgres shape cb 28
+- P11-2616 shape_cb: nrgres shape cb 29
+- P11-2617 shape_cb: nrgres shape cb 30
+- P11-2618 shape_cb: nrgres shape cb 31
+- P11-2619 shape_cb: nrgres shape cb 32
+- P11-2620 shape_cb: nrgres shape cb 33
+- P11-2621 shape_cb: nrgres shape cb 34
+- P11-2622 shape_cb: nrgres shape cb 35
+- P11-2623 shape_cb: nrgres shape cb 36
+- P11-2624 shape_cb: nrgres shape cb 37
+- P11-2625 shape_cb: nrgres shape cb 38
+- P11-2626 shape_cb: nrgres shape cb 39
+- P11-2627 shape_cb: nrgres shape cb 40
+- P11-2628 shape_cb: nrgres shape cb 41
+- P11-2629 shape_cb: nrgres shape cb 42
+- P11-2630 shape_cb: nrgres shape cb 43
+- P11-2631 shape_cb: nrgres shape cb 44
+- P11-2632 shape_cb: nrgres shape cb 45
+- P11-2633 shape_cb: nrgres shape cb 46
+- P11-2634 shape_cb: nrgres shape cb 47
+- P11-2635 shape_cb: nrgres shape cb 48
+- P11-2636 shape_cb: nrgres shape cb 49
+- P11-2637 shape_cb: nrgres shape cb 50
+- P11-2638 shape_cb: nrgres shape cb 51
+- P11-2639 shape_cb: nrgres shape cb 52
+- P11-2640 shape_cb: nrgres shape cb 53
+- P11-2641 shape_cb: nrgres shape cb 54
+- P11-2642 shape_cb: nrgres shape cb 55
+- P11-2643 shape_cb: nrgres shape cb 56
+- P11-2644 shape_cb: nrgres shape cb 57
+- P11-2645 shape_cb: nrgres shape cb 58
+- P11-2646 shape_cb: nrgres shape cb 59
+- P11-2647 shape_cb: nrgres shape cb 60
+- P11-2648 shape_cb: nrgres shape cb 61
+- P11-2649 shape_cb: nrgres shape cb 62
+- P11-2650 shape_cb: nrgres shape cb 63
+- P11-2651 shape_cb: nrgres shape cb 64
+- P11-2652 shape_cb: nrgres shape cb 65
+- P11-2653 shape_cb: nrgres shape cb 66
+- P11-2654 shape_cb: nrgres shape cb 67
+- P11-2655 shape_cb: nrgres shape cb 68
+- P11-2656 shape_cb: nrgres shape cb 69
+- P11-2657 shape_cb: nrgres shape cb 70
+- P11-2658 shape_cb: nrgres shape cb 71
+- P11-2659 shape_cb: nrgres shape cb 72
+- P11-2660 shape_cb: nrgres shape cb 73
+- P11-2661 shape_cb: nrgres shape cb 74
+- P11-2662 shape_cb: nrgres shape cb 75
+- P11-2663 shape_cb: nrgres shape cb 76
+- P11-2664 shape_cb: nrgres shape cb 77
+- P11-2665 shape_cb: nrgres shape cb 78
+- P11-2666 shape_cb: nrgres shape cb 79
+- P11-2667 shape_cb: nrgres shape cb 80
+- P11-2668 shape_cb: nrgres shape cb 81
+- P11-2669 shape_cb: nrgres shape cb 82
+- P11-2670 shape_cb: nrgres shape cb 83
+- P11-2671 shape_cb: nrgres shape cb 84
+- P11-2672 shape_cb: nrgres shape cb 85
+- P11-2673 shape_cb: nrgres shape cb 86
+- P11-2674 shape_cb: nrgres shape cb 87
+- P11-2675 shape_cb: nrgres shape cb 88
+- P11-2676 shape_cb: nrgres shape cb 89
+- P11-2677 shape_cb: nrgres shape cb 90
+- P11-2678 shape_cb: nrgres shape cb 91
+- P11-2679 shape_cb: nrgres shape cb 92
+- P11-2680 shape_cb: nrgres shape cb 93
+- P11-2681 shape_cb: nrgres shape cb 94
+- P11-2682 shape_cb: nrgres shape cb 95
+- P11-2683 shape_cb: nrgres shape cb 96
+- P11-2684 shape_cb: nrgres shape cb 97
+- P11-2685 shape_cb: nrgres shape cb 98
+- P11-2686 shape_cb: nrgres shape cb 99
+- P11-2687 shape_cb: nrgres shape cb 100
+- P11-2688 shape_cb: nrgres shape cb 101
+- P11-2689 shape_cb: nrgres shape cb 102
+- P11-2690 shape_cb: nrgres shape cb 103
+- P11-2691 shape_cb: nrgres shape cb 104
+- P11-2692 shape_cb: nrgres shape cb 105
+- P11-2693 shape_cb: nrgres shape cb 106
+- P11-2694 shape_cb: nrgres shape cb 107
+- P11-2695 shape_cb: nrgres shape cb 108
+- P11-2696 shape_cb: nrgres shape cb 109
+- P11-2697 shape_cb: nrgres shape cb 110
+- P11-2698 shape_cb: nrgres shape cb 111
+- P11-2699 shape_cb: nrgres shape cb 112
+- P11-2700 shape_cb: nrgres shape cb 113
+- P11-2701 shape_cb: nrgres shape cb 114
+- P11-2702 shape_cb: nrgres shape cb 115
+- P11-2703 shape_cb: nrgres shape cb 116
+- P11-2704 shape_cb: nrgres shape cb 117
+- P11-2705 shape_cb: nrgres shape cb 118
+- P11-2706 shape_cb: nrgres shape cb 119
+- P11-2707 shape_cb: nrgres shape cb 120
+- P11-2708 shape_cb: nrgres shape cb 121
+- P11-2709 shape_cb: nrgres shape cb 122
+- P11-2710 shape_cb: nrgres shape cb 123
+- P11-2711 shape_cb: nrgres shape cb 124
+- P11-2712 shape_cb: nrgres shape cb 125
+- P11-2713 shape_cb: nrgres shape cb 126
+- P11-2714 shape_cb: nrgres shape cb 127
+- P11-2715 shape_cb: nrgres shape cb 128
+- P11-2716 shape_cb: nrgres shape cb 129
+- P11-2717 shape_cb: nrgres shape cb 130
+- P11-2718 shape_cb: nrgres shape cb 131
+- P11-2719 shape_cb: nrgres shape cb 132
+- P11-2720 shape_cb: nrgres shape cb 133
+- P11-2721 shape_cb: nrgres shape cb 134
+- P11-2722 shape_cb: nrgres shape cb 135
+- P11-2723 shape_cb: nrgres shape cb 136
+- P11-2724 shape_cb: nrgres shape cb 137
+- P11-2725 shape_cb: nrgres shape cb 138
+- P11-2726 shape_cb: nrgres shape cb 139
+- P11-2727 shape_cb: nrgres shape cb 140
+- P11-2728 shape_cb: nrgres shape cb 141
+- P11-2729 shape_cb: nrgres shape cb 142
+- P11-2730 shape_cb: nrgres shape cb 143
+- P11-2731 shape_cb: nrgres shape cb 144
+- P11-2732 shape_cb: nrgres shape cb 145
+- P11-2733 shape_cb: nrgres shape cb 146
+- P11-2734 shape_cb: nrgres shape cb 147
+- P11-2735 shape_cb: nrgres shape cb 148
+- P11-2736 shape_cb: nrgres shape cb 149
+- P11-2737 shape_cb: nrgres shape cb 150
+- P11-2738 shape_cb: nrgres shape cb 151
+- P11-2739 shape_cb: nrgres shape cb 152
+- P11-2740 shape_cb: nrgres shape cb 153
+- P11-2741 shape_cb: nrgres shape cb 154
+- P11-2742 shape_cb: nrgres shape cb 155
+- P11-2743 shape_cb: nrgres shape cb 156
+- P11-2744 shape_cb: nrgres shape cb 157
+- P11-2745 shape_cb: nrgres shape cb 158
+- P11-2746 shape_cb: nrgres shape cb 159
+- P11-2747 shape_cb: nrgres shape cb 160
+- P11-2748 shape_cb: nrgres shape cb 161
+- P11-2749 shape_cb: nrgres shape cb 162
+- P11-2750 shape_cb: nrgres shape cb 163
+- P11-2751 shape_cb: nrgres shape cb 164
+- P11-2752 shape_cb: nrgres shape cb 165
+- P11-2753 shape_cb: nrgres shape cb 166
+- P11-2754 shape_cb: nrgres shape cb 167
+- P11-2755 shape_cb: nrgres shape cb 168
+- P11-2756 shape_cb: nrgres shape cb 169
+- P11-2757 shape_cb: nrgres shape cb 170
+- P11-2758 shape_cb: nrgres shape cb 171
+- P11-2759 shape_cb: nrgres shape cb 172
+- P11-2760 shape_cb: nrgres shape cb 173
+- P11-2761 shape_cb: nrgres shape cb 174
+- P11-2762 shape_cb: nrgres shape cb 175
+- P11-2763 shape_cb: nrgres shape cb 176
+- P11-2764 shape_cb: nrgres shape cb 177
+- P11-2765 shape_cb: nrgres shape cb 178
+- P11-2766 shape_cb: nrgres shape cb 179
+- P11-2767 shape_cb: nrgres shape cb 180
+- P11-2768 shape_cb: nrgres shape cb 181
+- P11-2769 shape_cb: nrgres shape cb 182
+- P11-2770 shape_cb: nrgres shape cb 183
+- P11-2771 shape_cb: nrgres shape cb 184
+- P11-2772 shape_cb: nrgres shape cb 185
+- P11-2773 shape_cb: nrgres shape cb 186
+- P11-2774 shape_cb: nrgres shape cb 187
+- P11-2775 shape_cb: nrgres shape cb 188
+- P11-2776 shape_cb: nrgres shape cb 189
+- P11-2777 shape_cb: nrgres shape cb 190
+- P11-2778 shape_cb: nrgres shape cb 191
+- P11-2779 shape_cb: nrgres shape cb 192
+- P11-2780 shape_cb: nrgres shape cb 193
+- P11-2781 shape_cb: nrgres shape cb 194
+- P11-2782 shape_cb: nrgres shape cb 195
+- P11-2783 shape_cb: nrgres shape cb 196
+- P11-2784 shape_cb: nrgres shape cb 197
+- P11-2785 shape_cb: nrgres shape cb 198
+- P11-2786 shape_cb: nrgres shape cb 199
+- P11-2787 shape_cb: nrgres shape cb 200
+- P11-2788 shape_cb: nrgres shape cb 201
+- P11-2789 shape_cb: nrgres shape cb 202
+- P11-2790 shape_cb: nrgres shape cb 203
+- P11-2791 shape_cb: nrgres shape cb 204
+- P11-2792 shape_cb: nrgres shape cb 205
+- P11-2793 shape_cb: nrgres shape cb 206
+- P11-2794 shape_cb: nrgres shape cb 207
+- P11-2795 shape_cb: nrgres shape cb 208
+- P11-2796 shape_cb: nrgres shape cb 209
+- P11-2797 shape_cb: nrgres shape cb 210
+- P11-2798 shape_cb: nrgres shape cb 211
+- P11-2799 shape_cb: nrgres shape cb 212
+- P11-2800 shape_cb: nrgres shape cb 213
+- P11-2801 shape_cb: nrgres shape cb 214
+- P11-2802 shape_cb: nrgres shape cb 215
+- P11-2803 shape_cb: nrgres shape cb 216
+- P11-2804 shape_cb: nrgres shape cb 217
+- P11-2805 shape_cb: nrgres shape cb 218
+- P11-2806 shape_cb: nrgres shape cb 219
+- P11-2807 shape_cb: nrgres shape cb 220
+- P11-2808 shape_cb: nrgres shape cb 221
+- P11-2809 shape_cb: nrgres shape cb 222
+- P11-2810 shape_cb: nrgres shape cb 223
+- P11-2811 shape_cb: nrgres shape cb 224
+- P11-2812 shape_cb: nrgres shape cb 225
+- P11-2813 shape_cb: nrgres shape cb 226
+- P11-2814 shape_cb: nrgres shape cb 227
+- P11-2815 shape_cb: nrgres shape cb 228
+- P11-2816 shape_cb: nrgres shape cb 229
+- P11-2817 shape_cb: nrgres shape cb 230
+- P11-2818 shape_cb: nrgres shape cb 231
+- P11-2819 shape_cb: nrgres shape cb 232
+- P11-2820 shape_cb: nrgres shape cb 233
+- P11-2821 shape_cb: nrgres shape cb 234
+- P11-2822 shape_cb: nrgres shape cb 235
+- P11-2823 shape_cb: nrgres shape cb 236
+- P11-2824 shape_cb: nrgres shape cb 237
+- P11-2825 shape_cb: nrgres shape cb 238
+- P11-2826 shape_cb: nrgres shape cb 239
+- P11-2827 shape_cb: nrgres shape cb 240
+- P11-2828 shape_cb: nrgres shape cb 241
+- P11-2829 shape_cb: nrgres shape cb 242
+- P11-2830 shape_cb: nrgres shape cb 243
+- P11-2831 shape_cb: nrgres shape cb 244
+- P11-2832 shape_cb: nrgres shape cb 245
+- P11-2833 shape_cb: nrgres shape cb 246
+- P11-2834 shape_cb: nrgres shape cb 247
+- P11-2835 shape_cb: nrgres shape cb 248
+- P11-2836 shape_cb: nrgres shape cb 249
+- P11-2837 shape_cb: nrgres shape cb 250
+- P11-2838 shape_cb: nrgres shape cb 251
+- P11-2839 shape_cb: nrgres shape cb 252
+- P11-2840 shape_cb: nrgres shape cb 253
+- P11-2841 shape_cb: nrgres shape cb 254
+- P11-2842 shape_cb: nrgres shape cb 255
+- P11-2843 shape_cb: nrgres shape cb 256
+- P11-2844 shape_cb: nrgres shape cb 257
+- P11-2845 shape_cb: nrgres shape cb 258
+- P11-2846 shape_cb: nrgres shape cb 259
+- P11-2847 shape_cb: nrgres shape cb 260
+- P11-2848 shape_cb: nrgres shape cb 261
+- P11-2849 shape_cb: nrgres shape cb 262
+- P11-2850 shape_cb: nrgres shape cb 263
+- P11-2851 shape_cb: nrgres shape cb 264
+- P11-2852 shape_cb: nrgres shape cb 265
+- P11-2853 shape_cb: nrgres shape cb 266
+- P11-2854 shape_cb: nrgres shape cb 267
+- P11-2855 shape_cb: nrgres shape cb 268
+- P11-2856 shape_cb: nrgres shape cb 269
+- P11-2857 shape_cb: nrgres shape cb 270
+- P11-2858 shape_cb: nrgres shape cb 271
+- P11-2859 shape_cb: nrgres shape cb 272
+- P11-2860 shape_cb: nrgres shape cb 273
+- P11-2861 shape_cb: nrgres shape cb 274
+- P11-2862 shape_cb: nrgres shape cb 275
+- P11-2863 shape_cb: nrgres shape cb 276
+- P11-2864 shape_cb: nrgres shape cb 277
+- P11-2865 shape_cb: nrgres shape cb 278
+- P11-2866 shape_cb: nrgres shape cb 279
+- P11-2867 shape_cb: nrgres shape cb 280
+- P11-2868 shape_cb: nrgres shape cb 281
+- P11-2869 shape_cb: nrgres shape cb 282
+- P11-2870 shape_cb: nrgres shape cb 283
+- P11-2871 shape_cb: nrgres shape cb 284
+- P11-2872 shape_cb: nrgres shape cb 285
+- P11-2873 shape_cb: nrgres shape cb 286
+- P11-2874 shape_cb: nrgres shape cb 287
+- P11-2875 shape_cb: nrgres shape cb 288
+- P11-2876 shape_cb: nrgres shape cb 289
+- P11-2877 shape_cb: nrgres shape cb 290
+- P11-2878 shape_cb: nrgres shape cb 291
+- P11-2879 shape_cb: nrgres shape cb 292
+- P11-2880 shape_cb: nrgres shape cb 293
+- P11-2881 shape_cb: nrgres shape cb 294
+- P11-2882 shape_cb: nrgres shape cb 295
+- P11-2883 shape_cb: nrgres shape cb 296
+- P11-2884 shape_cb: nrgres shape cb 297
+- P11-2885 shape_cb: nrgres shape cb 298
+- P11-2886 shape_cb: nrgres shape cb 299
+- P11-2887 shape_cb: nrgres shape cb 300
+- P11-2888 shape_cb: nrgres shape cb 301
+- P11-2889 shape_cb: nrgres shape cb 302
+- P11-2890 shape_cb: nrgres shape cb 303
+- P11-2891 shape_cb: nrgres shape cb 304
+- P11-2892 shape_cb: nrgres shape cb 305
+- P11-2893 shape_cb: nrgres shape cb 306
+- P11-2894 shape_cb: nrgres shape cb 307
+- P11-2895 shape_cb: nrgres shape cb 308
+- P11-2896 shape_cb: nrgres shape cb 309
+- P11-2897 shape_cb: nrgres shape cb 310
+- P11-2898 shape_cb: nrgres shape cb 311
+- P11-2899 shape_cb: nrgres shape cb 312
+- P11-2900 shape_cb: nrgres shape cb 313
+- P11-2901 shape_cb: nrgres shape cb 314
+- P11-2902 shape_cb: nrgres shape cb 315
+- P11-2903 shape_cb: nrgres shape cb 316
+- P11-2904 shape_cb: nrgres shape cb 317
+- P11-2905 shape_cb: nrgres shape cb 318
+- P11-2906 shape_cb: nrgres shape cb 319
+- P11-2907 shape_cb: nrgres shape cb 320
+- P11-2908 shape_cb: nrgres shape cb 321
+- P11-2909 shape_cb: nrgres shape cb 322
+- P11-2910 shape_cb: nrgres shape cb 323
+- P11-2911 shape_cb: nrgres shape cb 324
+- P11-2912 shape_cb: nrgres shape cb 325
+- P11-2913 shape_cb: nrgres shape cb 326
+- P11-2914 shape_cb: nrgres shape cb 327
+- P11-2915 shape_cb: nrgres shape cb 328
+- P11-2916 shape_cb: nrgres shape cb 329
+- P11-2917 shape_cb: nrgres shape cb 330
+- P11-2918 shape_cb: nrgres shape cb 331
+- P11-2919 shape_cb: nrgres shape cb 332
+- P11-2920 shape_cb: nrgres shape cb 333
+- P11-2921 shape_cb: nrgres shape cb 334
+- P11-2922 shape_cb: nrgres shape cb 335
+- P11-2923 shape_cb: nrgres shape cb 336
+- P11-2924 shape_cb: nrgres shape cb 337
+- P11-2925 shape_cb: nrgres shape cb 338
+- P11-2926 shape_cb: nrgres shape cb 339
+- P11-2927 shape_cb: nrgres shape cb 340
+- P11-2928 shape_cb: nrgres shape cb 341
+- P11-2929 shape_cb: nrgres shape cb 342
+- P11-2930 shape_cb: nrgres shape cb 343
+- P11-2931 shape_cb: nrgres shape cb 344
+- P11-2932 shape_cb: nrgres shape cb 345
+- P11-2933 shape_cb: nrgres shape cb 346
+- P11-2934 shape_cb: nrgres shape cb 347
+- P11-2935 shape_cb: nrgres shape cb 348
+- P11-2936 shape_cb: nrgres shape cb 349
+- P11-2937 shape_cb: nrgres shape cb 350
+- P11-2938 shape_cb: nrgres shape cb 351
+- P11-2939 shape_cb: nrgres shape cb 352
+- P11-2940 shape_cb: nrgres shape cb 353
+- P11-2941 shape_cb: nrgres shape cb 354
+- P11-2942 shape_cb: nrgres shape cb 355
+- P11-2943 shape_cb: nrgres shape cb 356
+- P11-2944 shape_cb: nrgres shape cb 357
+- P11-2945 shape_cb: nrgres shape cb 358
+- P11-2946 shape_cb: nrgres shape cb 359
+- P11-2947 shape_cb: nrgres shape cb 360
+- P11-2948 shape_cb: nrgres shape cb 361
+- P11-2949 shape_cb: nrgres shape cb 362
+- P11-2950 shape_cb: nrgres shape cb 363
+- P11-2951 shape_cb: nrgres shape cb 364
+- P11-2952 shape_cb: nrgres shape cb 365
+- P11-2953 shape_cb: nrgres shape cb 366
+- P11-2954 shape_cb: nrgres shape cb 367
+- P11-2955 shape_cb: nrgres shape cb 368
+- P11-2956 shape_cb: nrgres shape cb 369
+- P11-2957 shape_cb: nrgres shape cb 370
+- P11-2958 shape_cb: nrgres shape cb 371
+- P11-2959 shape_cb: nrgres shape cb 372
+- P11-2960 shape_cb: nrgres shape cb 373
+- P11-2961 shape_cb: nrgres shape cb 374
+- P11-2962 shape_cb: nrgres shape cb 375
+- P11-2963 shape_cb: nrgres shape cb 376
+- P11-2964 shape_cb: nrgres shape cb 377
+- P11-2965 shape_cb: nrgres shape cb 378
+- P11-2966 shape_cb: nrgres shape cb 379
+- P11-2967 shape_cb: nrgres shape cb 380
+- P11-2968 shape_cb: nrgres shape cb 381
+- P11-2969 shape_cb: nrgres shape cb 382
+- P11-2970 shape_cb: nrgres shape cb 383
+- P11-2971 shape_cb: nrgres shape cb 384
+- P11-2972 shape_cb: nrgres shape cb 385
+- P11-2973 shape_cb: nrgres shape cb 386
+- P11-2974 shape_cb: nrgres shape cb 387
+- P11-2975 shape_cb: nrgres shape cb 388
+- P11-2976 shape_cb: nrgres shape cb 389
+- P11-2977 shape_cb: nrgres shape cb 390
+- P11-2978 shape_cb: nrgres shape cb 391
+- P11-2979 dbq_indices: dbq from indices 0 8
+- P11-2980 dbq_indices: dbq from indices 65 48
+- P11-2981 dbq_indices: dbq from indices -10 0
+- P11-2982 dbq_indices: dbq from indices 100 97
+- P11-2983 dbq_indices: dbq from indices 42 13
+- P11-2984 quant_nrg_res: quant nrg res 0
+- P11-2985 quant_nrg_res: quant nrg res 1
+- P11-2986 quant_nrg_res: quant nrg res 2
+- P11-2987 quant_nrg_res: quant nrg res 3
+- P11-2988 quant_nrg_res: quant nrg res 4
+- P11-2989 quant_nrg_res: quant nrg res 5
+- P11-2990 sigmoid: sigmoid -100.0
+- P11-2991 sigmoid: sigmoid -80.0
+- P11-2992 sigmoid: sigmoid -1.0
+- P11-2993 sigmoid: sigmoid 0.0
+- P11-2994 sigmoid: sigmoid 0.5
+- P11-2995 sigmoid: sigmoid 1.0
+- P11-2996 sigmoid: sigmoid 10.0
+- P11-2997 sigmoid: sigmoid 80.0
+- P11-2998 sigmoid: sigmoid 100.0
+- P11-2999 inv_sigmoid: inv sigmoid 0.1
+- P11-3000 inv_sigmoid: inv sigmoid 0.25
+- P11-3001 inv_sigmoid: inv sigmoid 0.5
+- P11-3002 inv_sigmoid: inv sigmoid 0.85
+- P11-3003 inv_sigmoid: inv sigmoid 0.99
+- P11-3004 dot_sum: dot and sum vec
+- P11-3005 vuv_weight: vuv weight 0
+- P11-3006 vuv_weight: vuv weight 1
+- P11-3007 vuv_weight: vuv weight 2
+- P11-3008 vuv_weight: vuv weight 3
+- P11-3009 vuv_weight: vuv weight 4
+- P11-3010 f2w: f2w pattern 0 0
+- P11-3011 f2w: f2w pattern 0 1
+- P11-3012 f2w: f2w pattern 0 2
+- P11-3013 f2w: f2w pattern 0 39
+- P11-3014 f2w: f2w pattern 0 40
+- P11-3015 f2w: f2w pattern 0 100
+- P11-3016 f2w: f2w pattern 0 256
+- P11-3017 f2w: f2w pattern 2 0
+- P11-3018 f2w: f2w pattern 2 1
+- P11-3019 f2w: f2w pattern 2 2
+- P11-3020 f2w: f2w pattern 2 39
+- P11-3021 f2w: f2w pattern 2 40
+- P11-3022 f2w: f2w pattern 2 100
+- P11-3023 f2w: f2w pattern 2 256
+- P11-3024 harm_strength: harm 0 lag 32.0
+- P11-3025 harm_strength: harm 0 lag 36.0
+- P11-3026 harm_strength: harm 0 lag 50.0
+- P11-3027 harm_strength: harm 0 lag 80.0
+- P11-3028 harm_strength: harm 0 lag 100.0
+- P11-3029 harm_strength: harm 0 lag 160.0
+- P11-3030 harm_strength: harm 0 lag 320.0
+- P11-3031 harm_strength: harm 0 lag 1000.0
+- P11-3032 harm_strength: harm 1 lag 32.0
+- P11-3033 harm_strength: harm 1 lag 36.0
+- P11-3034 harm_strength: harm 1 lag 50.0
+- P11-3035 harm_strength: harm 1 lag 80.0
+- P11-3036 harm_strength: harm 1 lag 100.0
+- P11-3037 harm_strength: harm 1 lag 160.0
+- P11-3038 harm_strength: harm 1 lag 320.0
+- P11-3039 harm_strength: harm 1 lag 1000.0
+- P11-3040 harm_strength: harm 3 lag 32.0
+- P11-3041 harm_strength: harm 3 lag 36.0
+- P11-3042 harm_strength: harm 3 lag 50.0
+- P11-3043 harm_strength: harm 3 lag 80.0
+- P11-3044 harm_strength: harm 3 lag 100.0
+- P11-3045 harm_strength: harm 3 lag 160.0
+- P11-3046 harm_strength: harm 3 lag 320.0
+- P11-3047 harm_strength: harm 3 lag 1000.0
+- P11-3048 harm_strength: harm 5 lag 32.0
+- P11-3049 harm_strength: harm 5 lag 36.0
+- P11-3050 harm_strength: harm 5 lag 50.0
+- P11-3051 harm_strength: harm 5 lag 80.0
+- P11-3052 harm_strength: harm 5 lag 100.0
+- P11-3053 harm_strength: harm 5 lag 160.0
+- P11-3054 harm_strength: harm 5 lag 320.0
+- P11-3055 harm_strength: harm 5 lag 1000.0
+- P11-3056 harmonicity_cache: harmonicity cache 0
+- P11-3057 harmonicity_cache: harmonicity cache 1
+- P11-3058 harmonicity_cache: harmonicity cache 2
+- P11-3059 harmonicity_cache: harmonicity cache 3
+- P11-3060 signal_mode: signal mode 0
+- P11-3061 signal_mode: signal mode 1
+- P11-3062 signal_mode: signal mode 2
+- P11-3063 signal_mode: signal mode 3
+- P11-3064 signal_mode: signal mode 4
+- P11-3065 signal_mode: signal mode 5
+- P11-3066 signal_mode: signal mode 6
+- P11-3067 rand: rand 0
+- P11-3068 rand: rand 1
+- P11-3069 rand: rand -1
+- P11-3070 rand: rand 12345
+- P11-3071 rand: rand 2147483647
+- P11-3072 rand: rand -2147483648
+- P11-3073 rand_chain: rand chain from 42
+- P11-3074 rand_pulses: rand pulses 0 7
+- P11-3075 rand_pulses: rand pulses 1 0
+- P11-3076 rand_pulses: rand pulses 4 0
+- P11-3077 rand_pulses: rand pulses 5 123
+- P11-3078 rand_pulses: rand pulses 80 -999
+- P11-3079 get_env: get env 0
+- P11-3080 get_env: get env 1
+- P11-3081 get_env: get env 2
+- P11-3082 get_env: get env 3
+- P11-3083 get_env0: get env0 0
+- P11-3084 get_env0: get env0 1
+- P11-3085 get_env0: get env0 2
+- P11-3086 filt_ma1: filt_ma1 [1.0, -0.5]
+- P11-3087 filt_ma1: filt_ma1 [0.8, 0.2]
+- P11-3088 filt_ar1: filt_ar1 [1.0, -0.5]
+- P11-3089 filt_arma1: filt_arma1 [0.8, -0.8]
+- P11-3090 filt_ma2: filt_ma2 [0.25, -0.496, 0.25]
+- P11-3091 filt_ma2: filt_ma2 [1.0, 0.5, -0.25]
+- P11-3092 spec_fact2: spec fact2 0
+- P11-3093 spec_fact2: spec fact2 1
+- P11-3094 spec_fact2: spec fact2 2
+- P11-3095 spec_fact2: spec fact2 3
+- P11-3096 noise_dct: noise dct 0 0
+- P11-3097 noise_dct: noise dct 0 1
+- P11-3098 noise_dct: noise dct 0 2
+- P11-3099 noise_dct: noise dct 0 3
+- P11-3100 noise_dct: noise dct 0 4
+- P11-3101 noise_dct: noise dct 0 5
+- P11-3102 noise_dct: noise dct 0 6
+- P11-3103 noise_dct: noise dct 0 7
+- P11-3104 noise_dct: noise dct 0 8
+- P11-3105 noise_dct: noise dct 0 9
+- P11-3106 noise_dct: noise dct 0 10
+- P11-3107 noise_dct: noise dct 0 11
+- P11-3108 noise_dct: noise dct 0 12
+- P11-3109 noise_dct: noise dct 0 13
+- P11-3110 noise_dct: noise dct 0 14
+- P11-3111 noise_dct: noise dct 0 15
+- P11-3112 noise_dct: noise dct 1 0
+- P11-3113 noise_dct: noise dct 1 1
+- P11-3114 noise_dct: noise dct 1 2
+- P11-3115 noise_dct: noise dct 1 3
+- P11-3116 noise_dct: noise dct 1 4
+- P11-3117 noise_dct: noise dct 1 5
+- P11-3118 noise_dct: noise dct 1 6
+- P11-3119 noise_dct: noise dct 1 7
+- P11-3120 noise_dct: noise dct 1 8
+- P11-3121 noise_dct: noise dct 1 9
+- P11-3122 noise_dct: noise dct 1 10
+- P11-3123 noise_dct: noise dct 1 11
+- P11-3124 noise_dct: noise dct 1 12
+- P11-3125 noise_dct: noise dct 1 13
+- P11-3126 noise_dct: noise dct 1 14
+- P11-3127 noise_dct: noise dct 1 15
+- P11-3128 noise_dct: noise dct 2 0
+- P11-3129 noise_dct: noise dct 2 1
+- P11-3130 noise_dct: noise dct 2 2
+- P11-3131 noise_dct: noise dct 2 3
+- P11-3132 noise_dct: noise dct 2 4
+- P11-3133 noise_dct: noise dct 2 5
+- P11-3134 noise_dct: noise dct 2 6
+- P11-3135 noise_dct: noise dct 2 7
+- P11-3136 noise_dct: noise dct 2 8
+- P11-3137 noise_dct: noise dct 2 9
+- P11-3138 noise_dct: noise dct 2 10
+- P11-3139 noise_dct: noise dct 2 11
+- P11-3140 noise_dct: noise dct 2 12
+- P11-3141 noise_dct: noise dct 2 13
+- P11-3142 noise_dct: noise dct 2 14
+- P11-3143 noise_dct: noise dct 2 15
+- P11-3144 matrix_transp: matrix mult transp 16
+- P11-3145 matrix_mult: matrix mult
+- P11-3146 normalized_bitrate: normalized bitrate 0
+- P11-3147 normalized_bitrate: normalized bitrate 40
+- P11-3148 normalized_bitrate: normalized bitrate 10
+- P11-3149 normalized_bitrate: normalized bitrate 100
+- P11-3150 decode_resnrg: decode resnrg -1390064
+- P11-3151 decode_resnrg: decode resnrg -1392640
+- P11-3152 decode_resnrg: decode resnrg 0
+- P11-3153 decode_resnrg: decode resnrg -2000000
+- P11-3154 add_noise_uv: add noise uv 0
+- P11-3155 add_noise_uv: add noise uv 1
+- P11-3156 add_noise_uv: add noise uv 2
+- P11-3157 celp_gen_noise: celp gen noise 0
+- P11-3158 celp_gen_noise: celp gen noise 1
+- P11-3159 celp_gen_noise: celp gen noise 2
+- P11-3160 celp_gen_noise: celp gen noise 3
+- P11-3161 celp_gen_noise: celp gen noise 4
+- P11-3162 celp_gen_noise: celp gen noise 5
+- P11-3163 celp_gen_noise: celp gen noise 6
