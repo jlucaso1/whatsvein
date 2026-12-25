@@ -1397,3 +1397,72 @@ VoIP media core (11a, 445 checks) and engine/driver/state pure
 core (11b, 544 checks) integrated: 989 sealed checks, renumbered
 P11-0001 onward with 11a first. Remaining VoIP: client facade,
 group control, transport (DTLS/SCTP/ICE), codecs and real sockets.
+
+## 2026-12-24 Parcel 11 slice 11d declared: VoIP transport DTLS/SCTP/ICE
+
+Slice 11d opens on the integrated 11a+11b base (989 sealed
+checks, append-only after P11-0989), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not executed.
+Blood 0.0.22, zero dependencies, std only; no pkg is vendored
+for this parcel and none is added (`pkg/tls` is TLS 1.3 over
+TCP, not DTLS, so it cannot carry this stack).
+
+Oracle truth, which bounds the honest scope: the oracle has
+no ICE agent and no DTLS or SCTP implementation of its own.
+Native media dials one relay endpoint over UDP (advertised
+port raced against web-client port 3480), handshakes DTLS as
+client and SCTP inside it through the external `rtc-dtls`,
+`rtc-sctp` and `rtc-datachannel` 0.21.1 crates, and opens the
+pre-negotiated id=0 DataChannel. ICE exists only as
+credentials for a browser synthetic SDP (`ice_ufrag` from the
+auth token, else the relay token; `ice_pwd` the relay key).
+What the oracle itself owns, and this slice ports, is:
+
+- STUN wire (`wacore/src/voip/stun.rs`, unported until now):
+  RFC 5389 header and TLV attributes, MESSAGE-INTEGRITY
+  (HMAC-SHA1, reusing slice 11a) and FINGERPRINT (CRC-32),
+  allocate builders (WASM, WASM group, Android), subscription
+  and stream-descriptor protobuf attrs, XOR relay endpoint,
+  WhatsApp ping, completeness and binding/allocate/pong
+  predicates, attribute walk and error-code parse.
+- Transport seam (`wacore/src/voip_control/transport.rs`):
+  error kinds, disconnect reasons, events, endpoint params
+  with redacted credentials, reconnect-unsupported rule.
+- Native stack decisions (`src/voip/transport/native.rs`):
+  constants (label, SCTP port 5000, stream 0, caps, timeouts,
+  grace and cutoff), DTLS/SCTP config shape (client role,
+  self-signed P-256 `wa-voip`, skip verify, SNI `localhost`,
+  max message 65536), media channel reliability mapping,
+  RelayStack sans-IO transitions over abstract DTLS/SCTP
+  events, driver deliver/backpressure and tally decisions,
+  dial candidates, port-choice race decisions and messages,
+  and the native error taxonomy with oracle messages.
+
+Support models, named as such because the oracle delegates
+them to crates or to a browser, follow the wire standards
+the oracle's configuration selects: ICE candidate, pair and
+checklist models with RFC 8445 priorities, role conflict and
+nomination, STUN binding with ICE attributes and short-term
+credential integrity, XOR-MAPPED-ADDRESS, consent-freshness
+timing; DTLS 1.2 record, alert and handshake-message wire,
+flight retransmission timing, TLS PRF key schedule (master
+secret, key block, Finished verify data) and AES-128-GCM
+record protection through `std.crypto` AEAD; SCTP common
+header with CRC-32c, chunk wire for the association the
+oracle opens (INIT, INIT-ACK, COOKIE, DATA, SACK, HEARTBEAT,
+ABORT, SHUTDOWN family, ERROR, FORWARD-TSN), association and
+stream state models, TSN serial arithmetic, fragmentation
+and reassembly under the 65536 cap. Sockets are a service
+effect with a memory layer and a live UDP layer over
+`std.sys.Net`, proven on loopback in candidate tests.
+
+Declared gaps, precise: no real DTLS handshake runs here
+(no ECDHE key exchange, certificate generation or parsing,
+or Finished exchange against a peer; the key schedule and
+record layer are models over explicit secrets), no SCTP
+congestion control, retransmission timer estimation or
+multihoming, no ICE gathering, TURN allocation or
+connectivity checks against a peer, and no live relay or
+real-account proof. ChaCha20-Poly1305 and CBC record suites
+are named in the suite table only; AES-128-GCM is the one
+record protection implemented, from std AEAD.
