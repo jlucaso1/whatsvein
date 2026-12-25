@@ -2812,3 +2812,25 @@ the named tolerance ANALYSIS_TOL (1e-9); indices, counts
 and symbols are exact. Candidates, analyze entry points,
 orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11ae declared: MLow analysis candidates
+
+Slice 11ae appends to parcel 11 after the 11ad seal (3789
+checks, P11-0001..P11-3789), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the third tier of
+`analysis.rs`:
+- `smpl_unvoiced_candidate`: silent-frame CELP advance,
+  LSF quantize, interpolation search, CELP subframes,
+  pulse unpack, nrgres level quantization, wire gains.
+- `smpl_voiced_candidate`: voiced LSF quantize, LPC
+  interpolation, residual, voiced CELP with block lags,
+  ACB/FCB index mapping into pitch params.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; pulse
+positions, counts and indices are exact.
+
+Declared out, honestly: `smpl_analyze_internal`,
+`smpl_analyze_frame_st`, decoder/encoder orchestration,
+the tables blob load, and bit-exact MLow encode/decode
+of real frames. This slice does not close parcel 11.
