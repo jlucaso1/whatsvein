@@ -991,3 +991,437 @@
 - P11-0987 engine_error: engine error UnsupportedPcmAudio
 - P11-0988 engine_error: engine error MlowUnavailable
 - P11-0989 engine_error: engine error GroupMedia
+
+# Parcel 11 slice 11d sealed checks
+
+Append-only after P11-0989: 429 new checks, 1418 total.
+
+- P11-0990 transport11d: stun constant STUN_MAGIC
+- P11-0991 transport11d: stun constant STUN_ATTR_MESSAGE_INTEGRITY
+- P11-0992 transport11d: stun constant STUN_ATTR_ERROR_CODE
+- P11-0993 transport11d: stun constant STUN_ATTR_WASM_RELAY_ENDPOINT
+- P11-0994 transport11d: stun constant STUN_ATTR_FINGERPRINT
+- P11-0995 transport11d: stun constant STUN_ATTR_RELAY_TOKEN
+- P11-0996 transport11d: stun constant STUN_ATTR_RECEIVER_SUBSCRIPTIONS
+- P11-0997 transport11d: stun constant STUN_ATTR_SENDER_SUBSCRIPTIONS
+- P11-0998 transport11d: stun constant STUN_ATTR_STREAM_DESCRIPTORS
+- P11-0999 transport11d: stun constant STUN_ATTR_SENDER_SUBSCRIPTIONS_V2
+- P11-1000 transport11d: stun constant STUN_ATTR_PARTICIPANT_COUNT
+- P11-1001 transport11d: stun constant STUN_MSG_BINDING_REQUEST
+- P11-1002 transport11d: stun constant STUN_MSG_ALLOCATE_REQUEST
+- P11-1003 transport11d: stun constant STUN_MSG_BINDING_SUCCESS
+- P11-1004 transport11d: stun constant STUN_MSG_BINDING_ERROR
+- P11-1005 transport11d: stun constant STUN_MSG_ALLOCATE_SUCCESS
+- P11-1006 transport11d: stun constant STUN_MSG_ALLOCATE_ERROR
+- P11-1007 transport11d: stun constant STUN_MSG_WHATSAPP_PING
+- P11-1008 transport11d: stun constant STUN_MSG_WHATSAPP_PONG
+- P11-1009 transport11d: stun attr len 0
+- P11-1010 transport11d: stun attr len 1
+- P11-1011 transport11d: stun attr len 2
+- P11-1012 transport11d: stun attr len 3
+- P11-1013 transport11d: stun attr len 4
+- P11-1014 transport11d: stun attr len 11
+- P11-1015 transport11d: stun crc32 len 0
+- P11-1016 transport11d: stun crc32 len 9
+- P11-1017 transport11d: stun crc32 len 20
+- P11-1018 transport11d: stun crc32 len 64
+- P11-1019 transport11d: stun encode type 1 key False fp False
+- P11-1020 transport11d: stun encode type 1 key False fp True
+- P11-1021 transport11d: stun encode type 1 key True fp False
+- P11-1022 transport11d: stun encode type 1 key True fp True
+- P11-1023 transport11d: stun encode type 3 key False fp False
+- P11-1024 transport11d: stun encode type 3 key False fp True
+- P11-1025 transport11d: stun encode type 3 key True fp False
+- P11-1026 transport11d: stun encode type 3 key True fp True
+- P11-1027 transport11d: stun encode type 257 key False fp False
+- P11-1028 transport11d: stun encode type 257 key False fp True
+- P11-1029 transport11d: stun encode type 257 key True fp False
+- P11-1030 transport11d: stun encode type 257 key True fp True
+- P11-1031 transport11d: xor endpoint 1.2.3.4:3480
+- P11-1032 transport11d: xor endpoint 198.51.100.9:3478
+- P11-1033 transport11d: xor endpoint 0.0.0.0:0
+- P11-1034 transport11d: xor endpoint 255.255.255.255:65535
+- P11-1035 transport11d: xor endpoint rejects '1.2.bad.3.4'
+- P11-1036 transport11d: xor endpoint rejects '1.2.256.3.4'
+- P11-1037 transport11d: xor endpoint rejects '1.2..3.4'
+- P11-1038 transport11d: xor endpoint rejects '1.2.3'
+- P11-1039 transport11d: xor endpoint rejects '1.2.3.4.5'
+- P11-1040 transport11d: xor endpoint rejects ''
+- P11-1041 transport11d: xor endpoint rejects '1.2.3.'
+- P11-1042 transport11d: native sender subscription 0
+- P11-1043 transport11d: native sender subscription 1
+- P11-1044 transport11d: native sender subscription 3735928559
+- P11-1045 transport11d: wasm ssrc slot 0
+- P11-1046 transport11d: wasm ssrc slot 1
+- P11-1047 transport11d: wasm ssrc slot 2
+- P11-1048 transport11d: wasm ssrc slot 3
+- P11-1049 transport11d: wasm ssrc slot 4
+- P11-1050 transport11d: wasm ssrc slot 5
+- P11-1051 transport11d: wasm ssrc slot 6
+- P11-1052 transport11d: wasm ssrc slot 7
+- P11-1053 transport11d: wasm ssrc slot 8
+- P11-1054 transport11d: wasm slot words
+- P11-1055 transport11d: wasm descriptors 1000 hbh [0, 0]
+- P11-1056 transport11d: wasm descriptors 1000 hbh [77, 88]
+- P11-1057 transport11d: wasm descriptors 0 hbh [0, 0]
+- P11-1058 transport11d: wasm descriptors 5 hbh [3, 0]
+- P11-1059 transport11d: wasm group sender pids []
+- P11-1060 transport11d: wasm group receiver pids []
+- P11-1061 transport11d: wasm group sender pids [7]
+- P11-1062 transport11d: wasm group receiver pids [7]
+- P11-1063 transport11d: wasm group sender pids [3, 1, 3, 2]
+- P11-1064 transport11d: wasm group receiver pids [3, 1, 3, 2]
+- P11-1065 transport11d: wasm group sender pids [9, 8]
+- P11-1066 transport11d: wasm group receiver pids [9, 8]
+- P11-1067 transport11d: wasm group allocate pids []
+- P11-1068 transport11d: wasm group allocate pids [7]
+- P11-1069 transport11d: wasm group allocate pids [2, 1]
+- P11-1070 transport11d: wasm allocate
+- P11-1071 transport11d: voip sender sub 0
+- P11-1072 transport11d: apk descriptors 0
+- P11-1073 transport11d: apk sender sub 0 pid None
+- P11-1074 transport11d: apk sender sub 0 pid 7
+- P11-1075 transport11d: voip sender sub 123456
+- P11-1076 transport11d: apk descriptors 123456
+- P11-1077 transport11d: apk sender sub 123456 pid None
+- P11-1078 transport11d: apk sender sub 123456 pid 7
+- P11-1079 transport11d: android allocate pid None fp False
+- P11-1080 transport11d: android allocate pid 7 fp True
+- P11-1081 transport11d: android allocate pid 7 fp False
+- P11-1082 transport11d: whatsapp ping
+- P11-1083 transport11d: stun predicates binding
+- P11-1084 transport11d: stun predicates allocate_ok
+- P11-1085 transport11d: stun predicates allocate_err
+- P11-1086 transport11d: stun predicates pong
+- P11-1087 transport11d: stun predicates truncated
+- P11-1088 transport11d: stun predicates bad_magic
+- P11-1089 transport11d: stun predicates odd_body
+- P11-1090 transport11d: stun predicates empty
+- P11-1091 transport11d: stun predicates short
+- P11-1092 transport11d: stun message type and tx
+- P11-1093 transport11d: stun error code allocate_err
+- P11-1094 transport11d: stun error code binding_err
+- P11-1095 transport11d: stun error code binding
+- P11-1096 transport11d: stun attribute walk
+- P11-1097 transport11d: stun verify integrity and fingerprint
+- P11-1098 transport11d: binding success response
+- P11-1099 transport11d: whatsapp pong matching
+- P11-1100 transport11d: ice candidate type Host
+- P11-1101 transport11d: ice candidate type Srflx
+- P11-1102 transport11d: ice candidate type Prflx
+- P11-1103 transport11d: ice candidate type Relay
+- P11-1104 transport11d: ice candidate type unknown
+- P11-1105 transport11d: ice priority host 65535 1
+- P11-1106 transport11d: ice priority host 0 1
+- P11-1107 transport11d: ice priority host 100 2
+- P11-1108 transport11d: ice priority host 70000 300
+- P11-1109 transport11d: ice priority prflx 65535 1
+- P11-1110 transport11d: ice priority prflx 0 1
+- P11-1111 transport11d: ice priority prflx 100 2
+- P11-1112 transport11d: ice priority prflx 70000 300
+- P11-1113 transport11d: ice priority srflx 65535 1
+- P11-1114 transport11d: ice priority srflx 0 1
+- P11-1115 transport11d: ice priority srflx 100 2
+- P11-1116 transport11d: ice priority srflx 70000 300
+- P11-1117 transport11d: ice priority relay 65535 1
+- P11-1118 transport11d: ice priority relay 0 1
+- P11-1119 transport11d: ice priority relay 100 2
+- P11-1120 transport11d: ice priority relay 70000 300
+- P11-1121 transport11d: ice pair priority 2130706431 16777215
+- P11-1122 transport11d: ice pair priority 100 200
+- P11-1123 transport11d: ice pair priority 200 100
+- P11-1124 transport11d: ice pair priority 500 500
+- P11-1125 transport11d: ice role conflict controlling controlling 5 3
+- P11-1126 transport11d: ice role conflict controlling controlling 3 5
+- P11-1127 transport11d: ice role conflict controlling controlling 4 4
+- P11-1128 transport11d: ice role conflict controlling controlled 5 3
+- P11-1129 transport11d: ice role conflict controlling controlled 3 5
+- P11-1130 transport11d: ice role conflict controlling controlled 4 4
+- P11-1131 transport11d: ice role conflict controlled controlling 5 3
+- P11-1132 transport11d: ice role conflict controlled controlling 3 5
+- P11-1133 transport11d: ice role conflict controlled controlling 4 4
+- P11-1134 transport11d: ice role conflict controlled controlled 5 3
+- P11-1135 transport11d: ice role conflict controlled controlled 3 5
+- P11-1136 transport11d: ice role conflict controlled controlled 4 4
+- P11-1137 transport11d: ice candidate sdp roundtrip
+- P11-1138 transport11d: ice checklist order and completion
+- P11-1139 transport11d: ice checklist empty failed
+- P11-1140 transport11d: ice binding request controlling use-candidate
+- P11-1141 transport11d: ice binding request controlled
+- P11-1142 transport11d: ice binding success xor mapped
+- P11-1143 transport11d: ice consent timing
+- P11-1144 transport11d: base64 b''
+- P11-1145 transport11d: base64 b'f'
+- P11-1146 transport11d: base64 b'fo'
+- P11-1147 transport11d: base64 b'foo'
+- P11-1148 transport11d: base64 b'foob'
+- P11-1149 transport11d: base64 b'fooba'
+- P11-1150 transport11d: base64 b'foobar'
+- P11-1151 transport11d: base64 b'\xaa\xbb\xcc'
+- P11-1152 transport11d: ice ufrag derivation
+- P11-1153 transport11d: relay endpoint params
+- P11-1154 transport11d: dtls constant DTLS_CONTENT_CHANGE_CIPHER_SPEC
+- P11-1155 transport11d: dtls constant DTLS_CONTENT_ALERT
+- P11-1156 transport11d: dtls constant DTLS_CONTENT_HANDSHAKE
+- P11-1157 transport11d: dtls constant DTLS_CONTENT_APPLICATION_DATA
+- P11-1158 transport11d: dtls constant DTLS_VERSION_1_0
+- P11-1159 transport11d: dtls constant DTLS_VERSION_1_2
+- P11-1160 transport11d: dtls constant DTLS_RECORD_HEADER_LEN
+- P11-1161 transport11d: dtls constant DTLS_HANDSHAKE_HEADER_LEN
+- P11-1162 transport11d: dtls content type 20
+- P11-1163 transport11d: dtls content type 21
+- P11-1164 transport11d: dtls content type 22
+- P11-1165 transport11d: dtls content type 23
+- P11-1166 transport11d: dtls content type 99
+- P11-1167 transport11d: dtls record encode parse
+- P11-1168 transport11d: dtls records walk datagram
+- P11-1169 transport11d: dtls alert 1 0
+- P11-1170 transport11d: dtls alert 2 40
+- P11-1171 transport11d: dtls alert 2 20
+- P11-1172 transport11d: dtls alert 2 50
+- P11-1173 transport11d: dtls alert 2 70
+- P11-1174 transport11d: dtls alert 1 90
+- P11-1175 transport11d: dtls alert 2 231
+- P11-1176 transport11d: dtls close notify and ccs records
+- P11-1177 transport11d: dtls handshake type 0
+- P11-1178 transport11d: dtls handshake type 1
+- P11-1179 transport11d: dtls handshake type 2
+- P11-1180 transport11d: dtls handshake type 3
+- P11-1181 transport11d: dtls handshake type 11
+- P11-1182 transport11d: dtls handshake type 12
+- P11-1183 transport11d: dtls handshake type 13
+- P11-1184 transport11d: dtls handshake type 14
+- P11-1185 transport11d: dtls handshake type 15
+- P11-1186 transport11d: dtls handshake type 16
+- P11-1187 transport11d: dtls handshake type 20
+- P11-1188 transport11d: dtls handshake type 99
+- P11-1189 transport11d: dtls handshake encode parse
+- P11-1190 transport11d: dtls client hello wire
+- P11-1191 transport11d: dtls server hello wire
+- P11-1192 transport11d: dtls hello verify wire
+- P11-1193 transport11d: dtls suite 0xc02b
+- P11-1194 transport11d: dtls suite 0xc02f
+- P11-1195 transport11d: dtls suite 0xc02c
+- P11-1196 transport11d: dtls suite 0xcca9
+- P11-1197 transport11d: dtls suite 0xcca8
+- P11-1198 transport11d: dtls suite 0xc009
+- P11-1199 transport11d: dtls suite unknown
+- P11-1200 transport11d: dtls prf master secret 48
+- P11-1201 transport11d: dtls prf key expansion 40
+- P11-1202 transport11d: dtls prf client finished 12
+- P11-1203 transport11d: dtls master secret
+- P11-1204 transport11d: dtls key block
+- P11-1205 transport11d: dtls finished client finished
+- P11-1206 transport11d: dtls finished server finished
+- P11-1207 transport11d: dtls transcript hash
+- P11-1208 transport11d: dtls gcm protect seq 0 len 0
+- P11-1209 transport11d: dtls gcm protect seq 7 len 2
+- P11-1210 transport11d: dtls gcm protect seq 1108152157446 len 100
+- P11-1211 transport11d: dtls gcm tamper rejected
+- P11-1212 transport11d: dtls flight timeout 0
+- P11-1213 transport11d: dtls flight timeout 1
+- P11-1214 transport11d: dtls flight timeout 2
+- P11-1215 transport11d: dtls flight timeout 5
+- P11-1216 transport11d: dtls flight timeout 6
+- P11-1217 transport11d: dtls flight timeout 20
+- P11-1218 transport11d: dtls replay window
+- P11-1219 transport11d: oracle dtls config
+- P11-1220 transport11d: sctp crc32c len 0
+- P11-1221 transport11d: sctp crc32c len 9
+- P11-1222 transport11d: sctp crc32c len 64
+- P11-1223 transport11d: sctp chunk type 0
+- P11-1224 transport11d: sctp chunk type 1
+- P11-1225 transport11d: sctp chunk type 2
+- P11-1226 transport11d: sctp chunk type 3
+- P11-1227 transport11d: sctp chunk type 4
+- P11-1228 transport11d: sctp chunk type 5
+- P11-1229 transport11d: sctp chunk type 6
+- P11-1230 transport11d: sctp chunk type 7
+- P11-1231 transport11d: sctp chunk type 8
+- P11-1232 transport11d: sctp chunk type 9
+- P11-1233 transport11d: sctp chunk type 10
+- P11-1234 transport11d: sctp chunk type 11
+- P11-1235 transport11d: sctp chunk type 14
+- P11-1236 transport11d: sctp chunk type 130
+- P11-1237 transport11d: sctp chunk type 192
+- P11-1238 transport11d: sctp chunk type 99
+- P11-1239 transport11d: sctp packet data wire
+- P11-1240 transport11d: sctp checksum tamper
+- P11-1241 transport11d: sctp init and cookie
+- P11-1242 transport11d: sctp sack wire
+- P11-1243 transport11d: sctp heartbeat info
+- P11-1244 transport11d: sctp abort causes
+- P11-1245 transport11d: sctp shutdown cum tsn
+- P11-1246 transport11d: sctp forward tsn wire
+- P11-1247 transport11d: sctp assoc Closed chunk 1
+- P11-1248 transport11d: sctp assoc Closed chunk 2
+- P11-1249 transport11d: sctp assoc Closed chunk 6
+- P11-1250 transport11d: sctp assoc Closed chunk 7
+- P11-1251 transport11d: sctp assoc Closed chunk 8
+- P11-1252 transport11d: sctp assoc Closed chunk 10
+- P11-1253 transport11d: sctp assoc Closed chunk 11
+- P11-1254 transport11d: sctp assoc Closed chunk 14
+- P11-1255 transport11d: sctp assoc CookieWait chunk 1
+- P11-1256 transport11d: sctp assoc CookieWait chunk 2
+- P11-1257 transport11d: sctp assoc CookieWait chunk 6
+- P11-1258 transport11d: sctp assoc CookieWait chunk 7
+- P11-1259 transport11d: sctp assoc CookieWait chunk 8
+- P11-1260 transport11d: sctp assoc CookieWait chunk 10
+- P11-1261 transport11d: sctp assoc CookieWait chunk 11
+- P11-1262 transport11d: sctp assoc CookieWait chunk 14
+- P11-1263 transport11d: sctp assoc CookieEchoed chunk 1
+- P11-1264 transport11d: sctp assoc CookieEchoed chunk 2
+- P11-1265 transport11d: sctp assoc CookieEchoed chunk 6
+- P11-1266 transport11d: sctp assoc CookieEchoed chunk 7
+- P11-1267 transport11d: sctp assoc CookieEchoed chunk 8
+- P11-1268 transport11d: sctp assoc CookieEchoed chunk 10
+- P11-1269 transport11d: sctp assoc CookieEchoed chunk 11
+- P11-1270 transport11d: sctp assoc CookieEchoed chunk 14
+- P11-1271 transport11d: sctp assoc Established chunk 1
+- P11-1272 transport11d: sctp assoc Established chunk 2
+- P11-1273 transport11d: sctp assoc Established chunk 6
+- P11-1274 transport11d: sctp assoc Established chunk 7
+- P11-1275 transport11d: sctp assoc Established chunk 8
+- P11-1276 transport11d: sctp assoc Established chunk 10
+- P11-1277 transport11d: sctp assoc Established chunk 11
+- P11-1278 transport11d: sctp assoc Established chunk 14
+- P11-1279 transport11d: sctp assoc ShutdownPending chunk 1
+- P11-1280 transport11d: sctp assoc ShutdownPending chunk 2
+- P11-1281 transport11d: sctp assoc ShutdownPending chunk 6
+- P11-1282 transport11d: sctp assoc ShutdownPending chunk 7
+- P11-1283 transport11d: sctp assoc ShutdownPending chunk 8
+- P11-1284 transport11d: sctp assoc ShutdownPending chunk 10
+- P11-1285 transport11d: sctp assoc ShutdownPending chunk 11
+- P11-1286 transport11d: sctp assoc ShutdownPending chunk 14
+- P11-1287 transport11d: sctp assoc ShutdownSent chunk 1
+- P11-1288 transport11d: sctp assoc ShutdownSent chunk 2
+- P11-1289 transport11d: sctp assoc ShutdownSent chunk 6
+- P11-1290 transport11d: sctp assoc ShutdownSent chunk 7
+- P11-1291 transport11d: sctp assoc ShutdownSent chunk 8
+- P11-1292 transport11d: sctp assoc ShutdownSent chunk 10
+- P11-1293 transport11d: sctp assoc ShutdownSent chunk 11
+- P11-1294 transport11d: sctp assoc ShutdownSent chunk 14
+- P11-1295 transport11d: sctp assoc ShutdownReceived chunk 1
+- P11-1296 transport11d: sctp assoc ShutdownReceived chunk 2
+- P11-1297 transport11d: sctp assoc ShutdownReceived chunk 6
+- P11-1298 transport11d: sctp assoc ShutdownReceived chunk 7
+- P11-1299 transport11d: sctp assoc ShutdownReceived chunk 8
+- P11-1300 transport11d: sctp assoc ShutdownReceived chunk 10
+- P11-1301 transport11d: sctp assoc ShutdownReceived chunk 11
+- P11-1302 transport11d: sctp assoc ShutdownReceived chunk 14
+- P11-1303 transport11d: sctp assoc ShutdownAckSent chunk 1
+- P11-1304 transport11d: sctp assoc ShutdownAckSent chunk 2
+- P11-1305 transport11d: sctp assoc ShutdownAckSent chunk 6
+- P11-1306 transport11d: sctp assoc ShutdownAckSent chunk 7
+- P11-1307 transport11d: sctp assoc ShutdownAckSent chunk 8
+- P11-1308 transport11d: sctp assoc ShutdownAckSent chunk 10
+- P11-1309 transport11d: sctp assoc ShutdownAckSent chunk 11
+- P11-1310 transport11d: sctp assoc ShutdownAckSent chunk 14
+- P11-1311 transport11d: sctp assoc local actions
+- P11-1312 transport11d: sctp vtag rules
+- P11-1313 transport11d: sctp tsn before 1 2
+- P11-1314 transport11d: sctp tsn before 2 1
+- P11-1315 transport11d: sctp tsn before 5 5
+- P11-1316 transport11d: sctp tsn before 4294967294 1
+- P11-1317 transport11d: sctp tsn before 1 4294967294
+- P11-1318 transport11d: sctp tsn next wraps
+- P11-1319 transport11d: data channel type ReliableOrdered
+- P11-1320 transport11d: data channel type PartialReliableRexmit
+- P11-1321 transport11d: data channel type PartialReliableTimed
+- P11-1322 transport11d: data channel type ReliableUnordered
+- P11-1323 transport11d: data channel type PartialReliableRexmitUnordered
+- P11-1324 transport11d: data channel type PartialReliableTimedUnordered
+- P11-1325 transport11d: sctp stream queue and ack
+- P11-1326 transport11d: sctp fragmentation and reassembly
+- P11-1327 transport11d: oracle sctp config
+- P11-1328 transport11d: transport constant RELAY_SCTP_PORT
+- P11-1329 transport11d: transport constant RELAY_MEDIA_STREAM_ID
+- P11-1330 transport11d: transport constant RELAY_MEDIA_MAX_RETRANSMITS
+- P11-1331 transport11d: transport constant RELAY_EVENT_CAP
+- P11-1332 transport11d: transport constant RELAY_SEND_CAP
+- P11-1333 transport11d: transport constant RELAY_DATAGRAM_BUF
+- P11-1334 transport11d: transport constant RELAY_SCTP_MAX_MESSAGE
+- P11-1335 transport11d: transport constant RELAY_CONNECT_TIMEOUT_MS
+- P11-1336 transport11d: transport constant RELAY_STUN_HOLD_MS
+- P11-1337 transport11d: transport constant RELAY_DISCONNECT_TIMEOUT_MS
+- P11-1338 transport11d: transport constant WEB_CLIENT_RELAY_PORT
+- P11-1339 transport11d: transport constant WEB_CLIENT_PORT_GRACE_MS
+- P11-1340 transport11d: transport constant WEB_CLIENT_PORT_GRACE_CUTOFF_MS
+- P11-1341 transport11d: transport label and channel type
+- P11-1342 transport11d: disconnect reason Closed
+- P11-1343 transport11d: disconnect reason ReadError
+- P11-1344 transport11d: disconnect reason Unknown
+- P11-1345 transport11d: transport error kind ReconnectUnsupported
+- P11-1346 transport11d: transport error kind TapRuntimeUnavailable
+- P11-1347 transport11d: transport error kind Closed
+- P11-1348 transport11d: transport error kind Adapter
+- P11-1349 transport11d: transport event Connected
+- P11-1350 transport11d: transport event PacketReceived
+- P11-1351 transport11d: transport event InboundDropped
+- P11-1352 transport11d: transport event Disconnected
+- P11-1353 transport11d: stack error mapping
+- P11-1354 transport11d: native relay error DtlsConnect
+- P11-1355 transport11d: native relay error DtlsProvider
+- P11-1356 transport11d: native relay error DtlsCertificate
+- P11-1357 transport11d: native relay error DtlsConfig
+- P11-1358 transport11d: native relay error BindUdp
+- P11-1359 transport11d: native relay error ConnectUdp
+- P11-1360 transport11d: native relay error LocalAddress
+- P11-1361 transport11d: native relay error Dialer
+- P11-1362 transport11d: native relay error Handshake
+- P11-1363 transport11d: native relay error DriverStopped
+- P11-1364 transport11d: native relay error candidate timeout all-failed
+- P11-1365 transport11d: dialer failure detail chain
+- P11-1366 transport11d: dial candidates
+- P11-1367 transport11d: port choice OnlyCandidate
+- P11-1368 transport11d: port choice WebClientFirst
+- P11-1369 transport11d: port choice BothAnsweredPreferredWebClient
+- P11-1370 transport11d: port choice AdvertisedFailed
+- P11-1371 transport11d: port choice WebClientFailed
+- P11-1372 transport11d: port choice GraceExpired
+- P11-1373 transport11d: port choice CutoffReached
+- P11-1374 transport11d: relay connected message
+- P11-1375 transport11d: dial decide scenario 0
+- P11-1376 transport11d: dial decide scenario 1
+- P11-1377 transport11d: dial decide scenario 2
+- P11-1378 transport11d: dial decide scenario 3
+- P11-1379 transport11d: dial decide scenario 4
+- P11-1380 transport11d: dial decide scenario 5
+- P11-1381 transport11d: dial decide scenario 6
+- P11-1382 transport11d: dial decide scenario 7
+- P11-1383 transport11d: dial decide scenario 8
+- P11-1384 transport11d: dial decide scenario 9
+- P11-1385 transport11d: dial decide scenario 10
+- P11-1386 transport11d: dial decide scenario 11
+- P11-1387 transport11d: dial decide scenario 12
+- P11-1388 transport11d: dial decide scenario 13
+- P11-1389 transport11d: dial decide scenario 14
+- P11-1390 transport11d: dial decide scenario 15
+- P11-1391 transport11d: dial decide scenario 16
+- P11-1392 transport11d: dial decide scenario 17
+- P11-1393 transport11d: dial decide scenario 18
+- P11-1394 transport11d: dial decide scenario 19
+- P11-1395 transport11d: dial decide scenario 20
+- P11-1396 transport11d: relay stack dtls events
+- P11-1397 transport11d: relay stack datagram errors
+- P11-1398 transport11d: relay stack sctp events and write
+- P11-1399 transport11d: relay media ppi filter
+- P11-1400 transport11d: relay stack timeout and close
+- P11-1401 transport11d: relay send decision Stun True False
+- P11-1402 transport11d: relay send decision Rtp True False
+- P11-1403 transport11d: relay send decision Rtcp True False
+- P11-1404 transport11d: relay send decision Stun False False
+- P11-1405 transport11d: relay send decision Stun True True
+- P11-1406 transport11d: relay deliver decision Rtp False 0
+- P11-1407 transport11d: relay deliver decision Rtp False 3
+- P11-1408 transport11d: relay deliver decision Rtp True 3
+- P11-1409 transport11d: relay deliver decision Stun True 3
+- P11-1410 transport11d: relay deliver decision Stun False 0
+- P11-1411 transport11d: inbound tally counts and message
+- P11-1412 transport11d: driver goodbye True False False False
+- P11-1413 transport11d: driver goodbye True False True False
+- P11-1414 transport11d: driver goodbye True False False True
+- P11-1415 transport11d: driver goodbye True True False False
+- P11-1416 transport11d: driver goodbye True True True False
+- P11-1417 transport11d: driver goodbye False False False False
+- P11-1418 transport11d: datagram memory effect sealed

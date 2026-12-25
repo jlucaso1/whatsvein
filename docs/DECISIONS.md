@@ -1466,3 +1466,27 @@ connectivity checks against a peer, and no live relay or
 real-account proof. ChaCha20-Poly1305 and CBC record suites
 are named in the suite table only; AES-128-GCM is the one
 record protection implemented, from std AEAD.
+
+## 2026-12-24 Parcel 11 slice 11d sealed: 429 new checks, 1418 total
+
+Slice 11d seals append-only after P11-0989: 429 new checks
+(P11-0990..P11-1418), first 989 byte-identical. Verifier
+PASS (8/8, manifest 23 entries), candidate `blood test`
+26 passed, check_sizes PASS, zero dependencies. Seven new
+Blood files plus tests, all under 800 lines.
+Delivered: STUN wire and allocate builders with MI and
+fingerprint verification, ICE candidate/pair/checklist and
+binding models with oracle credential derivation, DTLS
+record/alert/handshake wire with PRF key schedule and
+AES-128-GCM record protection from std AEAD, SCTP chunk/
+association/stream models with CRC-32c, transport seam and
+native stack/driver decisions with the dial race, and a
+datagram service effect with memory and live UDP layers.
+Divergences and gaps are recorded in the sealed coverage:
+support models where the oracle delegates to `rtc-*` crates
+or a browser, no real DTLS handshake, SCTP congestion
+control or ICE gathering, loopback UDP blocked by this
+workbox sandbox (EPERM, also for Python) and exchanged
+where the host permits binding. Remaining parcel 11 work:
+client facade (11c), group control, codecs, live relay
+proof.
