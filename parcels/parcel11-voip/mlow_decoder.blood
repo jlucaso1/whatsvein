@@ -1,0 +1,440 @@
+namespace parcel11_voip
+
+// MLow decoder orchestration (slice 11ah): decoder.rs
+// production code plus gains decode. RED strip,
+// multiframe routing, TOC routing, active-frame decode
+// chaining LSF/pulses/pitch-or-gains/CELP synthesis,
+// endpoint check with rollback, harmonic postfilter,
+// frame report. Table bundles are explicit inputs.
+// Float paths ride in f64 where the oracle uses f32;
+// counts and routing are exact.
+
+pub struct SmplDecodeTables {
+    pub lsf: SmplLsfTables,
+    pub synth: SmplSynthTables,
+    pub cc: SmplCcTables,
+    pub pitch: SmplPitchTables,
+    pub cc_gain: SmplCcGainTables,
+    pub cb_hr: Vec<i64>,
+    pub cb_lr: Vec<i64>,
+}
+
+pub struct SmplGainResult {
+    pub gain_q: Vec<i64>,
+    pub nrg_res: Vec<i64>,
+}
+
+pub fn smpl_decode_smpl_gains(
+    mut dec: RangeDecoder,
+    cc: SmplCcTables,
+    p3: i64,
+    subfr_counts: Vec<i64>) -> SmplGainResult {
+    let gain_q: Vec<i64> = [0, 0, 0, 0]
+    let nrg_res: Vec<i64> = [0, 0, 0, 0]
+    let gain_main: i64 = 0
+    let gain_delta: i64 = 0
+    if p3 == 2 {
+        gain_main = range_decoder_decode_cdf(
+            mut dec, cc.nrgres_gain2.clone())
+        gain_delta = range_decoder_decode_cdf(
+            mut dec, cc.nrgres_shape2.clone())
+    } else {
+        gain_main = range_decoder_decode_cdf(
+            mut dec, cc.nrgres_gain4.clone())
+        gain_delta = range_decoder_decode_cdf(
+            mut dec, cc.nrgres_shape4.clone())
+    }
+    let off6 = p3 * gain_delta
+    let step = smpl_cc_nrg_step(cc.clone(), 2)
+    if p3 == 2 {
+        step = 19843
+    }
+    let base7 = gain_main * step - 1392640
+    let n = p3
+    if n > 4 {
+        n = 4
+    }
+    for sf in 0..n.to_u64() {
+        let cbv: i64 = 0
+        if p3 == 2 {
+            let ix = sf.to_i64() + off6
+            if ix >= 0 && ix < 46 {
+                cbv = smpl_gain_recon_2()[ix.to_u64()]
+            }
+        } else {
+            cbv = smpl_cc_gain_recon(
+                cc.clone(), p3 == 4, sf.to_i64() + off6)
+        }
+        gain_q[sf] = base7 + (cbv << 4)
+    }
+    let table_ix: u64 = 2
+    if p3 == 2 {
+        table_ix = 1
+    }
+    for sf in 0..n.to_u64() {
+        let cnt = subfr_counts[sf]
+        if cnt > 0 {
+            let bucket: u64 = 3
+            if cnt < 30 {
+                bucket = ((cnt & 65535) / 10).to_u64()
+            }
+            let g = (gain_q[sf] + 8192) >> 14
+            if g < -85 {
+                g = -85
+            }
+            let min_offset = (-((g >> 31) & g)).to_u64()
+            nrg_res[sf] = range_decoder_decode_cdf(
+                mut dec,
+                smpl_cc_fcbg_offset(
+                    cc.clone(), table_ix, bucket,
+                    min_offset))
+        }
+    }
+    SmplGainResult {
+        gain_q: gain_q,
+        nrg_res: nrg_res,
+    }
+}
+
+
+pub struct SmplDecoderState {
+    pub lstate: SmplLsfState,
+    pub celp: SmplCelpDecState,
+    pub prev_nlsf: Vec<f64>,
+    pub harm: SmplHarmPostfilterState,
+}
+
+pub fn smpl_decoder_state_default()
+    -> SmplDecoderState {
+    SmplDecoderState {
+        lstate: smpl_lsf_state_default(),
+        celp: smpl_celp_dec_default(),
+        prev_nlsf: [],
+        harm: smpl_harm_postfilter_default(),
+    }
+}
+
+pub struct MlowDecoderOrch {
+    pub state: SmplDecoderState,
+    pub redundancy: i64,
+    pub had_error: bool,
+    pub dropped_unsupported: u64,
+    pub malformed: u64,
+    pub report: MlowFrameReport,
+    pub last_packet_samps: u64,
+}
+
+pub fn mlow_decoder_orch_new() -> MlowDecoderOrch {
+    MlowDecoderOrch {
+        state: smpl_decoder_state_default(),
+        redundancy: 0,
+        had_error: false,
+        dropped_unsupported: 0,
+        malformed: 0,
+        report: mlow_frame_report_new(),
+        last_packet_samps: 960,
+    }
+}
+
+pub fn mlow_decoder_orch_reset(mut dec: MlowDecoderOrch) {
+    dec.state = smpl_decoder_state_default()
+    dec.had_error = false
+}
+
+pub fn mlow_decoder_orch_take_report(
+    mut dec: MlowDecoderOrch) -> MlowFrameReport {
+    let report = dec.report.clone()
+    dec.report = mlow_frame_report_new()
+    report
+}
+
+priv fn dec_zeros(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn dec_active(
+    tbl: SmplDecodeTables,
+    mut dec: MlowDecoderOrch,
+    frame: Vec<u8>,
+    out_len: u64,
+    frames: u64,
+    coded: bool) -> Vec<f64> {
+    let config = ((frame[0] >> 2) & 1).to_u64()
+    let body: Vec<u8> = []
+    for i in 1..frame.len() {
+        body.push(frame[i])
+    }
+    let rd = range_decoder_new(body)
+    let low_rate = (frame[0] >> 2) & 1 != 0
+    let subframes: u64 = 4
+    if low_rate {
+        subframes = 2
+    }
+    let backup = dec.state.clone()
+    let out: Vec<f64> = []
+    let packet_lags: Vec<f64> = []
+    let avg_norm_br: f64 = 0.0
+    let cc_pulse = SmplCcPulseTables {
+        n_pulse: tbl.cc.n_pulse_cmfs.clone(),
+        split: tbl.cc.split_cmfs.clone(),
+        runlen_max: dec_runlen_max(tbl.cc.clone()),
+        runlen_cmfs: dec_runlen_cmfs(tbl.cc.clone()),
+    }
+    for f in 0..frames {
+        let lsf = smpl_decode_lsf(
+            mut rd, tbl.lsf.clone(),
+            move dec.state.lstate, config, f, coded)
+        dec.state.lstate = lsf.state
+        let p4: i64 = 0
+        if coded {
+            p4 = 1
+        }
+        let pulses = smpl_decode_pulses(
+            mut rd, cc_pulse.clone(), 320,
+            subframes.to_i64(), p4, config.to_i64(),
+            lsf.stage1)
+        let voiced = lsf.stage1 == 1
+        let total_pulses: i64 = 0
+        for sf in 0..4 {
+            total_pulses += pulses.subfr[sf]
+        }
+        let params = SmplCelpDecParams {
+            voiced: voiced,
+            sf_pulses: pulses.subfr.clone(),
+            fcbg_idx: [0, 0, 0, 0],
+            nrgres_dbq_q14: [0, 0, 0, 0],
+            acbg_idx: [0, 0, 0, 0],
+            block_lags: dec_zeros(8),
+            total_pulses: total_pulses,
+        }
+        if voiced {
+            let pr = smpl_decode_pitch(
+                mut rd, tbl.pitch.clone(),
+                tbl.cc_gain.clone(),
+                move dec.state.lstate,
+                subframes.to_i64(), config.to_i64(),
+                pulses.subfr.clone())
+            dec.state.lstate = pr.state
+            for b in 0..8 {
+                let lag = pr.block_lags[b].to_f64()
+                    * 0.5 + 32.0
+                if lag > 320.0 {
+                    lag = 320.0
+                }
+                params.block_lags[b] = lag
+            }
+            for sf in 0..4 {
+                params.acbg_idx[sf] = pr.gain_idx[sf]
+                let fi = pr.filt_idx[sf]
+                if fi < 0 {
+                    fi = 0
+                }
+                params.fcbg_idx[sf] = fi
+            }
+        } else {
+            let g = smpl_decode_smpl_gains(
+                mut rd, tbl.cc.clone(),
+                subframes.to_i64(), pulses.subfr.clone())
+            params.nrgres_dbq_q14 = g.gain_q.clone()
+            params.fcbg_idx = g.nrg_res.clone()
+        }
+        for b in 0..8 {
+            packet_lags.push(params.block_lags[b])
+        }
+        avg_norm_br += smpl_get_normalized_bitrate(
+            total_pulses, 320)
+        let nlsf = smpl_reconstruct_nlsf(
+            tbl.synth.clone(), lsf.grid.to_u64(),
+            lsf.stage2.clone(),
+            dec.state.prev_nlsf.clone())
+        let synth = smpl_celp_synth_frame(
+            move dec.state.celp, tbl.cb_hr.clone(),
+            tbl.cb_lr.clone(), nlsf.clone(),
+            lsf.extra.to_u64(), pulses.pulses.clone(),
+            params, low_rate, 320, subframes)
+        dec.state.celp = synth.state
+        dec.state.prev_nlsf = nlsf
+        for v in synth.out {
+            out.push(v)
+        }
+    }
+    let tell = range_decoder_tell(rd.clone())
+    let consumed: u64 = 0
+    if tell > 0 {
+        consumed = (tell.to_u64() + 7) / 8
+    }
+    let body_len = range_decoder_storage(rd.clone())
+    if !mlow_endpoint_is_valid(body_len, consumed)
+        || rd.err != 0 {
+        if rd.err != 0 {
+            dec.had_error = true
+        }
+        let harm = dec.state.harm.clone()
+        dec.state = backup
+        dec.state.harm = harm
+        dec.malformed += 1
+        dec.report.concealed += 1
+        return dec_zeros(out_len)
+    }
+    dec.report.decoded += frames
+    let harm = smpl_harm_postfilter(
+        move dec.state.harm, out, packet_lags,
+        avg_norm_br / frames.to_f64())
+    dec.state.harm = harm.state
+    let result = harm.out
+    for i in 0..result.len() {
+        if result[i] < -1.0 {
+            result[i] = -1.0
+        }
+        if result[i] > 1.0 {
+            result[i] = 1.0
+        }
+    }
+    if out_len > 0 && out_len != result.len() {
+        while result.len() < out_len {
+            result.push(0.0)
+        }
+        while result.len() > out_len {
+            let _popped = result.pop() ?? 0.0
+        }
+    }
+    if rd.err != 0 {
+        dec.had_error = true
+    }
+    result
+}
+
+priv fn dec_runlen_max(cc: SmplCcTables) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for r in cc.runlen.clone() {
+        out.push(r.max_samples)
+    }
+    out
+}
+
+priv fn dec_runlen_cmfs(
+    cc: SmplCcTables) -> Vec<Vec<Vec<u64>>> {
+    let out: Vec<Vec<Vec<u64>>> = []
+    for r in cc.runlen.clone() {
+        out.push(r.cmfs.clone())
+    }
+    out
+}
+
+priv fn dec_frame(
+    tbl: SmplDecodeTables,
+    mut dec: MlowDecoderOrch,
+    frame: Vec<u8>) -> Vec<f64> {
+    if frame.len() == 0 {
+        dec.report.concealed += 1
+        return dec_zeros(960)
+    }
+    let toc = parse_mlow_toc(frame[0])
+    if toc.frame_ms > 0 {
+        dec.last_packet_samps = 16 * toc.frame_ms
+    }
+    if toc.std_opus {
+        dec.report.off_point += 1
+        return dec_zeros(
+            mlow_silence_samps(16 * toc.frame_ms))
+    }
+    if toc.sid {
+        dec.report.inactive_or_sid += 1
+        return dec_zeros(
+            mlow_silence_samps(dec.last_packet_samps))
+    }
+    let frames_opt = mlow_internal_frames(toc.frame_ms)
+    if toc.sample_rate != 16000
+        || frames_opt == Option.None {
+        dec.dropped_unsupported += 1
+        dec.report.off_point += 1
+        return dec_zeros(
+            mlow_silence_samps(dec.last_packet_samps))
+    }
+    let frames: u64 = 0
+    match frames_opt {
+        Option.Some(n) => {
+            frames = n
+        }
+        Option.None => {
+            frames = 0
+        }
+    }
+    dec_active(
+        tbl, mut dec, frame, frames * 320, frames,
+        toc.active)
+}
+
+priv fn dec_multiframe(
+    tbl: SmplDecodeTables,
+    mut dec: MlowDecoderOrch,
+    payload: Vec<u8>) -> Vec<f64> {
+    let split = split_multiframe(payload.clone())
+    if split.error != Option.None {
+        dec.malformed += 1
+        dec.report.concealed += 1
+        dec.last_packet_samps = 960
+        return dec_zeros(960)
+    }
+    let declared: u64 = 0
+    for frame in split.frames.clone() {
+        let ms: u64 = 0
+        if frame.len() > 0 {
+            ms = parse_mlow_toc(frame[0]).frame_ms
+        }
+        declared += mlow_silence_samps(16 * ms)
+    }
+    if declared == 0 || declared > 1920 {
+        dec.malformed += 1
+        dec.report.concealed += 1
+        dec.last_packet_samps = 960
+        return dec_zeros(960)
+    }
+    let out: Vec<f64> = []
+    for frame in split.frames.clone() {
+        for v in dec_frame(tbl.clone(), mut dec, frame) {
+            out.push(v)
+        }
+    }
+    dec.last_packet_samps = declared
+    out
+}
+
+priv fn dec_inner(
+    tbl: SmplDecodeTables,
+    mut dec: MlowDecoderOrch,
+    payload: Vec<u8>) -> Vec<f64> {
+    if is_multiframe(payload.clone()) {
+        return dec_multiframe(tbl, mut dec, payload)
+    }
+    dec_frame(tbl, mut dec, payload)
+}
+
+pub fn mlow_decoder_orch_decode(
+    tbl: SmplDecodeTables,
+    mut dec: MlowDecoderOrch,
+    payload: Vec<u8>) -> Vec<f64> {
+    dec.report = mlow_frame_report_new()
+    if payload.len() == 0 {
+        dec.report.concealed += 1
+        return dec_zeros(960)
+    }
+    if dec.redundancy > 0 {
+        let red = depack_split_red(payload.clone())
+        if red.error != Option.None {
+            dec.report.concealed += 1
+            return dec_zeros(960)
+        }
+        if red.frames.len() == 0 {
+            return dec_frame(tbl, mut dec, [])
+        }
+        let main = red.frames[red.frames.len() - 1]
+            .data.clone()
+        return dec_inner(tbl, mut dec, main)
+    }
+    dec_inner(tbl, mut dec, payload)
+}
