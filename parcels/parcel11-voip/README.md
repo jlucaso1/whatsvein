@@ -235,3 +235,12 @@ coverage names it.
   upsampling, lag bit cost and wire encode, predictor.
 - `mlow_pitch_enc_search.blood` - block-track survivor
   search, fine search, final utility search, estimator.
+VoIP codec body, slice 11v: MLow perceptual model. The
+rest of the MLow body stays out; the sealed coverage
+names it.
+- `mlow_perc_fft.blood` - mixed-radix FFT, twiddle plans,
+  half-length real transforms, reference twin.
+- `mlow_perc.blood` - leaf helpers, Levinson, windows,
+  masking smooth, perceptual model, perc ac2a.
+- `mlow_perc_rate.blood` - bitrate controller, pulse
+  budget and subframe importance.

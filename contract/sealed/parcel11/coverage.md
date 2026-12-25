@@ -698,3 +698,34 @@ end) and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11u.py` from
   `oracle/models_11u.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+## Slice 11v coverage (provisional, appended after P11-3663)
+
+14 checks proposed (provisional P11-3664..P11-3677 if
+numbered next; fixture ids P11-11v-01..P11-11v-14 until
+integration assigns the prefix). This closes the
+perceptual model declared out in earlier slices with
+`smpl_perc.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| Leaf/LPC helpers | C: vector ops, sigmoid, MA2 monic/non-monic, Levinson ac2rc edges, rc2a. |
+| FFT | C: smallest factor, arena length, twiddle plans, half-length real forward/backward at 576 and 512, full-length reference twin, length-1/2/3 edges. |
+| Perceptual model | C: sin/cos windows, perc windowing long/short and 10/20 ms, masking smooth, stateful model zero/DC/signal at 20 ms and 10 ms, perc ac2a emphasis/length/reuse. |
+| Bitrate controller | C: rate model pulses, FEC compensation branches, main/FEC/low-rate/DTX/BWE sequences, pulse budgets and importance with state carry. |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation search,
+analysis front end, decoder/encoder orchestration) and
+bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- Float paths ride in f64 where the oracle uses f32, so
+  float checks carry the named tolerance PERC_TOL (1e-9);
+  pulse budgets and indices are exact. The FFT recursion
+  returns fresh vectors where the oracle carves a reusable
+  arena; the arena length is computed and carried.
+- Fixtures are computed by `oracle/seal_11v.py` from
+  `oracle/models_11v.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
