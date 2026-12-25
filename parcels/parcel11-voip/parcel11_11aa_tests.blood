@@ -1,0 +1,99 @@
+namespace parcel11_voip
+
+priv fn celp11aa_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn celp11aa_predcoef() -> Vec<f64> {
+    let out: Vec<f64> = [1.0]
+    for i in 0..16 {
+        out.push(std.f64.pow(-0.5, (i + 1).to_f64())
+            / (i + 1).to_f64())
+    }
+    out
+}
+
+priv fn celp11aa_perc_resp(n: u64) -> Vec<f64> {
+    let out = celp11aa_signal(n)
+    for i in 0..n {
+        out[i] = out[i] * 0.5
+    }
+    out
+}
+
+priv fn celp11aa_seed(mut enc: SmplCelpEncoder) {
+    let sig = celp11aa_signal(enc.acb_state.len())
+    for i in 0..enc.acb_state.len() {
+        enc.acb_state[i] = 0.25 * sig[i]
+    }
+    let wght = celp11aa_signal(enc.state_wght_buf.len())
+    for i in 0..enc.state_wght_buf.len() {
+        enc.state_wght_buf[i] = 0.1 * wght[i]
+    }
+    let err = celp11aa_signal(16)
+    for i in 0..16 {
+        enc.state_err_lpc_syn[i] = 0.1 * err[i]
+    }
+}
+
+priv fn celp11aa_surv(n: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _i in 0..16 {
+        out.push(n)
+    }
+    out
+}
+
+test "mlow celp encode subframe voiced deldec" {
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    celp11aa_seed(mut enc)
+    let tbl = smpl_celp_tables_build()
+    let out = smpl_celp_encode_subframe(
+        mut enc, tbl, celp11aa_signal(80),
+        celp11aa_predcoef(), celp11aa_perc_resp(32),
+        [40.0, 40.0], [100.0, 100.0], [4, 12],
+        celp11aa_surv(4))
+    assert out.n_pulses[0] == 4
+    assert out.n_pulses[1] == 12
+    assert out.acb_idx[0] == 6
+    assert out.acb_idx[1] == 10
+    assert out.gain_idx[1] == 33
+    assert std.f64.abs(out.exc_lpc[0]
+        - -0.8885617291493706) < 0.000000001
+    assert enc.subfr_cnt == 1
+    assert enc.prev_acb_idx[1] == 10
+}
+
+test "mlow celp encode subframe unvoiced" {
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    let tbl = smpl_celp_tables_build()
+    let out = smpl_celp_encode_subframe(
+        mut enc, tbl, celp11aa_signal(80),
+        celp11aa_predcoef(), celp11aa_perc_resp(32),
+        [0.0, 0.0], [100.0, 100.0], [4, 12],
+        celp11aa_surv(4))
+    assert out.n_pulses[1] == 12
+    assert out.acb_idx[1] == -1
+    assert out.gain_idx[1] == 90
+    assert enc.prev_acb_idx[1] == -1
+}
+
+test "mlow celp encode subframe zero budget" {
+    let enc = smpl_celp_encoder_new(false, 32, 80, 4)
+    celp11aa_seed(mut enc)
+    let tbl = smpl_celp_tables_build()
+    let out = smpl_celp_encode_subframe(
+        mut enc, tbl, celp11aa_signal(80),
+        celp11aa_predcoef(), celp11aa_perc_resp(32),
+        [40.0, 40.0], [100.0, 100.0], [0, 0],
+        celp11aa_surv(4))
+    assert out.n_pulses[0] == 0
+    assert out.n_pulses[1] == 0
+    assert out.gain_idx[1] == -1
+    assert enc.fcbgain == 0.0
+}

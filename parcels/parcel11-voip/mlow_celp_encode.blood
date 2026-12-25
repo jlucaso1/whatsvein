@@ -1,0 +1,393 @@
+namespace parcel11_voip
+
+// MLow CELP per-subframe encoder (slice 11aa): tier 6
+// of smpl_celp.rs, encode_subframe complete. Perceptual
+// impulse response and Phi build, ZIR state path, voiced
+// ACB basis/gain, weighted target thresholds, greedy vs
+// delayed-decision FCB dispatch, per-rate gain
+// quantization, excitation and state updates. Tables are
+// explicit inputs; the analysis front end and
+// decoder/encoder orchestration stay out. Float paths
+// ride in f64 where the oracle uses f32; pulse
+// positions, signs, counts and indices are exact.
+
+priv fn celp_enc_zeros(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn celp_enc_slice(
+    x: Vec<f64>, off: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        out.push(x[off + i])
+    }
+    out
+}
+
+priv fn celp_enc_pad(x: Vec<f64>, n: u64) -> Vec<f64> {
+    let out = x.clone()
+    for _i in x.len()..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn celp_enc_cb(low_rate: bool) -> Vec<i64> {
+    if low_rate {
+        return smpl_celp_cb_acbgains_lr_q14()
+    }
+    smpl_celp_cb_acbgains_hr_q14()
+}
+
+pub fn smpl_celp_encode_subframe(
+    mut enc: SmplCelpEncoder, tbl: SmplCelpTables,
+    res_lpc: Vec<f64>, predcoef: Vec<f64>,
+    perc_wght_resp: Vec<f64>, lags: Vec<f64>,
+    subfr_importance: Vec<f64>,
+    fcb_pulses_max: Vec<i64>, surv: Vec<i64>)
+    -> SmplCelpSubframeOut {
+    let l_resp = enc.perc_resp_len
+    let fcb_subfrlen = enc.fcb_subfrlen
+    let voiced = lags[1] > 0.0
+
+    enc.imp_lpc_buf = smpl_celp_filt_ar16(
+        perc_wght_resp.clone(), l_resp, predcoef.clone(),
+        SMPL_CELP_LPC_ORDER, enc.imp_lpc_buf.clone())
+    for i in 0..l_resp {
+        enc.imp_lpc_buf[SMPL_CELP_LPC_ORDER + i] *=
+            enc.hanning_win[i]
+    }
+    let imp = celp_enc_slice(
+        enc.imp_lpc_buf.clone(), SMPL_CELP_LPC_ORDER,
+        l_resp)
+
+    let imp_lpc_rev = celp_enc_zeros(
+        2 * SMPL_CELP_MAX_L_RESP - 1)
+    let rev_base = SMPL_CELP_MAX_L_RESP - 1
+    for i in 0..l_resp {
+        imp_lpc_rev[rev_base + i] = imp[l_resp - i - 1]
+    }
+    let phi_rev = smpl_celp_perc_filt_ma(
+        enc.clone(), imp_lpc_rev.clone(), rev_base,
+        l_resp, imp.clone(), l_resp)
+    let phi = smpl_celp_reverse(phi_rev, l_resp)
+    enc.phi = celp_enc_pad(phi, SMPL_CELP_MAX_SF_LEN)
+    enc.phi_flip = celp_enc_zeros(2 * SMPL_CELP_MAX_SF_LEN)
+    enc.phi_flip[SMPL_CELP_MAX_SF_LEN] = enc.phi[0]
+    for i in 0..l_resp + 1 {
+        enc.phi_flip[SMPL_CELP_MAX_SF_LEN - i] = enc.phi[i]
+        enc.phi_flip[SMPL_CELP_MAX_SF_LEN + i] = enc.phi[i]
+    }
+
+    let res_lpc_pad = celp_enc_pad(
+        celp_enc_slice(res_lpc.clone(), 0, fcb_subfrlen),
+        fcb_subfrlen + l_resp + 1)
+    let c_off = SMPL_CELP_MAX_SF_LEN - l_resp + 1
+    let d_lpc = celp_enc_pad(
+        smpl_celp_mult_symtoepl2(
+            celp_enc_slice(
+                enc.phi_flip.clone(), c_off,
+                2 * SMPL_CELP_MAX_SF_LEN - c_off),
+            l_resp, res_lpc_pad.clone(), fcb_subfrlen),
+        SMPL_CELP_MAX_SF_LEN)
+    let acbg = smpl_acbg_params_default()
+    let zir_lpc = celp_enc_zeros(SMPL_CELP_MAX_SF_LEN)
+
+    if !enc.ignore_zir {
+        let zir_tmp = celp_enc_zeros(
+            SMPL_CELP_MAX_SF_LEN + SMPL_CELP_MAX_L_RESP - 1)
+        let zt = SMPL_CELP_MAX_L_RESP - 1
+        let ht_zir = celp_enc_zeros(
+            2 * SMPL_CELP_MAX_L_RESP - 1)
+        let ht = SMPL_CELP_MAX_L_RESP - 1
+        let state_len = SMPL_CELP_LPC_ORDER
+        if state_len < l_resp - 1 {
+            state_len = l_resp - 1
+        }
+        for i in 0..state_len {
+            zir_tmp[zt - state_len + i] =
+                enc.state_wght_buf[SMPL_CELP_LPC_ORDER
+                    + (fcb_subfrlen - state_len) + i]
+        }
+        for nn in 0..l_resp {
+            let res = zir_tmp[zt + nn]
+            for i in 0..16 {
+                res -= predcoef[16 - i]
+                    * zir_tmp[zt + nn - 16 + i]
+            }
+            zir_tmp[zt + nn] = res
+        }
+        let zir = smpl_celp_perc_filt_ma(
+            enc.clone(), zir_tmp.clone(), zt, l_resp,
+            perc_wght_resp.clone(), l_resp)
+        zir_lpc = celp_enc_pad(zir, SMPL_CELP_MAX_SF_LEN)
+        for i in 0..l_resp {
+            zir_tmp[zt + i] = zir_lpc[l_resp - i - 1]
+        }
+        for i in 0..l_resp - 1 {
+            zir_tmp[zt - (l_resp - 1) + i] = 0.0
+        }
+        let ht_vals = smpl_celp_perc_filt_ma(
+            enc.clone(), zir_tmp.clone(), zt, l_resp,
+            imp.clone(), l_resp)
+        for i in 0..l_resp {
+            ht_zir[ht + i] = ht_vals[i]
+        }
+        let ht_rev = smpl_celp_reverse(
+            celp_enc_slice(ht_zir.clone(), ht, l_resp),
+            l_resp)
+        for i in 0..l_resp {
+            ht_zir[ht + i] = ht_rev[i]
+        }
+        if voiced {
+            acbg.werr_in = smpl_celp_dot_prod(
+                d_lpc.clone(), 0, res_lpc.clone(), 0,
+                fcb_subfrlen)
+                + 2.0 * smpl_celp_dot_prod(
+                    ht_zir.clone(), ht, res_lpc.clone(), 0,
+                    l_resp)
+                + smpl_celp_nrg(zir_lpc.clone(), l_resp)
+        }
+        for i in 0..l_resp {
+            d_lpc[i] += ht_zir[ht + i]
+        }
+    } else {
+        if voiced {
+            acbg.werr_in = smpl_celp_dot_prod(
+                d_lpc.clone(), 0, res_lpc.clone(), 0,
+                fcb_subfrlen)
+        }
+    }
+
+    let acb_basis = celp_enc_zeros(
+        SMPL_CELP_MAX_SF_LEN * SMPL_CELP_ACBG_M)
+    let acb = celp_enc_zeros(SMPL_CELP_MAX_SF_LEN)
+    let d_ltp = celp_enc_zeros(SMPL_CELP_MAX_SF_LEN)
+    let acb_idx: Vec<i64> = [-1, -1]
+    let cb = celp_enc_cb(enc.low_rate)
+
+    if voiced {
+        let built = smpl_syn_ltp_basis(
+            lags.clone(),
+            fcb_subfrlen / SMPL_CELP_LAG_SUBFRLEN,
+            enc.acb_state.clone(), enc.acb_state_len,
+            acb_basis.clone())
+        enc.acb_state = built.state
+        acb_basis = built.basis
+        let gain_out = smpl_celp_calc_acb_gain(
+            enc.clone(), tbl.clone(), l_resp,
+            acb_basis.clone(), d_lpc.clone(), acbg.clone())
+        acbg = gain_out.acbg
+        d_ltp = celp_enc_pad(
+            gain_out.d_ltp, SMPL_CELP_MAX_SF_LEN)
+        acb_idx[SMPL_CELP_IDX_MAIN] = gain_out.idx
+        let acb_gain = smpl_acb_dequant(
+            cb.clone(), acb_idx[SMPL_CELP_IDX_MAIN])
+        acb = celp_enc_pad(
+            smpl_acb_synthesize(
+                fcb_subfrlen, acb_basis.clone(), acb_gain,
+                0.0),
+            SMPL_CELP_MAX_SF_LEN)
+        acb_idx[SMPL_CELP_IDX_FEC] =
+            acb_idx[SMPL_CELP_IDX_MAIN]
+    }
+
+    let wtgt_tmp = celp_enc_zeros(
+        SMPL_CELP_MAX_SF_LEN
+            + 2 * SMPL_CELP_MAX_L_RESP - 1)
+    let wt = SMPL_CELP_MAX_L_RESP - 1
+    for i in 0..fcb_subfrlen {
+        wtgt_tmp[wt + i] = res_lpc[i]
+        if voiced {
+            wtgt_tmp[wt + i] +=
+                -SMPL_CELP_RATE_ACB_SCALE * acb[i]
+        }
+    }
+    let wtgt = smpl_celp_perc_filt_ma(
+        enc.clone(), wtgt_tmp.clone(), wt,
+        fcb_subfrlen + l_resp, imp.clone(), l_resp)
+    for i in 0..l_resp {
+        wtgt[i] += zir_lpc[i]
+    }
+    let nrg_wtgt = smpl_celp_nrg(
+        wtgt.clone(), fcb_subfrlen + l_resp)
+    let wnrg_per_pulse: Vec<f64> = [
+        nrg_wtgt / (subfr_importance[0] + 0.001),
+        nrg_wtgt / (subfr_importance[1] + 0.001),
+    ]
+    let i_lag = lags[
+        fcb_subfrlen / SMPL_CELP_LAG_SUBFRLEN - 1].to_i64()
+
+    let n_pulses: Vec<i64> = [0, 0]
+    let gain_from_search: Vec<f64> = [0.0, 0.0]
+    let fcb_wnrg: Vec<f64> = [0.0, 0.0]
+    let pulses: Vec<i64> = []
+    for _i in 0..SMPL_CELP_MAX_RATES
+        * SMPL_CELP_MAX_PULSES_PER_SF {
+        pulses.push(0)
+    }
+    if fcb_pulses_max[SMPL_CELP_IDX_MAIN] > 0 {
+        let target = d_lpc.clone()
+        if voiced {
+            target = d_ltp.clone()
+        }
+        let use_greedy =
+            fcb_pulses_max[SMPL_CELP_IDX_MAIN] - 1 > 0
+            && surv[(fcb_pulses_max[SMPL_CELP_IDX_MAIN]
+                - 2).to_u64()] == 1
+            && !enc.low_rate
+        if use_greedy {
+            let out = smpl_celp_fcb_search(
+                mut enc, target, wnrg_per_pulse.clone(),
+                fcb_pulses_max.clone(), [0.0, 0.0],
+                [0.0, 0.0], [0.0, 0.0])
+            pulses = out.pulses
+            n_pulses = out.n_pulses
+            gain_from_search = out.gain_from_search
+            fcb_wnrg = out.fcb_wnrg
+        } else {
+            let ps: f64 = 0.0
+            if enc.low_rate {
+                ps = SMPL_CELP_PITCH_SHARPENING_COEF
+            }
+            let out = smpl_celp_fcb_search_deldec(
+                mut enc, target, ps, i_lag,
+                wnrg_per_pulse.clone(),
+                fcb_pulses_max.clone(), surv.clone())
+            pulses = out.pulses
+            n_pulses = out.n_pulses
+            gain_from_search = out.gain_from_search
+            fcb_wnrg = out.fcb_wnrg
+        }
+    }
+
+    let gain_idx: Vec<i64> = [-1, -1]
+    let fcbgain: f64 = 0.0
+    let exc_fcb = celp_enc_zeros(SMPL_CELP_MAX_SF_LEN)
+    for r in 0..SMPL_CELP_MAX_RATES {
+        let rate_pulses: Vec<i64> = []
+        for i in 0..SMPL_CELP_MAX_PULSES_PER_SF {
+            rate_pulses.push(
+                pulses[r * SMPL_CELP_MAX_PULSES_PER_SF + i])
+        }
+        let raw = smpl_celp_fcb_synthesize(
+            fcb_subfrlen, rate_pulses,
+            n_pulses[r].to_u64())
+        exc_fcb = celp_enc_pad(raw, SMPL_CELP_MAX_SF_LEN)
+        if n_pulses[r] > 0 {
+            if voiced {
+                if enc.low_rate {
+                    exc_fcb = smpl_pitch_sharp(
+                        exc_fcb.clone(), i_lag.to_u64(),
+                        fcb_subfrlen)
+                }
+                let out = smpl_celp_calc_gains_v(
+                    enc.clone(), tbl.clone(), fcb_wnrg[r],
+                    gain_from_search[r], exc_fcb.clone(),
+                    d_lpc.clone(), acbg.clone(), r,
+                    acb_idx.clone(), gain_idx.clone())
+                fcbgain = out.fcbgain
+                acb_idx = out.acb_idx
+                gain_idx = out.fcb_idx
+            } else {
+                gain_idx[r] = smpl_celp_quant_gain_uv(
+                    gain_from_search[r])
+                fcbgain =
+                    tbl.fcbgains_uv[gain_idx[r].to_u64()]
+            }
+            exc_fcb = smpl_celp_scale_vec_inplace(
+                exc_fcb.clone(), fcb_subfrlen, fcbgain)
+        }
+    }
+
+    let exc_lpc = celp_enc_slice(
+        exc_fcb.clone(), 0, fcb_subfrlen)
+    if voiced {
+        let acb_gain = smpl_acb_dequant(
+            cb.clone(), acb_idx[SMPL_CELP_IDX_MAIN])
+        acb = celp_enc_pad(
+            smpl_acb_synthesize(
+                fcb_subfrlen, acb_basis.clone(), acb_gain,
+                0.0),
+            SMPL_CELP_MAX_SF_LEN)
+        for i in 0..fcb_subfrlen {
+            exc_lpc[i] += acb[i]
+        }
+    }
+
+    let shifted = enc.acb_state.clone()
+    let src_len = enc.acb_state_len - 2 * fcb_subfrlen
+    for i in 0..src_len {
+        shifted[i] = enc.acb_state[fcb_subfrlen + i]
+    }
+    let write_off = enc.acb_state_len - 2 * fcb_subfrlen
+    for i in 0..fcb_subfrlen {
+        shifted[write_off + i] = exc_lpc[i]
+    }
+    enc.acb_state = shifted
+
+    if !enc.ignore_zir {
+        let lpc_res_err = celp_enc_pad(
+            smpl_celp_sub_vec(
+                res_lpc.clone(), exc_lpc.clone(),
+                fcb_subfrlen),
+            SMPL_CELP_MAX_SF_LEN)
+        for i in 0..SMPL_CELP_LPC_ORDER {
+            enc.state_wght_buf[i] = enc.state_err_lpc_syn[i]
+        }
+        enc.state_wght_buf = smpl_celp_filt_ar16(
+            lpc_res_err, fcb_subfrlen, predcoef.clone(),
+            SMPL_CELP_LPC_ORDER,
+            enc.state_wght_buf.clone())
+        for i in 0..SMPL_CELP_LPC_ORDER {
+            enc.state_err_lpc_syn[i] =
+                enc.state_wght_buf[SMPL_CELP_LPC_ORDER
+                    + (fcb_subfrlen - SMPL_CELP_LPC_ORDER)
+                    + i]
+        }
+    }
+
+    enc.subfr_cnt += 1
+    if enc.subfr_cnt == enc.subfr_per_packet {
+        enc.prev_acb_idx = [-1, -1]
+        enc.prev_fcb_idx = [-1, -1]
+        enc.subfr_cnt = 0
+    } else {
+        for r in 0..SMPL_CELP_MAX_RATES {
+            if voiced {
+                enc.prev_acb_idx[r] = acb_idx[r]
+                enc.prev_fcb_idx[r] = gain_idx[r]
+            } else {
+                enc.prev_acb_idx[r] = -1
+                enc.prev_fcb_idx[r] = -1
+            }
+        }
+    }
+    enc.fcbgain = fcbgain
+
+    enc.sf.imp_lpc_rev = imp_lpc_rev
+    enc.sf.res_lpc_pad = res_lpc_pad
+    enc.sf.d_lpc = d_lpc
+    enc.sf.zir_lpc = zir_lpc
+    enc.sf.acb_basis = acb_basis
+    enc.sf.acb = acb
+    enc.sf.d_ltp = d_ltp
+    enc.sf.wtgt_tmp = wtgt_tmp
+    enc.sf.wtgt = wtgt
+    enc.sf.exc_fcb = exc_fcb.clone()
+    enc.sf.exc_fcb_raw = celp_enc_pad(
+        celp_enc_slice(exc_fcb.clone(), 0, fcb_subfrlen),
+        SMPL_CELP_MAX_SF_LEN)
+
+    SmplCelpSubframeOut {
+        pulses: pulses,
+        n_pulses: n_pulses,
+        acb_idx: acb_idx,
+        gain_idx: gain_idx,
+        exc_lpc: exc_lpc,
+    }
+}
