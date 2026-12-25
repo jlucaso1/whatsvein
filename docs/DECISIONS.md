@@ -2000,3 +2000,28 @@ sealed exact against the independent model in
 testdata ground truth before sealing. The rest of the MLow
 body and live-call proof stay declared out. Parcel 11
 remains open.
+
+## 2026-12-25 Parcel 11 slice 11k declared: MLow HP postfilter
+
+Slice 11k appends to parcel 11 after the 11j seal (3453
+checks, P11-0001..P11-3453), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with one complete oracle file:
+- Harmonic/pitch postfilter (`smpl_harmcomb.rs`, complete):
+  de-emphasis AR1, ARMA2 pitch comb with coefficients from
+  the pitch lag (or the default 50 Hz corner), lag-change
+  overlap-add with the cos^2 down-ramp, companion
+  pre-emphasis MA1, the 3-tap FIR and AR1/AR2/MA1/ARMA2
+  filter kernels with their unrolled forms, and the
+  persistent state with copy-state semantics over explicit
+  values. Float paths ride in f64 where the oracle uses
+  f32, so sealed float checks carry a named tolerance.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end, harmonic postfilter core) and bit-exact MLow
+encode/decode of real frames. This slice does not close
+parcel 11.
