@@ -2984,3 +2984,26 @@ Parcel 11 slice 11ai sealed at 14 appended checks
 (P11-3860..P11-3873; parcel 11 total 3873). LR pitch
 heap-window encode through the explicit SmplMem window.
 Bit-exact real frames stay out.
+
+## 2026-12-25 Parcel 11 slice 11aj declared: MLow synth selection
+
+Slice 11aj appends to parcel 11 after the 11ai seal (3873
+checks, P11-0001..P11-3873), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. The synth bundle was collapsed to one
+selection; this restores the oracle indexing:
+- `smpl_synth_select` over the full LSF-seed synth build:
+  valtables[stage1][config][grid], centroids and matrices
+  [stage1][grid], min_spacing[stage1], grid16 base inverted
+  by stage1, grid16 alpha[stage1], grid16 matrices
+  [stage1][config].
+- Analysis and decode bundles carry the full build;
+  quantize, candidate commit and decoder select per
+  internal frame. Silent lens read valtables[0][0][0].
+- `smpl_synth_full_from_selected` replicates a selected
+  view for synthetic fixtures, preserving sealed behavior.
+
+Declared out, honestly: embedded table payloads and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
