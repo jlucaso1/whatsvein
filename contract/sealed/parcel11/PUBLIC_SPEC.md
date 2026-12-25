@@ -309,3 +309,111 @@ Required behaviour:
   third failure, call-service ACK race (ACK outranks write
   error, timeout hands the waiter over), and a `CallHost`
   service effect with memory layer.
+
+# Parcel 11 slice 11d public spec: VoIP transport DTLS/SCTP/ICE
+
+Oracle: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Blood 0.0.22, std only, zero dependencies, every file under
+800 lines, namespace `parcel11_voip`, sealed append-only
+after P11-1500. The oracle has no ICE agent and delegates
+DTLS/SCTP/DataChannel to `rtc-dtls`, `rtc-sctp` and
+`rtc-datachannel` 0.21.1; support models are named as such.
+
+## STUN (`wacore/src/voip/stun.rs`)
+
+Constants and message types as sealed. `encode_stun_request`:
+header, attrs, optional MESSAGE-INTEGRITY (HMAC-SHA1 over a
+pseudo-header whose length counts the MI attr), optional
+FINGERPRINT (CRC-32 IEEE xor `0x5354554e`). Attribute TLV
+with 4-byte padding. XOR relay endpoint (port xor `0x2112`,
+address xor magic), malformed dotted quads refused. WASM
+stream descriptors from HKDF-SHA256 SSRC derivation (salt
+call id, info slot little endian, IKM participant id),
+group sender/receiver subscriptions, WASM and WASM-group
+allocate, APK sender subscriptions and descriptors, Android
+allocate, WhatsApp ping. Completeness: STUN prefix, magic
+cookie, aligned body length fully arrived. Binding,
+allocate success/error and pong predicates, attribute walk,
+error-code parse bounded to the declared body, integrity
+and fingerprint verification, and the engine consent answer
+(binding success echoing the transaction id, MI plus
+fingerprint).
+
+## ICE (support model, RFC 8445/7675; oracle credentials)
+
+Candidate types host/prflx/srflx/relay with type preferences
+126/110/100/0; priority `2^24*type + 2^8*local + 256-comp`
+clamped; SDP candidate encode/parse with raddr/rport. Pair
+priority `2^32*min + 2*max + (controlling > controlled)`.
+Checklist: one-component pairs ordered by descending pair
+priority, cap 100, Frozen/Waiting/InProgress/Succeeded/
+Failed, unfreeze in order, nomination completes, empty or
+all-failed fails. Role conflict by tie-breaker. Binding
+request with USERNAME, PRIORITY, ICE-CONTROLLING/CONTROLLED,
+USE-CANDIDATE, short-term-credential integrity and
+fingerprint; binding success with XOR-MAPPED-ADDRESS and
+its parse. Consent: 5 s check interval, 30 s expiry.
+Credentials are the oracle's: ufrag is base64 of the auth
+token else the relay token, pwd base64 of the relay key;
+endpoint params carry both redacted in debug and refuse a
+non-IPv4 relay address or port past 65535.
+
+## DTLS (support model, RFC 6347/5246/5288; oracle config)
+
+Content types 20-23, versions `0xFEFF`/`0xFEFD`, 13-byte
+record header encode/parse and datagram walk, first-byte
+demux. Alerts with level/description tables; fatal or
+close_notify is the peer-close rule. Handshake header and
+ClientHello/ServerHello/HelloVerifyRequest wire. Suite
+table for the WebRTC-negotiated suites; only the AES-128-GCM
+pair has record protection, from std AEAD: explicit nonce
+epoch||sequence, nonce salt||explicit, AAD epoch||sequence||
+type||version||plaintext length. TLS 1.2 PRF (SHA-256),
+master secret, key block with reversed random order,
+key-material partition, Finished verify data, transcript
+hash. Flight timeout 1 s doubling to 60 s. 64-sequence
+anti-replay window per epoch. Oracle config: client role,
+self-signed P-256 `wa-voip`, skip verify, SNI `localhost`.
+No ECDHE, certificate handling or Finished exchange with a
+peer runs here.
+
+## SCTP (support model, RFC 4960/8832; oracle config)
+
+CRC-32c checksum little endian in the common header; chunk
+TLV with padding; packet encode/parse and checksum verify.
+DATA with flags/TSN/stream/SSN/PPI (DCEP 50, String 51,
+Binary 53, StringEmpty 56, BinaryEmpty 57), INIT/INIT-ACK
+with parameters and state cookie, SACK gap/duplicate blocks,
+HEARTBEAT info echo, ABORT causes, SHUTDOWN cumulative TSN,
+FORWARD-TSN stream list. Association transitions on received
+chunks plus local INIT/shutdown actions; ABORT closes from
+any state. Verification-tag rule. TSN serial arithmetic.
+DataChannel type wire bytes and reliability mapping; the
+media channel is partial-reliable rexmit unordered with zero
+retransmits on stream 0. Stream sequence and buffered
+amount, fragmentation, capped reassembly. Oracle config:
+port 5000, max message 65536, MTU 1191, 1 MiB window. No
+congestion control, RTO estimation or multihoming.
+
+## Transport seam and native decisions
+
+(`voip_control/transport.rs`, `src/voip/transport/native.rs`)
+Constants: label `pre-negotiated`, caps 256/256, datagram
+buffer 8192, connect timeout 12 s, STUN hold 100 ms,
+disconnect timeout 2 s, web-client port 3480, grace 1500 ms,
+cutoff 8000 ms. Disconnect reasons, transport error kinds
+and events with oracle messages; stack errors map peer
+close to Closed and failure to ReadError; native error
+taxonomy with oracle messages; dialer chain detail joining
+skipping repeats. Dial candidates advertised then 3480,
+never duplicated; the race decision keeps the web-client
+port inside grace/cutoff and reports BothFailed, Timeout or
+AllCandidatesFailed as the oracle does. RelayStack sans-IO
+transitions over abstract DTLS/SCTP events, datagram-error
+rules by association phase, media write PPI rule, drain PPI
+filter, unacked-media and poll-timeout rules, timeout error,
+polite close. Driver send/deliver backpressure decisions,
+inbound tally by demux kind with oracle log line, goodbye
+decision. Datagram service effect with memory layer and
+live UDP helpers over `std.sys.Net`; loopback exchange in
+candidate tests where the host permits UDP bind.

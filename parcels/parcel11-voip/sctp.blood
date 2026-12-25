@@ -1,0 +1,688 @@
+namespace parcel11_voip
+
+// SCTP support models (RFC 4960, RFC 8831/8832 for the
+// DataChannel mapping). The oracle delegates the association
+// to `rtc-sctp`/`rtc-datachannel` 0.21.1 and owns only its
+// configuration: port 5000, max message 65536, stream 0
+// pre-negotiated, partial-reliable unordered with zero
+// retransmits. Chunk wire, association and stream state are
+// modeled here; congestion control, RTO estimation and
+// multihoming stay out.
+
+pub const SCTP_CHUNK_DATA: u64 = 0
+pub const SCTP_CHUNK_INIT: u64 = 1
+pub const SCTP_CHUNK_INIT_ACK: u64 = 2
+pub const SCTP_CHUNK_SACK: u64 = 3
+pub const SCTP_CHUNK_HEARTBEAT: u64 = 4
+pub const SCTP_CHUNK_HEARTBEAT_ACK: u64 = 5
+pub const SCTP_CHUNK_ABORT: u64 = 6
+pub const SCTP_CHUNK_SHUTDOWN: u64 = 7
+pub const SCTP_CHUNK_SHUTDOWN_ACK: u64 = 8
+pub const SCTP_CHUNK_ERROR: u64 = 9
+pub const SCTP_CHUNK_COOKIE_ECHO: u64 = 10
+pub const SCTP_CHUNK_COOKIE_ACK: u64 = 11
+pub const SCTP_CHUNK_SHUTDOWN_COMPLETE: u64 = 14
+pub const SCTP_CHUNK_RECONFIG: u64 = 130
+pub const SCTP_CHUNK_FORWARD_TSN: u64 = 192
+pub const SCTP_COMMON_HEADER_LEN: u64 = 12
+pub const SCTP_PPI_DCEP: u64 = 50
+pub const SCTP_PPI_STRING: u64 = 51
+pub const SCTP_PPI_BINARY: u64 = 53
+pub const SCTP_PPI_STRING_EMPTY: u64 = 56
+pub const SCTP_PPI_BINARY_EMPTY: u64 = 57
+
+priv fn sctp_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn sctp_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+priv fn sctp_push_be(
+    out: Vec<u8>, value: u64, width: u64) -> Vec<u8> {
+    let out = out.clone()
+    let i = 0u64
+    while i < width {
+        out.push(((value >> (8 * (width - 1 - i))) & 255).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn sctp_read_be(data: [u8], start: u64, width: u64) -> u64 {
+    let value = 0u64
+    for i in 0..width {
+        value = (value << 8) | data[start + i].to_u64()
+    }
+    value
+}
+
+// CRC-32c (Castagnoli, reflected poly 0x82f63b78), the SCTP
+// common-header checksum. Stored little endian on the wire.
+pub fn sctp_crc32c(buf: [u8]) -> u64 {
+    let crc = 4294967295u64
+    for i in 0..buf.len() {
+        crc = crc ^ buf[i].to_u64()
+        for j in 0..8 {
+            let mask = if crc & 1 == 1 { 2197175160 } else { 0 }
+            crc = (crc >> 1) ^ mask
+        }
+    }
+    crc ^ 4294967295
+}
+
+pub fn sctp_chunk_type_code(chunk_type: u64) -> str {
+    if chunk_type == SCTP_CHUNK_DATA {
+        "DATA"
+    } else if chunk_type == SCTP_CHUNK_INIT {
+        "INIT"
+    } else if chunk_type == SCTP_CHUNK_INIT_ACK {
+        "INIT_ACK"
+    } else if chunk_type == SCTP_CHUNK_SACK {
+        "SACK"
+    } else if chunk_type == SCTP_CHUNK_HEARTBEAT {
+        "HEARTBEAT"
+    } else if chunk_type == SCTP_CHUNK_HEARTBEAT_ACK {
+        "HEARTBEAT_ACK"
+    } else if chunk_type == SCTP_CHUNK_ABORT {
+        "ABORT"
+    } else if chunk_type == SCTP_CHUNK_SHUTDOWN {
+        "SHUTDOWN"
+    } else if chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
+        "SHUTDOWN_ACK"
+    } else if chunk_type == SCTP_CHUNK_ERROR {
+        "ERROR"
+    } else if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
+        "COOKIE_ECHO"
+    } else if chunk_type == SCTP_CHUNK_COOKIE_ACK {
+        "COOKIE_ACK"
+    } else if chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE {
+        "SHUTDOWN_COMPLETE"
+    } else if chunk_type == SCTP_CHUNK_RECONFIG {
+        "RECONFIG"
+    } else if chunk_type == SCTP_CHUNK_FORWARD_TSN {
+        "FORWARD_TSN"
+    } else {
+        "UNKNOWN"
+    }
+}
+
+pub struct SctpChunk {
+    pub chunk_type: u64,
+    pub flags: u64,
+    pub value: Vec<u8>,
+}
+
+pub fn sctp_chunk_encode(chunk: SctpChunk) -> Vec<u8> {
+    let out: Vec<u8> = [
+        chunk.chunk_type.to_u8(), chunk.flags.to_u8(),
+    ]
+    out = sctp_push_be(out, chunk.value.len() + 4, 2)
+    out = sctp_extend(out, chunk.value.clone())
+    while out.len() % 4 != 0 {
+        out.push(0)
+    }
+    out
+}
+
+pub struct SctpPacket {
+    pub source_port: u64,
+    pub destination_port: u64,
+    pub verification_tag: u64,
+    pub chunks: Vec<SctpChunk>,
+}
+
+pub fn sctp_packet_encode(packet: SctpPacket) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = sctp_push_be(out, packet.source_port, 2)
+    out = sctp_push_be(out, packet.destination_port, 2)
+    out = sctp_push_be(out, packet.verification_tag, 4)
+    out = sctp_push_be(out, 0, 4)
+    for chunk in packet.chunks {
+        out = sctp_extend(out, sctp_chunk_encode(chunk.clone()))
+    }
+    let checksum = sctp_crc32c(out)
+    for i in 0..4 {
+        out[8 + i] = ((checksum >> (8 * i)) & 255).to_u8()
+    }
+    out
+}
+
+pub fn sctp_packet_checksum_valid(packet: [u8]) -> bool {
+    if packet.len() < SCTP_COMMON_HEADER_LEN {
+        return false
+    }
+    let stored = packet[8].to_u64()
+        | (packet[9].to_u64() << 8)
+        | (packet[10].to_u64() << 16)
+        | (packet[11].to_u64() << 24)
+    let zeroed = packet.to_vec()
+    for i in 0..4 {
+        zeroed[8 + i] = 0
+    }
+    sctp_crc32c(zeroed) == stored
+}
+
+pub fn sctp_packet_parse(data: [u8]) -> Option<SctpPacket> {
+    if data.len() < SCTP_COMMON_HEADER_LEN + 4 {
+        return Option.None
+    }
+    let chunks: Vec<SctpChunk> = []
+    let offset = SCTP_COMMON_HEADER_LEN
+    while offset + 4 <= data.len() {
+        let length = sctp_read_be(data, offset + 2, 2)
+        if length < 4 || offset + length > data.len() {
+            return Option.None
+        }
+        chunks.push(SctpChunk {
+            chunk_type: data[offset].to_u64(),
+            flags: data[offset + 1].to_u64(),
+            value: sctp_sub(data, offset + 4, offset + length),
+        })
+        offset += length
+        while offset % 4 != 0 {
+            offset += 1
+        }
+    }
+    if chunks.is_empty() {
+        return Option.None
+    }
+    Option.Some(SctpPacket {
+        source_port: sctp_read_be(data, 0, 2),
+        destination_port: sctp_read_be(data, 2, 2),
+        verification_tag: sctp_read_be(data, 4, 4),
+        chunks,
+    })
+}
+
+pub struct SctpData {
+    pub tsn: u64,
+    pub stream_id: u64,
+    pub stream_seq: u64,
+    pub ppi: u64,
+    pub unordered: bool,
+    pub beginning: bool,
+    pub ending: bool,
+    pub payload: Vec<u8>,
+}
+
+pub fn sctp_data_flags(data: SctpData) -> u64 {
+    let flags = 0u64
+    if data.unordered {
+        flags |= 4
+    }
+    if data.beginning {
+        flags |= 2
+    }
+    if data.ending {
+        flags |= 1
+    }
+    flags
+}
+
+pub fn sctp_data_chunk(data: SctpData) -> SctpChunk {
+    let value: Vec<u8> = []
+    value = sctp_push_be(value, data.tsn, 4)
+    value = sctp_push_be(value, data.stream_id, 2)
+    value = sctp_push_be(value, data.stream_seq, 2)
+    value = sctp_push_be(value, data.ppi, 4)
+    value = sctp_extend(value, data.payload.clone())
+    SctpChunk {
+        chunk_type: SCTP_CHUNK_DATA,
+        flags: sctp_data_flags(data),
+        value,
+    }
+}
+
+pub fn sctp_data_parse(chunk: SctpChunk) -> Option<SctpData> {
+    if chunk.chunk_type != SCTP_CHUNK_DATA
+        || chunk.value.len() < 12 {
+        return Option.None
+    }
+    Option.Some(SctpData {
+        tsn: sctp_read_be(chunk.value.clone(), 0, 4),
+        stream_id: sctp_read_be(chunk.value.clone(), 4, 2),
+        stream_seq: sctp_read_be(chunk.value.clone(), 6, 2),
+        ppi: sctp_read_be(chunk.value.clone(), 8, 4),
+        unordered: chunk.flags & 4 != 0,
+        beginning: chunk.flags & 2 != 0,
+        ending: chunk.flags & 1 != 0,
+        payload: sctp_sub(
+            chunk.value.clone(), 12, chunk.value.len()),
+    })
+}
+
+pub struct SctpParam {
+    pub param_type: u64,
+    pub value: Vec<u8>,
+}
+
+pub fn sctp_param_encode(param: SctpParam) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = sctp_push_be(out, param.param_type, 2)
+    out = sctp_push_be(out, param.value.len() + 4, 2)
+    out = sctp_extend(out, param.value.clone())
+    while out.len() % 4 != 0 {
+        out.push(0)
+    }
+    out
+}
+
+pub fn sctp_params_parse(data: [u8]) -> Vec<SctpParam> {
+    let params: Vec<SctpParam> = []
+    let offset = 0u64
+    while offset + 4 <= data.len() {
+        let length = sctp_read_be(data, offset + 2, 2)
+        if length < 4 || offset + length > data.len() {
+            break
+        }
+        params.push(SctpParam {
+            param_type: sctp_read_be(data, offset, 2),
+            value: sctp_sub(data, offset + 4, offset + length),
+        })
+        offset += length
+        while offset % 4 != 0 {
+            offset += 1
+        }
+    }
+    params
+}
+
+pub struct SctpInit {
+    pub initiate_tag: u64,
+    pub a_rwnd: u64,
+    pub outbound_streams: u64,
+    pub inbound_streams: u64,
+    pub initial_tsn: u64,
+    pub params: Vec<SctpParam>,
+}
+
+pub fn sctp_init_chunk(
+    init: SctpInit, ack: bool) -> SctpChunk {
+    let value: Vec<u8> = []
+    value = sctp_push_be(value, init.initiate_tag, 4)
+    value = sctp_push_be(value, init.a_rwnd, 4)
+    value = sctp_push_be(value, init.outbound_streams, 2)
+    value = sctp_push_be(value, init.inbound_streams, 2)
+    value = sctp_push_be(value, init.initial_tsn, 4)
+    for param in init.params {
+        value = sctp_extend(
+            value, sctp_param_encode(param.clone()))
+    }
+    SctpChunk {
+        chunk_type: if ack {
+            SCTP_CHUNK_INIT_ACK
+        } else {
+            SCTP_CHUNK_INIT
+        },
+        flags: 0,
+        value,
+    }
+}
+
+pub fn sctp_init_parse(chunk: SctpChunk) -> Option<SctpInit> {
+    if (chunk.chunk_type != SCTP_CHUNK_INIT
+        && chunk.chunk_type != SCTP_CHUNK_INIT_ACK)
+        || chunk.value.len() < 16 {
+        return Option.None
+    }
+    Option.Some(SctpInit {
+        initiate_tag: sctp_read_be(chunk.value.clone(), 0, 4),
+        a_rwnd: sctp_read_be(chunk.value.clone(), 4, 4),
+        outbound_streams: sctp_read_be(chunk.value.clone(), 8, 2),
+        inbound_streams: sctp_read_be(chunk.value.clone(), 10, 2),
+        initial_tsn: sctp_read_be(chunk.value.clone(), 12, 4),
+        params: sctp_params_parse(sctp_sub(
+            chunk.value.clone(), 16, chunk.value.len())),
+    })
+}
+
+// State cookie parameter (type 7) inside INIT-ACK.
+pub fn sctp_init_cookie(init: SctpInit) -> Option<Vec<u8>> {
+    for param in init.params {
+        if param.param_type == 7 {
+            return Option.Some(param.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct SctpSack {
+    pub cumulative_tsn: u64,
+    pub a_rwnd: u64,
+    pub gap_blocks: Vec<(u64, u64)>,
+    pub duplicate_tsns: Vec<u64>,
+}
+
+pub fn sctp_sack_chunk(sack: SctpSack) -> SctpChunk {
+    let value: Vec<u8> = []
+    value = sctp_push_be(value, sack.cumulative_tsn, 4)
+    value = sctp_push_be(value, sack.a_rwnd, 4)
+    value = sctp_push_be(value, sack.gap_blocks.len(), 2)
+    value = sctp_push_be(value, sack.duplicate_tsns.len(), 2)
+    for gap in sack.gap_blocks {
+        value = sctp_push_be(value, gap.0, 2)
+        value = sctp_push_be(value, gap.1, 2)
+    }
+    for tsn in sack.duplicate_tsns {
+        value = sctp_push_be(value, tsn, 4)
+    }
+    SctpChunk {
+        chunk_type: SCTP_CHUNK_SACK, flags: 0, value,
+    }
+}
+
+pub fn sctp_sack_parse(chunk: SctpChunk) -> Option<SctpSack> {
+    if chunk.chunk_type != SCTP_CHUNK_SACK
+        || chunk.value.len() < 12 {
+        return Option.None
+    }
+    let gaps = sctp_read_be(chunk.value.clone(), 8, 2)
+    let dups = sctp_read_be(chunk.value.clone(), 10, 2)
+    if chunk.value.len() < 12 + gaps * 4 + dups * 4 {
+        return Option.None
+    }
+    let gap_blocks: Vec<(u64, u64)> = []
+    for i in 0..gaps {
+        gap_blocks.push((
+            sctp_read_be(chunk.value.clone(), 12 + i * 4, 2),
+            sctp_read_be(chunk.value.clone(), 14 + i * 4, 2),
+        ))
+    }
+    let duplicate_tsns: Vec<u64> = []
+    for i in 0..dups {
+        duplicate_tsns.push(sctp_read_be(
+            chunk.value.clone(), 12 + gaps * 4 + i * 4, 4))
+    }
+    Option.Some(SctpSack {
+        cumulative_tsn: sctp_read_be(chunk.value.clone(), 0, 4),
+        a_rwnd: sctp_read_be(chunk.value.clone(), 4, 4),
+        gap_blocks,
+        duplicate_tsns,
+    })
+}
+
+// HEARTBEAT carries one Heartbeat Information parameter
+// (type 1); the ack echoes it unchanged.
+pub fn sctp_heartbeat_chunk(
+    info: Vec<u8>, ack: bool) -> SctpChunk {
+    SctpChunk {
+        chunk_type: if ack {
+            SCTP_CHUNK_HEARTBEAT_ACK
+        } else {
+            SCTP_CHUNK_HEARTBEAT
+        },
+        flags: 0,
+        value: sctp_param_encode(SctpParam {
+            param_type: 1, value: info.clone(),
+        }),
+    }
+}
+
+pub fn sctp_heartbeat_info(
+    chunk: SctpChunk) -> Option<Vec<u8>> {
+    for param in sctp_params_parse(chunk.value.clone()) {
+        if param.param_type == 1 {
+            return Option.Some(param.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct SctpErrorCause {
+    pub code: u64,
+    pub info: Vec<u8>,
+}
+
+pub fn sctp_error_causes(
+    chunk: SctpChunk) -> Vec<SctpErrorCause> {
+    let causes: Vec<SctpErrorCause> = []
+    for param in sctp_params_parse(chunk.value.clone()) {
+        causes.push(SctpErrorCause {
+            code: param.param_type,
+            info: param.value.clone(),
+        })
+    }
+    causes
+}
+
+// ABORT with the T bit set when the verification tag is
+// reflected from the peer packet.
+pub fn sctp_abort_chunk(
+    reflected_tag: bool, causes: Vec<SctpErrorCause>)
+    -> SctpChunk {
+    let value: Vec<u8> = []
+    for cause in causes {
+        value = sctp_extend(value, sctp_param_encode(SctpParam {
+            param_type: cause.code, value: cause.info.clone(),
+        }))
+    }
+    SctpChunk {
+        chunk_type: SCTP_CHUNK_ABORT,
+        flags: if reflected_tag { 1 } else { 0 },
+        value,
+    }
+}
+
+pub fn sctp_shutdown_chunk(cumulative_tsn: u64) -> SctpChunk {
+    let value: Vec<u8> = []
+    SctpChunk {
+        chunk_type: SCTP_CHUNK_SHUTDOWN,
+        flags: 0,
+        value: sctp_push_be(value, cumulative_tsn, 4),
+    }
+}
+
+pub fn sctp_shutdown_cumulative_tsn(
+    chunk: SctpChunk) -> Option<u64> {
+    if chunk.chunk_type != SCTP_CHUNK_SHUTDOWN
+        || chunk.value.len() < 4 {
+        return Option.None
+    }
+    Option.Some(sctp_read_be(chunk.value.clone(), 0, 4))
+}
+
+pub struct SctpForwardTsn {
+    pub new_cumulative_tsn: u64,
+    pub streams: Vec<(u64, u64)>,
+}
+
+pub fn sctp_forward_tsn_chunk(
+    forward: SctpForwardTsn) -> SctpChunk {
+    let value: Vec<u8> = []
+    value = sctp_push_be(value, forward.new_cumulative_tsn, 4)
+    for stream in forward.streams {
+        value = sctp_push_be(value, stream.0, 2)
+        value = sctp_push_be(value, stream.1, 2)
+    }
+    SctpChunk {
+        chunk_type: SCTP_CHUNK_FORWARD_TSN, flags: 0, value,
+    }
+}
+
+pub fn sctp_forward_tsn_parse(
+    chunk: SctpChunk) -> Option<SctpForwardTsn> {
+    if chunk.chunk_type != SCTP_CHUNK_FORWARD_TSN
+        || chunk.value.len() < 4
+        || (chunk.value.len() - 4) % 4 != 0 {
+        return Option.None
+    }
+    let streams: Vec<(u64, u64)> = []
+    let offset = 4u64
+    while offset < chunk.value.len() {
+        streams.push((
+            sctp_read_be(chunk.value.clone(), offset, 2),
+            sctp_read_be(chunk.value.clone(), offset + 2, 2),
+        ))
+        offset += 4
+    }
+    Option.Some(SctpForwardTsn {
+        new_cumulative_tsn: sctp_read_be(
+            chunk.value.clone(), 0, 4),
+        streams,
+    })
+}
+
+@derive(Copy, Eq)
+pub enum SctpAssocState {
+    Closed,
+    CookieWait,
+    CookieEchoed,
+    Established,
+    ShutdownPending,
+    ShutdownSent,
+    ShutdownReceived,
+    ShutdownAckSent,
+}
+
+pub fn SctpAssocState.code(state: SctpAssocState) -> str {
+    match state {
+        SctpAssocState.Closed => "Closed",
+        SctpAssocState.CookieWait => "CookieWait",
+        SctpAssocState.CookieEchoed => "CookieEchoed",
+        SctpAssocState.Established => "Established",
+        SctpAssocState.ShutdownPending => "ShutdownPending",
+        SctpAssocState.ShutdownSent => "ShutdownSent",
+        SctpAssocState.ShutdownReceived => "ShutdownReceived",
+        SctpAssocState.ShutdownAckSent => "ShutdownAckSent",
+    }
+}
+
+// Association transitions on a received chunk. Sending INIT
+// and SHUTDOWN are local actions below; ABORT from any state
+// closes. None means the chunk does not move the state.
+pub fn sctp_assoc_on_chunk(
+    state: SctpAssocState, chunk_type: u64)
+    -> Option<SctpAssocState> {
+    if chunk_type == SCTP_CHUNK_ABORT
+        && state != SctpAssocState.Closed {
+        return Option.Some(SctpAssocState.Closed)
+    }
+    match state {
+        SctpAssocState.Closed => {
+            if chunk_type == SCTP_CHUNK_COOKIE_ECHO {
+                Option.Some(SctpAssocState.Established)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.CookieWait => {
+            if chunk_type == SCTP_CHUNK_INIT_ACK {
+                Option.Some(SctpAssocState.CookieEchoed)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.CookieEchoed => {
+            if chunk_type == SCTP_CHUNK_COOKIE_ACK {
+                Option.Some(SctpAssocState.Established)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.Established => {
+            if chunk_type == SCTP_CHUNK_SHUTDOWN {
+                Option.Some(SctpAssocState.ShutdownReceived)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.ShutdownPending => {
+            if chunk_type == SCTP_CHUNK_SHUTDOWN {
+                Option.Some(SctpAssocState.ShutdownReceived)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.ShutdownSent => {
+            if chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
+                Option.Some(SctpAssocState.Closed)
+            } else if chunk_type == SCTP_CHUNK_SHUTDOWN {
+                Option.Some(SctpAssocState.ShutdownAckSent)
+            } else {
+                Option.None
+            }
+        },
+        SctpAssocState.ShutdownReceived => Option.None,
+        SctpAssocState.ShutdownAckSent => {
+            if chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE {
+                Option.Some(SctpAssocState.Closed)
+            } else {
+                Option.None
+            }
+        },
+    }
+}
+
+pub fn sctp_assoc_send_init(
+    state: SctpAssocState) -> Option<SctpAssocState> {
+    match state {
+        SctpAssocState.Closed =>
+            Option.Some(SctpAssocState.CookieWait),
+        _ => Option.None,
+    }
+}
+
+// Local shutdown: Established waits for outstanding data
+// (pending), then SHUTDOWN is sent; a received SHUTDOWN is
+// answered with SHUTDOWN-ACK.
+pub fn sctp_assoc_begin_shutdown(
+    state: SctpAssocState) -> Option<SctpAssocState> {
+    match state {
+        SctpAssocState.Established =>
+            Option.Some(SctpAssocState.ShutdownPending),
+        SctpAssocState.ShutdownReceived =>
+            Option.Some(SctpAssocState.ShutdownAckSent),
+        _ => Option.None,
+    }
+}
+
+pub fn sctp_assoc_shutdown_sent(
+    state: SctpAssocState) -> Option<SctpAssocState> {
+    match state {
+        SctpAssocState.ShutdownPending =>
+            Option.Some(SctpAssocState.ShutdownSent),
+        _ => Option.None,
+    }
+}
+
+// Verification tag rule: INIT carries 0, everything else
+// carries the peer's initiate tag.
+pub fn sctp_vtag_acceptable(
+    packet: SctpPacket, peer_tag: u64) -> bool {
+    if packet.chunks.is_empty() {
+        return false
+    }
+    if packet.chunks[0].chunk_type == SCTP_CHUNK_INIT {
+        packet.verification_tag == 0
+    } else {
+        packet.verification_tag == peer_tag
+    }
+}
+
+// TSN serial arithmetic (RFC 4960): a precedes b when the
+// signed 32-bit difference is negative.
+pub fn sctp_tsn_before(a: u64, b: u64) -> bool {
+    let low_a = a & 4294967295
+    let low_b = b & 4294967295
+    let diff = if low_b >= low_a {
+        low_b - low_a
+    } else {
+        low_b + 4294967296 - low_a
+    }
+    diff != 0 && diff < 2147483648
+}
+
+pub fn sctp_tsn_next(tsn: u64) -> u64 {
+    (tsn + 1) & 4294967295
+}
+

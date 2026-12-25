@@ -45,3 +45,21 @@ Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`. Blood
   also lists `MANIFEST.json`.
 Pass needs every sealed check plus candidate `blood check`
 and `blood test` in the verifier overlay.
+
+# Sealed contract parcel 11 slice 11d
+
+Append-only after P11-1500: STUN relay framing, ICE
+candidate/pair/checklist and binding models, DTLS record/
+alert/handshake wire with PRF key schedule and AES-128-GCM
+record protection, SCTP chunk/association/stream models,
+transport seam and native stack/driver decisions, datagram
+service effect. The oracle delegates DTLS/SCTP to `rtc-*`
+crates and has no ICE agent; those are support models.
+- `fixtures/voip11d.json` - sealed cases computed by
+  `oracle/seal_11d.py` independently of the candidate.
+- `checks/run_11d.py` - sealed runner for this slice;
+  `checks/run_checks.py` dispatches 11a, 11b and 11d.
+Pass needs every sealed check plus candidate `blood check`
+and `blood test` in the verifier overlay. Real DTLS
+handshake, SCTP congestion control, ICE gathering and live
+relay proof are declared out in `coverage.md`.

@@ -99,3 +99,54 @@ timers, tasks and sockets stay out, as declared.
   of Rust `size_of`/heap walks.
 - Fixtures are computed by `oracle/seal_11c.py` independently
   of the candidate; the Rust oracle was not executed.
+
+# Parcel 11 slice 11d coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+append-only after P11-1500. Slice 11d does not close
+parcel 11 (facade 11c, group control, codecs remain).
+
+## Covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/voip/stun.rs` | C: wire, MI/fingerprint, allocate builders (WASM, group, Android), subscription/descriptor attrs, XOR endpoint, ping, predicates, attribute walk, error code; verify and consent answer from engine use. |
+| `wacore/src/voip_control/transport.rs` | C for seam taxonomies, endpoint params and credential derivation; trait objects become decisions and effects. |
+| `wacore/src/voip_control/relay_parse.rs` | P as support: `endpoint_ice_ufrag`, `token_to_ice_ufrag`, relay key for SDP, web-client port. Relay selection stays with its slice. |
+| `wacore/src/voip_control/ssrc.rs` | P as support: WASM participant SSRC derivation. |
+| `src/voip/transport/native.rs` | P: constants, config shape, error taxonomy and messages, RelayStack transitions, driver deliver/send/tally/goodbye decisions, dial candidates and port-choice race. The async driver loop, socket ownership and crate calls stay host-side. |
+| `src/voip/transport/mod.rs` | C for the re-export seam shape. |
+| DTLS 1.2 (RFC 6347/5246/5288) | Support model: record/alert/handshake wire, suites, PRF key schedule, AES-128-GCM record protection via std AEAD, flight timing, replay window. Oracle delegates to `rtc-dtls`. |
+| SCTP (RFC 4960/8832) | Support model: CRC-32c, chunk wire, association/stream state, reliability mapping, fragmentation/reassembly. Oracle delegates to `rtc-sctp`/`rtc-datachannel`. |
+| ICE (RFC 8445/7675) | Support model: candidate/pair/checklist, role conflict, binding attrs, consent timing. Oracle has no ICE agent; credentials only. |
+| Sockets | Service effect with memory layer; live UDP over `std.sys.Net`, loopback exchange in candidate tests where the host permits UDP bind (this workbox refuses it with EPERM, also for Python; the test reports blocked there and exchanges where permitted). |
+
+## Out, declared
+
+Real DTLS handshake against a peer (ECDHE, certificate
+generation/parsing, Finished exchange), ChaCha20-Poly1305
+and CBC record protection (named only), SCTP congestion
+control, RTO estimation, multihoming and retransmission,
+ICE gathering, TURN and connectivity checks against a peer,
+the async relay driver loop and task ownership, and any
+live relay or real-account proof. `pkg/tls` is TLS 1.3 over
+TCP and cannot carry DTLS, so no package is added.
+
+## Divergences
+
+- State is explicit values with transitions returning the
+  next state and an action string where the oracle mutates
+  crate objects; observable decisions are the contract.
+- Addresses are `ip`/`port` pairs and strings where the
+  oracle uses `SocketAddr`; error sources collapse to
+  detail strings with oracle message formats.
+- The dial race is a decision over completion times;
+  simultaneous completions count as the web-client port
+  first, and completion exactly at a deadline counts as
+  inside it, where the oracle race is scheduler-timed.
+- Lossy UTF-8 for `ice_pwd` replaces per byte; the oracle
+  groups invalid sequences.
+- Fixtures are computed by `oracle/seal_11d.py` from
+  independent Python models (hashlib/hmac, binascii CRC-32,
+  transcribed CRC-32c and AES-128-GCM validated against the
+  NIST vector); the Rust oracle was read, not executed.

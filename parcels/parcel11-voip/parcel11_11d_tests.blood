@@ -1,0 +1,265 @@
+namespace parcel11_voip
+
+test "stun allocate binding and verify" {
+    let tx: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let key: Vec<u8> = [107, 101, 121]
+    let request = encode_stun_request(
+        STUN_MSG_BINDING_REQUEST, tx.clone(), [],
+        Option.Some(key.clone()), true)
+    assert is_binding_request(request)
+    assert stun_verify_message_integrity(request.clone(), key.clone())
+    assert stun_verify_fingerprint(request.clone())
+    assert !stun_verify_message_integrity(request.clone(), [1])
+    let response = stun_binding_success_response(
+        request.clone(), key.clone())
+    match response {
+        Option.Some(bytes) => {
+            assert is_allocate_or_binding_success(bytes.clone())
+            assert stun_transaction_id(bytes) == Option.Some(tx.clone())
+        },
+        Option.None => assert false,
+    }
+    let ping = build_whatsapp_ping(tx.clone())
+    assert is_whatsapp_pong(
+        build_whatsapp_ping(tx.clone()), Option.Some(tx.clone()))
+        == false
+    assert ping.len() == 20
+    assert encode_xor_relay_endpoint("1.2.3.4", 3480).is_some()
+    assert encode_xor_relay_endpoint("1.2.3.256", 3480).is_none()
+}
+
+test "ice priority checklist and binding" {
+    let host = ice_candidate_new(
+        IceCandidateType.Host, "192.0.2.1", 5000, 1, 65535)
+    assert host.priority == 2130706431
+    let relay = ice_candidate_new(
+        IceCandidateType.Relay, "198.51.100.9", 3480, 1, 65535)
+    let checklist = ice_checklist_new(
+        [host.clone()], [relay.clone()], IceRole.Controlling)
+    assert checklist.pairs.len() == 1
+    let unfrozen = ice_checklist_unfreeze_next(checklist)
+    assert unfrozen.1 == Option.Some(0)
+    let started = ice_checklist_start_check(unfrozen.0, 0)
+    let done = ice_checklist_check_succeeded(started, 0, true)
+    assert IceChecklistState.code(ice_checklist_state(done.clone()))
+        == "Completed"
+    assert ice_checklist_selected(done).is_some()
+    let parsed = ice_candidate_parse_sdp(
+        ice_candidate_sdp(host.clone()))
+    match parsed {
+        Option.Some(candidate) => {
+            assert candidate.ip == "192.0.2.1"
+            assert candidate.priority == host.priority
+        },
+        Option.None => assert false,
+    }
+    assert endpoint_ice_ufrag([170, 187, 204], [17, 34, 51])
+        == "qrvM"
+    assert endpoint_ice_ufrag([], [17, 34, 51]) == "ESIz"
+    let tx: Vec<u8> = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+    let password: Vec<u8> = [112, 119, 100]
+    let success = ice_binding_success(
+        tx.clone(), "203.0.113.7", 62000, password.clone())
+    match success {
+        Option.Some(bytes) => {
+            match ice_xor_mapped_address(bytes.clone()) {
+                Option.Some(mapped) => {
+                    assert mapped.0 == "203.0.113.7"
+                    assert mapped.1 == 62000
+                },
+                Option.None => assert false,
+            }
+            assert stun_verify_message_integrity(bytes, password)
+        },
+        Option.None => assert false,
+    }
+}
+
+test "dtls record alert prf and gcm roundtrip" {
+    let record = DtlsRecord {
+        content_type: DTLS_CONTENT_APPLICATION_DATA,
+        version: DTLS_VERSION_1_2,
+        epoch: 1,
+        sequence: 42,
+        fragment: [10, 20, 30],
+    }
+    let encoded = dtls_record_encode(record)
+    match dtls_record_parse(encoded.clone()) {
+        Option.Some(parsed) => {
+            assert parsed.0.sequence == 42
+            assert parsed.1 == encoded.len()
+        },
+        Option.None => assert false,
+    }
+    assert dtls_is_record(encoded)
+    let alert = DtlsAlert { level: 2, description: 40 }
+    assert dtls_alert_is_fatal_or_close(alert)
+    assert dtls_alert_description_code(40) == "handshake_failure"
+    let master = dtls_master_secret(
+        [1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12])
+    assert master.len() == 48
+    match dtls_cipher_suite(49195) {
+        Option.Some(suite) => {
+            let material = dtls_key_material(
+                master.clone(), [9, 10, 11, 12], [5, 6, 7, 8],
+                suite)
+            assert material.client_key.len() == 16
+            assert material.client_iv.len() == 4
+            let protected = dtls_record_protect(
+                material.client_key.clone(),
+                material.client_iv.clone(), 1, 7,
+                DTLS_CONTENT_APPLICATION_DATA, [104, 105])
+            match protected {
+                Option.Some(bytes) => {
+                    match dtls_record_parse(bytes) {
+                        Option.Some(parsed) => {
+                            let opened = dtls_record_unprotect(
+                                material.client_key.clone(),
+                                material.client_iv.clone(),
+                                parsed.0)
+                            assert opened == Option.Some([104, 105])
+                        },
+                        Option.None => assert false,
+                    }
+                },
+                Option.None => assert false,
+            }
+        },
+        Option.None => assert false,
+    }
+    assert dtls_flight_timeout_ms(0) == 1000
+    assert dtls_flight_timeout_ms(3) == 8000
+    assert dtls_flight_timeout_ms(20) == 60000
+    let window = dtls_replay_window_new(1)
+    let first = dtls_replay_accept(window, 1, 10)
+    assert first.1
+    let replay = dtls_replay_accept(first.0, 1, 10)
+    assert !replay.1
+}
+
+test "sctp packet chunks association and reassembly" {
+    assert sctp_crc32c(
+        [49, 50, 51, 52, 53, 54, 55, 56, 57]) == 3808858755
+    let data = SctpData {
+        tsn: 100, stream_id: 0, stream_seq: 0,
+        ppi: SCTP_PPI_BINARY, unordered: true,
+        beginning: true, ending: true, payload: [1, 2, 3],
+    }
+    let packet = SctpPacket {
+        source_port: 5000, destination_port: 5000,
+        verification_tag: 777,
+        chunks: [sctp_data_chunk(data)],
+    }
+    let encoded = sctp_packet_encode(packet)
+    assert sctp_packet_checksum_valid(encoded.clone())
+    match sctp_packet_parse(encoded.clone()) {
+        Option.Some(parsed) => {
+            assert parsed.verification_tag == 777
+            match sctp_data_parse(parsed.chunks[0].clone()) {
+                Option.Some(chunk) => {
+                    assert chunk.payload == [1, 2, 3]
+                    assert chunk.unordered
+                },
+                Option.None => assert false,
+            }
+        },
+        Option.None => assert false,
+    }
+    let state = sctp_assoc_send_init(SctpAssocState.Closed)
+    assert state == Option.Some(SctpAssocState.CookieWait)
+    assert sctp_assoc_on_chunk(
+        SctpAssocState.CookieWait, SCTP_CHUNK_INIT_ACK)
+        == Option.Some(SctpAssocState.CookieEchoed)
+    assert sctp_assoc_on_chunk(
+        SctpAssocState.Established, SCTP_CHUNK_ABORT)
+        == Option.Some(SctpAssocState.Closed)
+    let fragments = sctp_fragment_message(
+        [1, 2, 3, 4, 5], 2)
+    assert fragments.len() == 3
+    let reassembly = sctp_reassembly_new(65536)
+    let step = sctp_reassembly_accept(
+        reassembly, fragments[0].clone())
+    let step = sctp_reassembly_accept(step.0, fragments[1].clone())
+    let step = sctp_reassembly_accept(step.0, fragments[2].clone())
+    assert step.1 == Option.Some([1, 2, 3, 4, 5])
+    let reliability = sctp_reliability_params(
+        relay_media_channel_type())
+    assert reliability.unordered && reliability.kind == "rexmit"
+}
+
+test "transport stack driver and dial decisions" {
+    let stack = relay_stack_new(true)
+    let outcome = relay_stack_on_dtls_event(
+        stack, "HandshakeComplete")
+    assert outcome.action == "StartAssociation"
+    let outcome = relay_stack_on_sctp_event(
+        outcome.stack, "Connected", "")
+    assert outcome.action == "OpenMediaStream"
+    assert outcome.stack.open
+    let ppi = relay_stack_write_media_ppi(outcome.stack.clone(), 0)
+    assert ppi.0 == Option.Some(SCTP_PPI_BINARY_EMPTY)
+    let closed = relay_stack_close(outcome.stack)
+    assert closed.action == "ShutdownThenCloseNotify"
+    assert relay_send_decision(
+        RelayPacketKind.Stun, true, false) == "WaitForSlot"
+    assert relay_send_decision(
+        RelayPacketKind.Rtp, true, false) == "DropSilently"
+    let deliver = relay_deliver_decision(
+        RelayPacketKind.Rtp, true, 2)
+    assert deliver.action == "DropCounted"
+    assert deliver.dropped_after == 3
+    let decision = relay_dial_decide(
+        3478,
+        DialResult { done_ms: Option.Some(100), ok: true },
+        DialResult { done_ms: Option.Some(900), ok: true })
+    assert decision.kept_port == 3480
+    assert decision.choice == "BothAnsweredPreferredWebClient"
+    let decision = relay_dial_decide(
+        3478,
+        DialResult { done_ms: Option.Some(100), ok: true },
+        DialResult { done_ms: Option.None, ok: false })
+    assert decision.kept_port == 3478
+    assert decision.choice == "GraceExpired"
+    assert dial_candidates("198.51.100.9", 3480).len() == 1
+    assert dial_candidates("198.51.100.9", 3478).len() == 2
+}
+
+test "datagram memory effect" {
+    let cell = datagram_memory([[7, 8, 9]], Option.None, 5000)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { DatagramTransport.Memory(cell.share()) } {
+        datagram_send([1, 2, 3])?
+        let received = datagram_recv(8192)?
+        assert received == [7, 8, 9]
+    }
+    assert datagram_sent(cell) == [[1, 2, 3]]
+}
+
+// Real UDP loopback where the host permits binding; a
+// sandbox that refuses UDP bind (IoKind.Denied) is reported
+// as blocked rather than passing silently.
+test "udp loopback datagram exchange" {
+    provide { std.sys.Net.Live } {
+        let outcome = try {
+            let received = udp_loopback_exchange(
+                [83, 84, 85, 78, 0, 1, 2, 3])?
+            let empty = udp_loopback_exchange([])?
+            if received == [83, 84, 85, 78, 0, 1, 2, 3]
+                && empty.is_empty() {
+                "exchanged"
+            } else {
+                "mismatch"
+            }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind == std.sys.IoKind.Denied {
+                    "blocked"
+                } else {
+                    "io-error"
+                }
+            },
+            std.Malformed { .. } => "malformed",
+        }
+        assert outcome == "exchanged" || outcome == "blocked"
+    }
+}

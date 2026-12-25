@@ -1,0 +1,194 @@
+namespace parcel11_voip
+
+// Datagram flow effect: one connected flow to a relay, as
+// the oracle `DialDatagram` seam. Boundaries matter: one
+// send is one whole datagram, one receive yields one whole
+// datagram. Memory layer for tests; live layer over
+// `std.sys.Net` UDP sockets.
+
+pub service DatagramTransport {
+    fn send_datagram(bytes: Vec<u8>) fails { VoipError };
+    fn recv_datagram(max: u64) -> Vec<u8> fails { VoipError };
+    fn local_port() -> u64 fails { VoipError };
+}
+
+pub struct DatagramScript {
+    pub sent: Vec<Vec<u8>>,
+    pub inbound: Vec<Vec<u8>>,
+    pub failure: Option<str>,
+    pub port: u64,
+}
+
+pub fn datagram_memory(
+    inbound: Vec<Vec<u8>>, failure: Option<str>, port: u64)
+    -> std.sync.Shared<std.sync.Mutex<DatagramScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(DatagramScript {
+        sent: [], inbound: inbound.clone(),
+        failure: failure.clone(), port,
+    }))
+}
+
+pub fn datagram_sent(
+    cell: std.sync.Shared<std.sync.Mutex<DatagramScript>>)
+    -> Vec<Vec<u8>> {
+    cell.with_mutex { mut script => script.sent.clone() }
+}
+
+pub layer DatagramTransport.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<DatagramScript>>,
+): DatagramTransport {
+    fn send_datagram(bytes: Vec<u8>) fails { VoipError } {
+        let failure = cell.with_mutex { mut script =>
+            script.sent.push(bytes.clone())
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => {},
+        }
+    }
+
+    fn recv_datagram(max: u64) -> Vec<u8> fails { VoipError } {
+        let outcome = cell.with_mutex { mut script =>
+            let next: Vec<u8> = []
+            if !script.inbound.is_empty() {
+                let first = script.inbound[0].clone()
+                let rest: Vec<Vec<u8>> = []
+                for i in 1..script.inbound.len() {
+                    rest.push(script.inbound[i].clone())
+                }
+                script.inbound = rest
+                next = first
+            }
+            (next, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => {
+                if outcome.0.len() > max {
+                    fail VoipError.Backend("datagram too large")
+                }
+                outcome.0.clone()
+            },
+        }
+    }
+
+    fn local_port() -> u64 fails { VoipError } {
+        cell.with_mutex { mut script => script.port }
+    }
+}
+
+pub fn datagram_send(bytes: Vec<u8>)
+    needs { DatagramTransport } fails { VoipError } {
+    DatagramTransport.send_datagram(bytes)?
+}
+
+pub fn datagram_recv(max: u64) -> Vec<u8>
+    needs { DatagramTransport } fails { VoipError } {
+    DatagramTransport.recv_datagram(max)?
+}
+
+// Live UDP helpers over std sockets. Binding matches the
+// relay address family in the oracle; here the caller names
+// the family through the bind address text.
+pub fn udp_bind(addr: str) -> (std.os.Fd, u64)
+    needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let parsed = std.sys.SocketAddr.parse(addr)?
+    let family = std.sys.SocketAddr.family(parsed)
+    let fd = std.sys.Net.socket(
+        family, std.sys.SockKind.Datagram)?
+    let outcome = try {
+        std.sys.Net.bind(fd, parsed)?
+        std.sys.Net.local_port(fd)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+    (fd, outcome.to_u64())
+}
+
+pub fn udp_connect(fd: std.os.Fd, addr: str)
+    needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let parsed = std.sys.SocketAddr.parse(addr)?
+    std.sys.Net.connect_fd(fd, parsed)?
+}
+
+pub fn udp_send(fd: std.os.Fd, bytes: Vec<u8>) -> u64
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    // A connected datagram socket: one send, one datagram.
+    // `send_from` reports the byte count the socket took.
+    let buffer = std.bytes.Bytes.new()
+    buffer.push_bytes(bytes)
+    std.sys.Net.send_from(fd, buffer, 0)?
+}
+
+pub fn udp_send_to(fd: std.os.Fd, addr: str, bytes: Vec<u8>)
+    -> u64
+    needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let parsed = std.sys.SocketAddr.parse(addr)?
+    std.sys.Net.send_to(fd, parsed, bytes)?
+}
+
+pub fn udp_recv(fd: std.os.Fd, max: u64) -> Vec<u8>
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let buffer = std.bytes.Bytes.new()
+    let received = std.sys.Net.recv_upto(fd, mut buffer, max)?
+    let bytes = std.bytes.Bytes.into_vec(move buffer)
+    if bytes.len() > received {
+        let out: Vec<u8> = []
+        for i in 0..received {
+            out.push(bytes[i])
+        }
+        out
+    } else {
+        bytes
+    }
+}
+
+// Receive one datagram with its source address text.
+pub fn udp_recv_from(fd: std.os.Fd, max: u64) -> (Vec<u8>, str)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let buffer = std.bytes.Bytes.with_capacity(max)
+    let info = std.sys.Net.recv_from(fd, mut buffer, max)?
+    let bytes = std.bytes.Bytes.into_vec(move buffer)
+    (bytes, std.sys.SocketAddr.text(info.addr))
+}
+
+pub fn udp_close(move fd: std.os.Fd)
+    needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move fd)
+}
+
+// Loopback exchange used by candidate tests: bind two UDP
+// sockets on 127.0.0.1, send one datagram, receive it whole.
+pub fn udp_loopback_exchange(payload: Vec<u8>) -> Vec<u8>
+    needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let (receiver_fd, receiver_port) = udp_bind("127.0.0.1:0")?
+    let (sender_fd, _sender_port) = try {
+        udp_bind("127.0.0.1:0")?
+    } catch {
+        e => {
+            udp_close(move receiver_fd)
+            fail e
+        },
+    }
+    let outcome = try {
+        udp_send_to(
+            sender_fd, "127.0.0.1:${receiver_port}",
+            payload.clone())?
+        udp_recv_from(receiver_fd, RELAY_DATAGRAM_BUF)?.0
+    } catch {
+        e => {
+            udp_close(move sender_fd)
+            udp_close(move receiver_fd)
+            fail e
+        },
+    }
+    udp_close(move sender_fd)
+    udp_close(move receiver_fd)
+    outcome
+}

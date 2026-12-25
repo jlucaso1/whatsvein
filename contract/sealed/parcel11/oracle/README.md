@@ -29,3 +29,14 @@ Blood code is not imported, parsed or consulted.
 Regenerate from the repository root:
 ```bash
 python3 contract/sealed/parcel11/oracle/seal_11b.py
+
+# Oracle seal for parcel 11 slice 11d
+`seal_11d.py` appends after P11-1500, computing every
+expectation from the independent Python models in
+`seal_11d_models.py` transcribed from oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2` (read, not
+executed) and RFC 8445/7675, 6347/5246/5288, 4960/8832.
+Regenerate from the repository root:
+```bash
+python3 contract/sealed/parcel11/oracle/seal_11d.py
+```

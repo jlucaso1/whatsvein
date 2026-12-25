@@ -1,0 +1,797 @@
+namespace parcel11_voip
+
+// DTLS 1.2 support models (RFC 6347 over RFC 5246). The
+// oracle delegates the handshake to `rtc-dtls` 0.21.1 and
+// owns only its configuration; record, alert and handshake
+// wire, the PRF key schedule and AES-128-GCM record
+// protection (std AEAD) are modeled here over explicit
+// secrets. No ECDHE, certificate or Finished exchange with
+// a peer runs in this slice.
+
+pub const DTLS_CONTENT_CHANGE_CIPHER_SPEC: u64 = 20
+pub const DTLS_CONTENT_ALERT: u64 = 21
+pub const DTLS_CONTENT_HANDSHAKE: u64 = 22
+pub const DTLS_CONTENT_APPLICATION_DATA: u64 = 23
+pub const DTLS_VERSION_1_0: u64 = 65279
+pub const DTLS_VERSION_1_2: u64 = 65277
+pub const DTLS_RECORD_HEADER_LEN: u64 = 13
+pub const DTLS_HANDSHAKE_HEADER_LEN: u64 = 12
+pub const DTLS_FLIGHT_INITIAL_TIMEOUT_MS: u64 = 1000
+pub const DTLS_FLIGHT_MAX_TIMEOUT_MS: u64 = 60000
+
+priv fn dtls_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn dtls_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+priv fn dtls_push_be(
+    out: Vec<u8>, value: u64, width: u64) -> Vec<u8> {
+    let out = out.clone()
+    let i = 0u64
+    while i < width {
+        out.push(((value >> (8 * (width - 1 - i))) & 255).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn dtls_read_be(data: [u8], start: u64, width: u64) -> u64 {
+    let value = 0u64
+    for i in 0..width {
+        value = (value << 8) | data[start + i].to_u64()
+    }
+    value
+}
+
+pub fn dtls_content_type_code(content_type: u64) -> str {
+    if content_type == DTLS_CONTENT_CHANGE_CIPHER_SPEC {
+        "ChangeCipherSpec"
+    } else if content_type == DTLS_CONTENT_ALERT {
+        "Alert"
+    } else if content_type == DTLS_CONTENT_HANDSHAKE {
+        "Handshake"
+    } else if content_type == DTLS_CONTENT_APPLICATION_DATA {
+        "ApplicationData"
+    } else {
+        "Unknown"
+    }
+}
+
+pub struct DtlsRecord {
+    pub content_type: u64,
+    pub version: u64,
+    pub epoch: u64,
+    pub sequence: u64,
+    pub fragment: Vec<u8>,
+}
+
+pub fn dtls_record_encode(record: DtlsRecord) -> Vec<u8> {
+    let out: Vec<u8> = [record.content_type.to_u8()]
+    out = dtls_push_be(out, record.version, 2)
+    out = dtls_push_be(out, record.epoch, 2)
+    out = dtls_push_be(out, record.sequence, 6)
+    out = dtls_push_be(out, record.fragment.len(), 2)
+    dtls_extend(out, record.fragment.clone())
+}
+
+// Parse one record; returns it with bytes consumed so a
+// datagram carrying several records can be walked.
+pub fn dtls_record_parse(
+    data: [u8]) -> Option<(DtlsRecord, u64)> {
+    if data.len() < DTLS_RECORD_HEADER_LEN {
+        return Option.None
+    }
+    let length = dtls_read_be(data, 11, 2)
+    if data.len() < DTLS_RECORD_HEADER_LEN + length {
+        return Option.None
+    }
+    Option.Some((DtlsRecord {
+        content_type: data[0].to_u64(),
+        version: dtls_read_be(data, 1, 2),
+        epoch: dtls_read_be(data, 3, 2),
+        sequence: dtls_read_be(data, 5, 6),
+        fragment: dtls_sub(
+            data, 13, DTLS_RECORD_HEADER_LEN + length),
+    }, DTLS_RECORD_HEADER_LEN + length))
+}
+
+pub fn dtls_records_parse(data: [u8]) -> Vec<DtlsRecord> {
+    let records: Vec<DtlsRecord> = []
+    let offset = 0u64
+    while offset < data.len() {
+        match dtls_record_parse(dtls_sub(data, offset, data.len())) {
+            Option.Some(parsed) => {
+                records.push(parsed.0.clone())
+                offset += parsed.1
+            },
+            Option.None => break,
+        }
+    }
+    records
+}
+
+// First-byte demux shared with STUN/RTP: DTLS records start
+// 20..=63, which separates them from STUN (0..=3) and RTP.
+pub fn dtls_is_record(data: [u8]) -> bool {
+    data.len() >= DTLS_RECORD_HEADER_LEN
+        && data[0] >= 20 && data[0] <= 63
+        && dtls_read_be(data, 1, 2) == DTLS_VERSION_1_2
+}
+
+pub struct DtlsAlert {
+    pub level: u64,
+    pub description: u64,
+}
+
+pub fn dtls_alert_encode(alert: DtlsAlert) -> Vec<u8> {
+    [alert.level.to_u8(), alert.description.to_u8()]
+}
+
+pub fn dtls_alert_parse(fragment: [u8]) -> Option<DtlsAlert> {
+    if fragment.len() < 2 {
+        return Option.None
+    }
+    Option.Some(DtlsAlert {
+        level: fragment[0].to_u64(),
+        description: fragment[1].to_u64(),
+    })
+}
+
+pub fn dtls_alert_level_code(level: u64) -> str {
+    if level == 1 {
+        "warning"
+    } else if level == 2 {
+        "fatal"
+    } else {
+        "unknown"
+    }
+}
+
+pub fn dtls_alert_description_code(description: u64) -> str {
+    if description == 0 {
+        "close_notify"
+    } else if description == 10 {
+        "unexpected_message"
+    } else if description == 20 {
+        "bad_record_mac"
+    } else if description == 21 {
+        "decryption_failed"
+    } else if description == 22 {
+        "record_overflow"
+    } else if description == 30 {
+        "decompression_failure"
+    } else if description == 40 {
+        "handshake_failure"
+    } else if description == 42 {
+        "bad_certificate"
+    } else if description == 43 {
+        "unsupported_certificate"
+    } else if description == 44 {
+        "certificate_revoked"
+    } else if description == 45 {
+        "certificate_expired"
+    } else if description == 46 {
+        "certificate_unknown"
+    } else if description == 47 {
+        "illegal_parameter"
+    } else if description == 48 {
+        "unknown_ca"
+    } else if description == 49 {
+        "access_denied"
+    } else if description == 50 {
+        "decode_error"
+    } else if description == 51 {
+        "decrypt_error"
+    } else if description == 60 {
+        "export_restriction"
+    } else if description == 70 {
+        "protocol_version"
+    } else if description == 71 {
+        "insufficient_security"
+    } else if description == 80 {
+        "internal_error"
+    } else if description == 90 {
+        "user_canceled"
+    } else if description == 100 {
+        "no_renegotiation"
+    } else if description == 110 {
+        "unsupported_extension"
+    } else {
+        "unknown"
+    }
+}
+
+// The oracle maps a fatal alert or close_notify to a peer
+// close; anything else pre-association fails the handshake
+// and post-association drops one datagram.
+pub fn dtls_alert_is_fatal_or_close(alert: DtlsAlert) -> bool {
+    alert.level == 2 || alert.description == 0
+}
+
+pub fn dtls_close_notify_record(
+    epoch: u64, sequence: u64) -> Vec<u8> {
+    dtls_record_encode(DtlsRecord {
+        content_type: DTLS_CONTENT_ALERT,
+        version: DTLS_VERSION_1_2,
+        epoch,
+        sequence,
+        fragment: dtls_alert_encode(DtlsAlert {
+            level: 1, description: 0,
+        }),
+    })
+}
+
+pub fn dtls_change_cipher_spec_record(
+    epoch: u64, sequence: u64) -> Vec<u8> {
+    dtls_record_encode(DtlsRecord {
+        content_type: DTLS_CONTENT_CHANGE_CIPHER_SPEC,
+        version: DTLS_VERSION_1_2,
+        epoch,
+        sequence,
+        fragment: [1],
+    })
+}
+
+pub fn dtls_handshake_type_code(msg_type: u64) -> str {
+    if msg_type == 0 {
+        "hello_request"
+    } else if msg_type == 1 {
+        "client_hello"
+    } else if msg_type == 2 {
+        "server_hello"
+    } else if msg_type == 3 {
+        "hello_verify_request"
+    } else if msg_type == 11 {
+        "certificate"
+    } else if msg_type == 12 {
+        "server_key_exchange"
+    } else if msg_type == 13 {
+        "certificate_request"
+    } else if msg_type == 14 {
+        "server_hello_done"
+    } else if msg_type == 15 {
+        "certificate_verify"
+    } else if msg_type == 16 {
+        "client_key_exchange"
+    } else if msg_type == 20 {
+        "finished"
+    } else {
+        "unknown"
+    }
+}
+
+pub struct DtlsHandshake {
+    pub msg_type: u64,
+    pub length: u64,
+    pub message_seq: u64,
+    pub fragment_offset: u64,
+    pub fragment_length: u64,
+    pub body: Vec<u8>,
+}
+
+pub fn dtls_handshake_encode(message: DtlsHandshake) -> Vec<u8> {
+    let out: Vec<u8> = [message.msg_type.to_u8()]
+    out = dtls_push_be(out, message.length, 3)
+    out = dtls_push_be(out, message.message_seq, 2)
+    out = dtls_push_be(out, message.fragment_offset, 3)
+    out = dtls_push_be(out, message.fragment_length, 3)
+    dtls_extend(out, message.body.clone())
+}
+
+pub fn dtls_handshake_parse(
+    data: [u8]) -> Option<DtlsHandshake> {
+    if data.len() < DTLS_HANDSHAKE_HEADER_LEN {
+        return Option.None
+    }
+    let fragment_length = dtls_read_be(data, 9, 3)
+    if data.len() < DTLS_HANDSHAKE_HEADER_LEN + fragment_length {
+        return Option.None
+    }
+    Option.Some(DtlsHandshake {
+        msg_type: data[0].to_u64(),
+        length: dtls_read_be(data, 1, 3),
+        message_seq: dtls_read_be(data, 4, 2),
+        fragment_offset: dtls_read_be(data, 6, 3),
+        fragment_length,
+        body: dtls_sub(
+            data, 12, DTLS_HANDSHAKE_HEADER_LEN + fragment_length),
+    })
+}
+
+pub fn dtls_handshake_new(
+    msg_type: u64, message_seq: u64, body: Vec<u8>)
+    -> DtlsHandshake {
+    DtlsHandshake {
+        msg_type,
+        length: body.len(),
+        message_seq,
+        fragment_offset: 0,
+        fragment_length: body.len(),
+        body: body.clone(),
+    }
+}
+
+// A fragment is complete when it covers the whole body.
+pub fn dtls_handshake_is_complete(
+    message: DtlsHandshake) -> bool {
+    message.fragment_offset == 0
+        && message.fragment_length == message.length
+}
+
+pub struct DtlsClientHello {
+    pub version: u64,
+    pub random: Vec<u8>,
+    pub session_id: Vec<u8>,
+    pub cookie: Vec<u8>,
+    pub cipher_suites: Vec<u64>,
+    pub compression_methods: Vec<u64>,
+    pub extensions: Vec<u8>,
+}
+
+pub fn dtls_client_hello_encode(
+    hello: DtlsClientHello) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = dtls_push_be(out, hello.version, 2)
+    out = dtls_extend(out, hello.random.clone())
+    out.push(hello.session_id.len().to_u8())
+    out = dtls_extend(out, hello.session_id.clone())
+    out.push(hello.cookie.len().to_u8())
+    out = dtls_extend(out, hello.cookie.clone())
+    out = dtls_push_be(out, hello.cipher_suites.len() * 2, 2)
+    for suite in hello.cipher_suites {
+        out = dtls_push_be(out, suite, 2)
+    }
+    out.push(hello.compression_methods.len().to_u8())
+    for method in hello.compression_methods {
+        out.push(method.to_u8())
+    }
+    if !hello.extensions.is_empty() {
+        out = dtls_push_be(out, hello.extensions.len(), 2)
+        out = dtls_extend(out, hello.extensions.clone())
+    }
+    out
+}
+
+pub fn dtls_client_hello_parse(
+    body: [u8]) -> Option<DtlsClientHello> {
+    if body.len() < 35 {
+        return Option.None
+    }
+    let offset = 34u64
+    let session_len = body[offset].to_u64()
+    offset += 1
+    if body.len() < offset + session_len + 1 {
+        return Option.None
+    }
+    let session_id = dtls_sub(body, offset, offset + session_len)
+    offset += session_len
+    let cookie_len = body[offset].to_u64()
+    offset += 1
+    if body.len() < offset + cookie_len + 2 {
+        return Option.None
+    }
+    let cookie = dtls_sub(body, offset, offset + cookie_len)
+    offset += cookie_len
+    let suites_len = dtls_read_be(body, offset, 2)
+    offset += 2
+    if suites_len % 2 != 0
+        || body.len() < offset + suites_len + 1 {
+        return Option.None
+    }
+    let suites: Vec<u64> = []
+    let i = 0u64
+    while i < suites_len {
+        suites.push(dtls_read_be(body, offset + i, 2))
+        i += 2
+    }
+    offset += suites_len
+    let compression_len = body[offset].to_u64()
+    offset += 1
+    if body.len() < offset + compression_len {
+        return Option.None
+    }
+    let compression: Vec<u64> = []
+    for j in 0..compression_len {
+        compression.push(body[offset + j].to_u64())
+    }
+    offset += compression_len
+    let extensions: Vec<u8> = []
+    if body.len() >= offset + 2 {
+        let ext_len = dtls_read_be(body, offset, 2)
+        if body.len() >= offset + 2 + ext_len {
+            extensions = dtls_sub(
+                body, offset + 2, offset + 2 + ext_len)
+        }
+    }
+    Option.Some(DtlsClientHello {
+        version: dtls_read_be(body, 0, 2),
+        random: dtls_sub(body, 2, 34),
+        session_id,
+        cookie,
+        cipher_suites: suites,
+        compression_methods: compression,
+        extensions,
+    })
+}
+
+pub struct DtlsServerHello {
+    pub version: u64,
+    pub random: Vec<u8>,
+    pub session_id: Vec<u8>,
+    pub cipher_suite: u64,
+    pub compression_method: u64,
+    pub extensions: Vec<u8>,
+}
+
+pub fn dtls_server_hello_encode(
+    hello: DtlsServerHello) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = dtls_push_be(out, hello.version, 2)
+    out = dtls_extend(out, hello.random.clone())
+    out.push(hello.session_id.len().to_u8())
+    out = dtls_extend(out, hello.session_id.clone())
+    out = dtls_push_be(out, hello.cipher_suite, 2)
+    out.push(hello.compression_method.to_u8())
+    if !hello.extensions.is_empty() {
+        out = dtls_push_be(out, hello.extensions.len(), 2)
+        out = dtls_extend(out, hello.extensions.clone())
+    }
+    out
+}
+
+pub fn dtls_server_hello_parse(
+    body: [u8]) -> Option<DtlsServerHello> {
+    if body.len() < 38 {
+        return Option.None
+    }
+    let session_len = body[34].to_u64()
+    let offset = 35 + session_len
+    if body.len() < offset + 3 {
+        return Option.None
+    }
+    let extensions: Vec<u8> = []
+    if body.len() >= offset + 5 {
+        let ext_len = dtls_read_be(body, offset + 3, 2)
+        if body.len() >= offset + 5 + ext_len {
+            extensions = dtls_sub(
+                body, offset + 5, offset + 5 + ext_len)
+        }
+    }
+    Option.Some(DtlsServerHello {
+        version: dtls_read_be(body, 0, 2),
+        random: dtls_sub(body, 2, 34),
+        session_id: dtls_sub(body, 35, offset),
+        cipher_suite: dtls_read_be(body, offset, 2),
+        compression_method: body[offset + 2].to_u64(),
+        extensions,
+    })
+}
+
+pub struct DtlsHelloVerifyRequest {
+    pub version: u64,
+    pub cookie: Vec<u8>,
+}
+
+pub fn dtls_hello_verify_encode(
+    request: DtlsHelloVerifyRequest) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out = dtls_push_be(out, request.version, 2)
+    out.push(request.cookie.len().to_u8())
+    dtls_extend(out, request.cookie.clone())
+}
+
+pub fn dtls_hello_verify_parse(
+    body: [u8]) -> Option<DtlsHelloVerifyRequest> {
+    if body.len() < 3 {
+        return Option.None
+    }
+    let cookie_len = body[2].to_u64()
+    if body.len() < 3 + cookie_len {
+        return Option.None
+    }
+    Option.Some(DtlsHelloVerifyRequest {
+        version: dtls_read_be(body, 0, 2),
+        cookie: dtls_sub(body, 3, 3 + cookie_len),
+    })
+}
+
+pub struct DtlsCipherSuite {
+    pub id: u64,
+    pub name: str,
+    pub key_len: u64,
+    pub iv_len: u64,
+    pub mac_len: u64,
+    pub aead: bool,
+}
+
+// Suites a WebRTC DTLS stack negotiates. Only the AES-128-GCM
+// pair has record protection here, from std AEAD; the rest
+// are named with their key-block shape.
+pub fn dtls_cipher_suite(id: u64) -> Option<DtlsCipherSuite> {
+    let suite: (str, u64, u64, u64, bool) = if id == 49195 {
+        ("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", 16, 4, 0, true)
+    } else if id == 49199 {
+        ("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", 16, 4, 0, true)
+    } else if id == 49196 {
+        ("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", 32, 4, 0, true)
+    } else if id == 52393 {
+        ("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", 32, 12, 0, true)
+    } else if id == 52392 {
+        ("TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", 32, 12, 0, true)
+    } else if id == 49161 {
+        ("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", 16, 16, 20, false)
+    } else {
+        ("", 0, 0, 0, false)
+    }
+    if suite.0 != "" {
+        Option.Some(DtlsCipherSuite {
+            id, name: suite.0.clone(), key_len: suite.1,
+            iv_len: suite.2, mac_len: suite.3, aead: suite.4,
+        })
+    } else {
+        Option.None
+    }
+}
+
+pub fn dtls_suite_record_protection_supported(id: u64) -> bool {
+    id == 49195 || id == 49199
+}
+
+// TLS 1.2 PRF with SHA-256 (P_hash over label || seed).
+pub fn dtls_prf(
+    secret: [u8], label: str, seed: [u8],
+    length: u64) -> Vec<u8> {
+    let label_seed = dtls_extend(
+        std.bytes.of_str(label), seed)
+    let out: Vec<u8> = []
+    let a = std.crypto.hmac_sha256(secret, label_seed).to_vec()
+    while out.len() < length {
+        let input = dtls_extend(a.clone(), label_seed)
+        out = dtls_extend(
+            out, std.crypto.hmac_sha256(secret, input).to_vec())
+        a = std.crypto.hmac_sha256(secret, a).to_vec()
+    }
+    dtls_sub(out, 0, length)
+}
+
+pub fn dtls_master_secret(
+    pre_master: [u8], client_random: [u8],
+    server_random: [u8]) -> Vec<u8> {
+    let seed = dtls_extend(client_random.to_vec(), server_random)
+    dtls_prf(pre_master, "master secret", seed, 48)
+}
+
+pub fn dtls_key_block(
+    master: [u8], server_random: [u8], client_random: [u8],
+    length: u64) -> Vec<u8> {
+    let seed = dtls_extend(server_random.to_vec(), client_random)
+    dtls_prf(master, "key expansion", seed, length)
+}
+
+pub struct DtlsKeyMaterial {
+    pub client_mac: Vec<u8>,
+    pub server_mac: Vec<u8>,
+    pub client_key: Vec<u8>,
+    pub server_key: Vec<u8>,
+    pub client_iv: Vec<u8>,
+    pub server_iv: Vec<u8>,
+}
+
+// Key-block partition: client MAC, server MAC, client key,
+// server key, client IV, server IV.
+pub fn dtls_key_material(
+    master: [u8], server_random: [u8], client_random: [u8],
+    suite: DtlsCipherSuite) -> DtlsKeyMaterial {
+    let total = 2 * (suite.mac_len + suite.key_len + suite.iv_len)
+    let block = dtls_key_block(
+        master, server_random, client_random, total)
+    let offset = 0u64
+    let client_mac = dtls_sub(block, offset, offset + suite.mac_len)
+    offset += suite.mac_len
+    let server_mac = dtls_sub(block, offset, offset + suite.mac_len)
+    offset += suite.mac_len
+    let client_key = dtls_sub(block, offset, offset + suite.key_len)
+    offset += suite.key_len
+    let server_key = dtls_sub(block, offset, offset + suite.key_len)
+    offset += suite.key_len
+    let client_iv = dtls_sub(block, offset, offset + suite.iv_len)
+    offset += suite.iv_len
+    let server_iv = dtls_sub(block, offset, offset + suite.iv_len)
+    DtlsKeyMaterial {
+        client_mac, server_mac, client_key, server_key,
+        client_iv, server_iv,
+    }
+}
+
+// Finished verify_data: PRF over the handshake transcript
+// hash, 12 bytes, client or server label.
+pub fn dtls_finished_verify_data(
+    master: [u8], is_client: bool,
+    transcript_hash: [u8]) -> Vec<u8> {
+    let label = if is_client {
+        "client finished"
+    } else {
+        "server finished"
+    }
+    dtls_prf(master, label, transcript_hash, 12)
+}
+
+pub fn dtls_transcript_hash(messages: Vec<Vec<u8>>) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for message in messages {
+        all = dtls_extend(all, message.clone())
+    }
+    std.crypto.sha256(all).to_vec()
+}
+
+// AES-128-GCM record protection (RFC 5288): explicit nonce
+// is epoch||sequence, full nonce salt||explicit, AAD is
+// epoch||sequence||type||version||plaintext length.
+pub fn dtls_record_protect(
+    key: [u8], salt: [u8], epoch: u64, sequence: u64,
+    content_type: u64, plaintext: [u8]) -> Option<Vec<u8>> {
+    if key.len() != 16 || salt.len() != 4 {
+        return Option.None
+    }
+    let explicit: Vec<u8> = []
+    explicit = dtls_push_be(explicit, epoch, 2)
+    explicit = dtls_push_be(explicit, sequence, 6)
+    let nonce = dtls_extend(salt.to_vec(), explicit.clone())
+    let aad = explicit.clone()
+    aad.push(content_type.to_u8())
+    aad = dtls_push_be(aad, DTLS_VERSION_1_2, 2)
+    aad = dtls_push_be(aad, plaintext.len(), 2)
+    let sealed = std.bytes.Bytes.with_capacity(
+        plaintext.len() + 16)
+    let ok = try {
+        std.crypto.aes_gcm_seal(
+            key, nonce, aad, plaintext, mut sealed)?
+        true
+    } catch {
+        _ => false,
+    }
+    if !ok {
+        return Option.None
+    }
+    let fragment = dtls_extend(
+        explicit, std.bytes.Bytes.into_vec(move sealed))
+    Option.Some(dtls_record_encode(DtlsRecord {
+        content_type,
+        version: DTLS_VERSION_1_2,
+        epoch,
+        sequence,
+        fragment,
+    }))
+}
+
+pub fn dtls_record_unprotect(
+    key: [u8], salt: [u8], record: DtlsRecord)
+    -> Option<Vec<u8>> {
+    if key.len() != 16 || salt.len() != 4
+        || record.fragment.len() < 8 + 16 {
+        return Option.None
+    }
+    let explicit = dtls_sub(record.fragment.clone(), 0, 8)
+    let nonce = dtls_extend(salt.to_vec(), explicit.clone())
+    let plain_len = record.fragment.len() - 8 - 16
+    let aad = explicit.clone()
+    aad.push(record.content_type.to_u8())
+    aad = dtls_push_be(aad, record.version, 2)
+    aad = dtls_push_be(aad, plain_len, 2)
+    let sealed = dtls_sub(
+        record.fragment.clone(), 8, record.fragment.len())
+    let out = std.bytes.Bytes.with_capacity(plain_len)
+    let ok = try {
+        std.crypto.aes_gcm_open(
+            key, nonce, aad, sealed, mut out)?
+        true
+    } catch {
+        _ => false,
+    }
+    if !ok {
+        return Option.None
+    }
+    Option.Some(std.bytes.Bytes.into_vec(move out))
+}
+
+// Flight retransmission: 1 s initial, doubling to the cap
+// (RFC 6347 timer model; the oracle driver notes DTLS
+// re-flights at 1 s).
+pub fn dtls_flight_timeout_ms(attempt: u64) -> u64 {
+    let timeout = DTLS_FLIGHT_INITIAL_TIMEOUT_MS
+    let i = 0u64
+    while i < attempt && timeout < DTLS_FLIGHT_MAX_TIMEOUT_MS {
+        timeout *= 2
+        i += 1
+    }
+    if timeout > DTLS_FLIGHT_MAX_TIMEOUT_MS {
+        DTLS_FLIGHT_MAX_TIMEOUT_MS
+    } else {
+        timeout
+    }
+}
+
+// Anti-replay window over one epoch: 64 sequences behind the
+// highest accepted.
+pub struct DtlsReplayWindow {
+    pub epoch: u64,
+    pub highest: u64,
+    pub bitmap: u64,
+    pub started: bool,
+}
+
+pub fn dtls_replay_window_new(epoch: u64) -> DtlsReplayWindow {
+    DtlsReplayWindow {
+        epoch, highest: 0, bitmap: 0, started: false,
+    }
+}
+
+// Returns the next window and whether the sequence is fresh.
+pub fn dtls_replay_accept(
+    window: DtlsReplayWindow, epoch: u64, sequence: u64)
+    -> (DtlsReplayWindow, bool) {
+    let out = window.clone()
+    if epoch != out.epoch {
+        return (out, false)
+    }
+    if !out.started {
+        out.started = true
+        out.highest = sequence
+        out.bitmap = 1
+        return (out, true)
+    }
+    if sequence > out.highest {
+        let shift = sequence - out.highest
+        out.bitmap = if shift >= 64 {
+            1
+        } else {
+            (out.bitmap << shift) | 1
+        }
+        out.highest = sequence
+        return (out, true)
+    }
+    let behind = out.highest - sequence
+    if behind >= 64 {
+        return (out, false)
+    }
+    let bit = 1u64 << behind
+    if out.bitmap & bit != 0 {
+        return (out, false)
+    }
+    out.bitmap = out.bitmap | bit
+    (out, true)
+}
+
+// The configuration the oracle builds for both ends: client
+// role dialling, self-signed P-256 certificate named
+// `wa-voip`, verification skipped, SNI `localhost`.
+pub struct DtlsConfig {
+    pub is_client: bool,
+    pub server_name: str,
+    pub cert_name: str,
+    pub cert_algorithm: str,
+    pub insecure_skip_verify: bool,
+    pub version: u64,
+}
+
+pub fn oracle_dtls_config(is_client: bool) -> DtlsConfig {
+    DtlsConfig {
+        is_client,
+        server_name: "localhost",
+        cert_name: "wa-voip",
+        cert_algorithm: "PKCS_ECDSA_P256_SHA256",
+        insecure_skip_verify: true,
+        version: DTLS_VERSION_1_2,
+    }
+}
