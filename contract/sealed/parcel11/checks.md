@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa sealed checks
 
-3733 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z).
+3747 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3850,3 +3850,22 @@ Total: 3733 (appended 14 after P11-3719)
 - P11-3731 gains_fec: mlow celp calc gains v fec large gain
 - P11-3732 distribute: mlow celp distribute fcb surv
 - P11-3733 distribute_edge: mlow celp distribute fcb surv edges
+
+## Slice 11aa
+
+Total: 3747 (appended 14 after P11-3733)
+
+- P11-3734 voiced_deldec: mlow celp encode voiced deldec
+- P11-3735 voiced_greedy: mlow celp encode voiced greedy
+- P11-3736 unvoiced: mlow celp encode unvoiced
+- P11-3737 voiced_low: mlow celp encode voiced low
+- P11-3738 ignore_zir: mlow celp encode ignore zir
+- P11-3739 sub40: mlow celp encode sub40 perc10
+- P11-3740 frac_lag: mlow celp encode fractional lag
+- P11-3741 lag20: mlow celp encode lag 20
+- P11-3742 zero_budget: mlow celp encode zero budget
+- P11-3743 fec_zero: mlow celp encode fec zero
+- P11-3744 second_call: mlow celp encode second call
+- P11-3745 packet_boundary: mlow celp encode packet boundary
+- P11-3746 unvoiced_low: mlow celp encode unvoiced low
+- P11-3747 low_importance: mlow celp encode low importance

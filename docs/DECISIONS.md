@@ -2681,6 +2681,17 @@ positions, signs, counts and indices are exact.
 
 Declared out, honestly: the analysis front end
 (`analysis.rs`), decoder/encoder orchestration
-(`decoder.rs`, `encode.rs`, `smpl_decode.rs`), the
-tables blob load, and bit-exact MLow encode/decode of
-real frames. This slice does not close parcel 11.
+(`decoder.rs`, `encode.rs`), the tables blob load, and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11aa sealed: 14 checks appended
+
+Slice 11aa sealed append-only after P11-3733: 14 checks
+(P11-3734..P11-3747), parcel 11 total 3747, overall sealed
+total 13997. `encode_subframe` (tier 6, completing
+`smpl_celp.rs`) is sealed against the independent model
+in `oracle/models_11aa.py` with the named tolerance
+CELP_TOL (1e-9); pulse positions, signs, counts and
+indices are exact. Analysis front end, orchestration,
+blob load and live-call proof stay declared out. Parcel
+11 remains open.
