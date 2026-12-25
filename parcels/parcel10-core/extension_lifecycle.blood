@@ -1,0 +1,544 @@
+namespace parcel10_core
+
+// Extension lifecycle orchestration: connection scope state
+// machine, construction states, callback queue pressure
+// policy and shutdown compaction. Handlers, tasks and
+// timers stay host-side; the lifecycle seam runs through a
+// service effect with a memory layer. Callbacks are
+// serialized, ready work is bounded, closure callbacks are
+// lossless and may exceed the target capacity.
+
+pub const CALLBACK_TIMEOUT_MS: u64 = 5000
+pub const CALLBACK_QUEUE_TARGET_CAPACITY: u64 = 64
+
+// --- Connection scope ---
+
+@derive(Copy, Eq)
+pub enum ConnectionScopeState {
+    Open,
+    Ready,
+    Cancelled,
+    Closed,
+}
+
+pub fn ConnectionScopeState.code(
+    state: ConnectionScopeState) -> str {
+    match state {
+        ConnectionScopeState.Open => "Open",
+        ConnectionScopeState.Ready => "Ready",
+        ConnectionScopeState.Cancelled => "Cancelled",
+        ConnectionScopeState.Closed => "Closed",
+    }
+}
+
+pub fn ConnectionScopeState.wire_value(
+    state: ConnectionScopeState) -> u64 {
+    match state {
+        ConnectionScopeState.Open => 0,
+        ConnectionScopeState.Ready => 1,
+        ConnectionScopeState.Cancelled => 2,
+        ConnectionScopeState.Closed => 3,
+    }
+}
+
+pub fn connection_scope_state_from_wire(
+    value: u64) -> ConnectionScopeState {
+    match value {
+        0 => ConnectionScopeState.Open,
+        1 => ConnectionScopeState.Ready,
+        2 => ConnectionScopeState.Cancelled,
+        _ => ConnectionScopeState.Closed,
+    }
+}
+
+pub struct ConnectionScope {
+    pub generation: u64,
+    pub state: ConnectionScopeState,
+}
+
+pub fn connection_scope_new(generation: u64) -> ConnectionScope {
+    ConnectionScope {
+        generation, state: ConnectionScopeState.Open,
+    }
+}
+
+pub fn connection_scope_is_cancelled(
+    scope: ConnectionScope) -> bool {
+    scope.state.wire_value() >= 2
+}
+
+// Ready marks only from Open, exactly once.
+pub fn connection_scope_mark_ready(
+    scope: ConnectionScope) -> (ConnectionScope, bool) {
+    if scope.state == ConnectionScopeState.Open {
+        let out = scope.clone()
+        out.state = ConnectionScopeState.Ready
+        (out.clone(), true)
+    } else {
+        (scope.clone(), false)
+    }
+}
+
+// Cancel moves Open/Ready to Cancelled and notifies once;
+// an already-cancelled or closed scope stays silent.
+pub fn connection_scope_cancel(
+    scope: ConnectionScope) -> (ConnectionScope, bool) {
+    if scope.state.wire_value() < 2 {
+        let out = scope.clone()
+        out.state = ConnectionScopeState.Cancelled
+        (out.clone(), true)
+    } else {
+        (scope.clone(), false)
+    }
+}
+
+// Close always lands Closed; notification fires only when
+// the scope had not already been cancelled.
+pub fn connection_scope_close(
+    scope: ConnectionScope) -> (ConnectionScope, bool) {
+    let notified = scope.state.wire_value() < 2
+    let out = scope.clone()
+    out.state = ConnectionScopeState.Closed
+    (out.clone(), notified)
+}
+
+// --- Construction ---
+
+@derive(Copy, Eq)
+pub enum ConstructionState {
+    Installing,
+    Active,
+    Rejected,
+}
+
+pub fn ConstructionState.code(
+    state: ConstructionState) -> str {
+    match state {
+        ConstructionState.Installing => "Installing",
+        ConstructionState.Active => "Active",
+        ConstructionState.Rejected => "Rejected",
+    }
+}
+
+// Activation: terminal rejects, already-active is a no-op
+// success, a failed commit rejects, installing activates.
+pub fn construction_activate(
+    state: ConstructionState, terminal: bool,
+    commit_ok: bool) -> (ConstructionState, bool) {
+    if terminal {
+        (ConstructionState.Rejected, false)
+    } else if state == ConstructionState.Active {
+        (state, true)
+    } else if !commit_ok {
+        (ConstructionState.Rejected, false)
+    } else if state == ConstructionState.Installing {
+        (ConstructionState.Active, true)
+    } else {
+        (state, false)
+    }
+}
+
+// Waiting for activation succeeds only on Active without
+// terminal shutdown.
+pub fn construction_wait_result(
+    state: ConstructionState, terminal: bool) -> bool {
+    state == ConstructionState.Active && !terminal
+}
+
+// Install refuses when shutdown began before or during
+// installation, and panics surface as their own errors.
+pub fn install_outcome(
+    rejected_before: bool, panicked_before_future: bool,
+    cancelled_during: bool, drop_panicked: bool,
+    future_panicked: bool, rejected_after: bool,
+    handler_ok: bool) -> str {
+    if rejected_before || cancelled_during || rejected_after {
+        "Error:client shutdown began during lifecycle installation"
+    } else if panicked_before_future {
+        "Error:lifecycle install panicked before returning a future"
+    } else if drop_panicked {
+        "Error:lifecycle install future panicked while being dropped"
+    } else if future_panicked {
+        "Error:lifecycle install future panicked"
+    } else if handler_ok {
+        "Ok"
+    } else {
+        "Error:handler"
+    }
+}
+
+// --- Scope registry ---
+
+pub struct ScopeRegistry {
+    pub active: Option<ConnectionScope>,
+    pub retired: Vec<ConnectionScope>,
+}
+
+pub fn scope_registry_new() -> ScopeRegistry {
+    ScopeRegistry { active: Option.None, retired: [] }
+}
+
+// Beginning a scope replaces an unclosed active scope: the
+// replaced scope cancels and retires. Terminal or a stale
+// generation refuses without touching the registry.
+pub fn scope_registry_begin(
+    registry: ScopeRegistry, generation: u64,
+    terminal: bool, is_current: bool)
+    -> (ScopeRegistry, bool) {
+    if terminal || !is_current {
+        return (registry.clone(), false)
+    }
+    let out = registry.clone()
+    match out.active.clone() {
+        Option.Some(replaced) => {
+            let cancelled = connection_scope_cancel(
+                replaced.clone()).0
+            out.retired.push(cancelled)
+        },
+        Option.None => {},
+    }
+    out.active = Option.Some(connection_scope_new(generation))
+    (out.clone(), true)
+}
+
+pub fn scope_registry_find(
+    registry: ScopeRegistry,
+    generation: u64) -> Option<ConnectionScope> {
+    match registry.active.clone() {
+        Option.Some(scope) => {
+            if scope.generation == generation {
+                return Option.Some(scope.clone())
+            }
+        },
+        Option.None => {},
+    }
+    for scope in registry.retired {
+        if scope.generation == generation {
+            return Option.Some(scope.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn scope_registry_no_open(
+    registry: ScopeRegistry) -> bool {
+    registry.active.is_none() && registry.retired.is_empty()
+}
+
+// Closing removes the scope from active or retired; an
+// unknown generation closes nothing.
+pub fn scope_registry_close(
+    registry: ScopeRegistry,
+    generation: u64) -> (ScopeRegistry, bool) {
+    let out = registry.clone()
+    match out.active.clone() {
+        Option.Some(scope) => {
+            if scope.generation == generation {
+                out.active = Option.None
+                return (out.clone(), true)
+            }
+        },
+        Option.None => {},
+    }
+    let kept: Vec<ConnectionScope> = []
+    let found = false
+    for scope in out.retired.clone() {
+        if scope.generation == generation && !found {
+            found = true
+        } else {
+            kept.push(scope.clone())
+        }
+    }
+    out.retired = kept.clone()
+    (out.clone(), found)
+}
+
+pub fn scope_registry_summary(
+    registry: ScopeRegistry) -> str {
+    let active = match registry.active.clone() {
+        Option.Some(scope) =>
+            "${scope.generation}:${scope.state.code()}",
+        Option.None => "<none>",
+    }
+    let retired: Vec<str> = []
+    for scope in registry.retired {
+        retired.push(
+            "${scope.generation}:${scope.state.code()}")
+    }
+    "active=${active};retired=${str_list_join(retired, ",")}"
+}
+
+// Ready publication requires the scope still Ready and the
+// registration not terminal.
+pub fn ready_publication_admitted(
+    terminal: bool, scope: Option<ConnectionScope>) -> bool {
+    if terminal {
+        return false
+    }
+    match scope {
+        Option.Some(found) =>
+            found.state == ConnectionScopeState.Ready,
+        Option.None => false,
+    }
+}
+
+// The ready callback result counts only when the scope was
+// not cancelled meanwhile.
+pub fn ready_callback_result(
+    callback_ok: bool, scope_cancelled: bool) -> bool {
+    callback_ok && !scope_cancelled
+}
+
+// --- Callback queue ---
+
+@derive(Copy, Eq)
+pub enum LifecycleCallbackKind {
+    Ready,
+    Closed,
+    Shutdown,
+}
+
+pub fn LifecycleCallbackKind.code(
+    kind: LifecycleCallbackKind) -> str {
+    match kind {
+        LifecycleCallbackKind.Ready => "Ready",
+        LifecycleCallbackKind.Closed => "Closed",
+        LifecycleCallbackKind.Shutdown => "Shutdown",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum QueueShutdown {
+    Open,
+    Requested,
+    Compacted,
+    Enqueued,
+}
+
+pub fn QueueShutdown.code(state: QueueShutdown) -> str {
+    match state {
+        QueueShutdown.Open => "Open",
+        QueueShutdown.Requested => "Requested",
+        QueueShutdown.Compacted => "Compacted",
+        QueueShutdown.Enqueued => "Enqueued",
+    }
+}
+
+pub struct CallbackQueue {
+    pub pending: Vec<LifecycleCallbackKind>,
+    pub shutdown: QueueShutdown,
+    pub drain_scheduled: bool,
+    pub overflowed: bool,
+}
+
+pub fn callback_queue_new() -> CallbackQueue {
+    CallbackQueue {
+        pending: [], shutdown: QueueShutdown.Open,
+        drain_scheduled: false, overflowed: false,
+    }
+}
+
+priv fn callback_queue_take_ready(
+    queue: CallbackQueue) -> (CallbackQueue, u64) {
+    let out = queue.clone()
+    let kept: Vec<LifecycleCallbackKind> = []
+    let dropped = 0
+    for callback in out.pending.clone() {
+        if callback == LifecycleCallbackKind.Ready {
+            dropped = dropped + 1
+        } else {
+            kept.push(callback)
+        }
+    }
+    out.pending = kept.clone()
+    (out.clone(), dropped)
+}
+
+// Pressure policy: once pending reaches the target capacity
+// the queue latches overflowed; a Ready push under overflow
+// sheds every queued Ready callback first. Closures are
+// lossless and keep order.
+pub fn callback_queue_push(
+    queue: CallbackQueue,
+    callback: LifecycleCallbackKind)
+    -> (CallbackQueue, u64) {
+    let out = queue.clone()
+    if out.pending.len() >= CALLBACK_QUEUE_TARGET_CAPACITY {
+        out.overflowed = true
+    }
+    let dropped = 0
+    if out.overflowed
+        && callback == LifecycleCallbackKind.Ready {
+        let taken = callback_queue_take_ready(out.clone())
+        out = taken.0.clone()
+        dropped = taken.1
+    }
+    out.pending.push(callback)
+    (out.clone(), dropped)
+}
+
+// Finish a transition: a requested shutdown under overflow
+// compacts Ready callbacks away; with no open scopes the
+// Shutdown callback enqueues exactly once; a drain spawns
+// only when work is pending and none is scheduled.
+pub fn callback_queue_finish(
+    queue: CallbackQueue, no_open_scopes: bool)
+    -> (CallbackQueue, bool, u64) {
+    let out = queue.clone()
+    let dropped = 0
+    if out.shutdown == QueueShutdown.Requested
+        && out.overflowed {
+        out.shutdown = QueueShutdown.Compacted
+        let taken = callback_queue_take_ready(out.clone())
+        out = taken.0.clone()
+        dropped = taken.1
+    }
+    if no_open_scopes
+        && (out.shutdown == QueueShutdown.Requested
+            || out.shutdown == QueueShutdown.Compacted) {
+        out.shutdown = QueueShutdown.Enqueued
+        out.pending.push(LifecycleCallbackKind.Shutdown)
+    }
+    let should_spawn = !out.pending.is_empty()
+        && !out.drain_scheduled
+    if should_spawn {
+        out.drain_scheduled = true
+    }
+    (out.clone(), should_spawn, dropped)
+}
+
+pub fn callback_queue_request_shutdown(
+    queue: CallbackQueue) -> CallbackQueue {
+    let out = queue.clone()
+    if out.shutdown == QueueShutdown.Open {
+        out.shutdown = QueueShutdown.Requested
+    }
+    out.clone()
+}
+
+pub fn callback_queue_summary(queue: CallbackQueue) -> str {
+    let kinds: Vec<str> = []
+    for callback in queue.pending {
+        kinds.push(callback.code())
+    }
+    "pending=${str_list_join(kinds, ",")};shutdown=${queue.shutdown.code()};drain=${queue.drain_scheduled};overflowed=${queue.overflowed}"
+}
+
+// A callback that overruns its timeout is abandoned; the
+// driver moves on so a stalled extension cannot block
+// reconnect.
+pub fn callback_outcome(
+    elapsed_ms: u64, handler_ok: bool) -> str {
+    if elapsed_ms > CALLBACK_TIMEOUT_MS {
+        "TimedOut"
+    } else if handler_ok {
+        "Ok"
+    } else {
+        "Error:handler"
+    }
+}
+
+// Dropped Ready callbacks warn by count; closures never
+// drop.
+pub fn dropped_callbacks_warning(dropped: u64) -> str {
+    if dropped == 0 {
+        "none"
+    } else {
+        "warn:dropped=${dropped}"
+    }
+}
+
+// --- Lifecycle service effect ---
+
+pub enum ExtensionLifecycleError {
+    Failed(str),
+}
+
+pub fn ExtensionLifecycleError.code(error: ExtensionLifecycleError) -> str {
+    match error {
+        ExtensionLifecycleError.Failed(detail) => detail.clone(),
+    }
+}
+
+pub service ClientLifecycle {
+    fn install() fails { ExtensionLifecycleError };
+    fn on_ready(generation: u64) fails { ExtensionLifecycleError };
+    fn on_closed(generation: u64) fails { ExtensionLifecycleError };
+    fn signal_shutdown();
+    fn shutdown() fails { ExtensionLifecycleError };
+}
+
+pub struct ClientLifecycleState {
+    pub calls: Vec<str>,
+    pub fail_next: bool,
+}
+
+pub fn client_lifecycle_memory(fail_next: bool)
+    -> std.sync.Shared<std.sync.Mutex<ClientLifecycleState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        ClientLifecycleState { calls: [], fail_next }))
+}
+
+pub fn client_lifecycle_calls(
+    cell: std.sync.Shared<std.sync.Mutex<ClientLifecycleState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+priv fn lifecycle_record(
+    cell: std.sync.Shared<std.sync.Mutex<ClientLifecycleState>>,
+    call: str) -> bool {
+    cell.with_mutex { mut state =>
+        state.calls.push(call.clone())
+        if state.fail_next {
+            state.fail_next = false
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub layer ClientLifecycle.Memory(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<ClientLifecycleState>>,
+): ClientLifecycle {
+    fn install() fails { ExtensionLifecycleError } {
+        if lifecycle_record(cell.clone(), "install") {
+            fail ExtensionLifecycleError.Failed("scripted")
+        }
+    }
+
+    fn on_ready(generation: u64) fails { ExtensionLifecycleError } {
+        if lifecycle_record(
+            cell.clone(), "ready:${generation}") {
+            fail ExtensionLifecycleError.Failed("scripted")
+        }
+    }
+
+    fn on_closed(generation: u64) fails { ExtensionLifecycleError } {
+        if lifecycle_record(
+            cell.clone(), "closed:${generation}") {
+            fail ExtensionLifecycleError.Failed("scripted")
+        }
+    }
+
+    fn signal_shutdown() {
+        cell.with_mutex { mut state =>
+            state.calls.push("signal_shutdown")
+        }
+    }
+
+    fn shutdown() fails { ExtensionLifecycleError } {
+        if lifecycle_record(cell.clone(), "shutdown") {
+            fail ExtensionLifecycleError.Failed("scripted")
+        }
+    }
+}
+
+// One scope's callback sequence through the effect.
+pub fn client_lifecycle_scope_run(generation: u64)
+    needs { ClientLifecycle } fails { ExtensionLifecycleError } {
+    ClientLifecycle.on_ready(generation)?
+    ClientLifecycle.on_closed(generation)?
+}

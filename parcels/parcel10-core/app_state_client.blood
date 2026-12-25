@@ -1,0 +1,694 @@
+namespace parcel10_core
+
+// App-state client orchestration decisions: collection set
+// algebra, sync failure classification, key-request
+// scheduling, patch-send bounds, dispatch outcomes and log
+// redaction. The sync engine state models live in
+// sync_engine.blood; workers, IQs, timers and storage stay
+// host-side. The fingerprint key is an explicit input where
+// the oracle generates a process-local secret.
+
+pub const APP_STATE_KEY_REQUEST_DEDUP_MS: u64 = 86400000
+pub const APP_STATE_KEY_REQUEST_TIMEOUT_MS: u64 = 10000
+pub const APP_STATE_KEY_PARTIAL_RETRY_MS: u64 = 10000
+pub const APP_STATE_PATCH_SEND_ATTEMPTS: u64 = 5
+pub const DEFAULT_IQ_TIMEOUT_MS: u64 = 75000
+pub const MAX_LOG_INDEX_PARTS: u64 = 8
+
+// A sync waits for another writer at most the patch-send
+// attempts plus one IQ timeout; running out is never lossy,
+// the collection comes back retryable.
+pub fn app_state_reservation_wait_ms() -> u64 {
+    DEFAULT_IQ_TIMEOUT_MS
+        * (APP_STATE_PATCH_SEND_ATTEMPTS + 1)
+}
+
+// --- Collection set ---
+
+// Bitset over reservation ranks. Unknown ranks past the
+// modeled collections never enter the set.
+pub struct CollectionSet {
+    pub bits: u64,
+}
+
+pub fn collection_set_empty() -> CollectionSet {
+    CollectionSet { bits: 0 }
+}
+
+pub fn collection_set_from(
+    names: Vec<WAPatchName>) -> CollectionSet {
+    let out = collection_set_empty()
+    for name in names {
+        out = collection_set_insert(out, name).0
+    }
+    out
+}
+
+// Returns the set and whether the name was newly inserted.
+pub fn collection_set_insert(
+    set: CollectionSet,
+    name: WAPatchName) -> (CollectionSet, bool) {
+    let mask = 1 << name.reservation_rank()
+    let inserted = set.bits & mask == 0
+    (CollectionSet { bits: set.bits | mask }, inserted)
+}
+
+pub fn collection_set_contains(
+    set: CollectionSet, name: WAPatchName) -> bool {
+    set.bits & (1 << name.reservation_rank()) != 0
+}
+
+pub fn collection_set_remove(
+    set: CollectionSet, name: WAPatchName) -> CollectionSet {
+    CollectionSet {
+        bits: set.bits - (set.bits & (1 << name.reservation_rank())),
+    }
+}
+
+pub fn collection_set_union(
+    a: CollectionSet, b: CollectionSet) -> CollectionSet {
+    CollectionSet { bits: a.bits | b.bits }
+}
+
+pub fn collection_set_intersection(
+    a: CollectionSet, b: CollectionSet) -> CollectionSet {
+    CollectionSet { bits: a.bits & b.bits }
+}
+
+pub fn collection_set_difference(
+    a: CollectionSet, b: CollectionSet) -> CollectionSet {
+    CollectionSet { bits: a.bits - (a.bits & b.bits) }
+}
+
+pub fn collection_set_is_subset(
+    a: CollectionSet, b: CollectionSet) -> bool {
+    a.bits - (a.bits & b.bits) == 0
+}
+
+pub fn collection_set_is_empty(set: CollectionSet) -> bool {
+    set.bits == 0
+}
+
+pub fn collection_set_names(
+    set: CollectionSet) -> Vec<WAPatchName> {
+    let all = [
+        WAPatchName.CriticalBlock,
+        WAPatchName.CriticalUnblockLow,
+        WAPatchName.Regular,
+        WAPatchName.RegularHigh,
+        WAPatchName.RegularLow,
+        WAPatchName.Unknown,
+    ]
+    let out: Vec<WAPatchName> = []
+    for name in all {
+        if collection_set_contains(set.clone(), name) {
+            out.push(name)
+        }
+    }
+    out
+}
+
+pub fn collection_set_summary(set: CollectionSet) -> str {
+    let names = patch_name_codes(collection_set_names(set))
+    "bits=${set.bits};names=${str_list_join(names, ",")}"
+}
+
+// Names from the refused page the outcome left retryable:
+// intersecting keeps a floor off collections an earlier page
+// already settled.
+pub fn refused_retryable(
+    refused: CollectionSet,
+    retryable: Vec<WAPatchName>) -> Vec<WAPatchName> {
+    let out: Vec<WAPatchName> = []
+    for name in retryable {
+        if collection_set_contains(refused.clone(), name) {
+            out.push(name)
+        }
+    }
+    out
+}
+
+// --- Sync failure taxonomy ---
+
+pub enum AppStateSyncFailureKind {
+    Store(str),
+    Sync(str),
+    AppState(str),
+    Processing(str),
+    Preparation(str),
+    SnapshotIntegrity(str),
+    Validation(str),
+    PatchDecode(str),
+    Iq(str),
+    Client(str),
+    Send(str),
+    SessionEnsure(str),
+    DeviceSync(str),
+    Decode(str),
+    KeyRequestFailedAll(u64),
+    NoPeerDevicesForKeyRequest,
+    NoOwnJidForKeyRequest,
+    PolicyRequired(str),
+    AuthoritativeCannotRestoreSnapshot,
+    DecodeKeysMissing(WAPatchName),
+    SyncRefusedFatal(WAPatchName, u64),
+    SyncRefusedRetryable(WAPatchName),
+    BootstrapIncomplete(str),
+    StaleConnection,
+    UnreadablePatchResponse(str),
+    PatchCollectionMismatch(str, str),
+    PatchConflictRecoveryFailed(str, u64),
+    PatchRejected(str),
+    PatchStillConflicting(str, u64),
+    UnknownConflictCollection(str),
+    ConflictResyncDeferred(str),
+    ConflictRecoveryDidNotAdvance(str, u64),
+}
+
+pub fn AppStateSyncFailureKind.code(
+    kind: AppStateSyncFailureKind) -> str {
+    match kind {
+        AppStateSyncFailureKind.Store(_) => "Store",
+        AppStateSyncFailureKind.Sync(_) => "Sync",
+        AppStateSyncFailureKind.AppState(_) => "AppState",
+        AppStateSyncFailureKind.Processing(_) => "Processing",
+        AppStateSyncFailureKind.Preparation(_) => "Preparation",
+        AppStateSyncFailureKind.SnapshotIntegrity(_) =>
+            "SnapshotIntegrity",
+        AppStateSyncFailureKind.Validation(_) => "Validation",
+        AppStateSyncFailureKind.PatchDecode(_) => "PatchDecode",
+        AppStateSyncFailureKind.Iq(_) => "Iq",
+        AppStateSyncFailureKind.Client(_) => "Client",
+        AppStateSyncFailureKind.Send(_) => "Send",
+        AppStateSyncFailureKind.SessionEnsure(_) =>
+            "SessionEnsure",
+        AppStateSyncFailureKind.DeviceSync(_) => "DeviceSync",
+        AppStateSyncFailureKind.Decode(_) => "Decode",
+        AppStateSyncFailureKind.KeyRequestFailedAll(_) =>
+            "KeyRequestFailedAll",
+        AppStateSyncFailureKind.NoPeerDevicesForKeyRequest =>
+            "NoPeerDevicesForKeyRequest",
+        AppStateSyncFailureKind.NoOwnJidForKeyRequest =>
+            "NoOwnJidForKeyRequest",
+        AppStateSyncFailureKind.PolicyRequired(_) =>
+            "PolicyRequired",
+        AppStateSyncFailureKind.AuthoritativeCannotRestoreSnapshot =>
+            "AuthoritativeCannotRestoreSnapshot",
+        AppStateSyncFailureKind.DecodeKeysMissing(_) =>
+            "DecodeKeysMissing",
+        AppStateSyncFailureKind.SyncRefusedFatal(_, _) =>
+            "SyncRefusedFatal",
+        AppStateSyncFailureKind.SyncRefusedRetryable(_) =>
+            "SyncRefusedRetryable",
+        AppStateSyncFailureKind.BootstrapIncomplete(_) =>
+            "BootstrapIncomplete",
+        AppStateSyncFailureKind.StaleConnection =>
+            "StaleConnection",
+        AppStateSyncFailureKind.UnreadablePatchResponse(_) =>
+            "UnreadablePatchResponse",
+        AppStateSyncFailureKind.PatchCollectionMismatch(_, _) =>
+            "PatchCollectionMismatch",
+        AppStateSyncFailureKind.PatchConflictRecoveryFailed(_, _) =>
+            "PatchConflictRecoveryFailed",
+        AppStateSyncFailureKind.PatchRejected(_) =>
+            "PatchRejected",
+        AppStateSyncFailureKind.PatchStillConflicting(_, _) =>
+            "PatchStillConflicting",
+        AppStateSyncFailureKind.UnknownConflictCollection(_) =>
+            "UnknownConflictCollection",
+        AppStateSyncFailureKind.ConflictResyncDeferred(_) =>
+            "ConflictResyncDeferred",
+        AppStateSyncFailureKind.ConflictRecoveryDidNotAdvance(_, _) =>
+            "ConflictRecoveryDidNotAdvance",
+    }
+}
+
+pub fn AppStateSyncFailureKind.message(
+    kind: AppStateSyncFailureKind) -> str {
+    match kind {
+        AppStateSyncFailureKind.KeyRequestFailedAll(peers) =>
+            "app-state key request failed for all ${peers} peer device(s)",
+        AppStateSyncFailureKind.NoPeerDevicesForKeyRequest =>
+            "no peer devices available for app-state key request",
+        AppStateSyncFailureKind.NoOwnJidForKeyRequest =>
+            "no own JID available for app-state key request",
+        AppStateSyncFailureKind.AuthoritativeCannotRestoreSnapshot =>
+            "authoritative primary app-state cannot restore a server snapshot",
+        AppStateSyncFailureKind.DecodeKeysMissing(name) =>
+            "app-state decode key(s) for ${name.code()} still missing after re-request; deferring sync",
+        AppStateSyncFailureKind.SyncRefusedFatal(name, code) =>
+            "app-state sync for ${name.code()} refused fatally by the server (${code})",
+        AppStateSyncFailureKind.SyncRefusedRetryable(name) =>
+            "app-state sync for ${name.code()} was refused by the server and advanced nothing",
+        AppStateSyncFailureKind.BootstrapIncomplete(name) =>
+            "app-state patch for ${name} not attempted: its bootstrap has not completed",
+        AppStateSyncFailureKind.StaleConnection =>
+            "the connection bound to the app-state request has retired",
+        AppStateSyncFailureKind.UnreadablePatchResponse(name) =>
+            "unreadable app-state patch response for ${name}",
+        AppStateSyncFailureKind.PatchCollectionMismatch(requested, got) =>
+            "app-state patch response collection mismatch: requested ${requested}, got ${got}",
+        AppStateSyncFailureKind.PatchConflictRecoveryFailed(name, version) =>
+            "app-state patch for ${name} conflicted on v${version} and the collection could not be recovered",
+        AppStateSyncFailureKind.PatchRejected(name) =>
+            "app-state patch for ${name} rejected",
+        AppStateSyncFailureKind.PatchStillConflicting(name, attempts) =>
+            "app-state patch for ${name} still conflicting after ${attempts} attempts",
+        AppStateSyncFailureKind.UnknownConflictCollection(name) =>
+            "${name} is not a known collection, so its conflict cannot be resolved",
+        AppStateSyncFailureKind.ConflictResyncDeferred(name) =>
+            "re-sync of ${name} was deferred to a later connection",
+        AppStateSyncFailureKind.ConflictRecoveryDidNotAdvance(name, version) =>
+            "recovering ${name} did not move it past v${version}",
+        _ => kind.code(),
+    }
+}
+
+// Stale-connection projection, recursing through conflict
+// recovery failures.
+pub fn app_state_failure_is_stale(
+    kind: AppStateSyncFailureKind,
+    nested_stale: bool) -> bool {
+    match kind {
+        AppStateSyncFailureKind.StaleConnection => true,
+        AppStateSyncFailureKind.PatchConflictRecoveryFailed(_, _) =>
+            nested_stale,
+        _ => false,
+    }
+}
+
+// Processing-error routing: snapshot integrity and
+// validation unwrap to their own kinds, store/sync/app-state
+// pass through, everything else stays Processing.
+pub fn processing_failure_kind(inner: str) -> str {
+    match inner {
+        "SnapshotIntegrity" => "SnapshotIntegrity",
+        "Validation" => "Validation",
+        "Store" => "Store",
+        "Sync" => "Sync",
+        "AppState" => "AppState",
+        "Preparation" => "Preparation",
+        _ => "Processing",
+    }
+}
+
+// --- Global IQ refusal classification ---
+
+// Only a direct IQ failure classifies globally. Fatal codes
+// end the work for this trigger; the rest retry with the
+// server backoff hint as a floor, capped at one hour.
+pub fn global_iq_outcome(
+    direct_iq: bool, code: Option<u64>,
+    backoff_secs: Option<u64>) -> str {
+    if !direct_iq {
+        return "none"
+    }
+    match code {
+        Option.None => "none",
+        Option.Some(value) => {
+            if value == 400 || value == 404 || value == 405
+                || value == 406 {
+                "Fatal"
+            } else {
+                let floor_ms = match backoff_secs {
+                    Option.Some(secs) => {
+                        let ms = secs * 1000
+                        if ms > SYNC_RETRY_BACKOFF_MAX_MS {
+                            SYNC_RETRY_BACKOFF_MAX_MS
+                        } else {
+                            ms
+                        }
+                    },
+                    Option.None => 0,
+                }
+                "RetryAfter:${floor_ms}"
+            }
+        },
+    }
+}
+
+// A fatal global outcome puts every requested collection in
+// the fatal bucket and nothing anywhere else.
+pub fn global_fatal_outcome(
+    collections: Vec<WAPatchName>) -> BatchedSyncOutcome {
+    BatchedSyncOutcome {
+        synced: [], retryable: [], fatal: collections.clone(),
+        skipped: [], reached_server: false,
+    }
+}
+
+// Only a completed outcome discharges the sync request; a
+// deferral or an error keeps it owed.
+pub fn sync_still_owed(outcome: Option<SyncOutcome>) -> bool {
+    match outcome {
+        Option.Some(SyncOutcome.Completed) => false,
+        _ => true,
+    }
+}
+
+// An authoritative sync discards any snapshot the server
+// served; the primary cannot restore one.
+pub fn discard_authoritative_snapshot(
+    authoritative: bool, has_snapshot: bool) -> bool {
+    has_snapshot && !authoritative
+}
+
+// A snapshot requested at a nonzero server version but never
+// served, with no more patches, becomes a retry error.
+pub fn unserved_snapshot_retry(
+    has_more_patches: bool, server_version: Option<u64>,
+    remembered: Option<u64>) -> (bool, Option<u64>) {
+    let next_remembered = match server_version {
+        Option.Some(version) => {
+            if version > 0 {
+                Option.Some(version)
+            } else {
+                remembered.clone()
+            }
+        },
+        Option.None => remembered.clone(),
+    }
+    let retry = !has_more_patches
+        && next_remembered.is_some()
+    (retry, next_remembered)
+}
+
+// --- Key requests ---
+
+@derive(Copy, Eq)
+pub enum KeyRequestDelivery {
+    AllPeers,
+    SomePeers,
+}
+
+pub fn KeyRequestDelivery.code(
+    delivery: KeyRequestDelivery) -> str {
+    match delivery {
+        KeyRequestDelivery.AllPeers => "AllPeers",
+        KeyRequestDelivery.SomePeers => "SomePeers",
+    }
+}
+
+// Every peer failing is the failure; a partial failure still
+// delivers to some peers. Timed-out peers count as failures.
+pub fn classify_key_request_failures(
+    peer_count: u64, failure_count: u64,
+    timed_out: u64) -> str {
+    let failures = failure_count + timed_out
+    if failures == 0 {
+        "AllPeers"
+    } else if failures >= peer_count {
+        "KeyRequestFailedAll:${peer_count}"
+    } else {
+        "SomePeers"
+    }
+}
+
+pub fn append_key_failure(
+    failures: Option<str>, message: str) -> str {
+    match failures {
+        Option.None => message.clone(),
+        Option.Some(existing) => {
+            if existing.is_empty() {
+                message.clone()
+            } else {
+                "${existing}, ${message}"
+            }
+        },
+    }
+}
+
+// Peer finalization: sibling addresses take the primary's
+// user, server, agent and integrator; the current device is
+// removed; devices sort and dedupe; an empty list falls back
+// to the primary unless this is the primary, which errors.
+pub fn finalize_key_request_peers(
+    peer_devices: Vec<u64>, current_device: u64,
+    primary_device: u64) -> Option<Vec<u64>> {
+    let kept: Vec<u64> = []
+    for device in peer_devices {
+        if device != current_device
+            && !kept.contains(device) {
+            kept.push(device)
+        }
+    }
+    kept.sort()
+    if kept.is_empty() && current_device != primary_device {
+        kept.push(primary_device)
+    }
+    if kept.is_empty() {
+        Option.None
+    } else {
+        Option.Some(kept.clone())
+    }
+}
+
+// Key-request dedup: a request inside the 24 h window is
+// suppressed; at or past it, a fresh request may go out.
+pub fn key_request_deduped(
+    last_request_ms: Option<u64>, now_ms: u64) -> bool {
+    match last_request_ms {
+        Option.Some(last) =>
+            now_ms >= last
+                && now_ms - last < APP_STATE_KEY_REQUEST_DEDUP_MS,
+        Option.None => false,
+    }
+}
+
+// Missing keys that became available drop out of the missing
+// list, order of the rest preserved as swap-remove leaves it
+// unspecified; the model keeps request order.
+pub fn remove_available_keys(
+    missing: Vec<str>, available: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in missing {
+        if !available.contains(key.clone()) {
+            out.push(key.clone())
+        }
+    }
+    out
+}
+
+pub fn app_state_keys_available(
+    key_ids: Vec<str>, available: Vec<str>) -> bool {
+    for key in key_ids {
+        if !available.contains(key.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+// --- Patch send bounds ---
+
+// A patch rebuild is worth re-sending only while attempts
+// remain and recovery moved the base.
+pub fn patch_send_decision(
+    attempt: u64, recovered: bool,
+    base_advanced: bool) -> str {
+    if attempt >= APP_STATE_PATCH_SEND_ATTEMPTS {
+        "StillConflicting"
+    } else if !recovered {
+        "RecoveryFailed"
+    } else if !base_advanced {
+        "DidNotAdvance"
+    } else {
+        "Retry"
+    }
+}
+
+// The sync IQ: set against w:sync:app:state to the server
+// JID, authoritative syncs carry data_namespace 3.
+pub fn app_state_sync_query_plan(
+    authoritative: bool, collections: u64) -> str {
+    if authoritative {
+        "set:w:sync:app:state:collections=${collections}:data_namespace=3"
+    } else {
+        "set:w:sync:app:state:collections=${collections}"
+    }
+}
+
+// --- Dispatch outcome and log redaction ---
+
+pub enum AppStateDispatchOutcome {
+    Event(str),
+    Malformed(str),
+    Skipped(str),
+    Unclaimed,
+    EmptyIndex,
+}
+
+pub fn AppStateDispatchOutcome.effect(
+    outcome: AppStateDispatchOutcome) -> str {
+    match outcome {
+        AppStateDispatchOutcome.Event(name) => name.clone(),
+        AppStateDispatchOutcome.Malformed(name) =>
+            "${name} (malformed: no event)",
+        AppStateDispatchOutcome.Skipped(name) =>
+            "${name} (skipped: no event)",
+        AppStateDispatchOutcome.Unclaimed => "unclaimed",
+        AppStateDispatchOutcome.EmptyIndex => "empty-index",
+    }
+}
+
+pub fn AppStateDispatchOutcome.claimed(
+    outcome: AppStateDispatchOutcome) -> bool {
+    match outcome {
+        AppStateDispatchOutcome.Unclaimed => false,
+        _ => true,
+    }
+}
+
+// Opaque fingerprint: first 8 bytes of HMAC-SHA256 hex,
+// `id#<16 hex chars>`. The key is explicit here.
+pub fn fingerprint_id(key: Vec<u8>, id: str) -> str {
+    let digest = hmac_sha256_parts(
+        key.view_of(), [std.bytes.of_str(id)])
+    let head: Vec<u8> = []
+    for i in 0..8 {
+        head.push(digest[i])
+    }
+    "id#${hex_encode(head)}"
+}
+
+// A validated JID redacts to the masked user and whole
+// server; the "0" participant sentinel passes through;
+// anything unparsable fingerprints instead of leaking.
+pub fn redact_jid(jid: Jid) -> str {
+    "…@${jid.server.wire()}"
+}
+
+pub fn redact_jid_or_fingerprint(
+    key: Vec<u8>, arg: str) -> str {
+    if arg == "0" {
+        return "0"
+    }
+    let parsed: Option<Jid> = try {
+        Option.Some(parse_jid(arg.clone())?)
+    } catch {
+        _ => Option.None
+    }
+    match parsed {
+        Option.Some(jid) => redact_jid(jid),
+        Option.None => fingerprint_id(key.clone(), arg.clone()),
+    }
+}
+
+// Command rendering: empty is <no-command>; an unclaimed
+// verb the protocol does not declare fingerprints; anything
+// else renders sanitized verbatim.
+pub fn render_command(
+    key: Vec<u8>, command: str, unclaimed: bool,
+    known_command: bool) -> str {
+    if command.is_empty() {
+        "<no-command>"
+    } else if unclaimed && !known_command {
+        "unknown=${fingerprint_id(key.clone(), command.clone())}"
+    } else {
+        command.clone()
+    }
+}
+
+// The redacted index projection is bounded: at most eight
+// parts past the verb, with the tail count explicit.
+pub fn redacted_index_bounds(total_parts: u64) -> (u64, u64) {
+    let shown = if total_parts > MAX_LOG_INDEX_PARTS {
+        MAX_LOG_INDEX_PARTS
+    } else {
+        total_parts
+    }
+    (shown, total_parts - shown)
+}
+
+pub fn redacted_index_tail(total_parts: u64) -> str {
+    let bounds = redacted_index_bounds(total_parts)
+    if bounds.1 > 0 {
+        "… +${bounds.1} more"
+    } else {
+        ""
+    }
+}
+
+// Index element kinds by schema position.
+@derive(Copy, Eq)
+pub enum IndexLogKind {
+    Jid,
+    Opaque,
+    Flag,
+}
+
+pub fn IndexLogKind.code(kind: IndexLogKind) -> str {
+    match kind {
+        IndexLogKind.Jid => "Jid",
+        IndexLogKind.Opaque => "Opaque",
+        IndexLogKind.Flag => "Flag",
+    }
+}
+
+pub fn index_log_shape(command: str) -> Vec<IndexLogKind> {
+    match command {
+        "star" => [IndexLogKind.Jid, IndexLogKind.Opaque,
+                   IndexLogKind.Flag, IndexLogKind.Jid],
+        "deleteMessageForMe" => [IndexLogKind.Jid,
+            IndexLogKind.Opaque, IndexLogKind.Flag,
+            IndexLogKind.Jid],
+        "label_message" => [IndexLogKind.Opaque,
+            IndexLogKind.Jid, IndexLogKind.Opaque,
+            IndexLogKind.Flag, IndexLogKind.Jid],
+        "label_jid" => [IndexLogKind.Opaque, IndexLogKind.Jid],
+        "call_log" => [IndexLogKind.Jid, IndexLogKind.Opaque,
+                       IndexLogKind.Flag],
+        "deleteChat" => [IndexLogKind.Jid, IndexLogKind.Flag],
+        "clearChat" => [IndexLogKind.Jid, IndexLogKind.Flag,
+                        IndexLogKind.Flag],
+        "mute" => [IndexLogKind.Jid],
+        "pin" => [IndexLogKind.Jid],
+        "pin_v1" => [IndexLogKind.Jid],
+        "archive" => [IndexLogKind.Jid],
+        "contact" => [IndexLogKind.Jid],
+        "mark_chat_as_read" => [IndexLogKind.Jid],
+        "markChatAsRead" => [IndexLogKind.Jid],
+        "lock" => [IndexLogKind.Jid],
+        "userStatusMute" => [IndexLogKind.Jid],
+        "quick_reply" => [IndexLogKind.Opaque],
+        "note_edit" => [IndexLogKind.Opaque],
+        "label_edit" => [IndexLogKind.Opaque],
+        "nct_salt_sync" => [IndexLogKind.Opaque],
+        "setting_pushName" => [IndexLogKind.Opaque],
+        "setting_disableLinkPreviews" => [IndexLogKind.Opaque],
+        "setting_unarchiveChats" => [IndexLogKind.Opaque],
+        "favoriteSticker" => [IndexLogKind.Opaque],
+        "removeRecentSticker" => [IndexLogKind.Opaque],
+        _ => [],
+    }
+}
+
+// One index element rendered for the log: JID positions
+// redact, flags pass only as exactly 0/1, opaque values
+// fingerprint with their label when one is declared.
+pub fn render_index_element(
+    key: Vec<u8>, kind: IndexLogKind, label: str,
+    arg: str) -> str {
+    match kind {
+        IndexLogKind.Jid =>
+            redact_jid_or_fingerprint(key.clone(), arg.clone()),
+        IndexLogKind.Flag => {
+            if arg == "0" || arg == "1" {
+                if label.is_empty() {
+                    arg.clone()
+                } else {
+                    "${label}=${arg}"
+                }
+            } else {
+                fingerprint_id(key.clone(), arg.clone())
+            }
+        },
+        IndexLogKind.Opaque => {
+            if label.is_empty() {
+                fingerprint_id(key.clone(), arg.clone())
+            } else {
+                "${label}=${fingerprint_id(key.clone(), arg.clone())}"
+            }
+        },
+    }
+}

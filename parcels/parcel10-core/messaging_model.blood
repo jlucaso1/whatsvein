@@ -1,0 +1,532 @@
+namespace parcel10_core
+
+// Messaging orchestration decisions: raw payload gate,
+// scoped-send admission, burst planning, waiter
+// registration, protocol receipts, chatstate dispatch,
+// receipts-active state and edit routing. The noise socket,
+// sender task and encryption stay host-side; stanza sending
+// runs through a service effect with a memory layer.
+
+pub const MAX_INLINE_BURST: u64 = 4
+pub const FORMAT_PLAIN: u64 = 0
+pub const CHATSTATE_MAILBOX_CAPACITY: u64 = 256
+
+// --- Raw payload gate ---
+
+// A sendable plaintext is the format byte (0, plain)
+// followed by at least one node byte. Anything else the
+// server answers by closing the connection.
+pub fn check_plain_payload(data: Vec<u8>) -> str {
+    if data.is_empty() {
+        "EmptyData"
+    } else if data[0].to_u64() != FORMAT_PLAIN {
+        "UnexpectedFormatByte:${data[0]}"
+    } else if data.len() == 1 {
+        "EmptyData"
+    } else {
+        "Ok"
+    }
+}
+
+// Prefix node bytes with the format byte: the inverse of
+// unpacking a received stanza.
+pub fn pack_plain_payload(node_bytes: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0]
+    for byte in node_bytes {
+        out.push(byte)
+    }
+    out
+}
+
+// --- Scoped-send admission ---
+
+// A scoped send refuses stale when the captured generation
+// is no longer the connection or authenticated generation,
+// or the server is unreachable.
+pub fn scoped_send_admission(
+    captured_generation: u64, connection_generation: u64,
+    authenticated_generation: u64,
+    can_reach_server: bool) -> str {
+    if connection_generation != captured_generation
+        || authenticated_generation != captured_generation
+        || !can_reach_server {
+        "StaleConnectionGeneration"
+    } else {
+        "Admitted"
+    }
+}
+
+// Send-scope capture samples generation, socket and shutdown
+// together and revalidates; a reconnect mid-capture retries
+// once, then gives up. None when unauthenticated.
+pub fn capture_send_scope_decision(
+    authenticated: bool, can_reach_server: bool,
+    has_socket: bool, generation_stable_first: bool,
+    generation_stable_second: bool) -> str {
+    if !authenticated || !can_reach_server || !has_socket {
+        "None"
+    } else if generation_stable_first {
+        "Captured:1"
+    } else if generation_stable_second {
+        "Captured:2"
+    } else {
+        "None"
+    }
+}
+
+// Account-bound admission at queue insertion: a retired
+// binding or a stale scope refuses; a full queue waits
+// outside the fences; a grant under the live binding admits.
+pub fn account_bound_admission(
+    binding_retired: bool, scope_current: bool,
+    binding_matches: bool, queue_has_capacity: bool) -> str {
+    if binding_retired || !scope_current || !binding_matches {
+        "StaleConnectionGeneration"
+    } else if !queue_has_capacity {
+        "WaitCapacity"
+    } else {
+        "Admitted"
+    }
+}
+
+// The accepted flag sets after the sender queue takes the
+// job and before its answer is awaited; a capacity wait
+// cancelled before that point never sets it.
+pub fn send_accepted(
+    enqueued: bool, cancelled_before_enqueue: bool) -> bool {
+    enqueued && !cancelled_before_enqueue
+}
+
+// --- Burst planning ---
+
+pub struct BurstPlan {
+    pub inline_receivers: u64,
+    pub spills: bool,
+    pub single_fast_path: bool,
+}
+
+// A burst holds receivers inline up to four; beyond that one
+// spill allocation. A single frame takes the direct path.
+pub fn burst_plan(frames: u64) -> BurstPlan {
+    BurstPlan {
+        inline_receivers: if frames > MAX_INLINE_BURST {
+            MAX_INLINE_BURST
+        } else {
+            frames
+        },
+        spills: frames > MAX_INLINE_BURST,
+        single_fast_path: frames == 1,
+    }
+}
+
+// Burst results stay aligned with drained frames: an enqueue
+// failure records its position and every later frame reports
+// channel-closed without enqueueing.
+pub fn burst_results(
+    frames: u64, enqueue_fail_at: Option<u64>,
+    send_ok: Vec<bool>) -> Vec<str> {
+    let out: Vec<str> = []
+    let failed = false
+    for i in 0..frames {
+        if failed {
+            out.push("ChannelClosed")
+        } else if enqueue_fail_at == Option.Some(i) {
+            failed = true
+            out.push("ChannelClosed")
+        } else if i < send_ok.len() && send_ok[i] {
+            out.push("Sent")
+        } else {
+            out.push("SendFailed")
+        }
+    }
+    out
+}
+
+// A burst with no socket or a fired shutdown drains its
+// frames and errors without sending.
+pub fn burst_gate(
+    has_socket: bool, shutdown_fired: bool) -> str {
+    if !has_socket {
+        "NoSocket"
+    } else if shutdown_fired {
+        "NotConnected"
+    } else {
+        "Send"
+    }
+}
+
+// Sent-node observation costs only while a waiter exists or
+// debug logging is on.
+pub fn sent_node_observed(
+    waiter_count: u64, debug_enabled: bool) -> bool {
+    waiter_count > 0 || debug_enabled
+}
+
+// Unified-session send: skipped while disconnected or when
+// no stanza is due; a failed send clears the last-sent mark.
+pub fn unified_session_decision(
+    connected: bool, due: bool, send_ok: bool) -> str {
+    if !connected {
+        "SkipNotConnected"
+    } else if !due {
+        "SkipNotDue"
+    } else if send_ok {
+        "Sent"
+    } else {
+        "SentFailedClearLastSent"
+    }
+}
+
+// --- Waiter registration ---
+
+@derive(Copy, Eq)
+pub enum WaiterKind {
+    Iq,
+    TimedAck,
+    Phash,
+    StatusSkdm,
+}
+
+pub fn WaiterKind.code(kind: WaiterKind) -> str {
+    match kind {
+        WaiterKind.Iq => "Iq",
+        WaiterKind.TimedAck => "TimedAck",
+        WaiterKind.Phash => "Phash",
+        WaiterKind.StatusSkdm => "StatusSkdm",
+    }
+}
+
+pub struct WaiterRegistry {
+    pub entries: Vec<(str, WaiterKind, u64)>,
+    pub next_generation: u64,
+    pub epoch: u64,
+    pub status_forget_epoch: u64,
+}
+
+pub fn waiter_registry_new() -> WaiterRegistry {
+    WaiterRegistry {
+        entries: [], next_generation: 1, epoch: 0,
+        status_forget_epoch: 0,
+    }
+}
+
+pub fn waiter_registry_contains(
+    registry: WaiterRegistry, message_id: str) -> bool {
+    for entry in registry.entries {
+        if entry.0 == message_id {
+            return true
+        }
+    }
+    false
+}
+
+// Guarded insert: an id already pending refuses, so one
+// stanza's ack never settles another send. The entry
+// generation lets timeout cleanup avoid removing a newer
+// waiter reusing the id.
+pub fn waiter_try_insert(
+    registry: WaiterRegistry, message_id: str,
+    kind: WaiterKind) -> (WaiterRegistry, Option<u64>) {
+    if waiter_registry_contains(registry.clone(), message_id.clone()) {
+        return (registry.clone(), Option.None)
+    }
+    let out = registry.clone()
+    let generation = out.next_generation
+    out.entries.push((message_id.clone(), kind, generation))
+    out.next_generation = generation + 1
+    (out.clone(), Option.Some(generation))
+}
+
+// Phash waiters insert unguarded, replacing any prior entry
+// for the id; nothing awaits them, the read loop compares
+// inline when the ack lands.
+pub fn waiter_insert_phash(
+    registry: WaiterRegistry,
+    message_id: str) -> WaiterRegistry {
+    let out = registry.clone()
+    let kept: Vec<(str, WaiterKind, u64)> = []
+    for entry in out.entries.clone() {
+        if entry.0 != message_id {
+            kept.push(entry.clone())
+        }
+    }
+    out.entries = kept.clone()
+    let generation = out.next_generation
+    out.entries.push(
+        (message_id.clone(), WaiterKind.Phash, generation))
+    out.next_generation = generation + 1
+    out.clone()
+}
+
+// Timeout cleanup removes only the generation it registered.
+pub fn waiter_remove_generation(
+    registry: WaiterRegistry, message_id: str,
+    generation: u64) -> (WaiterRegistry, bool) {
+    let out = registry.clone()
+    let kept: Vec<(str, WaiterKind, u64)> = []
+    let removed = false
+    for entry in out.entries.clone() {
+        if entry.0 == message_id && entry.2 == generation {
+            removed = true
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    out.entries = kept.clone()
+    (out.clone(), removed)
+}
+
+// Taking a waiter consumes it exactly once.
+pub fn waiter_take(
+    registry: WaiterRegistry,
+    message_id: str) -> (WaiterRegistry, Option<WaiterKind>) {
+    let out = registry.clone()
+    let kept: Vec<(str, WaiterKind, u64)> = []
+    let taken: Option<WaiterKind> = Option.None
+    for entry in out.entries.clone() {
+        if entry.0 == message_id && taken.is_none() {
+            taken = Option.Some(entry.1)
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    out.entries = kept.clone()
+    (out.clone(), taken)
+}
+
+pub fn waiter_registry_summary(
+    registry: WaiterRegistry) -> str {
+    let parts: Vec<str> = []
+    for entry in registry.entries {
+        parts.push("${entry.0}:${entry.1.code()}:${entry.2}")
+    }
+    "entries=${str_list_join(parts, ",")};next=${registry.next_generation};epoch=${registry.epoch};forget=${registry.status_forget_epoch}"
+}
+
+// --- Protocol receipt and server reaction plans ---
+
+// A protocol receipt sends only with a non-empty id and an
+// own PN; Sent is incoming-only and never sent by us.
+pub fn protocol_receipt_plan(
+    id: str, receipt_type: ReceiptType,
+    own_pn: Option<Jid>) -> str {
+    if id.is_empty() {
+        return "SkipEmptyId"
+    }
+    match own_pn {
+        Option.None => "SkipNoOwnJid",
+        Option.Some(own) =>
+            "receipt:id=${id}:type=${receipt_type.wire()}:to=${own.to_non_ad().render()}",
+    }
+}
+
+pub fn server_reaction_plan(
+    to: Jid, server_id: u64, reaction: str,
+    request_id: str) -> str {
+    "message:to=${to.render()}:type=reaction:id=${request_id}:server_id=${server_id}:reaction:code=${reaction}"
+}
+
+// --- Chatstate dispatch ---
+
+// The chatstate projection: a user stanza chats with its
+// sender; a group stanza keeps chat and participant apart.
+// No handler, no dispatch.
+pub fn chatstate_dispatch_plan(
+    has_handler: bool, is_group: bool, chat: Jid,
+    participant: Option<Jid>, state: str) -> str {
+    if !has_handler {
+        return "NoHandler"
+    }
+    if is_group {
+        match participant {
+            Option.Some(sender) =>
+                "ChatPresence:chat=${chat.render()}:sender=${sender.render()}:group=true:state=${state}",
+            Option.None => "NoParticipant",
+        }
+    } else {
+        "ChatPresence:chat=${chat.render()}:sender=${chat.render()}:group=false:state=${state}"
+    }
+}
+
+// Each chatstate registration owns an ordered 256-event
+// mailbox; overflow drops the newest event.
+pub fn chatstate_mailbox_admit(queued: u64) -> str {
+    if queued >= CHATSTATE_MAILBOX_CAPACITY {
+        "DropNewest"
+    } else {
+        "Admit"
+    }
+}
+
+// --- Receipts-active tri-state ---
+
+// 0 inactive, 1 active by presence, 2 forced active.
+// Presence transitions CAS so a forced value is preserved.
+pub fn receipts_are_active(state: u64) -> bool {
+    state != 0
+}
+
+pub fn receipts_set_forced(active: bool) -> u64 {
+    if active {
+        2
+    } else {
+        0
+    }
+}
+
+pub fn receipts_mark_active_on_presence(state: u64) -> u64 {
+    if state == 0 {
+        1
+    } else {
+        state
+    }
+}
+
+pub fn receipts_mark_inactive_on_presence(state: u64) -> u64 {
+    if state == 1 {
+        0
+    } else {
+        state
+    }
+}
+
+// --- Edit routing ---
+
+// Edit validation order: chat operation and ownership first,
+// then the secret path, then the community-announcement
+// secret requirement, then the plain edit.
+pub fn edit_route_decision(
+    chat_operation_ok: bool, own_ok: bool,
+    has_secret: bool, creator_valid: bool,
+    community_announce: bool) -> str {
+    if !chat_operation_ok {
+        "RejectNotChatOperation"
+    } else if !own_ok {
+        "RejectNotOwn"
+    } else if has_secret {
+        if creator_valid {
+            "EncryptedEdit"
+        } else {
+            "InvalidRequest:invalid original creator"
+        }
+    } else if community_announce {
+        "InvalidRequest:community announcement group edits require EditRequest::with_secret and the original message secret"
+    } else {
+        "PlainEdit"
+    }
+}
+
+// The creator must carry a user on a PN or LID server.
+pub fn edit_creator_valid(creator: Jid) -> bool {
+    !creator.user.is_empty()
+        && (creator.server.is_pn_family()
+            || creator.server.is_lid_family())
+}
+
+// Secret-edit classification by replacement content kind.
+pub fn secret_edit_class(content_kind: str) -> str {
+    match content_kind {
+        "event" => "EventEdit",
+        "poll" => "PollEdit",
+        "poll_v2" => "PollEdit",
+        "poll_v3" => "PollEdit",
+        "poll_v4" => "PollEdit",
+        "poll_v5" => "PollEdit",
+        "poll_v6" => "PollEdit",
+        _ => "MessageEdit",
+    }
+}
+
+// The edit stanza carries a fresh id, never the original,
+// which the server would deduplicate against and drop.
+pub fn edit_stanza_id(
+    original_id: str, fresh_id: str) -> str {
+    if fresh_id == original_id {
+        "RejectReusedOriginalId"
+    } else {
+        fresh_id.clone()
+    }
+}
+
+// Chat message id normalization resolves the chat to LID.
+pub fn chat_message_id(chat: Jid, id: str) -> str {
+    "${chat.render()}:${id}"
+}
+
+// --- Stanza send effect ---
+
+pub enum StanzaSendError {
+    Failed(str),
+}
+
+pub fn StanzaSendError.code(error: StanzaSendError) -> str {
+    match error {
+        StanzaSendError.Failed(detail) => detail.clone(),
+    }
+}
+
+pub service StanzaSend {
+    fn send_node(tag: str, id: str) fails { StanzaSendError };
+    fn send_raw(payload: Vec<u8>) fails { StanzaSendError };
+}
+
+pub struct StanzaSendState {
+    pub sent: Vec<str>,
+    pub fail_next: bool,
+}
+
+pub fn stanza_send_memory(fail_next: bool)
+    -> std.sync.Shared<std.sync.Mutex<StanzaSendState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(StanzaSendState {
+        sent: [], fail_next,
+    }))
+}
+
+pub fn stanza_send_calls(
+    cell: std.sync.Shared<std.sync.Mutex<StanzaSendState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.sent.clone() }
+}
+
+pub layer StanzaSend.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<StanzaSendState>>,
+): StanzaSend {
+    fn send_node(tag: str, id: str) fails { StanzaSendError } {
+        let failed = cell.with_mutex { mut state =>
+            state.sent.push("node:${tag}:${id}")
+            if state.fail_next {
+                state.fail_next = false
+                true
+            } else {
+                false
+            }
+        }
+        if failed {
+            fail StanzaSendError.Failed("scripted send failure")
+        }
+    }
+
+    fn send_raw(payload: Vec<u8>) fails { StanzaSendError } {
+        let gate = check_plain_payload(payload.clone())
+        if gate != "Ok" {
+            fail StanzaSendError.Failed(gate.clone())
+        }
+        let failed = cell.with_mutex { mut state =>
+            state.sent.push("raw:${payload.len()}")
+            if state.fail_next {
+                state.fail_next = false
+                true
+            } else {
+                false
+            }
+        }
+        if failed {
+            fail StanzaSendError.Failed("scripted send failure")
+        }
+    }
+}
+
+pub fn stanza_send_node(tag: str, id: str)
+    needs { StanzaSend } fails { StanzaSendError } {
+    StanzaSend.send_node(tag, id)?
+}

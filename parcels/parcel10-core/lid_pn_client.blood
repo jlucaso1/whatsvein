@@ -1,0 +1,604 @@
+namespace parcel10_core
+
+// LID-PN client decisions: learning-source write policy,
+// record and batch outcomes with migration work, warm-up
+// pending classification, migration sweep completion,
+// namespace swap and resolution. The cache, locks, usync
+// queries and migration workers stay host-side; the mapping
+// store runs through a service effect with a memory layer.
+
+pub const MIGRATION_DEVICE_RANGE: u64 = 100
+pub const WARM_UP_CHUNK: u64 = 256
+
+// --- Write policy ---
+
+// Per-mapping write policy mirroring WA Web
+// createLidPnMappings: the learning source decides whether
+// an incoming pair may overwrite the cache. Returns
+// (write, needs_usync); needs_usync only when write is false.
+pub fn lid_pn_write_policy(
+    source: LearningSource, lid_unseen: bool,
+    exact: bool) -> (bool, bool) {
+    let lid_known_mismatch = !lid_unseen && !exact
+    match source {
+        LearningSource.Usync =>
+            (lid_unseen || lid_known_mismatch, false),
+        LearningSource.PeerPnMessage =>
+            (lid_unseen, false),
+        LearningSource.PeerLidMessage =>
+            (lid_unseen, false),
+        LearningSource.RecipientLatestLid => (!exact, false),
+        LearningSource.MigrationSyncLatest => (!exact, false),
+        LearningSource.MigrationSyncOld => (!exact, false),
+        LearningSource.BlocklistActive => (!exact, false),
+        LearningSource.BlocklistInactive => (!exact, false),
+        LearningSource.Other => (lid_unseen, lid_known_mismatch),
+        LearningSource.Pairing =>
+            (lid_unseen, lid_known_mismatch),
+        LearningSource.DeviceNotification =>
+            (lid_unseen, lid_known_mismatch),
+    }
+}
+
+// Known-stale sources stamp created_at 0 so any later live
+// mapping outranks them in most-recent-wins resolution.
+pub fn lid_pn_is_stale_source(source: LearningSource) -> bool {
+    match source {
+        LearningSource.MigrationSyncOld => true,
+        LearningSource.BlocklistInactive => true,
+        _ => false,
+    }
+}
+
+pub fn lid_pn_created_at(
+    source: LearningSource, now_secs: i64) -> i64 {
+    if lid_pn_is_stale_source(source) {
+        0
+    } else {
+        now_secs
+    }
+}
+
+// --- Record outcome ---
+
+@derive(Copy, Eq)
+pub enum MigrationWork {
+    None,
+    RegistryOnly,
+    Full,
+}
+
+pub fn MigrationWork.code(work: MigrationWork) -> str {
+    match work {
+        MigrationWork.None => "None",
+        MigrationWork.RegistryOnly => "RegistryOnly",
+        MigrationWork.Full => "Full",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PersistedPairState {
+    Unpersisted,
+    RegistryPending,
+    Persisted,
+}
+
+pub fn PersistedPairState.code(
+    state: PersistedPairState) -> str {
+    match state {
+        PersistedPairState.Unpersisted => "Unpersisted",
+        PersistedPairState.RegistryPending => "RegistryPending",
+        PersistedPairState.Persisted => "Persisted",
+    }
+}
+
+pub struct RecordDecision {
+    pub outcome: str,
+    pub work: MigrationWork,
+    pub created_at: i64,
+    pub migration_pending: bool,
+}
+
+// Record one pair against current cache state. A durable
+// pair both ways skips before any policy. A self-consistent
+// pair re-affirms durability, preserving discovery migration
+// while unpersisted. Otherwise the write policy decides;
+// a fresh phone owes full migration, a correction owes none.
+pub fn lid_pn_record_decide(
+    source: LearningSource, can_skip: bool,
+    current_lid: Option<str>, reverse_pn: Option<str>,
+    lid: str, phone_number: str,
+    persisted: PersistedPairState, pending: bool,
+    has_existing_entry: bool,
+    now_secs: i64) -> RecordDecision {
+    let skipped = RecordDecision {
+        outcome: "Skipped", work: MigrationWork.None,
+        created_at: 0, migration_pending: false,
+    }
+    if can_skip {
+        return skipped
+    }
+    let exact = match current_lid.clone() {
+        Option.Some(current) => current == lid,
+        Option.None => false,
+    }
+    let forward_evicted = current_lid.is_none()
+        && match reverse_pn.clone() {
+            Option.Some(reverse) => reverse == phone_number,
+            Option.None => false,
+        }
+    if exact || forward_evicted {
+        if !has_existing_entry {
+            return skipped
+        }
+        let work = match persisted {
+            PersistedPairState.Unpersisted => MigrationWork.Full,
+            PersistedPairState.RegistryPending =>
+                MigrationWork.RegistryOnly,
+            PersistedPairState.Persisted => {
+                if exact && pending {
+                    MigrationWork.Full
+                } else {
+                    MigrationWork.None
+                }
+            },
+        }
+        return RecordDecision {
+            outcome: "Written", work,
+            created_at: 0,
+            migration_pending: work != MigrationWork.None,
+        }
+    }
+    let lid_unseen = reverse_pn.is_none()
+    let policy = lid_pn_write_policy(source, lid_unseen, exact)
+    if policy.0 {
+        let fresh_phone = current_lid.is_none()
+        return RecordDecision {
+            outcome: "Written",
+            work: if fresh_phone {
+                MigrationWork.Full
+            } else {
+                MigrationWork.None
+            },
+            created_at: lid_pn_created_at(source, now_secs),
+            migration_pending: fresh_phone,
+        }
+    }
+    if policy.1 {
+        return RecordDecision {
+            outcome: "NeedsUsync", work: MigrationWork.None,
+            created_at: 0, migration_pending: false,
+        }
+    }
+    skipped
+}
+
+// Batch dedup by phone number, last LID wins, retained
+// observations applied in input order.
+pub fn lid_pn_batch_dedup(
+    mappings: Vec<(str, str)>) -> Vec<(str, str)> {
+    let kept: Vec<(u64, str, str)> = []
+    for i in 0..mappings.len() {
+        let pair = mappings[i].clone()
+        let replaced: Vec<(u64, str, str)> = []
+        for entry in kept.clone() {
+            if entry.2 != pair.1 {
+                replaced.push(entry.clone())
+            }
+        }
+        kept = replaced.clone()
+        kept.push((i, pair.0.clone(), pair.1.clone()))
+    }
+    let out: Vec<(str, str)> = []
+    for entry in kept {
+        out.push((entry.1.clone(), entry.2.clone()))
+    }
+    out
+}
+
+// Migration-pending marks clear only for completed work;
+// skipped or failed migration stays pending for a later
+// resume.
+pub fn clear_migration_pending(
+    pending: Vec<bool>, completed: Vec<bool>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..pending.len() {
+        let done = i < completed.len() && completed[i]
+        out.push(pending[i] && !done)
+    }
+    out
+}
+
+// --- Warm-up ---
+
+@derive(Copy, Eq)
+pub enum WarmPending {
+    All,
+    Empty,
+    Phones,
+}
+
+pub fn WarmPending.code(pending: WarmPending) -> str {
+    match pending {
+        WarmPending.All => "All",
+        WarmPending.Empty => "Empty",
+        WarmPending.Phones => "Phones",
+    }
+}
+
+// A failed registry read leaves every restored pair
+// registry-pending; no unmoved rows means none pending.
+pub fn warm_pending_classify(
+    read_failed: bool, unmoved_count: u64) -> WarmPending {
+    if read_failed {
+        WarmPending.All
+    } else if unmoved_count == 0 {
+        WarmPending.Empty
+    } else {
+        WarmPending.Phones
+    }
+}
+
+// Warm-up reconciliation reads in bounded chunks of 256.
+pub fn warm_up_chunks(entries: u64) -> u64 {
+    if entries == 0 {
+        0
+    } else {
+        (entries + WARM_UP_CHUNK - 1) / WARM_UP_CHUNK
+    }
+}
+
+// --- Migration sweep ---
+
+@derive(Copy, Eq)
+pub enum MigrationSweepEnd {
+    Finished,
+    Incomplete,
+    Superseded,
+}
+
+pub fn MigrationSweepEnd.code(end: MigrationSweepEnd) -> str {
+    match end {
+        MigrationSweepEnd.Finished => "Finished",
+        MigrationSweepEnd.Incomplete => "Incomplete",
+        MigrationSweepEnd.Superseded => "Superseded",
+    }
+}
+
+// Completion is never inferred from counts alone: an early
+// stop can leave every count at zero with work unvisited.
+pub fn migration_sweep_pending_complete(
+    end: MigrationSweepEnd, skipped: u64,
+    skipped_identities: u64) -> bool {
+    end != MigrationSweepEnd.Incomplete
+        && skipped == 0 && skipped_identities == 0
+}
+
+@derive(Copy, Eq)
+pub enum IdentityMigrationStep {
+    Migrated,
+    Discarded,
+    Skipped,
+    Absent,
+    NotApplied,
+}
+
+pub fn IdentityMigrationStep.code(
+    step: IdentityMigrationStep) -> str {
+    match step {
+        IdentityMigrationStep.Migrated => "Migrated",
+        IdentityMigrationStep.Discarded => "Discarded",
+        IdentityMigrationStep.Skipped => "Skipped",
+        IdentityMigrationStep.Absent => "Absent",
+        IdentityMigrationStep.NotApplied => "NotApplied",
+    }
+}
+
+// Device slots a PN-to-LID migration sweep visits.
+pub fn migration_device_slots() -> u64 {
+    MIGRATION_DEVICE_RANGE
+}
+
+// --- Learning errors ---
+
+pub enum MappingLearningError {
+    ClientUnavailable,
+    WorkerStopped,
+    InvalidSingleBatch,
+    StoreSingle(str),
+    StoreBatch(str),
+}
+
+pub fn MappingLearningError.code(
+    error: MappingLearningError) -> str {
+    match error {
+        MappingLearningError.ClientUnavailable =>
+            "ClientUnavailable",
+        MappingLearningError.WorkerStopped => "WorkerStopped",
+        MappingLearningError.InvalidSingleBatch =>
+            "InvalidSingleBatch",
+        MappingLearningError.StoreSingle(_) => "StoreSingle",
+        MappingLearningError.StoreBatch(_) => "StoreBatch",
+    }
+}
+
+pub fn MappingLearningError.message(
+    error: MappingLearningError) -> str {
+    match error {
+        MappingLearningError.ClientUnavailable =>
+            "client ownership unavailable during mapping persistence",
+        MappingLearningError.WorkerStopped =>
+            "owned mapping learning worker stopped",
+        MappingLearningError.InvalidSingleBatch =>
+            "single mapping persistence received multiple rows",
+        MappingLearningError.StoreSingle(detail) =>
+            "persisting LID-PN mapping: ${detail}",
+        MappingLearningError.StoreBatch(detail) =>
+            "persisting LID-PN mapping batch: ${detail}",
+    }
+}
+
+// A scoped learn that went stale stops stale; an unscoped
+// stale or a dead worker reports WorkerStopped.
+pub fn learn_error_code(
+    scoped: bool, stale: bool, worker_dead: bool) -> str {
+    if stale && scoped {
+        "Stale"
+    } else if stale || worker_dead {
+        "WorkerStopped"
+    } else {
+        "Learn"
+    }
+}
+
+// Migration-sync payload filter: a zero latest LID falls
+// back to the assigned LID; a zero PN or LID drops the pair.
+pub fn migration_mapping_filter(
+    pn: u64, latest_lid: u64,
+    assigned_lid: u64) -> Option<(str, str)> {
+    let lid = if latest_lid != 0 {
+        latest_lid
+    } else {
+        assigned_lid
+    }
+    if pn == 0 || lid == 0 {
+        Option.None
+    } else {
+        Option.Some(("${lid}", "${pn}"))
+    }
+}
+
+// --- Resolution ---
+
+// Signal addressing upgrades PN to LID unconditionally when
+// a mapping is known, preserving device, agent, integrator;
+// other servers pass through.
+pub fn resolve_encryption_jid(
+    target: Jid, lid_user: Option<str>) -> Jid {
+    let lid_server: Option<Server> = match target.server {
+        Server.Pn => Option.Some(Server.Lid),
+        Server.Hosted => Option.Some(Server.HostedLid),
+        _ => Option.None,
+    }
+    match lid_server {
+        Option.None => target.clone(),
+        Option.Some(server) => match lid_user {
+            Option.Some(user) => Jid {
+                user: user.clone(), server,
+                agent: target.agent, device: target.device,
+                integrator: target.integrator,
+            },
+            Option.None => target.clone(),
+        },
+    }
+}
+
+// Migrated means the persisted flag or the migration ab
+// prop; the latch persists an observed prop once.
+pub fn is_lid_migrated(
+    persisted_flag: bool, prop_enabled: bool) -> bool {
+    persisted_flag || prop_enabled
+}
+
+pub fn latch_lid_migrated(
+    persisted_flag: bool, observed: bool) -> bool {
+    observed && !persisted_flag
+}
+
+// DM wire namespace: migrated accounts address LID;
+// unmigrated accounts keep PN, swapping a LID input back
+// when a mapping exists and keeping it otherwise. The wire
+// JID is always non-AD.
+pub fn resolve_dm_wire_jid(
+    to: Jid, migrated: bool, lid_user: Option<str>,
+    pn_user: Option<str>) -> Jid {
+    if migrated {
+        return resolve_encryption_jid(
+            to.clone(), lid_user.clone()).to_non_ad()
+    }
+    let bare = to.to_non_ad()
+    if bare.server.is_lid_family() {
+        match swap_pn_lid_namespace(bare.clone(), pn_user, lid_user) {
+            Option.Some(swapped) => swapped,
+            Option.None => bare.clone(),
+        }
+    } else {
+        bare.clone()
+    }
+}
+
+// Swap PN and LID namespaces, preserving device, agent and
+// integrator; no mapping or a foreign server yields none.
+pub fn swap_pn_lid_namespace(
+    jid: Jid, pn_user: Option<str>,
+    lid_user: Option<str>) -> Option<Jid> {
+    if jid.server.is_lid_family() {
+        match pn_user {
+            Option.Some(user) => Option.Some(Jid {
+                user: user.clone(),
+                server: if jid.server == Server.HostedLid {
+                    Server.Hosted
+                } else {
+                    Server.Pn
+                },
+                agent: jid.agent, device: jid.device,
+                integrator: jid.integrator,
+            }),
+            Option.None => Option.None,
+        }
+    } else if jid.server.is_pn_family() {
+        match lid_user {
+            Option.Some(user) => Option.Some(Jid {
+                user: user.clone(),
+                server: if jid.server == Server.Hosted {
+                    Server.HostedLid
+                } else {
+                    Server.Lid
+                },
+                agent: jid.agent, device: jid.device,
+                integrator: jid.integrator,
+            }),
+            Option.None => Option.None,
+        }
+    } else {
+        Option.None
+    }
+}
+
+// Pair currency: a durable or live conflict in either
+// direction vetoes; absent cache directions require an
+// explicit reciprocal durable pair.
+pub fn mapping_pair_is_current(
+    forward_lid: Option<str>, reverse_pn: Option<str>,
+    pn: str, lid: str, durable_reciprocal: bool) -> bool {
+    let forward_conflict = match forward_lid.clone() {
+        Option.Some(current) => current != lid,
+        Option.None => false,
+    }
+    let reverse_conflict = match reverse_pn.clone() {
+        Option.Some(current) => current != pn,
+        Option.None => false,
+    }
+    if forward_conflict || reverse_conflict {
+        return false
+    }
+    if forward_lid.is_some() && reverse_pn.is_some() {
+        return true
+    }
+    durable_reciprocal
+}
+
+// Two JIDs share a user identity when equal, or when one is
+// the mapped alias of the other in either direction.
+pub fn jids_share_user_identity(
+    a: Jid, b: Jid, a_alias: Option<Jid>,
+    b_alias: Option<Jid>) -> bool {
+    if jid_same_user(a.clone(), b.clone()) {
+        return true
+    }
+    let a_matches = match a_alias {
+        Option.Some(alias) => jid_same_user(alias, b.clone()),
+        Option.None => false,
+    }
+    let b_matches = match b_alias {
+        Option.Some(alias) => jid_same_user(alias, a.clone()),
+        Option.None => false,
+    }
+    a_matches || b_matches
+}
+
+// Recipient resolution to LID: a LID recipient is itself, a
+// PN recipient resolves through the mapping, anything else
+// has no LID form.
+pub fn resolve_recipient_to_lid(
+    jid: Jid, lid_user: Option<str>) -> Option<Jid> {
+    if jid.server.is_lid_family() {
+        Option.Some(jid.clone())
+    } else if jid.server.is_pn_family() {
+        match lid_user {
+            Option.Some(user) => Option.Some(Jid {
+                user: user.clone(),
+                server: if jid.server == Server.Hosted {
+                    Server.HostedLid
+                } else {
+                    Server.Lid
+                },
+                agent: jid.agent, device: jid.device,
+                integrator: jid.integrator,
+            }),
+            Option.None => Option.None,
+        }
+    } else {
+        Option.None
+    }
+}
+
+// --- Mapping store effect ---
+
+pub service LidPnStore {
+    fn persist_batch(entries: Vec<LidPnEntry>)
+        fails { MappingLearningError };
+    fn load_all() -> Vec<LidPnEntry>
+        fails { MappingLearningError };
+}
+
+pub struct LidPnStoreState {
+    pub entries: Vec<LidPnEntry>,
+    pub calls: Vec<str>,
+    pub fail_next: bool,
+}
+
+pub fn lid_pn_store_memory(
+    entries: Vec<LidPnEntry>, fail_next: bool)
+    -> std.sync.Shared<std.sync.Mutex<LidPnStoreState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(LidPnStoreState {
+        entries: entries.clone(), calls: [],
+        fail_next,
+    }))
+}
+
+pub fn lid_pn_store_calls(
+    cell: std.sync.Shared<std.sync.Mutex<LidPnStoreState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+pub layer LidPnStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<LidPnStoreState>>,
+): LidPnStore {
+    fn persist_batch(entries: Vec<LidPnEntry>)
+        fails { MappingLearningError } {
+        let failed = cell.with_mutex { mut state =>
+            state.calls.push("persist:${entries.len()}")
+            if state.fail_next {
+                state.fail_next = false
+                true
+            } else {
+                for entry in entries.clone() {
+                    state.entries.push(entry.clone())
+                }
+                false
+            }
+        }
+        if failed {
+            fail MappingLearningError.StoreBatch("scripted")
+        }
+    }
+
+    fn load_all() -> Vec<LidPnEntry>
+        fails { MappingLearningError } {
+        cell.with_mutex { mut state =>
+            state.calls.push("load_all")
+            state.entries.clone()
+        }
+    }
+}
+
+// Persist then reload through the effect: the warm-up
+// roundtrip.
+pub fn lid_pn_store_roundtrip(
+    entries: Vec<LidPnEntry>) -> Vec<LidPnEntry>
+    needs { LidPnStore } fails { MappingLearningError } {
+    LidPnStore.persist_batch(entries)?
+    LidPnStore.load_all()?
+}
