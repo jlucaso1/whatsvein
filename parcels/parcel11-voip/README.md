@@ -338,3 +338,8 @@ encode. Bit-exact real frames stay out; the sealed
 coverage names it.
 - `mlow_pitch_lr.blood` - p6!=0 gain/filter/weight
   reads through the explicit heap window.
+VoIP codec body, slice 11aj: MLow synth selection.
+Embedded payloads and bit-exact real frames stay out; the
+sealed coverage names it.
+- `mlow_synth.blood` - full-build selector with oracle
+  stage1/config/grid indexing, fixture wrap.

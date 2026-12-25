@@ -390,3 +390,13 @@ Bit-exact real frames stay out; see `coverage.md`.
 - `checks/run_11ai.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11ah and 11ai.
+# Sealed contract parcel 11 slice 11aj
+
+Append-only after P11-3873. MLow synth selection over the
+full LSF-seed synth build. Embedded payloads and bit-exact
+real frames stay out; see `coverage.md`.
+- `fixtures/voip11aj.json` - appended cases computed by
+  `oracle/seal_11aj.py` from `oracle/models_11aj.py`.
+- `checks/run_11aj.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ai and 11aj.

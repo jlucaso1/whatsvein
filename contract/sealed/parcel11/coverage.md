@@ -1121,3 +1121,26 @@ Bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11ai.py` from
   `oracle/models_11ai.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11aj
+
+14 checks appended (P11-3874..P11-3887); parcel 11 total
+3887. Synth selection over the full LSF-seed build.
+
+| Area | Coverage |
+|---|---|
+| Select | C: uv/v, cfg0/cfg1, grid0/3/15/16, out-of-range. |
+| Reconstruct | C: uv/v, cfg1, grid16 through the selector. |
+| Wrap | C: selected view replicates across selections. |
+
+## Out, declared
+
+Embedded table payloads, bit-exact real frames.
+
+## Divergences
+
+- Bundles carry the full synth build and select per
+  internal frame; synthetic fixtures replicate one view.
+- Fixtures are computed by `oracle/seal_11aj.py` from
+  `oracle/models_11aj.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
