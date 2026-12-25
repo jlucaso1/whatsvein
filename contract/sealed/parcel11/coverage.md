@@ -794,3 +794,34 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11x.py` from
   `oracle/models_11x.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11y coverage (appended after P11-3705)
+
+14 checks appended (P11-3706..P11-3719); parcel 11 total
+3719. This continues the MLow body with the
+delayed-decision FCB search (tier 4 of `smpl_celp.rs`).
+
+| Area | Coverage |
+|---|---|
+| Beam search | C: plain and pitch-sharpened (lag 40/20, coef 0.9881), subframe 40/perc 10 plain and sharpened, survivor counts 1/4/8. |
+| Budgets and rates | C: single/two pulse budgets, FEC budget zero, zero target, threshold never clears, sharpening disabled by invalid lag. |
+| Threshold latch | C: `check_if_better_deldec` and candidate variant, win/lose threshold sequence and best-state copy. |
+| Packing | C: signed pulses exact, including the best-candidate slot written when a rate reports no pulses. |
+
+## Out, declared
+
+ACB/FCB gain quantization (tier 5), `encode_subframe`,
+the analysis front end, decoder/encoder orchestration,
+and bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- The search scratch lives inside the explicit encoder
+  state instead of a separate pooled argument; the
+  outcome is returned as a value. Float paths ride in
+  f64 where the oracle uses f32, so sealed float checks
+  carry the named tolerance CELP_TOL (1e-9); pulse
+  positions, signs, counts and signatures are exact.
+- Fixtures are computed by `oracle/seal_11y.py` from
+  `oracle/models_11y.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -264,3 +264,11 @@ body stay out; the sealed coverage names it.
 - `mlow_celp_greedy.blood` - greedy FCB pulse search
   over explicit encoder state, per-rate thresholding and
   signed pulse packing.
+VoIP codec body, slice 11y: MLow CELP delayed-decision
+FCB search. Gain quantization, `encode_subframe` and the
+rest of the MLow body stay out; the sealed coverage
+names it.
+- `mlow_celp_deldec.blood` - add_pulse beam expansion
+  (plain and pitch-sharpened), deldec search with
+  survivor rounds and last-pulse main-only round,
+  threshold latch pair, signed pulse packing.
