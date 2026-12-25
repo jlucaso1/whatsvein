@@ -1095,3 +1095,42 @@ real), gzip or other content decoding (the oracle adapter builds
 ureq without it), proxies, HTTP/2, client orchestration, and
 registry storage. Loopback tests cover the live plain-HTTP path;
 live HTTPS against a public endpoint is not part of CI.
+
+## 2026-12-24 Parcel 10 slice 10k sealed: 2985 checks
+
+Slice 10k is sealed append-only after P10-2911: 74 new checks
+(P10-2912..P10-2985), 2985 total, first 2911 unchanged. The
+reseal order is `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`,
+`oracle/seal_10h.py`, `oracle/seal_10i.py`, `oracle/seal_10j.py`
+and `oracle/seal_10k.py`; expected values are computed in
+`oracle/seal_10k.py` from the oracle contract and HTTP/1.1
+framing, independently of the candidate. Verifier PASS (9/9,
+manifest 42 entries, including the package fetch stage), blood
+check ok, blood test 72 passed (including live loopback HTTP,
+upload and HTTPS against a test CA), `tools/check_sizes.py`
+PASS, 84 Blood files, every new file under 800 lines.
+
+Delivered: `http_wire.blood` (URL parsing, request encoding,
+response head parsing, content-length/chunked/close framing,
+pure exchange state machine with interim 1xx skipping, body caps
+and best-effort non-2xx truncation) and `http_live.blood` (the
+`HttpClient.Live` layer over non-blocking std sockets with poll
+deadlines, DNS with the connect budget divided across addresses,
+HTTPS through the official `pkg/tls.io` pinned in
+`package.lock`, system trust store or configured DER roots,
+ALPN `http/1.1`). CI and the verifier run `blood pkg fetch`
+before check when a `package.lock` is present.
+
+Divergences are recorded in the sealed coverage: no connection
+pooling, no streaming download body, transport-owned reserved
+headers, stricter URL gate with userinfo refused, head caps,
+whole-body upload with declared-length checking, trust roots
+loaded per HTTPS request, and Blood TLS early and unaudited.
+Live HTTPS against a public endpoint was not verified here (the
+local egress requires a proxy, which stays out); the HTTPS path
+is proven against a loopback TLS server with a test CA. Parcel
+10 stays open: client orchestration around these engines is the
+remaining slice, with registry storage, the identity continuity
+journal and backend I/O host-side as declared in
+`contract/sealed/parcel10/coverage.md`.
