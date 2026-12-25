@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q sealed checks
 
-3612 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p).
+3622 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3679,3 +3679,18 @@ Total: 3612 (appended 15 after P11-3597)
 - P11-3610 dcmf: dcmf single
 - P11-3611 dcmf: dcmf empty
 - P11-3612 synthetic_mem: synthetic contour heap window
+
+## Slice 11q
+
+Total: 3622 (appended 10 after P11-3612)
+
+- P11-3613 constants11q: mlow cc tables constants
+- P11-3614 primitives: silk fixed point primitives
+- P11-3615 pdf_cmf: pdf uniform
+- P11-3616 pdf_cmf: pdf ramp
+- P11-3617 pdf_cmf: pdf spike
+- P11-3618 pdf_cmf: pdf zeros
+- P11-3619 real_cc_build: real cc seed build
+- P11-3620 synthetic_cc_build: synthetic cc seed 7
+- P11-3621 synthetic_cc_build: synthetic cc seed 99
+- P11-3622 synthetic_cc_build: synthetic cc seed 12345

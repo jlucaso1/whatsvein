@@ -193,3 +193,13 @@ MLow body stay out; see `coverage.md`.
   `oracle/seal_11p.py` from `oracle/models_11p.py`.
 - `checks/run_11p.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11p.
+
+# Sealed contract parcel 11 slice 11q
+
+Append-only after P11-3612. MLow CC tables: seed build,
+split/run-length generation and accessors. Blob load and
+the rest of the MLow body stay out; see `coverage.md`.
+- `fixtures/voip11q.json` - appended cases computed by
+  `oracle/seal_11q.py` from `oracle/models_11q.py`.
+- `checks/run_11q.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11q.

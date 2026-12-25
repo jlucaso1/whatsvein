@@ -205,3 +205,9 @@ body stay out; the sealed coverage names it.
   DCMF-to-CMF, pitch tables, contour window, checksum.
 - `mlow_mem.blood` - heap window at fixed addresses,
   region readers, CDF materialize and bytes.
+
+VoIP codec body, slice 11q: MLow CC tables. Blob load and
+the rest of the MLow body stay out; the sealed coverage
+names it.
+- `mlow_cc_tables.blood` - SILK primitives, PDF-to-CMF,
+  split/run-length generation, seed build, accessors.

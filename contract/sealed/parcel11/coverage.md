@@ -557,3 +557,32 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11p.py` from
   `oracle/models_11p.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11q coverage (appended after P11-3612)
+
+10 checks appended (P11-3613..P11-3622); parcel 11 total
+3622. This closes the CC table generation declared out
+in 11n/11o with `smpl_cc_tables.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| Fixed point | C: lin2log/log2lin/sigm_Q15/stirling/prob-split sweeps including saturation edges, PDF-to-CMF shapes. |
+| CC build | C: nrgres/fcbg/acbgain/fcbgain CDFs, pulse-count, split and run-length generation, gain-reconstruction reads and every accessor; the real seed plus synthetic seeds. Seed fields and LR constants are explicit inputs. |
+
+## Out, declared
+
+Blob inflate/protobuf load, test-only JSON parser, the
+rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization/seeding,
+analysis front end) and bit-exact MLow encode/decode of
+real frames.
+
+## Divergences
+
+- Seed fields and the LR constants are explicit inputs
+  instead of an embedded blob load. Accessors return
+  owned windows; out-of-range split totals return empty,
+  as in the oracle. All checks are exact.
+- Fixtures are computed by `oracle/seal_11q.py` from
+  `oracle/models_11q.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
