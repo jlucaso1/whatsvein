@@ -2230,3 +2230,32 @@ against a real database file in the live sealed cases.
 Declared out: remaining store tables, migrations, reader
 pool, WAL, packed prekeys, live socket reuse and client
 orchestration tasks, named in the sealed coverage.
+
+## 2026-12-25 Parcel 11 slice 11p declared: MLow pitch seed and contour window
+
+Slice 11p appends to parcel 11 after the 11o seal (3597
+checks, P11-0001..P11-3597), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This closes the seed construction
+declared out in 11o with two complete oracle files:
+- Pitch seed build (`smpl_pitch_seed.rs`, complete):
+  blocksegs range-decode, per-track contour expansion,
+  integer DCMF-to-CMF expansion, the full pitch tables
+  and the contour-window parts, over the seed fields as
+  explicit inputs. The FNV-1a table checksum from the
+  oracle test is included as the seed-build tripwire.
+- Contour heap window (`smpl_mem.rs`, complete): the
+  window built at the fixed WASM addresses (records,
+  header, lag/frac/delta CDF regions, contour map,
+  delta-lag bounds) and the region readers (u8/u16/i16/
+  u32/i32, CDF materialize and in-place bytes).
+The real pitch seed fields seal the build against the
+oracle golden checksum; synthetic seeds cover the edges.
+
+Declared out, honestly: blob inflate/protobuf load and
+the test-only JSON parsers, the rest of the MLow body
+(CELP excitation/synthesis, pitch estimation, perceptual
+model, LSF quantization/seeding, CC tables, analysis
+front end) and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
