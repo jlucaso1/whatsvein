@@ -1889,3 +1889,23 @@ suites and curves, client-certificate chains beyond the
 single self-signed certificate, session resumption,
 renegotiation, and live relay or real-account proof. This
 slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11h sealed: 67 checks appended
+
+Slice 11h is sealed append-only after P11-3163: 67 checks
+(P11-3164..P11-3230, parcel total 3230), computed by
+`contract/sealed/parcel11/oracle/seal_11h.py` from
+`models_11h.py` independently of the candidate; the first
+3163 check entries are byte-identical to the 11g seal.
+Delivered: P-256 ECDHE and RFC 6979 ECDSA, self-signed
+certificate DER build/parse, and the complete DTLS 1.2
+handshake between two Blood endpoints with cookie
+exchange, CertificateVerify, encrypted Finished both
+sides, SRTP key export, retransmission, duplicate-flight
+resend, alerts, and application data with replay
+rejection. Sealed flights are byte-exact. Four new Blood
+files plus tests, all under 800 lines, zero dependencies.
+Declared out: interop proof against an external DTLS
+peer, other suites/curves, certificate chains, session
+resumption, renegotiation, and live relay proof, named in
+the sealed coverage.

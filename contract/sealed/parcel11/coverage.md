@@ -285,3 +285,46 @@ first, so no sealed case exercises it. No live call proof.
 - Fixtures are computed by `oracle/seal_11g.py` from
   `oracle/models_11g.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+# Parcel 11 slice 11h coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Append-only after P11-3163 (67 checks, parcel total 3230).
+This slice closes the DTLS handshake gap declared out in
+11d; it does not close parcel 11.
+
+## Covered
+
+| Area | Status |
+|---|---|
+| P-256 (RFC 6090) | C: Jacobian point arithmetic over std.bigint, scalar multiplication, ECDHE, point encode/decode with on-curve validation. |
+| ECDSA (RFC 6979) | C: deterministic nonce generation, low-s normalization, DER signature encode/decode, sign and verify. The RFC 6979 sample vector's r value matches; s is the low-s form. |
+| Certificate (RFC 5280) | C: self-signed ECDSA P-256 DER generation (wa-voip name, explicit serial/validity) and parse extracting serial, subject public key, common name, signature and SHA-256 fingerprint, with self-signature verification. |
+| DTLS 1.2 handshake (RFC 6347/5246/5764) | C: full flight exchange between two endpoints — ClientHello, HelloVerifyRequest HMAC cookie, second ClientHello, ServerHello, Certificate, signed ServerKeyExchange, CertificateRequest, ServerHelloDone, client Certificate, ClientKeyExchange, CertificateVerify, ChangeCipherSpec and encrypted Finished both sides; use_srtp, supported_groups, signature_algorithms and ec_point_formats extensions; suite ECDHE_ECDSA_WITH_AES_128_GCM_SHA256; SRTP key export; flight retransmission timing; duplicate-flight resend; fatal alerts on bad cookie and bad Finished; application data with replay rejection. Sealed flights are byte-exact against the independent model. |
+
+## Out, declared
+
+Interop proof against an external DTLS peer (rtc-dtls, a
+browser, or a live relay): the handshake is proven
+endpoint-to-endpoint in Blood, not against a third party.
+Other cipher suites, curves and signature schemes,
+certificate chains and path validation beyond the single
+self-signed certificate, session resumption,
+renegotiation, incoming handshake fragmentation
+reassembly, and live relay or real-account proof. The
+oracle delegates DTLS to `rtc-dtls` and owns only its
+configuration (client role, self-signed P-256 `wa-voip`
+certificate, verification skipped, SNI `localhost`), which
+this slice follows.
+
+## Divergences
+
+- Endpoint state is an explicit value returned with each
+  flight; randoms and private keys are host inputs, where
+  the oracle crate draws its own.
+- ECDSA signatures are RFC 6979 deterministic with low-s
+  normalization, so sealed flights are byte-reproducible;
+  a peer accepting either s form interoperates.
+- Fixtures are computed by `oracle/seal_11h.py` from
+  `oracle/models_11h.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

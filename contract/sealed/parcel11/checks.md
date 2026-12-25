@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h sealed checks
 
-3163 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g).
+3230 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3185,3 +3185,75 @@ Total: 3163 (appended 578 after P11-2585)
 - P11-3161 celp_gen_noise: celp gen noise 4
 - P11-3162 celp_gen_noise: celp gen noise 5
 - P11-3163 celp_gen_noise: celp gen noise 6
+
+## Slice 11h
+
+Total: 3230 (appended 67 after P11-3163)
+
+- P11-3164 constants11h: dtls handshake constants
+- P11-3165 p256_public: p256 public 1
+- P11-3166 p256_public: p256 public 2
+- P11-3167 p256_public: p256 public 3
+- P11-3168 p256_public: p256 public 4
+- P11-3169 p256_public: p256 public 5
+- P11-3170 p256_public: p256 public 6
+- P11-3171 p256_public: p256 public 7
+- P11-3172 p256_public: p256 public 8
+- P11-3173 p256_public: p256 public 9
+- P11-3174 p256_public: p256 public 10
+- P11-3175 p256_public: p256 public 11
+- P11-3176 p256_public: p256 public 12
+- P11-3177 p256_public: p256 public 13
+- P11-3178 p256_public: p256 public 14
+- P11-3179 p256_public: p256 public 15
+- P11-3180 p256_public: p256 public 16
+- P11-3181 p256_public: p256 public 17
+- P11-3182 p256_public: p256 public 18
+- P11-3183 p256_public: p256 public 19
+- P11-3184 p256_public: p256 public 20
+- P11-3185 p256_public: p256 public rfc6979 key
+- P11-3186 p256_ecdh: p256 ecdh 1 2
+- P11-3187 p256_ecdh: p256 ecdh 3 7
+- P11-3188 p256_ecdh: p256 ecdh 17 34
+- P11-3189 p256_decode_bad: p256 decode rejects off-curve
+- P11-3190 p256_decode_bad: p256 decode rejects short
+- P11-3191 ecdsa_sign: ecdsa sign 0
+- P11-3192 ecdsa_verify: ecdsa verify 0
+- P11-3193 ecdsa_verify: ecdsa verify tampered 0
+- P11-3194 ecdsa_sign: ecdsa sign 1
+- P11-3195 ecdsa_verify: ecdsa verify 1
+- P11-3196 ecdsa_verify: ecdsa verify tampered 1
+- P11-3197 ecdsa_sign: ecdsa sign 2
+- P11-3198 ecdsa_verify: ecdsa verify 2
+- P11-3199 ecdsa_verify: ecdsa verify tampered 2
+- P11-3200 ecdsa_sign: ecdsa sign 3
+- P11-3201 ecdsa_verify: ecdsa verify 3
+- P11-3202 ecdsa_verify: ecdsa verify tampered 3
+- P11-3203 certificate: certificate 0
+- P11-3204 certificate: certificate 1
+- P11-3205 certificate: certificate 2
+- P11-3206 handshake_flight: handshake flight 0
+- P11-3207 handshake_flight: handshake flight 1
+- P11-3208 handshake_flight: handshake flight 2
+- P11-3209 handshake_flight: handshake flight 3
+- P11-3210 handshake_flight: handshake flight 4
+- P11-3211 handshake_flight: handshake flight 5
+- P11-3212 handshake_field: handshake master_secret
+- P11-3213 handshake_field: handshake srtp_client_key
+- P11-3214 handshake_field: handshake srtp_server_key
+- P11-3215 handshake_field: handshake srtp_client_salt
+- P11-3216 handshake_field: handshake srtp_server_salt
+- P11-3217 handshake_field: handshake app_client
+- P11-3218 handshake_field: handshake app_server
+- P11-3219 handshake_established: handshake established both
+- P11-3220 handshake_retransmit: flight retransmission timing
+- P11-3221 handshake_duplicate: duplicate flights resent
+- P11-3222 handshake_bad_finished: tampered finished rejected
+- P11-3223 handshake_app_replay: application replay rejected
+- P11-3224 handshake_flight: handshake b flight 0
+- P11-3225 handshake_flight: handshake b flight 3
+- P11-3226 handshake_flight: handshake b flight 5
+- P11-3227 handshake_field: handshake b master secret
+- P11-3228 cookie: dtls cookie value
+- P11-3229 bad_cookie: bad cookie alert
+- P11-3230 peer_alert: peer alert surfaces

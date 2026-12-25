@@ -97,3 +97,14 @@ body stays out; see `coverage.md`.
   `oracle/seal_11g.py` from `oracle/models_11g.py`.
 - `checks/run_11g.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11g.
+
+# Sealed contract parcel 11 slice 11h
+
+Append-only after P11-3163. P-256 ECDHE and ECDSA,
+self-signed certificate DER, and the full DTLS 1.2
+handshake between two endpoints with SRTP key export.
+External-peer interop stays out; see `coverage.md`.
+- `fixtures/voip11h.json` - appended cases computed by
+  `oracle/seal_11h.py` from `oracle/models_11h.py`.
+- `checks/run_11h.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11h.

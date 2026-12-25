@@ -141,3 +141,13 @@ out; the sealed coverage names it.
 - `mlow_signal.blood` - harmonicity, signal mode, VUV state.
 - `mlow_gennoise.blood` - RAND, envelopes, filters, DCT,
   celp_gen_noise over explicit generator state.
+
+VoIP transport, slice 11h: P-256 ECDHE/ECDSA,
+self-signed certificate, and the full DTLS 1.2 handshake
+between two endpoints. External-peer interop stays out;
+the sealed coverage names it.
+- `p256.blood` - Jacobian arithmetic, ECDHE, ECDSA.
+- `dtls_cert.blood` - certificate DER build and parse.
+- `dtls_handshake.blood` - flight exchange and validation.
+- `dtls_endpoint.blood` - endpoint state, retransmission,
+  application data with replay rejection.
