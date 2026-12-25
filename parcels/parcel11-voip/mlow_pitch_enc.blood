@@ -1,0 +1,639 @@
+namespace parcel11_voip
+
+// MLow pitch encoder (slice 11u): smpl_pitch_enc.rs
+// complete, split over two files for the size guard. This
+// file holds the constants, state, DSP helpers, E1/C/E2
+// energies, upsampling, lag bit-cost and wire encode; the
+// estimator search is in mlow_pitch_enc_search.blood. The
+// pitch tables built in 11p are an explicit input; blob
+// load stays out. Float paths ride in f64 where the oracle
+// uses f32, constants at f32 precision.
+
+pub const SMPL_PITCH_FS_KHZ: i64 = 16
+pub const SMPL_PITCH_STAGE1_FS_KHZ: i64 = 8
+pub const SMPL_PITCH_MINPITCH_LEN: i64 = 32
+pub const SMPL_PITCH_MAXPITCH_LEN: i64 = 320
+pub const SMPL_PITCH_MINPITCH_STAGE1: i64 = 10
+pub const SMPL_PITCH_MAXPITCH_STAGE1: i64 = 166
+pub const SMPL_PITCH_DELTAWGHT: f64 = 0.30000001192092896
+pub const SMPL_PITCH_SHORTWGHT1: f64 = 0.03999999910593033
+pub const SMPL_PITCH_SPEC_HARM_BIAS: f64 = 2.5
+pub const SMPL_PITCH_PREVWGHT: f64 = 0.699999988079071
+pub const SMPL_PITCH_PREVWGHT_SPAN: f64 = 0.15000000596046448
+pub const SMPL_PITCH_RATEWGHT_HR: f64 = 0.02199999988079071
+pub const SMPL_PITCH_LAG_SUBFRLEN: i64 = 40
+pub const SMPL_PITCH_LOOKAHEAD_LEN: u64 = 7
+pub const SMPL_PITCH_MAX_LTP_BUF_LEN: u64 = 659
+pub const SMPL_PITCH_F_LEN: u64 = 257
+pub const SMPL_PITCH_NUMSTATES1: u64 = 24
+
+pub struct SmplPitchEstState {
+    pub prev_lag: f64,
+    pub prev_pitch_corr: f64,
+    pub prev_lagblk: i64,
+    pub prev_lagidx: i64,
+}
+
+pub fn smpl_pitch_est_state_default() -> SmplPitchEstState {
+    SmplPitchEstState {
+        prev_lag: 0.0,
+        prev_pitch_corr: 0.0,
+        prev_lagblk: -1,
+        prev_lagidx: -1,
+    }
+}
+
+pub fn smpl_pitch_est_reset_cond(mut st: SmplPitchEstState) {
+    st.prev_lagblk = -1
+    st.prev_lagidx = -1
+}
+
+pub struct SmplPitchEncResult {
+    pub pitchcorr: f64,
+    pub lags: Vec<f64>,
+    pub laginds: Vec<i64>,
+    pub avg_lag: f64,
+    pub harm_strength: f64,
+    pub blockseg_idx: u64,
+}
+
+pub struct SmplPitchSearch {
+    pub survivors: u64,
+    pub low_complexity: bool,
+    pub low_rate: bool,
+    pub previous_weight: f64,
+    pub delta_weight: f64,
+}
+
+pub struct SmplPitchUpsamp {
+    pub minpitch: i64,
+    pub numlags: u64,
+}
+
+// ARMA1 HP filter, zero state, 5-sample unrolled AR1.
+pub fn smpl_pitch_hp_filter(x: Vec<f64>) -> Vec<f64> {
+    let n = x.len()
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    let state_ma = 0.0
+    for i in 0..n {
+        out[i] = x[i] - state_ma
+        state_ma = x[i]
+    }
+    let ar1 = 0.9599999785423279
+    let ar1_2 = ar1 * ar1
+    let ar1_3 = ar1 * ar1_2
+    let ar1_4 = ar1 * ar1_3
+    let ar1_5 = ar1 * ar1_4
+    let ytmp = 0.0
+    let idx: u64 = 0
+    while idx + 4 < n {
+        let x0 = out[idx]
+        let x1 = out[idx + 1]
+        let x2 = out[idx + 2]
+        let x3 = out[idx + 3]
+        let x4 = out[idx + 4]
+        out[idx + 4] = x4 + ar1 * x3 + ar1_2 * x2
+            + ar1_3 * x1 + ar1_4 * x0 + ar1_5 * ytmp
+        out[idx] = x0 + ar1 * ytmp
+        out[idx + 1] = x1 + ar1 * x0 + ar1_2 * ytmp
+        out[idx + 2] = x2 + ar1 * x1 + ar1_2 * x0
+            + ar1_3 * ytmp
+        out[idx + 3] = x3 + ar1 * x2 + ar1_2 * x1
+            + ar1_3 * x0 + ar1_4 * ytmp
+        ytmp = out[idx + 4]
+        idx += 5
+    }
+    while idx < n {
+        ytmp = out[idx] + ytmp * ar1
+        out[idx] = ytmp
+        idx += 1
+    }
+    out
+}
+
+priv fn pitch_downsamp_filt(i: u64) -> f64 {
+    if i == 0 || i == 14 {
+        -0.04547283798456192
+    } else if i == 2 || i == 12 {
+        0.06366197764873505
+    } else if i == 4 || i == 10 {
+        -0.10610329359769821
+    } else if i == 6 || i == 8 {
+        0.31830987334251404
+    } else if i == 7 {
+        0.5
+    } else {
+        0.0
+    }
+}
+
+// 2x decimating FIR over ptr_in[0..l]; output length is
+// (l - 14) / 2.
+pub fn smpl_pitch_downsample(
+    ptr_in: Vec<f64>, l: u64,
+) -> Vec<f64> {
+    let d: u64 = 7
+    let n = (l - 2 * d) / 2
+    let out: Vec<f64> = []
+    for j in 0..n {
+        let tmp = ptr_in[2 * j + d] * pitch_downsamp_filt(d)
+        let i: u64 = 0
+        while i < d {
+            tmp += (ptr_in[2 * j + i]
+                + ptr_in[2 * j + 2 * d - i])
+                * pitch_downsamp_filt(i)
+            i += 2
+        }
+        out.push(tmp)
+    }
+    out
+}
+
+priv fn pitch_interpol_filt_c(j: u64) -> f64 {
+    if j == 0 || j == 7 {
+        -0.00244140625
+    } else if j == 1 {
+        0.02392578125
+    } else if j == 6 {
+        0.02392578311264515
+    } else if j == 2 || j == 5 {
+        -0.11962890625
+    } else {
+        0.59814453125
+    }
+}
+
+// Writes 2*len samples backwards from y_end reading x_end
+// backwards; even taps copy, odd taps average adjacent.
+pub fn smpl_pitch_upsamp_e_core(
+    mut buf: Vec<f64>, x_end: u64, y_end: u64, len: u64,
+) {
+    let xi = x_end.to_i64()
+    let yi = y_end.to_i64()
+    for _k in 0..len {
+        let v = (buf[xi.to_u64()] + buf[(xi + 1).to_u64()])
+            * 0.5
+        buf[yi.to_u64()] = v
+        yi -= 1
+        buf[yi.to_u64()] = buf[xi.to_u64()]
+        yi -= 1
+        xi -= 1
+    }
+}
+
+pub fn smpl_pitch_upsamp_c_core(
+    mut buf: Vec<f64>, x_end: u64, y_end: u64, len: u64,
+) {
+    let xi = x_end.to_i64()
+    let yi = y_end.to_i64()
+    for _k in 0..len {
+        let tmp = 0.0
+        for j in 0..4 {
+            let a = buf[(xi + j.to_i64() - 3).to_u64()]
+            let b = buf[(xi + 4 - j.to_i64()).to_u64()]
+            tmp += (a + b) * pitch_interpol_filt_c(j)
+        }
+        buf[yi.to_u64()] = tmp
+        yi -= 1
+        buf[yi.to_u64()] = buf[xi.to_u64()]
+        yi -= 1
+        xi -= 1
+    }
+}
+
+pub fn smpl_pitch_nrg(x: Vec<f64>) -> f64 {
+    let s = 0.0
+    for v in x {
+        s += v * v
+    }
+    s
+}
+
+// Argmax, ties to the first index.
+pub fn smpl_pitch_get_maxi(x: Vec<f64>) -> u64 {
+    let bi: u64 = 0
+    let best = x[0]
+    for n in 1..x.len() {
+        if x[n] > best {
+            best = x[n]
+            bi = n
+        }
+    }
+    bi
+}
+
+// K highest-value indices in selection order.
+pub fn smpl_pitch_get_maxi_k(
+    x: Vec<f64>, k: u64,
+) -> Vec<u64> {
+    let taken: Vec<bool> = []
+    for _i in 0..x.len() {
+        taken.push(false)
+    }
+    let out: Vec<u64> = []
+    for _slot in 0..k {
+        let bi: i64 = -1
+        let best = -3.4028234663852886e38
+        for n in 0..x.len() {
+            if !taken[n] && (bi < 0 || x[n] > best) {
+                best = x[n]
+                bi = n.to_i64()
+            }
+        }
+        if bi < 0 {
+            break
+        }
+        taken[bi.to_u64()] = true
+        out.push(bi.to_u64())
+    }
+    out
+}
+
+priv fn pitch_dot_at(
+    a: Vec<f64>, ao: u64, b: Vec<f64>, bo: u64, n: u64,
+) -> f64 {
+    let r = 0.0
+    for i in 0..n {
+        r += a[ao + i] * b[bo + i]
+    }
+    r
+}
+
+priv fn pitch_nrg_at(
+    x: Vec<f64>, off: u64, n: u64,
+) -> f64 {
+    let s = 0.0
+    for i in 0..n {
+        s += x[off + i] * x[off + i]
+    }
+    s
+}
+
+pub fn smpl_pitch_calc_e1_inner(
+    ltpbuf: Vec<f64>,
+    t: u64,
+    minpitch: i64,
+    maxpitch: i64,
+    lag_subfrlen: u64,
+) -> Vec<f64> {
+    let numlags = (maxpitch - minpitch + 1).to_u64()
+    let reg0 = (t.to_i64() - minpitch).to_u64()
+    let e1: Vec<f64> = []
+    let first = pitch_nrg_at(
+        ltpbuf.clone(), reg0, lag_subfrlen)
+    e1.push(if first > 9.999999717180685e-10 {
+        first
+    } else {
+        9.999999717180685e-10
+    })
+    for i in 1..numlags {
+        let rm = ltpbuf[reg0 - i]
+        let rs = ltpbuf[reg0 + lag_subfrlen - i]
+        let v = e1[i - 1] + rm * rm - rs * rs
+        e1.push(if v > 9.999999717180685e-10 {
+            v
+        } else {
+            9.999999717180685e-10
+        })
+    }
+    e1
+}
+
+pub fn smpl_pitch_calc_e1_extended(
+    ltpbuf: Vec<f64>,
+    ltpbuf_len: u64,
+    numsubfrs: u64,
+    minpitch: i64,
+    maxpitch: i64,
+    lag_subfrlen: u64,
+) -> Vec<f64> {
+    let maxpitch_ext = maxpitch
+        + (numsubfrs.to_i64() - 1) * lag_subfrlen.to_i64()
+    let t = ltpbuf_len - lag_subfrlen
+    smpl_pitch_calc_e1_inner(
+        ltpbuf, t, minpitch, maxpitch_ext, lag_subfrlen)
+}
+
+// Stage-1 cross-correlation C and target energy E2.
+pub fn smpl_pitch_calc_c_e2(
+    mut c: Vec<f64>,
+    mut e2: Vec<f64>,
+    ltpbuf: Vec<f64>,
+    ltpbuf_len: u64,
+    numsubfrs: u64,
+) {
+    let t = ltpbuf_len - 20 * numsubfrs
+    for sf in 0..numsubfrs {
+        let reg0 = (t.to_i64() - 10).to_u64()
+        for i in 0..157 {
+            c[sf * 157 + i] = pitch_dot_at(
+                ltpbuf.clone(), t,
+                ltpbuf.clone(), reg0 - i, 20)
+        }
+        let v = pitch_dot_at(
+            ltpbuf.clone(), t, ltpbuf.clone(), t, 20)
+        e2[sf] = if v > 9.999999717180685e-10 {
+            v
+        } else {
+            9.999999717180685e-10
+        }
+        t += 20
+    }
+}
+
+pub fn smpl_pitch_upsamp_e_fast(
+    mut buf: Vec<f64>,
+    numsubfrs: u64,
+    minpitch: i64,
+    numlags: u64,
+) -> SmplPitchUpsamp {
+    let nin = numlags
+    let nout = (nin - 1) * 2
+    let sf = numsubfrs
+    while sf > 0 {
+        sf -= 1
+        let x_end = sf * nin + nin - 2
+        let y_end = sf * nout + nout - 1
+        smpl_pitch_upsamp_e_core(
+            mut buf, x_end, y_end, nin - 1)
+    }
+    SmplPitchUpsamp {
+        minpitch: minpitch * 2,
+        numlags: nout,
+    }
+}
+
+pub fn smpl_pitch_upsamp_c_fast(
+    mut buf: Vec<f64>,
+    numsubfrs: u64,
+    minpitch: i64,
+    numlags: u64,
+) -> SmplPitchUpsamp {
+    let nin = numlags
+    let nout = (nin - 4) * 2
+    let sf = numsubfrs
+    while sf > 0 {
+        sf -= 1
+        let x_end = sf * nin + nin - 1 - 4
+        let y_end = sf * nout + nout - 1
+        smpl_pitch_upsamp_c_core(
+            mut buf, x_end, y_end, nin - 7)
+    }
+    SmplPitchUpsamp {
+        minpitch: minpitch * 2,
+        numlags: nout,
+    }
+}
+
+// Dense memo slot, or -1 outside the declared ranges.
+pub fn smpl_pitch_lagind_cache_slot(
+    start_sf: u64, seglen: u64, block: u64,
+) -> i64 {
+    if start_sf >= 8 || seglen == 0 || seglen > 4
+        || block >= 9 {
+        return -1
+    }
+    ((start_sf * 4 + (seglen - 1)) * 9 + block).to_i64()
+}
+
+pub fn smpl_pitch_sumdeltas(
+    laginds: Vec<i64>, numsubfrs: u64,
+) -> i64 {
+    let ret: i64 = 0
+    for i in 1..numsubfrs {
+        let d = laginds[i] - laginds[i - 1]
+        ret += if d < 0 { -d } else { d }
+    }
+    ret
+}
+
+// Symbol bit cost -log2((fh-fl)/ft), without coding it.
+pub fn smpl_pitch_ec_encode_bits(
+    fl: u64, fh: u64, ft: u64,
+) -> f64 {
+    let p = (fh.to_f64() - fl.to_f64()) / ft.to_f64()
+    if p <= 0.0 {
+        0.0
+    } else {
+        -std.f64.log2(p)
+    }
+}
+
+// Rate in bits the lag indices would cost (cost only).
+pub fn smpl_pitch_encode_lags_bits(
+    tab: SmplPitchSeedTables,
+    blocksegs_ix: u64,
+    laginds: Vec<i64>,
+    prev_lagblk_in: i64,
+    prev_lagidx_in: i64,
+    mode: u64,
+) -> f64 {
+    let n_bits = 0.0
+    let ix_julia = tab.blocksegs2idx[blocksegs_ix]
+    let blocksize: i64 = 64
+    let seg = tab.blocksegs[blocksegs_ix].clone()
+    let prev_lagblk = prev_lagblk_in
+    let prev_lagidx = prev_lagidx_in
+    if prev_lagblk < 0 {
+        let cmf = tab.blockseg_idx_cmf.clone()
+        n_bits += smpl_pitch_ec_encode_bits(
+            cmf[(ix_julia - 1).to_u64()],
+            cmf[ix_julia.to_u64()],
+            cmf[tab.blocksegs.len()])
+    } else {
+        let cmf = tab.block_transition_cmf[
+            prev_lagblk.to_u64()].clone()
+        let b0 = seg.blocks[0].to_u64()
+        n_bits += smpl_pitch_ec_encode_bits(
+            cmf[b0], cmf[b0 + 1], cmf[9])
+        let start_ix = tab.firstblock_range[b0][0]
+        let cmf_len = tab.firstblock_range[b0][1]
+            - tab.firstblock_range[b0][0] + 1
+        let full = tab.blockseg_idx_cmf.clone()
+        let lo = (start_ix + (ix_julia - start_ix - 1))
+            .to_u64()
+        let hi = (start_ix + (ix_julia - start_ix)).to_u64()
+        let base = full[start_ix.to_u64()]
+        n_bits += smpl_pitch_ec_encode_bits(
+            full[lo] - base,
+            full[hi] - base,
+            full[(start_ix + cmf_len).to_u64()] - base)
+    }
+    let blk = seg.blocks[0]
+    let delta_blk = blk - prev_lagblk
+    let start_seg: u64 = 0
+    let laginds_ix: u64 = 0
+    if !(prev_lagblk > -1 && delta_blk >= -1
+        && delta_blk <= 2) {
+        n_bits += 6.0
+        prev_lagblk = blk
+        prev_lagidx = laginds[laginds_ix]
+        laginds_ix += seg.seglens[0].to_u64()
+        start_seg = 1
+    }
+    let delta_cmf = tab.delta_lag_cmfs[mode].clone()
+    for k in start_seg..seg.nblocks.to_u64() {
+        blk = seg.blocks[k]
+        let idx = laginds[laginds_ix]
+        laginds_ix += seg.seglens[k].to_u64()
+        delta_blk = blk - prev_lagblk
+        let delta_idx = idx - prev_lagidx
+        let prev_mod = prev_lagidx - prev_lagblk * blocksize
+        let range_start = -prev_mod + delta_blk * blocksize
+        let cmf_base = (range_start + 2 * blocksize - 1)
+            .to_u64()
+        let ix = (delta_idx - range_start).to_u64()
+        let p0 = delta_cmf[cmf_base]
+        n_bits += smpl_pitch_ec_encode_bits(
+            delta_cmf[cmf_base + ix] - p0,
+            delta_cmf[cmf_base + ix + 1] - p0,
+            delta_cmf[cmf_base + 64] - p0)
+        prev_lagblk = blk
+        prev_lagidx = idx
+    }
+    n_bits
+}
+
+// Voiced lag wire encode, inverse of the contour decode.
+pub fn smpl_pitch_encode_lags_wire(
+    tab: SmplPitchSeedTables,
+    mut enc: RangeEncoder,
+    blocksegs_ix: u64,
+    laginds: Vec<i64>,
+    prev_lagblk_in: i64,
+    prev_lagidx_in: i64,
+    mode: u64,
+) {
+    let ix_julia = tab.blocksegs2idx[blocksegs_ix]
+    let blocksize: i64 = 64
+    let seg = tab.blocksegs[blocksegs_ix].clone()
+    let prev_lagblk = prev_lagblk_in
+    let prev_lagidx = prev_lagidx_in
+    if prev_lagblk < 0 {
+        let cmf = tab.blockseg_idx_cmf.clone()
+        range_encoder_encode(
+            mut enc,
+            cmf[(ix_julia - 1).to_u64()],
+            cmf[ix_julia.to_u64()],
+            cmf[tab.blocksegs.len()])
+    } else {
+        let cmf = tab.block_transition_cmf[
+            prev_lagblk.to_u64()].clone()
+        let b0 = seg.blocks[0].to_u64()
+        range_encoder_encode(
+            mut enc, cmf[b0], cmf[b0 + 1], cmf[9])
+        let start_ix = tab.firstblock_range[b0][0]
+        let cmf_len = tab.firstblock_range[b0][1]
+            - tab.firstblock_range[b0][0] + 1
+        let full = tab.blockseg_idx_cmf.clone()
+        let lo = (start_ix + (ix_julia - start_ix - 1))
+            .to_u64()
+        let hi = (start_ix + (ix_julia - start_ix)).to_u64()
+        let base = full[start_ix.to_u64()]
+        range_encoder_encode(
+            mut enc,
+            full[lo] - base,
+            full[hi] - base,
+            full[(start_ix + cmf_len).to_u64()] - base)
+    }
+    let blk = seg.blocks[0]
+    let delta_blk = blk - prev_lagblk
+    let start_seg: u64 = 0
+    let laginds_ix: u64 = 0
+    if !(prev_lagblk > -1 && delta_blk >= -1
+        && delta_blk <= 2) {
+        let idx_mod = (laginds[laginds_ix]
+            - blk * blocksize).to_u64()
+        range_encoder_encode(
+            mut enc, idx_mod, idx_mod + 1, 64)
+        prev_lagblk = blk
+        prev_lagidx = laginds[laginds_ix]
+        laginds_ix += seg.seglens[0].to_u64()
+        start_seg = 1
+    }
+    let delta_cmf = tab.delta_lag_cmfs[mode].clone()
+    for k in start_seg..seg.nblocks.to_u64() {
+        blk = seg.blocks[k]
+        let idx = laginds[laginds_ix]
+        laginds_ix += seg.seglens[k].to_u64()
+        delta_blk = blk - prev_lagblk
+        let delta_idx = idx - prev_lagidx
+        let prev_mod = prev_lagidx - prev_lagblk * blocksize
+        let range_start = -prev_mod + delta_blk * blocksize
+        let cmf_base = (range_start + 2 * blocksize - 1)
+            .to_u64()
+        let ix = (delta_idx - range_start).to_u64()
+        let p0 = delta_cmf[cmf_base]
+        range_encoder_encode(
+            mut enc,
+            delta_cmf[cmf_base + ix] - p0,
+            delta_cmf[cmf_base + ix + 1] - p0,
+            delta_cmf[cmf_base + 64] - p0)
+        prev_lagblk = blk
+        prev_lagidx = idx
+    }
+}
+
+// Lag predictor after a voiced encode: [blk, idx].
+pub fn smpl_pitch_lags_predictor_after(
+    tab: SmplPitchSeedTables,
+    blocksegs_ix: u64,
+    laginds: Vec<i64>,
+) -> Vec<i64> {
+    let seg = tab.blocksegs[blocksegs_ix].clone()
+    let last = seg.blocks[(seg.nblocks - 1).to_u64()]
+    [last, laginds[7]]
+}
+
+pub fn smpl_pitch_maximum(x: Vec<f64>) -> f64 {
+    let m = x[0]
+    for i in 1..x.len() {
+        if x[i] > m {
+            m = x[i]
+        }
+    }
+    m
+}
+
+pub fn smpl_pitch_prev_lag_bias(
+    st: SmplPitchEstState, lag: f64, previous_weight: f64,
+) -> f64 {
+    let lag_diff = std.f64.abs(lag - st.prev_lag)
+    let diff_thres = SMPL_PITCH_PREVWGHT_SPAN * st.prev_lag
+    if lag_diff < diff_thres {
+        st.prev_pitch_corr * (1.0 - lag_diff / diff_thres)
+            * previous_weight
+    } else {
+        0.0
+    }
+}
+
+// Spectral harmonicity with the per-survivor cache; the
+// classifier recompute in mlow_signal is the single source.
+pub fn smpl_pitch_spectral_harm_cached(
+    avg_lag: f64,
+    f2w: Vec<f64>,
+    cache: Vec<f64>,
+    reset: bool,
+) -> SmplHarmonicityOutcome {
+    let inv_step = 2.0 * 256.0 / 16000.0
+    let harm_hz = 16000.0 / avg_lag
+    let harm_ix = std.f64.round(harm_hz * 2.0 * inv_step)
+        .to_i64()
+    if harm_ix < 0 {
+        let out_cache = cache.clone()
+        if reset {
+            for i in 0..out_cache.len() {
+                out_cache[i] = SMPL_HARMONICITY_UNDEF
+            }
+        }
+        return SmplHarmonicityOutcome {
+            value: smpl_harm_strength_at(avg_lag, f2w),
+            cache: out_cache,
+        }
+    }
+    smpl_spectral_harmonicity(avg_lag, f2w, cache, reset)
+}

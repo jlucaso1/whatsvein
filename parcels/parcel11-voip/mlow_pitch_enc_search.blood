@@ -1,0 +1,444 @@
+namespace parcel11_voip
+
+// MLow pitch estimator search (slice 11u):
+// smpl_pitch_enc.rs pitch_with_search and smpl_pitch. HP
+// filter and downsample, coarse block-track survivor
+// search, full-resolution update around survivor peaks,
+// half-sample fine search over blocksegs, and the final
+// utility search. Tables are explicit inputs; float paths
+// ride in f64 where the oracle uses f32.
+
+priv fn pitch_zeros(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn pitch_slice(
+    x: Vec<f64>, off: u64, n: u64,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        out.push(x[off + i])
+    }
+    out
+}
+
+pub fn smpl_pitch_with_search(
+    tab: SmplPitchSeedTables,
+    mut st: SmplPitchEstState,
+    ltp_buf: Vec<f64>,
+    f2: Vec<f64>,
+    coded_as_active_voice: bool,
+    search: SmplPitchSearch,
+) -> SmplPitchEncResult {
+    let numsubfrs: u64 = 8
+    let l: u64 = 659
+    let look: u64 = 7
+    if !coded_as_active_voice {
+        st.prev_lag = 0.0
+        st.prev_pitch_corr = 0.0
+        st.prev_lagblk = -1
+        st.prev_lagidx = -1
+        let lags: Vec<f64> = []
+        let laginds: Vec<i64> = []
+        for _i in 0..8 {
+            lags.push(32.0)
+            laginds.push(0)
+        }
+        return SmplPitchEncResult {
+            pitchcorr: 0.0,
+            lags: lags,
+            laginds: laginds,
+            avg_lag: 32.0,
+            harm_strength: 0.0,
+            blockseg_idx: 0,
+        }
+    }
+
+    let offset: u64 = 7
+    let stage1 = pitch_zeros(l + offset + 64)
+    let hp = smpl_pitch_hp_filter(
+        pitch_slice(ltp_buf.clone(), 0, l))
+    for i in 0..l {
+        stage1[offset + i] = hp[i]
+    }
+    let hp_len = l - look
+    let ltp_buf_hp = pitch_slice(stage1.clone(), offset, hp_len)
+    let stage1_ds = smpl_pitch_downsample(
+        stage1.clone(), l + offset)
+    let stage1_len = stage1_ds.len()
+
+    let numlags0: u64 = 157
+    let e1 = smpl_pitch_calc_e1_extended(
+        stage1_ds.clone(), stage1_len, numsubfrs,
+        10, 166, 20)
+    let e2 = pitch_zeros(8)
+    let cap = 4 * 157 * numsubfrs + 64
+    let c = pitch_zeros(cap)
+    let e = pitch_zeros(cap)
+    smpl_pitch_calc_c_e2(
+        mut c, mut e2, stage1_ds.clone(),
+        stage1_len, numsubfrs)
+
+    let numlags = numlags0
+    for sf in 0..numsubfrs {
+        let sqrt_e2 = std.f64.sqrt(
+            e2[sf] + 1.0000000031710769e-30)
+        let e1_off = (numsubfrs - 1 - sf) * 20
+        for i in 0..numlags {
+            let sqrt_e1 = std.f64.sqrt(
+                e1[e1_off + i] + 1.0000000031710769e-30)
+            let tmp = 0.5 * (sqrt_e1 + sqrt_e2)
+            e[sf * numlags + i] = tmp * tmp
+        }
+    }
+
+    let minpitch_c: i64 = 10
+    let numlags_c = numlags
+    let minpitch_e: i64 = 10
+    let numlags_e = numlags
+    if search.low_complexity {
+        let up = smpl_pitch_upsamp_e_fast(
+            mut c, numsubfrs, minpitch_c, numlags_c)
+        minpitch_c = up.minpitch
+        numlags_c = up.numlags
+    } else {
+        let up = smpl_pitch_upsamp_c_fast(
+            mut c, numsubfrs, minpitch_c, numlags_c)
+        minpitch_c = up.minpitch
+        numlags_c = up.numlags
+    }
+    let up_e = smpl_pitch_upsamp_e_fast(
+        mut e, numsubfrs, minpitch_e, numlags_e)
+    minpitch_e = up_e.minpitch
+    numlags_e = up_e.numlags
+
+    let minpitch_coarse: i64 = 32
+    let numlags_coarse: u64 = 288
+    let offset_c0 = (minpitch_coarse - minpitch_c).to_u64()
+    let offset_e0 = (minpitch_coarse - minpitch_e).to_u64()
+    let h = pitch_zeros(numlags_coarse * numsubfrs * 2 + 64)
+    for sf in 0..numsubfrs {
+        for i in 0..numlags_coarse {
+            let cv = c[sf * numlags_c + offset_c0 + i]
+            let ev = e[sf * numlags_e + offset_e0 + i]
+            h[sf * numlags_coarse + i] = cv / ev
+        }
+    }
+
+    let hblk: Vec<Vec<f64>> = []
+    for sf in 0..numsubfrs {
+        let row: Vec<f64> = []
+        for block in 0..9 {
+            let base = sf * numlags_coarse + block * 32
+            row.push(smpl_pitch_maximum(
+                pitch_slice(h.clone(), base, 32)))
+        }
+        hblk.push(row)
+    }
+
+    let blocksize_fs: i64 = 64
+    let reduction_factor = 0.699999988079071
+    let pitch_deltawght = search.delta_weight
+        / blocksize_fs.to_f64()
+    let sf_wght = pitch_zeros(8)
+    let sum_e2 = 0.0
+    for sf in 0..numsubfrs {
+        sum_e2 += e2[sf]
+    }
+    for sf in 0..numsubfrs {
+        sf_wght[sf] = e2[sf] / sum_e2
+    }
+    let num_blocktracks = tab.blocktracks.len()
+    let utils = pitch_zeros(num_blocktracks)
+    for i in 0..num_blocktracks {
+        let bt = tab.blocktracks[i].clone()
+        let corr = 0.0
+        for sf in 0..numsubfrs {
+            corr += hblk[sf][bt.track[sf].to_u64()]
+                * sf_wght[sf]
+        }
+        let shortlagbias1 = (320.0
+            / ((bt.meanblock + 1.5) * 32.0) - 1.0)
+            * SMPL_PITCH_SHORTWGHT1
+        utils[i] = 1.0 / (1.100000023841858 - corr)
+            - reduction_factor * 32.0 * pitch_deltawght
+                * bt.trackdeltas
+            + shortlagbias1
+    }
+    let track_idx = smpl_pitch_get_maxi_k(
+        utils, search.survivors)
+
+    let e1_fs = smpl_pitch_calc_e1_extended(
+        ltp_buf_hp.clone(), l - look, numsubfrs,
+        minpitch_e, minpitch_e + numlags_e.to_i64() - 1, 40)
+
+    let uniqueblocks: Vec<u64> = []
+    for _i in 0..8 {
+        uniqueblocks.push(0)
+    }
+    for ti in track_idx.clone() {
+        let track = tab.blocktracks[ti].track.clone()
+        for sf in 0..numsubfrs {
+            uniqueblocks[sf] = uniqueblocks[sf]
+                | (1 << track[sf].to_u64())
+        }
+    }
+
+    let h_thres = if search.low_complexity {
+        0.0
+    } else {
+        0.25
+    }
+    let offset_c = (32 - minpitch_c).to_u64()
+    let offset_e = (32 - minpitch_e).to_u64()
+    for sf in 0..numsubfrs {
+        let mask: u64 = 1
+        let c_ptr = offset_c + sf * numlags_c
+        let e_ptr = offset_e + sf * numlags_e
+        let e1_ptr = offset_e
+            + (numsubfrs - 1 - sf) * 40
+        let h_ptr = sf * 288
+        let ltp_off = ((l - look).to_i64()
+            + (sf.to_i64() - numsubfrs.to_i64()) * 40)
+            .to_u64()
+        let e2_raw = pitch_dot40(
+            ltp_buf_hp.clone(), ltp_off, ltp_off)
+        let e2_sf = if e2_raw > 9.999999717180685e-10 {
+            e2_raw
+        } else {
+            9.999999717180685e-10
+        }
+        e2[sf] = e2_sf
+        let sqrt_e2 = std.f64.sqrt(
+            e2_sf + 1.0000000031710769e-30)
+        for block in 0..9 {
+            if uniqueblocks[sf] & mask != 0 {
+                let sqrt_e1 = pitch_zeros(33)
+                for i in 0..33 {
+                    sqrt_e1[i] = std.f64.sqrt(
+                        e1_fs[e1_ptr + block * 32 + i]
+                            + 1.0000000031710769e-30)
+                }
+                for i in 0..33 {
+                    let tmp = 0.5 * (sqrt_e1[i] + sqrt_e2)
+                    e[e_ptr + block * 32 + i]
+                        = 0.5 * tmp * tmp
+                }
+                for i in 0..32 {
+                    if h[h_ptr + block * 32 + i] > h_thres {
+                        let lag = 32 + block * 32 + i
+                        c[c_ptr + block * 32 + i] = 0.5
+                            * pitch_dot40(
+                                ltp_buf_hp.clone(),
+                                ltp_off, ltp_off - lag)
+                    }
+                }
+            }
+            mask = mask << 1
+        }
+    }
+
+    let stride_c = 9 * 2 * 32 + offset_c
+    let stride_e = 9 * 2 * 32 + offset_e
+    let sf_rev = numsubfrs
+    while sf_rev > 0 {
+        sf_rev -= 1
+        let sf = sf_rev
+        let c_ptr = offset_c + sf * numlags_c
+        let c_ptr_frac = offset_c + sf * stride_c
+        let e_ptr = offset_e + sf * numlags_e
+        let e_ptr_frac = offset_e + sf * stride_e
+        let h_ptr = sf * 2 * 32 * 9
+        let mask: u64 = 1 << 8
+        let block_rev: u64 = 9
+        while block_rev > 0 {
+            block_rev -= 1
+            let block = block_rev
+            if uniqueblocks[sf] & mask != 0 {
+                let ein = e_ptr + block * 32
+                let eout = e_ptr_frac + block * 2 * 32
+                smpl_pitch_upsamp_e_core(
+                    mut e, ein + 31, eout + 63, 32)
+                let cin = c_ptr + block * 32
+                let cout = c_ptr_frac + block * 2 * 32
+                if search.low_complexity {
+                    smpl_pitch_upsamp_e_core(
+                        mut c, cin + 31, cout + 63, 32)
+                } else {
+                    smpl_pitch_upsamp_c_core(
+                        mut c, cin + 31, cout + 63, 32)
+                }
+                for i in 0..64 {
+                    h[h_ptr + block * 64 + i]
+                        = c[cout + i] / e[eout + i]
+                }
+            }
+            mask = mask >> 1
+        }
+    }
+
+    let laginds_surv: Vec<Vec<i64>> = []
+    let blocksegs_ix_list: Vec<u64> = []
+    let h_comb = pitch_zeros(64)
+    let lagind_cache: Vec<i64> = []
+    for _i in 0..288 {
+        lagind_cache.push(-1)
+    }
+    for idx in track_idx.clone() {
+        let range = tab.blocksegs_ix[idx].clone()
+        for j in 0..range[1].to_u64() {
+            let bsx = (range[0] + j.to_i64()).to_u64()
+            let seg = tab.blocksegs[bsx].clone()
+            let laginds_row: Vec<i64> = []
+            for _i in 0..8 {
+                laginds_row.push(0)
+            }
+            let start_sf: u64 = 0
+            for n in 0..seg.nblocks.to_u64() {
+                let seglen = seg.seglens[n].to_u64()
+                let block = seg.blocks[n].to_u64()
+                let slot = smpl_pitch_lagind_cache_slot(
+                    start_sf, seglen, block)
+                let best_i: i64 = -1
+                if slot >= 0
+                    && lagind_cache[slot.to_u64()] >= 0 {
+                    best_i = lagind_cache[slot.to_u64()]
+                } else {
+                    for i in 0..64 {
+                        h_comb[i] = 0.0
+                    }
+                    for sf in start_sf..start_sf + seglen {
+                        let h_ptr = sf * 576 + block * 64
+                        for i in 0..64 {
+                            h_comb[i] += h[h_ptr + i] * e2[sf]
+                        }
+                    }
+                    best_i = smpl_pitch_get_maxi(
+                        h_comb.clone()).to_i64()
+                    if slot >= 0 {
+                        lagind_cache[slot.to_u64()] = best_i
+                    }
+                }
+                for sf in start_sf..start_sf + seglen {
+                    laginds_row[sf] = best_i
+                        + (block * 64).to_i64()
+                }
+                start_sf += seglen
+            }
+            laginds_surv.push(laginds_row)
+            blocksegs_ix_list.push(bsx)
+        }
+    }
+    let nlaginds = laginds_surv.len()
+
+    let pitch_ratewght = if search.low_rate {
+        0.02800000086426735
+    } else {
+        SMPL_PITCH_RATEWGHT_HR
+    }
+    let f2w = smpl_build_f2w(f2)
+    let max_ix = smpl_pitch_get_maxi(sf_wght.clone())
+    let spectral_cache = pitch_zeros(50)
+    let best_util = 0.0
+    let best_pitchcorr = 0.0
+    let best_surv: u64 = 0
+    let pitch_deltawght_fs = search.delta_weight
+        / blocksize_fs.to_f64()
+    for surv in 0..nlaginds {
+        let sum_c = 0.0
+        let sum_e = 0.0
+        for sf in 0..numsubfrs {
+            let li = laginds_surv[surv][sf].to_u64()
+            sum_c += c[offset_c + sf * stride_c + li]
+            sum_e += e[offset_e + sf * stride_e + li]
+        }
+        let rate_bias = smpl_pitch_encode_lags_bits(
+            tab.clone(), blocksegs_ix_list[surv],
+            laginds_surv[surv].clone(),
+            st.prev_lagblk, st.prev_lagidx, 1)
+            * pitch_ratewght
+        let mean_lag = laginds_surv[surv][max_ix].to_f64()
+            * 0.5 + 32.0
+        let pitchcorr = sum_c / sum_e
+        let first_lag = 0.5
+            * laginds_surv[surv][0].to_f64() + 32.0
+        let prev_bias = smpl_pitch_prev_lag_bias(
+            st.clone(), first_lag, search.previous_weight)
+        let outcome = smpl_pitch_spectral_harm_cached(
+            mean_lag, f2w.clone(), spectral_cache.clone(),
+            surv == 0)
+        spectral_cache = outcome.cache
+        let spectral_bias = SMPL_PITCH_SPEC_HARM_BIAS
+            * outcome.value
+        let util = 1.0 / (1.100000023841858 - pitchcorr)
+            - pitch_deltawght_fs
+                * smpl_pitch_sumdeltas(
+                    laginds_surv[surv].clone(), numsubfrs)
+                    .to_f64()
+            + spectral_bias + prev_bias - rate_bias
+        if surv == 0 || util > best_util {
+            best_util = util
+            best_surv = surv
+        }
+        if surv == 0 || pitchcorr > best_pitchcorr {
+            best_pitchcorr = pitchcorr
+        }
+    }
+
+    let lags: Vec<f64> = []
+    let laginds_out: Vec<i64> = []
+    for sf in 0..numsubfrs {
+        lags.push(laginds_surv[best_surv][sf].to_f64() * 0.5
+            + 32.0)
+        laginds_out.push(laginds_surv[best_surv][sf])
+    }
+    let avg_lag = laginds_surv[best_surv][max_ix].to_f64()
+        * 0.5 + 32.0
+    let outcome = smpl_pitch_spectral_harm_cached(
+        avg_lag, f2w, spectral_cache, false)
+    st.prev_lag = lags[7]
+    st.prev_pitch_corr = best_pitchcorr
+    st.prev_lagidx = laginds_surv[best_surv][7]
+    st.prev_lagblk = st.prev_lagidx / 64
+    SmplPitchEncResult {
+        pitchcorr: best_pitchcorr,
+        lags: lags,
+        laginds: laginds_out,
+        avg_lag: avg_lag,
+        harm_strength: outcome.value,
+        blockseg_idx: blocksegs_ix_list[best_surv],
+    }
+}
+
+priv fn pitch_dot40(
+    x: Vec<f64>, ao: u64, bo: u64,
+) -> f64 {
+    let r = 0.0
+    for i in 0..40 {
+        r += x[ao + i] * x[bo + i]
+    }
+    r
+}
+
+// The full estimator with the shipped search budget.
+pub fn smpl_pitch(
+    tab: SmplPitchSeedTables,
+    mut st: SmplPitchEstState,
+    ltp_buf: Vec<f64>,
+    f2: Vec<f64>,
+    coded_as_active_voice: bool,
+) -> SmplPitchEncResult {
+    smpl_pitch_with_search(
+        tab, mut st, ltp_buf, f2, coded_as_active_voice,
+        SmplPitchSearch {
+            survivors: SMPL_PITCH_NUMSTATES1,
+            low_complexity: false,
+            low_rate: false,
+            previous_weight: SMPL_PITCH_PREVWGHT,
+            delta_weight: SMPL_PITCH_DELTAWGHT,
+        })
+}

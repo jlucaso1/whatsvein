@@ -1,0 +1,162 @@
+namespace parcel11_voip
+
+priv fn pitch11u_test_tables() -> SmplPitchSeedTables {
+    let blocksegs: Vec<SmplBlockSeg> = []
+    for s in 0..36 {
+        let b = (s % 7).to_i64()
+        if s % 4 == 0 {
+            blocksegs.push(SmplBlockSeg {
+                nblocks: 1,
+                blocks: [b],
+                seglens: [8],
+            })
+        } else if s % 4 == 1 {
+            blocksegs.push(SmplBlockSeg {
+                nblocks: 2,
+                blocks: [b, b + 1],
+                seglens: [4, 4],
+            })
+        } else if s % 4 == 2 {
+            blocksegs.push(SmplBlockSeg {
+                nblocks: 4,
+                blocks: [b, b + 1, b + 2, b + 2],
+                seglens: [2, 2, 2, 2],
+            })
+        } else {
+            blocksegs.push(SmplBlockSeg {
+                nblocks: 8,
+                blocks: [b, b, b + 1, b + 1,
+                    b + 2, b + 2, b + 2, b + 2],
+                seglens: [1, 1, 1, 1, 1, 1, 1, 1],
+            })
+        }
+    }
+    let blocktracks: Vec<SmplBlockTrack> = []
+    let blocksegs_ix: Vec<Vec<i64>> = []
+    for t in 0..24 {
+        let track: Vec<i64> = []
+        for sf in 0..8 {
+            track.push(((t + sf) % 9).to_i64())
+        }
+        blocktracks.push(SmplBlockTrack {
+            track: track,
+            meanblock: (t % 9).to_f64() + 3.5,
+            trackdeltas: (t % 5).to_f64() * 0.5,
+        })
+        blocksegs_ix.push([((t % 18) * 2).to_i64(), 2])
+    }
+    let blocksegs2idx: Vec<i64> = []
+    for s in 0..36 {
+        blocksegs2idx.push(s.to_i64() + 1)
+    }
+    let blockseg_idx_cmf: Vec<u64> = []
+    for i in 0..37 {
+        blockseg_idx_cmf.push(i * 100)
+    }
+    let delta_lag_cmfs: Vec<Vec<u64>> = []
+    for mode in 0..3 {
+        let row: Vec<u64> = []
+        for i in 0..320 {
+            row.push(i * (10 + mode))
+        }
+        delta_lag_cmfs.push(row)
+    }
+    let firstblock_range: Vec<Vec<i64>> = []
+    let block_transition_cmf: Vec<Vec<u64>> = []
+    for b in 0..9 {
+        firstblock_range.push([0, 35])
+        let row: Vec<u64> = []
+        for i in 0..10 {
+            row.push(i * 100 + b)
+        }
+        block_transition_cmf.push(row)
+    }
+    SmplPitchSeedTables {
+        blocksegs: blocksegs,
+        blocktracks: blocktracks,
+        blocksegs2idx: blocksegs2idx,
+        blockseg_idx_cmf: blockseg_idx_cmf,
+        delta_lag_cmfs: delta_lag_cmfs,
+        blocksegs_ix: blocksegs_ix,
+        firstblock_range: firstblock_range,
+        block_transition_cmf: block_transition_cmf,
+    }
+}
+
+priv fn pitch11u_test_signal(period: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for n in 0..659 {
+        let phase = n % period
+        let a = ((phase * 29) % 89).to_i64() - 44
+        let b = ((n * 13) % 31).to_i64() - 15
+        out.push(a.to_f64() / 44.0
+            + 0.3 * b.to_f64() / 15.0)
+    }
+    out
+}
+
+priv fn pitch11u_test_f2() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..257 {
+        out.push(1.0 + ((i * 7) % 13).to_f64() / 10.0)
+    }
+    out
+}
+
+test "mlow pitch enc helpers" {
+    let hp = smpl_pitch_hp_filter([1.0, 1.0, 1.0, 1.0])
+    assert hp.len() == 4
+    assert hp[0] == 1.0
+    let ds = smpl_pitch_downsample(
+        pitch11u_test_signal(80), 659)
+    assert ds.len() == 322
+    assert smpl_pitch_get_maxi([0.5, 2.0, 2.0, 1.0]) == 1
+    let k = smpl_pitch_get_maxi_k([0.5, 2.0, 2.0, 1.0], 3)
+    assert k[0] == 1 && k[1] == 2 && k[2] == 3
+    assert smpl_pitch_lagind_cache_slot(0, 1, 0) == 0
+    assert smpl_pitch_lagind_cache_slot(0, 8, 0) == -1
+    assert smpl_pitch_sumdeltas([1, 4, 2], 3) == 5
+    assert smpl_pitch_ec_encode_bits(0, 50, 100) > 0.99
+    assert smpl_pitch_ec_encode_bits(50, 50, 100) == 0.0
+}
+
+test "mlow pitch enc lags wire and bits" {
+    let tab = pitch11u_test_tables()
+    let laginds: Vec<i64> = [64, 64, 64, 64, 128, 128, 128, 128]
+    let bits = smpl_pitch_encode_lags_bits(
+        tab.clone(), 1, laginds.clone(), -1, -1, 1)
+    assert bits > 0.0
+    let bits_cond = smpl_pitch_encode_lags_bits(
+        tab.clone(), 1, laginds.clone(), 0, 10, 1)
+    assert bits_cond > 0.0
+    let enc = range_encoder_new(64)
+    smpl_pitch_encode_lags_wire(
+        tab.clone(), mut enc, 1, laginds.clone(), -1, -1, 1)
+    range_encoder_done(mut enc)
+    assert range_encoder_err(enc.clone()) == 0
+    assert range_encoder_consumed_len(enc) > 0
+    let pred = smpl_pitch_lags_predictor_after(
+        tab, 1, laginds)
+    assert pred[1] == 128
+}
+
+test "mlow pitch estimator" {
+    let tab = pitch11u_test_tables()
+    let st = smpl_pitch_est_state_default()
+    let res = smpl_pitch(
+        tab.clone(), mut st, pitch11u_test_signal(80),
+        pitch11u_test_f2(), false)
+    assert res.pitchcorr == 0.0
+    assert res.avg_lag == 32.0
+    assert st.prev_lagblk == -1
+    let res2 = smpl_pitch(
+        tab.clone(), mut st, pitch11u_test_signal(80),
+        pitch11u_test_f2(), true)
+    assert res2.lags.len() == 8
+    assert res2.laginds.len() == 8
+    assert res2.avg_lag >= 32.0
+    assert res2.avg_lag <= 320.0
+    assert st.prev_lagidx == res2.laginds[7]
+    smpl_pitch_est_reset_cond(mut st)
+    assert st.prev_lagblk == -1 && st.prev_lagidx == -1
+}
