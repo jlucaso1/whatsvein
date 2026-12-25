@@ -3058,3 +3058,9 @@ embedded tables:
 Declared out, honestly: sample-exact PCM against the
 reference decode and live-call proof. This slice does not
 close parcel 11.
+
+Parcel 11 slice 11al sealed at 14 appended checks
+(P11-3902..P11-3915; parcel 11 total 3915). Captured
+frames decode with exact LSF/pitch parameters over the
+embedded tables; tone roundtrip decoded. Sample-exact PCM,
+silence-encode performance and live proof stay out.
