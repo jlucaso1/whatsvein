@@ -3038,3 +3038,23 @@ Parcel 11 slice 11ak sealed at 14 appended checks
 (P11-3888..P11-3901; parcel 11 total 3901). Embedded
 lsf/pitch/cc seed payloads and real encode/decode bundle
 assembly. Bit-exact real frames stay out.
+
+## 2026-12-25 Parcel 11 slice 11al declared: MLow real frames
+
+Slice 11al appends to parcel 11 after the 11ak seal (3901
+checks, P11-0001..P11-3901), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is real-frame proof over the
+embedded tables:
+- Captured active frames from the oracle pitch/LSF vectors
+  decode internal frame 0 with exact stage1/grid/extra,
+  gain/filt indices, lag and contour.
+- The same frames decode end to end through the decoder
+  orchestration: 960 samples, decoded report, nonzero RMS.
+- Real-table encode of a tone frame round-trips through
+  the real-table decoder with a decoded report.
+
+Declared out, honestly: sample-exact PCM against the
+reference decode and live-call proof. This slice does not
+close parcel 11.
