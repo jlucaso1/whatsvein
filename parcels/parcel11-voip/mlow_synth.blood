@@ -1,0 +1,628 @@
+namespace parcel11_voip
+
+// MLow synthesis LB core (slice 11m): smpl_synth.rs core.
+// NLSF reconstruction with generated tables as explicit
+// inputs, NLSF2A, LPC synthesis, gain bit-cast, FIR16
+// fractional LTP, excitation gain apply and internal-frame
+// synthesis over explicit state. Float paths ride in f64
+// where the oracle uses f32.
+
+pub const SMPL_SYNTH_ORDER: u64 = 16
+pub const SMPL_SYNTH_SUBFR_LEN: u64 = 80
+pub const SMPL_SYNTH_INTF_LEN: u64 = 320
+pub const SMPL_SYNTH_LTP_HIST: u64 = 728
+
+pub fn smpl_fir16() -> Vec<f64> {
+    [
+        -0.000006392598606907995, 0.00011064113641623408,
+        -0.0009153038263320923, 0.0048477197997272015,
+        -0.018698347732424736, 0.05759090930223465,
+        -0.15997476875782013, 0.617045521736145,
+        0.6170454621315002, -0.15997475385665894,
+        0.05759090557694435, -0.018698347732424736,
+        0.0048477197997272015, -0.0009153038263320923,
+        0.00011064114369219169, -0.0000063925981521606445,
+    ]
+}
+
+// Generated NLSF tables for one stage1/config/grid, as
+// explicit inputs (table generation is its own slice).
+pub struct SmplSynthTables {
+    pub val: Vec<Vec<f64>>,
+    pub centroid: Vec<f64>,
+    pub matrix: Vec<Vec<f64>>,
+    pub min_spacing: Vec<f64>,
+    pub grid16_w_other: Vec<f64>,
+    pub grid16_alpha: f64,
+    pub grid16_matrix: Vec<f64>,
+}
+
+// silk_NLSF_VQ_weights_laroia.
+pub fn smpl_nlsf_laroia_weights(nlsf: Vec<f64>) -> Vec<f64> {
+    let inv: Vec<f64> = []
+    for _i in 0..17 {
+        inv.push(0.0)
+    }
+    inv[0] = synth_clamp_gap(nlsf[0])
+    let prev = nlsf[0]
+    for k in 1..16 {
+        inv[k] = synth_clamp_gap(nlsf[k] - prev)
+        prev = nlsf[k]
+    }
+    inv[16] = synth_clamp_gap(3.1415927410125 - nlsf[15])
+    let out: Vec<f64> = []
+    for k in 0..16 {
+        out.push(inv[k] + inv[k + 1])
+    }
+    out
+}
+
+priv fn synth_clamp_gap(gap: f64) -> f64 {
+    if gap > 0.0009999999 {
+        1.0 / gap
+    } else {
+        999.9999
+    }
+}
+
+// Decorrelation-matrix apply, column-major mat.
+pub fn smpl_nlsf_decorr(mat: Vec<f64>, vec: Vec<f64>) -> Vec<f64> {
+    let scr: Vec<f64> = []
+    for r in 0..16 {
+        scr.push(vec[0] * mat[r])
+    }
+    for c in 1..16 {
+        let base = c * 16
+        for r in 0..16 {
+            scr[r] = scr[r] + mat[base + r] * vec[c]
+        }
+    }
+    scr
+}
+
+// silk_NLSF_stabilize: minimum spacing and ordering.
+pub fn smpl_stabilize_nlsf(
+    nlsf_in: Vec<f64>,
+    min_spacing: Vec<f64>,
+) -> Vec<f64> {
+    let nlsf = nlsf_in.clone()
+    let marg: Vec<f64> = []
+    for _i in 0..17 {
+        marg.push(0.0)
+    }
+    marg[0] = nlsf[0] - min_spacing[0]
+    for i in 1..16 {
+        marg[i] = nlsf[i] - nlsf[i - 1] - min_spacing[i]
+    }
+    marg[16] = 3.1415927410125 - nlsf[15] - min_spacing[16]
+    let sel = synth_argmin(marg.clone())
+    let minimum = marg[sel]
+    let loop_n: i64 = 0
+    while minimum < 0.0 {
+        let d = loop_n.to_f64() * 9.5367431640625e-07 - minimum
+        if sel == 0 {
+            marg[0] = marg[0] + d
+            marg[1] = marg[1] - d
+        } else if sel == 16 {
+            marg[16] = marg[16] + d
+            marg[15] = marg[15] - d
+        } else {
+            marg[sel] = marg[sel] + d
+            let half = d * 0.5
+            marg[sel - 1] = marg[sel - 1] - half
+            marg[sel + 1] = marg[sel + 1] - half
+        }
+        sel = synth_argmin(marg.clone())
+        minimum = marg[sel]
+        if minimum < 0.0 {
+            loop_n = loop_n + 1
+            if loop_n == 1000 {
+                minimum = 0.0
+            }
+        }
+    }
+    nlsf[0] = min_spacing[0] + marg[0]
+    let run = nlsf[0]
+    for i in 1..16 {
+        run = run + marg[i] + min_spacing[i]
+        nlsf[i] = run
+    }
+    nlsf
+}
+
+priv fn synth_argmin(marg: Vec<f64>) -> u64 {
+    let m = marg[0]
+    let idx: u64 = 0
+    for i in 1..17 {
+        if marg[i] < m {
+            m = marg[i]
+            idx = i
+        }
+    }
+    idx
+}
+
+// Reconstruct order-16 NLSF from decoded LSF indices.
+pub fn smpl_reconstruct_nlsf(
+    tables: SmplSynthTables,
+    grid: u64,
+    stage2: Vec<i64>,
+    prev_nlsf: Vec<f64>,
+) -> Vec<f64> {
+    let resid: Vec<f64> = []
+    for _k in 0..16 {
+        resid.push(0.0)
+    }
+    for k in 0..16 {
+        let sym = stage2[k]
+        if sym >= 0 && sym.to_u64() < tables.val[k].len() {
+            resid[k] = tables.val[k][sym.to_u64()]
+        }
+    }
+    if grid == 16 {
+        let base: Vec<f64> = []
+        for k in 0..16 {
+            let pv = if k < prev_nlsf.len() {
+                prev_nlsf[k]
+            } else {
+                0.0
+            }
+            base.push(
+                pv + tables.grid16_alpha
+                    * (tables.grid16_w_other[k] - pv),
+            )
+        }
+        let w = smpl_nlsf_laroia_weights(base.clone())
+        for k in 0..16 {
+            w[k] = std.f64.sqrt(w[k])
+        }
+        let dec = smpl_nlsf_decorr(
+            tables.grid16_matrix.clone(),
+            resid,
+        )
+        let out: Vec<f64> = []
+        for k in 0..16 {
+            out.push(base[k] + dec[k] / w[k])
+        }
+        return smpl_stabilize_nlsf(out, tables.min_spacing.clone())
+    }
+    let out: Vec<f64> = []
+    for r in 0..16 {
+        let acc = 2.0 * tables.centroid[r]
+        for c in 0..16 {
+            acc = acc + tables.matrix[c][r] * resid[c]
+        }
+        out.push(acc)
+    }
+    smpl_stabilize_nlsf(out, tables.min_spacing.clone())
+}
+
+priv fn synth_nlsf_poly(
+    cosv: Vec<f64>,
+    half: u64,
+    parity: u64,
+) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..half + 1 {
+        out.push(0.0)
+    }
+    out[0] = 1.0
+    out[1] = -2.0 * cosv[parity]
+    for k in 1..half {
+        let c = -2.0 * cosv[2 * k + parity]
+        out[k + 1] = 2.0 * out[k - 1] + c * out[k]
+        let n = k
+        while n > 1 {
+            out[n] = out[n] + out[n - 2] + c * out[n - 1]
+            n = n - 1
+        }
+        out[1] = out[1] + c
+    }
+    out
+}
+
+// silk_NLSF2A: NLSF radians to LPC coefficients, a[0] = 1.
+pub fn smpl_nlsf2a(nlsf: Vec<f64>) -> Vec<f64> {
+    let order = nlsf.len()
+    let half = order / 2
+    let cosv: Vec<f64> = []
+    for k in 0..order {
+        cosv.push(std.f64.cos(nlsf[k]))
+    }
+    let p = synth_nlsf_poly(cosv.clone(), half, 0)
+    let q = synth_nlsf_poly(cosv, half, 1)
+    let a: Vec<f64> = []
+    for _i in 0..order + 1 {
+        a.push(0.0)
+    }
+    a[0] = 1.0
+    for k in 0..half {
+        let pt = p[k + 1] + p[k]
+        let qt = q[k + 1] - q[k]
+        a[k + 1] = 0.5 * (pt + qt)
+        a[order - k] = 0.5 * (pt - qt)
+    }
+    a
+}
+
+pub struct SmplSynthOutcome {
+    pub out: Vec<f64>,
+    pub state: Vec<f64>,
+}
+
+// Order-16 LPC synthesis with carried state.
+pub fn smpl_lpc_synthesis(
+    ex: Vec<f64>,
+    a: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplSynthOutcome {
+    let out: Vec<f64> = []
+    for _i in 0..ex.len() {
+        out.push(0.0)
+    }
+    for n in 0..ex.len() {
+        let acc = ex[n]
+        for j in 1..17 {
+            let prev = if n >= j {
+                out[n - j]
+            } else {
+                state[16 + n - j]
+            }
+            acc = acc - a[j] * prev
+        }
+        out[n] = acc
+    }
+    let new_state = state.clone()
+    if out.len() >= 16 {
+        for i in 0..16 {
+            new_state[i] = out[out.len() - 16 + i]
+        }
+    }
+    SmplSynthOutcome { out: out, state: new_state }
+}
+
+// Quantized log-gain to linear gain, fast pow2 bit-cast.
+pub fn smpl_gain_lin(gain_q: i64) -> f64 {
+    let y = gain_q.to_f64() * 6.103515625e-05
+        * 0.10000000149011612 * 27749388.0 + 1064866816.0
+    let i: i64 = 0
+    if y < 2147483648.0 && y > -2147483648.0 {
+        i = std.f64.floor(y).to_i64()
+        if y < 0.0 && i.to_f64() != y {
+            i = i + 1
+        }
+    } else {
+        i = -2147483648
+    }
+    let bits = i & 4294967295
+    let f = synth_f32_from_bits(bits) - 3.1622775509276835e-09
+    if f < 0.0 {
+        0.0
+    } else {
+        f
+    }
+}
+
+priv fn synth_f32_from_bits(bits: i64) -> f64 {
+    let sign = if bits >= 2147483648 { -1.0 } else { 1.0 }
+    let exp = (bits >> 23) & 255
+    let mant = bits & 8388607
+    if exp == 255 {
+        if mant == 0 {
+            sign * 1.0e308 * 10.0
+        } else {
+            0.0
+        }
+    } else if exp == 0 {
+        sign * mant.to_f64() * 1.401298464324817e-45
+    } else {
+        let m = 1.0 + mant.to_f64() / 8388608.0
+        let e = exp - 127
+        let scale: f64 = 1.0
+        let n = if e >= 0 { e } else { -e }
+        for _i in 0..n {
+            if e >= 0 {
+                scale = scale * 2.0
+            } else {
+                scale = scale / 2.0
+            }
+        }
+        sign * m * scale
+    }
+}
+
+pub fn smpl_floor_f32(x: f64) -> f64 {
+    let i = x.to_i64()
+    if i.to_f64() > x {
+        (i - 1).to_f64()
+    } else {
+        i.to_f64()
+    }
+}
+
+// 8-tap symmetric FIR16 application, in place over sig.
+priv fn synth_fir8(
+    sig_in: Vec<f64>,
+    in_base: i64,
+    out_base: i64,
+    cnt: i64,
+) -> Vec<f64> {
+    let sig = sig_in.clone()
+    let fir = smpl_fir16()
+    let jj: i64 = 0
+    while jj < cnt {
+        let acc: f64 = 0.0
+        for i in 0..8 {
+            acc = acc
+                + (sig[(in_base + jj + i.to_i64()).to_u64()]
+                    + sig[(in_base + jj + 15 - i.to_i64()).to_u64()])
+                    * fir[i]
+        }
+        sig[(out_base + jj).to_u64()] = acc
+        jj = jj + 1
+    }
+    sig
+}
+
+pub struct SmplFracLtpOutcome {
+    pub sig: Vec<f64>,
+    pub out: Vec<f64>,
+}
+
+// Fractional LTP and interpolation over explicit sig.
+pub fn smpl_frac_ltp(
+    lags: Vec<f64>,
+    num_subfr: i64,
+    sig_in: Vec<f64>,
+    sig_end: i64,
+    state_len: i64,
+) -> SmplFracLtpOutcome {
+    let sig = sig_in.clone()
+    let out: Vec<f64> = []
+    for _i in 0..(2 * num_subfr * 40).to_u64() {
+        out.push(0.0)
+    }
+    let fir = smpl_fir16()
+    let lb = sig_end - (40 * num_subfr - state_len)
+    let sf: i64 = 0
+    while sf < num_subfr {
+        let fl = smpl_floor_f32(lags[sf.to_u64()])
+        let int_lag = fl.to_i64()
+        if int_lag.to_f64() == lags[sf.to_u64()] {
+            for k in 0..40 {
+                sig[(lb + k.to_i64()).to_u64()] =
+                    sig[(lb + k.to_i64() - int_lag).to_u64()]
+            }
+            for k in 0..40 {
+                out[(sf * 40 + k.to_i64()).to_u64()] = sig[(lb + k.to_i64()).to_u64()]
+                out[((num_subfr + sf) * 40 + k.to_i64()).to_u64()] =
+                    sig[(lb + k.to_i64() - int_lag - 1).to_u64()]
+                    + sig[(lb + k.to_i64() - int_lag + 1).to_u64()]
+            }
+        } else {
+            let b = (num_subfr + sf) * 40
+            for k in 0..40 {
+                out[(b + k.to_i64()).to_u64()] =
+                    sig[(lb - int_lag - 1 + k.to_i64()).to_u64()]
+                    + sig[(lb - int_lag + 1 + k.to_i64()).to_u64()]
+            }
+            let l10: f64 = 0.0
+            for j in 0..16 {
+                l10 = l10
+                    + sig[(lb - 9 - int_lag + j.to_i64()).to_u64()]
+                        * fir[j]
+            }
+            sig = synth_fir8(sig, lb - int_lag - 8, lb, 40)
+            let l11: f64 = 0.0
+            for j in 0..16 {
+                l11 = l11
+                    + sig[(lb + 32 - int_lag + j.to_i64()).to_u64()]
+                        * fir[j]
+            }
+            for k in 0..40 {
+                out[(sf * 40 + k.to_i64()).to_u64()] = sig[(lb + k.to_i64()).to_u64()]
+            }
+            out[b.to_u64()] = l10 + sig[(lb + 1).to_u64()]
+            for k in 0..38 {
+                out[(b + 1 + k.to_i64()).to_u64()] = sig[(lb + k.to_i64()).to_u64()]
+                    + sig[(lb + 2 + k.to_i64()).to_u64()]
+            }
+            out[(b + 39).to_u64()] = l11 + sig[(lb + 38).to_u64()]
+        }
+        lb = lb + 40
+        sf = sf + 1
+    }
+    SmplFracLtpOutcome { sig: sig, out: out }
+}
+
+pub struct SmplExcGainOutcome {
+    pub out: Vec<f64>,
+    pub s0: f64,
+    pub s1: f64,
+}
+
+// Per-subframe LTP gain apply over explicit gain state.
+pub fn smpl_exc_gain_apply(
+    sub_len: u64,
+    input: Vec<f64>,
+    s0_in: f64,
+    s1_in: f64,
+    gain: f64,
+) -> SmplExcGainOutcome {
+    let s0 = s0_in
+    let s1 = s1_in
+    if gain != 0.0 {
+        let s5 = s1
+        let s6 = (s5 + s5) + s0
+        let d = s0 - s5
+        let abs_d = std.f64.abs(d)
+        let abs_s6 = std.f64.abs(s6)
+        let mn = abs_d + gain
+        if abs_s6 < mn {
+            mn = abs_s6
+        }
+        let t = d * mn / (abs_d + 1e-12)
+        s1 = (s6 - t) / 3.0
+        s0 = (2.0 * t + s6) / 3.0
+    }
+    let out: Vec<f64> = []
+    for _i in 0..sub_len {
+        out.push(0.0)
+    }
+    if sub_len > 0 {
+        for n in 0..sub_len {
+            out[n] = s0 * input[n]
+        }
+        for n in 0..sub_len {
+            out[n] = out[n] + s1 * input[sub_len + n]
+        }
+    }
+    SmplExcGainOutcome { out: out, s0: s0, s1: s1 }
+}
+
+// Fractional-LTP gain from normalized gain.
+pub fn smpl_ltp_frac_gain(norm_gain: f64) -> f64 {
+    norm_gain * -0.16999998688697815 + 0.3499999940395355
+}
+
+pub struct SmplLtpPredOutcome {
+    pub hist: Vec<f64>,
+    pub pred: Vec<f64>,
+    pub s0: f64,
+    pub s1: f64,
+}
+
+// One 80-sample subframe fractional-LTP prediction.
+pub fn smpl_ltp_subframe_pred(
+    hist: Vec<f64>,
+    hist_pos: i64,
+    lag_f: f64,
+    gain_frac: f64,
+    s0: f64,
+    s1: f64,
+) -> SmplLtpPredOutcome {
+    let frac = smpl_frac_ltp(
+        [lag_f, lag_f], 2, hist, hist_pos - 648, 728,
+    )
+    let applied = smpl_exc_gain_apply(80, frac.out, s0, s1, gain_frac)
+    SmplLtpPredOutcome {
+        hist: frac.sig,
+        pred: applied.out,
+        s0: applied.s0,
+        s1: applied.s1,
+    }
+}
+
+pub struct SmplFrameSynth {
+    pub lpc_state: Vec<f64>,
+    pub ltp_hist: Vec<f64>,
+    pub gst0: f64,
+    pub gst1: f64,
+}
+
+pub fn smpl_frame_synth_default() -> SmplFrameSynth {
+    let lpc_state: Vec<f64> = []
+    for _i in 0..16 {
+        lpc_state.push(0.0)
+    }
+    let ltp_hist: Vec<f64> = []
+    for _i in 0..1112 {
+        ltp_hist.push(0.0)
+    }
+    SmplFrameSynth {
+        lpc_state: lpc_state,
+        ltp_hist: ltp_hist,
+        gst0: 0.0,
+        gst1: 0.0,
+    }
+}
+
+pub struct SmplInternalFrameOutcome {
+    pub state: SmplFrameSynth,
+    pub out: Vec<f64>,
+    pub nlsf: Vec<f64>,
+}
+
+// One 20 ms internal frame: parameters to 320 LB samples.
+pub fn smpl_synth_internal_frame(
+    move st: SmplFrameSynth,
+    tables: SmplSynthTables,
+    grid: u64,
+    stage2: Vec<i64>,
+    prev_nlsf: Vec<f64>,
+    pulses: Vec<i64>,
+    gain_q: Vec<i64>,
+    voiced: bool,
+    lag_subfr: Vec<f64>,
+    norm_gain: f64,
+) -> SmplInternalFrameOutcome {
+    let nlsf = smpl_reconstruct_nlsf(tables, grid, stage2, prev_nlsf)
+    let a = smpl_nlsf2a(nlsf.clone())
+    let ex: Vec<f64> = []
+    for n in 0..320 {
+        let sf = n / 80
+        let gq = if sf < gain_q.len() { gain_q[sf] } else { 0 }
+        ex.push(pulses[n].to_f64() * (smpl_gain_lin(gq) * 80.0))
+    }
+    if voiced {
+        let gain_frac = smpl_ltp_frac_gain(norm_gain)
+        st.gst0 = 0.0
+        st.gst1 = 0.0
+        for sf in 0..4 {
+            let lag = lag_subfr[sf]
+            let int_lag = lag.to_i64()
+            if int_lag <= 0 {
+                let frm = sf * 80
+                for n in 0..80 {
+                    st.ltp_hist[728 + frm + n] = ex[frm + n]
+                }
+            } else {
+                let ex_base = sf * 80
+                let hist_pos = 728 + ex_base
+                if int_lag > 0 && int_lag.to_u64() < 80 {
+                    let n = int_lag.to_u64()
+                    while n < 80 {
+                        ex[ex_base + n] = ex[ex_base + n]
+                            + 0.949999988079071
+                                * ex[ex_base + n - int_lag.to_u64()]
+                        n = n + 1
+                    }
+                }
+                let pred = smpl_ltp_subframe_pred(
+                    st.ltp_hist.clone(),
+                    hist_pos.to_i64(),
+                    lag,
+                    gain_frac,
+                    st.gst0,
+                    st.gst1,
+                )
+                st.ltp_hist = pred.hist
+                st.gst0 = pred.s0
+                st.gst1 = pred.s1
+                for n in 0..80 {
+                    ex[ex_base + n] = ex[ex_base + n] + pred.pred[n]
+                }
+                for n in 0..80 {
+                    st.ltp_hist[hist_pos + n] = ex[ex_base + n]
+                }
+            }
+        }
+    } else {
+        for n in 0..320 {
+            st.ltp_hist[728 + n] = ex[n]
+        }
+    }
+    let synth = smpl_lpc_synthesis(ex, a, st.lpc_state.clone())
+    st.lpc_state = synth.state
+    for i in 0..728 {
+        st.ltp_hist[i] = st.ltp_hist[320 + i]
+    }
+    for i in 1048..1112 {
+        st.ltp_hist[i] = 0.0
+    }
+    SmplInternalFrameOutcome {
+        state: st,
+        out: synth.out,
+        nlsf: nlsf,
+    }
+}

@@ -1,0 +1,98 @@
+namespace parcel11_voip
+
+priv fn synth_test_tables() -> SmplSynthTables {
+    let val: Vec<Vec<f64>> = []
+    for k in 0..16 {
+        let row: Vec<f64> = []
+        for s in 0..8 {
+            row.push((s.to_f64() - 3.5) * 0.01 * (k + 1).to_f64() / 16.0)
+        }
+        val.push(row)
+    }
+    let centroid: Vec<f64> = []
+    for k in 0..16 {
+        centroid.push((k + 1).to_f64() * 3.1415927410125 / 34.0)
+    }
+    let matrix: Vec<Vec<f64>> = []
+    for c in 0..16 {
+        let row: Vec<f64> = []
+        for r in 0..16 {
+            row.push(if c == r { 0.5 } else { 0.01 })
+        }
+        matrix.push(row)
+    }
+    let min_spacing: Vec<f64> = []
+    for _i in 0..17 {
+        min_spacing.push(0.01)
+    }
+    let grid16_w: Vec<f64> = []
+    for k in 0..16 {
+        grid16_w.push((k + 1).to_f64() * 3.1415927410125 / 17.0)
+    }
+    let grid16_matrix: Vec<f64> = []
+    for i in 0..256 {
+        grid16_matrix.push(if i % 17 == 0 { 0.5 } else { 0.001 })
+    }
+    SmplSynthTables {
+        val: val,
+        centroid: centroid,
+        matrix: matrix,
+        min_spacing: min_spacing,
+        grid16_w_other: grid16_w,
+        grid16_alpha: 0.25,
+        grid16_matrix: grid16_matrix,
+    }
+}
+
+test "mlow synth nlsf" {
+    let stage2: Vec<i64> = []
+    for _k in 0..16 {
+        stage2.push(4)
+    }
+    let prev: Vec<f64> = []
+    for k in 0..16 {
+        prev.push((k + 1).to_f64() * 0.18)
+    }
+    let nlsf = smpl_reconstruct_nlsf(
+        synth_test_tables(), 3, stage2.clone(), prev.clone(),
+    )
+    assert nlsf.len() == 16
+    assert nlsf[0] > 0.0 && nlsf[15] < 3.1415927410125
+    let nlsf16 = smpl_reconstruct_nlsf(
+        synth_test_tables(), 16, stage2, prev,
+    )
+    assert nlsf16.len() == 16
+    let a = smpl_nlsf2a(nlsf)
+    assert a.len() == 17 && a[0] == 1.0
+    assert smpl_gain_lin(0) > 0.0
+    assert smpl_ltp_frac_gain(1.0) > 0.17
+    assert smpl_ltp_frac_gain(1.0) < 0.19
+}
+
+test "mlow synth internal frame" {
+    let stage2: Vec<i64> = []
+    for _k in 0..16 {
+        stage2.push(4)
+    }
+    let prev: Vec<f64> = []
+    for k in 0..16 {
+        prev.push((k + 1).to_f64() * 0.18)
+    }
+    let pulses: Vec<i64> = []
+    for i in 0..320 {
+        pulses.push(if i % 40 == 0 { 10 } else { 0 })
+    }
+    let st = smpl_frame_synth_default()
+    let out = smpl_synth_internal_frame(
+        move st, synth_test_tables(), 3, stage2.clone(),
+        prev.clone(), pulses.clone(), [100, 100, 100, 100],
+        false, [0.0, 0.0, 0.0, 0.0], 1.0,
+    )
+    assert out.out.len() == 320 && out.nlsf.len() == 16
+    let out2 = smpl_synth_internal_frame(
+        move out.state, synth_test_tables(), 16, stage2,
+        prev, pulses, [100, 110, 90, 100],
+        true, [40.0, 40.5, 50.0, 0.0], 0.8,
+    )
+    assert out2.out.len() == 320
+}
