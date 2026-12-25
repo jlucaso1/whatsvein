@@ -2346,3 +2346,29 @@ are explicit inputs and the stage-2 walk consumes exactly
 9593 entries. Blob load, the rest of the MLow body and
 live-call proof stay declared out. Parcel 11 remains
 open.
+
+## 2026-12-25 Parcel 11 slice 11s declared: MLow LSF quantizer
+
+Slice 11s appends to parcel 11 after the 11r seal (3629
+checks, P11-0001..P11-3629), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow body with
+one complete oracle file:
+- LSF quantizer (`smpl_lsf_quant.rs`, complete): vector
+  helpers, top-K selection, spectral and Laroia RD
+  weights, min-distance push-apart, VQ_temp Mahalanobis
+  shortlist, the RD beam with stage-2 clamps and
+  alt-refinement, and the non-conditional and conditional
+  entry points over the codebook built in 11r as an
+  explicit input. Float paths ride in f64 where the
+  oracle uses f32, so sealed float checks carry a named
+  tolerance; quantized indices are exact.
+Synthetic codebooks and NLSF/LPC inputs seal the beam;
+the real codebook path is exercised through 11r.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual
+model, analysis front end) and bit-exact MLow
+encode/decode of real frames. This slice does not close
+parcel 11.
