@@ -759,3 +759,38 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11w.py` from
   `oracle/models_11w.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11x coverage (appended after P11-3691)
+
+14 checks appended (P11-3692..P11-3705); parcel 11 total
+3705. This continues the MLow body with the CELP encoder
+state and greedy FCB search of `smpl_celp.rs`.
+
+| Area | Coverage |
+|---|---|
+| Encoder state | C: `Fcb`/`FcbState`/`AcbgParams`/`CelpSubframeOut` shapes, pooled subframe/greedy/search scratch shapes, search-scratch reset/swap/uniqueness. |
+| Encoder new | C: buffer sizing, signature LCG exact, Hanning window, MA9 switch at perc 10, perceptual MA dispatch both branches. |
+| Search helpers | C: abs/sign including zero, check-if-better threshold latch sequence, Phi column offset, non-zero range clamps. |
+| Greedy FCB search | C: main/FEC rates, FEC cap, zero target zeroed vs prior values kept, first pulse with no budget, subframe 40/perc 10, threshold never clears. Pulse positions/signs/counts exact. |
+
+## Out, declared
+
+The delayed-decision beam search (`add_pulse`,
+`smpl_fcb_search_deldec`), ACB/FCB gain quantization,
+`encode_subframe`, the analysis front end,
+decoder/encoder orchestration, and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- State is explicit values; the greedy search takes the
+  caller's prior wnrg/gain values in and returns the
+  outcome, where the oracle mutates through references.
+  Pulses are flat rate-major instead of nested arrays.
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry the named tolerance CELP_TOL
+  (1e-9); pulse positions, signs, counts and signatures
+  are exact.
+- Fixtures are computed by `oracle/seal_11x.py` from
+  `oracle/models_11x.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

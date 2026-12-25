@@ -253,3 +253,14 @@ out; the sealed coverage names it.
   helpers.
 - `mlow_celp_entropy.blood` - entropy/gain table builder
   over explicit state.
+VoIP codec body, slice 11x: MLow CELP encoder state and
+greedy FCB search. The delayed-decision beam, gain
+quantization, `encode_subframe` and the rest of the MLow
+body stay out; the sealed coverage names it.
+- `mlow_celp_encoder.blood` - Fcb/FcbState/AcbgParams/
+  subframe-out shapes, encoder state and pooled scratch,
+  encoder new (signature LCG, Hanning window, MA9
+  switch), perceptual MA dispatch, search leaf helpers.
+- `mlow_celp_greedy.blood` - greedy FCB pulse search
+  over explicit encoder state, per-rate thresholding and
+  signed pulse packing.

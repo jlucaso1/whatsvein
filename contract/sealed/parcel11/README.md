@@ -263,3 +263,13 @@ out; see `coverage.md`.
   `oracle/seal_11w.py` from `oracle/models_11w.py`.
 - `checks/run_11w.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11w.
+# Sealed contract parcel 11 slice 11x
+
+Append-only after P11-3691. MLow CELP encoder state and
+greedy FCB search. The delayed-decision beam, gain
+quantization, `encode_subframe` and the rest of the MLow
+body stay out; see `coverage.md`.
+- `fixtures/voip11x.json` - appended cases computed by
+  `oracle/seal_11x.py` from `oracle/models_11x.py`.
+- `checks/run_11x.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11x.
