@@ -1397,3 +1397,89 @@ VoIP media core (11a, 445 checks) and engine/driver/state pure
 core (11b, 544 checks) integrated: 989 sealed checks, renumbered
 P11-0001 onward with 11a first. Remaining VoIP: client facade,
 group control, transport (DTLS/SCTP/ICE), codecs and real sockets.
+
+## 2026-12-24 Parcel 10 slice 10n declared: node I/O, app-state client, LID-PN client, messaging, extension lifecycle, HTTP pool/streaming, real SQLite
+
+Slice 10n closes the orchestration residues declared out by
+slices 10l and 10m, on the integrated base `a6d8042` (3686
+sealed parcel 10 checks; new checks append after P10-3686).
+The oracle pin is read, not executed. Pure decision models
+with service effects and memory layers carry the client
+orchestration, the same shape as slice 10l: host objects
+(sockets, tasks, timers, handlers) become presence flags,
+ids and explicit millisecond inputs, and assembly/teardown
+stay ordered step plans the host executes. Two pieces are
+real instead of modeled: HTTP pooling/streaming download
+decisions over the slice 10k transport, and a real SQLite
+backend layer over the official Blood `pkg/bsqlite`
+package (single official dependency, no third-party
+transitives, pinned in `package.lock` beside `pkg/tls.io`).
+
+In scope, from the oracle pin:
+
+- Node I/O (`src/client/node_io.rs`): stanza tag vocabulary,
+  connection-critical and ping classification, message-handler
+  reach, inline-processing decision, transport-ack gate,
+  unrecognized-stanza nack gate, interceptor-claim ack
+  settlement, dispatch route table, decrypt outcome and the
+  consecutive-failure desync threshold, frame routing,
+  permit pools (live 64, drain, suspension verdict), idle
+  buffer gap, ack burst cap, outbound-teardown gate,
+  read-loop exit/error taxonomy with disconnect-reason
+  mapping, group-repair window, critical-collection sync
+  plan constants, and server-time offset update.
+- App-state client (`src/client/app_state.rs`): collection
+  set algebra over reservation ranks, sync failure taxonomy
+  with stale-connection and refused-retryable projections,
+  global IQ refusal classification (fatal codes, backoff
+  floor capped at one hour), key-request dedup/timeout/
+  partial-retry schedule and peer finalization, patch-send
+  attempt bound and reservation wait, sync-still-owed,
+  authoritative snapshot discard, unserved snapshot marking,
+  dispatch outcome, and log redaction (fingerprint, JID
+  masking, index-part cap).
+- LID-PN client (`src/client/lid_pn.rs`): learning-source
+  write policy and stale-source timestamp rule, record and
+  batch-record outcomes with migration work, warm-up pending
+  classification, migration sweep completion, identity
+  migration step, namespace swap and pair currency,
+  encryption/DM-wire/recipient resolution decisions, and a
+  mapping-store service effect with a memory layer.
+- Messaging (`src/client/messaging.rs`): raw payload gate,
+  scoped-send admission, burst planning with enqueue-failure
+  alignment, inline burst cap, ack/phash/status-SKDM waiter
+  registration decisions, protocol receipt node plan,
+  chatstate dispatch projection and mailbox bound, receipts
+  active tri-state with forced preservation, edit routing
+  validation and secret-edit classification, unified-session
+  send decision, and a stanza-send service effect with a
+  memory layer.
+- Extension lifecycle (`src/client/extension_lifecycle.rs`):
+  connection scope state machine (open/ready/cancelled/
+  closed with cancellation notification rules), construction
+  states, callback queue pressure policy (ready callbacks
+  shed under overflow, closures lossless), queue shutdown
+  compaction and drain scheduling, callback timeout, and a
+  client-lifecycle service effect with a memory layer.
+- HTTP pooling and streaming download
+  (`http_clients/ureq-client`, `wacore/src/net.rs`): pool
+  bounds (3 idle total, 2 per host, 15 s idle age, 16 KiB
+  buffers), dispatchable latch and resource report, pool
+  admission/eviction/expiry decisions, streaming download
+  reader state with the shared body cap, and
+  `supports_streaming` for the live layer.
+- Real SQLite (`storages/sqlite-storage`): a
+  `BackendIo.Sqlite` layer over `pkg/bsqlite` carrying the
+  slice 10m batch semantics transactionally on oracle-shaped
+  tables (identities, sessions, sender_keys,
+  group_metadata), with the oracle connection defaults
+  (busy timeout 30 s, synchronous NORMAL, 512 KiB cache,
+  foreign keys on) as explicit configuration. The full
+  multi-table store, migrations and reader pool stay out.
+
+Declared out: real sockets/tasks/timers for client
+orchestration, handler bodies (message, notification, iq,
+presence), device-registry guarded-write phases already
+modeled in 10m, VoIP (parcel 11), the full SQLite store
+surface beyond the backend batch tables, proxies and
+HTTP/2.
