@@ -1,0 +1,315 @@
+namespace parcel11_voip
+
+// Opus/CELT range encoder (ec_enc), the exact inverse of
+// RangeDecoder, used by the MLow encoder. Writes range-coded
+// symbols toward the front and raw bits toward the back;
+// done() flushes and merges them, after which bytes() is the
+// finished payload. 32-bit fields ride in u64 masked to 32
+// bits, as in the decoder.
+
+pub struct RangeEncoder {
+    pub buf: Vec<u8>,
+    pub storage: u64,
+    pub end_offs: u64,
+    pub end_window: u64,
+    pub nend_bits: i64,
+    pub nbits_total: i64,
+    pub offs: u64,
+    pub rng: u64,
+    pub val: u64,
+    pub ext: u64,
+    pub rem: i64,
+    pub err: i64,
+}
+
+pub fn range_encoder_new(size: u64) -> RangeEncoder {
+    let buf: Vec<u8> = []
+    for i in 0..size {
+        buf.push(0)
+    }
+    RangeEncoder {
+        buf,
+        storage: size,
+        end_offs: 0,
+        end_window: 0,
+        nend_bits: 0,
+        nbits_total: 33,
+        offs: 0,
+        rng: EC_CODE_TOP,
+        val: 0,
+        ext: 0,
+        rem: -1,
+        err: 0,
+    }
+}
+
+// Start a new stream while retaining the fixed output buffer.
+pub fn range_encoder_reset(mut e: RangeEncoder) {
+    for i in 0..e.buf.len() {
+        e.buf[i] = 0
+    }
+    e.end_offs = 0
+    e.end_window = 0
+    e.nend_bits = 0
+    e.nbits_total = 33
+    e.offs = 0
+    e.rng = EC_CODE_TOP
+    e.val = 0
+    e.ext = 0
+    e.rem = -1
+    e.err = 0
+}
+
+pub fn range_encoder_err(e: RangeEncoder) -> i64 {
+    e.err
+}
+
+priv fn range_encoder_write_byte(mut e: RangeEncoder, b: u64) {
+    if e.offs + e.end_offs < e.storage {
+        e.buf[e.offs] = (b & 255).to_u8()
+        e.offs += 1
+    } else {
+        e.err = -1
+    }
+}
+
+priv fn range_encoder_write_byte_at_end(
+    mut e: RangeEncoder, b: u64) {
+    if e.offs + e.end_offs < e.storage {
+        e.end_offs += 1
+        e.buf[e.storage - e.end_offs] = (b & 255).to_u8()
+    } else {
+        e.err = -1
+    }
+}
+
+priv fn range_encoder_carry_out(mut e: RangeEncoder, c: i64) {
+    if c.to_u64() != EC_SYM_MAX {
+        let carry = c >> 8
+        if e.rem >= 0 {
+            range_encoder_write_byte(
+                mut e, (e.rem + carry).to_u64())
+        }
+        if e.ext > 0 {
+            let sym = ((255 + carry) & 255).to_u64()
+            while true {
+                range_encoder_write_byte(mut e, sym)
+                e.ext -= 1
+                if e.ext == 0 {
+                    break
+                }
+            }
+        }
+        e.rem = c & 255
+    } else {
+        e.ext += 1
+    }
+}
+
+priv fn range_encoder_normalize(mut e: RangeEncoder) {
+    while e.rng <= EC_CODE_BOT {
+        range_encoder_carry_out(
+            mut e, (e.val >> EC_CODE_SHIFT).to_i64())
+        e.val = (e.val << EC_SYM_BITS) & (EC_CODE_TOP - 1)
+        e.rng = e.rng << EC_SYM_BITS
+        e.nbits_total += 8
+    }
+}
+
+pub fn range_encoder_encode(
+    mut e: RangeEncoder, fl: u64, fh: u64, ft: u64) {
+    if ft == 0 {
+        e.err = -1
+        return
+    }
+    let r = e.rng / ft
+    if fl > 0 {
+        e.val = ec_mask32(e.val
+            + ec_mask32(e.rng + 4294967296
+                - ec_mask32(r * (ft - fl))))
+        e.rng = ec_mask32(r * (fh - fl))
+    } else {
+        e.rng = ec_mask32(e.rng + 4294967296
+            - ec_mask32(r * (ft - fh)))
+    }
+    range_encoder_normalize(mut e)
+}
+
+pub fn range_encoder_bit_logp(
+    mut e: RangeEncoder, val: i64, logp: u64) {
+    let r = e.rng
+    let l = e.val
+    let s = r >> logp
+    let r2 = r - s
+    if val != 0 {
+        e.val = ec_mask32(l + r2)
+        e.rng = s
+    } else {
+        e.rng = r2
+    }
+    range_encoder_normalize(mut e)
+}
+
+pub fn range_encoder_encode_icdf(
+    mut e: RangeEncoder, s: i64, icdf: [u8], ftb: u64) {
+    let r = e.rng >> ftb
+    if s > 0 {
+        let prev = icdf[(s - 1).to_u64()].to_u64()
+        let cur = icdf[s.to_u64()].to_u64()
+        e.val = ec_mask32(e.val
+            + ec_mask32(e.rng + 4294967296
+                - ec_mask32(r * prev)))
+        e.rng = ec_mask32(r
+            * ((prev + 256 - cur) & 255))
+    } else {
+        e.rng = ec_mask32(e.rng + 4294967296
+            - ec_mask32(r * icdf[s.to_u64()].to_u64()))
+    }
+    range_encoder_normalize(mut e)
+}
+
+// Inverse of decode_cdf: encode symbol s against a u16
+// cumulative CDF carried as u64 entries.
+pub fn range_encoder_encode_cdf(
+    mut e: RangeEncoder, s: i64, cdf: [u64]) {
+    let n = cdf.len()
+    if n < 2 || s < 0 || (s + 1).to_u64() >= n {
+        e.err = -1
+        return
+    }
+    let base = cdf[0]
+    if cdf[n - 1] <= base {
+        e.err = -1
+        return
+    }
+    let ft = cdf[n - 1] - base
+    range_encoder_encode(mut e, cdf[s.to_u64()] - base,
+        cdf[(s + 1).to_u64()] - base, ft)
+}
+
+// encode_cdf against a length-n window of base starting at
+// start. Out-of-range positions read 0.
+pub fn range_encoder_encode_cdf_window(
+    mut e: RangeEncoder, s: i64, base: [u64],
+    start: u64, n: u64) {
+    if n < 2 || s < 0 || (s + 1).to_u64() >= n {
+        e.err = -1
+        return
+    }
+    let window: Vec<u64> = []
+    for i in 0..n {
+        if start + i < base.len() {
+            window.push(base[start + i])
+        } else {
+            window.push(0)
+        }
+    }
+    range_encoder_encode_cdf(mut e, s, window)
+}
+
+// Raw n bits toward the back of the buffer.
+pub fn range_encoder_bits_n(
+    mut e: RangeEncoder, fl: u64, n: u64) {
+    let window = e.end_window
+    let used = e.nend_bits
+    if used + n.to_i64() > 32 {
+        while true {
+            range_encoder_write_byte_at_end(
+                mut e, window & EC_SYM_MAX)
+            window = window >> EC_SYM_BITS
+            used -= 8
+            if used < 8 {
+                break
+            }
+        }
+    }
+    window = ec_mask32(window | (fl << used.to_u64()))
+    used += n.to_i64()
+    e.end_window = window
+    e.nend_bits = used
+    e.nbits_total += n.to_i64()
+}
+
+pub fn range_encoder_encode_uint(
+    mut e: RangeEncoder, fl: u64, ft0: u64) {
+    let ft = ft0 - 1
+    let ftb = ec_ilog(ft)
+    if ftb > 8 {
+        let shift = (ftb - 8).to_u64()
+        let t = (ft >> shift) + 1
+        range_encoder_encode(
+            mut e, fl >> shift, (fl >> shift) + 1, t)
+        range_encoder_bits_n(
+            mut e, fl & ((1 << shift) - 1), shift)
+    } else {
+        range_encoder_encode(mut e, fl, fl + 1, ft + 1)
+    }
+}
+
+// Inverse of decode_raw_symbol.
+pub fn range_encoder_encode_raw_symbol(
+    mut e: RangeEncoder, sym: u64, nbits: u64) {
+    range_encoder_encode(mut e, sym, sym + 1, 1 << nbits)
+}
+
+// Inverse of decode_64_fine_sym.
+pub fn range_encoder_encode_64_fine_sym(
+    mut e: RangeEncoder, sym: i64) {
+    range_encoder_encode(
+        mut e, sym.to_u64(), sym.to_u64() + 1, 64)
+}
+
+// Flush the range coder and merge the back raw-bit stream.
+pub fn range_encoder_done(mut e: RangeEncoder) {
+    let l = 32 - ec_ilog(e.rng)
+    let msk = (EC_CODE_TOP - 1) >> l.to_u64()
+    let end = ec_mask32(e.val + msk) ^ (ec_mask32(e.val + msk) & msk)
+    if (end | msk) >= ec_mask32(e.val + e.rng) {
+        l += 1
+        msk = msk >> 1
+        end = ec_mask32(e.val + msk) ^ (ec_mask32(e.val + msk) & msk)
+    }
+    while l > 0 {
+        range_encoder_carry_out(
+            mut e, (end >> EC_CODE_SHIFT).to_i64())
+        end = (end << EC_SYM_BITS) & (EC_CODE_TOP - 1)
+        l -= 8
+    }
+    if e.rem >= 0 || e.ext > 0 {
+        range_encoder_carry_out(mut e, 0)
+    }
+    let window = e.end_window
+    let used = e.nend_bits
+    while used >= 8 {
+        range_encoder_write_byte_at_end(
+            mut e, window & EC_SYM_MAX)
+        window = window >> EC_SYM_BITS
+        used -= 8
+    }
+    if e.err == 0 {
+        let i = e.offs
+        while i < e.storage - e.end_offs {
+            e.buf[i] = 0
+            i += 1
+        }
+        if used > 0 {
+            if e.end_offs >= e.storage - e.offs {
+                e.err = -1
+            } else {
+                let at = e.storage - e.end_offs - 1
+                e.buf[at] = e.buf[at] | (window & 255).to_u8()
+            }
+        }
+    }
+}
+
+pub fn range_encoder_bytes(e: RangeEncoder) -> Vec<u8> {
+    e.buf.clone()
+}
+
+// Meaningful body length: front (range) bytes + back (raw-bit)
+// bytes. The smpl encode path issues no back-bit ops, so this
+// is just the front length there.
+pub fn range_encoder_consumed_len(e: RangeEncoder) -> u64 {
+    e.offs + e.end_offs
+}

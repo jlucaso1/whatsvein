@@ -417,3 +417,50 @@ inbound tally by demux kind with oracle log line, goodbye
 decision. Datagram service effect with memory layer and
 live UDP helpers over `std.sys.Net`; loopback exchange in
 candidate tests where the host permits UDP bind.
+
+# Parcel 11 slice 11e: Opus/MLow codec core
+
+Append-only after P11-1929. Standard Opus is foreign (libopus
+behind the platform seam); MLow is the oracle's own codec.
+Slice 11a packet shape, escape translation, formats and probe
+are not duplicated.
+
+- MLow TOC: every byte's smpl fields (SID, VAD, internal rate,
+  frame duration {10,20,60,120} ms, FEC as vad&&bit1, active
+  as vad||bit1, low-rate, stereo) and the CELT-escape duration
+  reading {3,5,10,20} ms from bits 3:2, not RFC 6716.
+- Frame decision: empty, standard-Opus escape, SID before the
+  operating-point guard, off-point rate then duration, active
+  with internal-frame count and subframe geometry; declared
+  samples always at 16 kHz output; silence/concealment sizing
+  clamped to [1,1920]; endpoint validity storage..storage+4.
+- SplitRed depacketization with typed errors, redundant blocks
+  in header order and the main frame last; multiframe
+  envelope detection before TOC, split with padding and
+  two-byte lengths, typed errors, declared-total ceiling
+  1920 refused whole before decoding.
+- Range coder: complete ec_enc/ec_dec as explicit state;
+  CDF (plain, window, little-endian), icdf, raw symbol,
+  64-fine, bit_logp, uint and back-bits primitives; encoder
+  bytes and decoder symbols bit-exact on mixed scripts;
+  degenerate tables and buffer overflow set the error flag.
+- Decoder state: redundancy by payload type, report reset per
+  decode and drain-on-take, routing transcript across RED,
+  multiframe, SID, off-point and active bodies, malformed
+  concealment with counters, reset clearing only the sticky
+  error (and body history, out of scope).
+- Encoder decisions: exactly 960 samples or FrameLength,
+  sanitize NaN/clamp, i16 normalization, VAD i16 conversion,
+  speech threshold Q8 > 12, DTX hangover 60 ms spending
+  20 ms per inactive internal frame, TOC 0x50/0x12/0x10,
+  pulse geometry by coded activity.
+- Foreign Opus: 16 kHz mono, Voip versus LowDelay+wideband
+  escape construction, 24 kbit/s, complexity 5, DTX on,
+  960-sample frames, 1275-byte packet cap, 1920-sample decode
+  ceiling, frame-size validation, silence concealment, error
+  mapping onto the foreign seam, service effect with memory
+  layer. libopus itself stays platform-supplied.
+
+Declared out: MLow analysis/synthesis body and bit-exact
+encode/decode of real frames; see coverage.md for the
+remaining oracle lines by file.

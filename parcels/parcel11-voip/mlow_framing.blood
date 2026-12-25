@@ -1,0 +1,274 @@
+namespace parcel11_voip
+
+// MLow wire framing around the codec body: SplitRed redundancy
+// depacketization and the multiframe envelope split. Neither is
+// the video FlexFEC of slice 11a; these carry whole MLow frames.
+
+@derive(Copy, Eq)
+pub enum RedError {
+    PktSizeZero,
+    HeaderTooShort,
+    RedundantTooShort,
+    MainTooShort,
+}
+
+pub fn RedError.code(e: RedError) -> str {
+    match e {
+        RedError.PktSizeZero => "PktSizeZero",
+        RedError.HeaderTooShort => "HeaderTooShort",
+        RedError.RedundantTooShort => "RedundantTooShort",
+        RedError.MainTooShort => "MainTooShort",
+    }
+}
+
+// One frame extracted from a SplitRed payload: raw MLow frame
+// bytes (TOC + body) plus RED metadata.
+pub struct RedFrame {
+    pub data: Vec<u8>,
+    pub time_code: u64,
+    pub is_main: bool,
+}
+
+pub struct RedOutcome {
+    pub error: Option<RedError>,
+    pub frames: Vec<RedFrame>,
+}
+
+priv fn red_fail(e: RedError) -> RedOutcome {
+    RedOutcome { error: Option.Some(e), frames: [] }
+}
+
+// Parse a SplitRed RED packet into its frames (redundant blocks
+// in header order, then the main frame last). The payload type
+// selects this, not the redundancy level: a level of zero still
+// gets a single 0x00 marker byte and then the frame. Only call
+// when RED was negotiated; a bare MLow frame would be misparsed.
+// On-wire: [red_hdr[0..N] (2B each)][main_marker (1B)]
+// [red_payloads][main_payload]. red_hdr[i]: byte0 =
+// 0x80 | (time_code & 0x7f), byte1 = payload size. main_marker:
+// high bit clear, low 7 bits = main time offset. Not RFC 2198.
+pub fn depack_split_red(p: [u8]) -> RedOutcome {
+    let n = p.len()
+    if n == 0 {
+        return red_fail(RedError.PktSizeZero)
+    }
+    let codes: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let cur: u64 = 0
+    let rem = n
+    while true {
+        if rem == 0 {
+            return red_fail(RedError.HeaderTooShort)
+        }
+        let b0 = p[cur]
+        if b0 < 128 {
+            // Main marker terminates the header run.
+            if rem <= 1 {
+                return red_fail(RedError.MainTooShort)
+            }
+            break
+        }
+        if rem <= 2 {
+            return red_fail(RedError.RedundantTooShort)
+        }
+        let size = p[cur + 1].to_u64()
+        if size + 2 >= rem {
+            return red_fail(RedError.RedundantTooShort)
+        }
+        codes.push((b0 & 127).to_u64())
+        sizes.push(size)
+        cur += 2
+        rem -= size + 2
+    }
+    let main_code = (p[cur] & 127).to_u64()
+    cur += 1
+    let frames: Vec<RedFrame> = []
+    for i in 0..codes.len() {
+        let data: Vec<u8> = []
+        for j in 0..sizes[i] {
+            data.push(p[cur + j])
+        }
+        frames.push(RedFrame {
+            data, time_code: codes[i], is_main: false,
+        })
+        cur += sizes[i]
+    }
+    let main_size = rem - 1
+    let main_data: Vec<u8> = []
+    for j in 0..main_size {
+        main_data.push(p[cur + j])
+    }
+    frames.push(RedFrame {
+        data: main_data, time_code: main_code, is_main: true,
+    })
+    RedOutcome { error: Option.None, frames }
+}
+
+// MLow's multiframe envelope: several complete MLow packets in
+// one RTP payload, how the real client reaches 120 ms (two
+// 60 ms blocks). The indicator (b & 0xC0) != 0xC0 &&
+// (b & 0x82) == 0x82 is unreachable as a real TOC: bit7 is SID
+// and bit1 is FEC, and a SID frame never carries FEC.
+
+pub const MLOW_MULTIFRAME_MAX_FRAMES: u64 = 18
+
+@derive(Copy, Eq)
+pub enum MultiframeError {
+    Truncated,
+    BadFrameCount(u64),
+    LengthOverrun,
+    EmptySubFrame,
+}
+
+pub fn MultiframeError.code(e: MultiframeError) -> str {
+    match e {
+        MultiframeError.Truncated => "Truncated",
+        MultiframeError.BadFrameCount(_) => "BadFrameCount",
+        MultiframeError.LengthOverrun => "LengthOverrun",
+        MultiframeError.EmptySubFrame => "EmptySubFrame",
+    }
+}
+
+pub fn MultiframeError.message(e: MultiframeError) -> str {
+    match e {
+        MultiframeError.Truncated =>
+            "the envelope ended before its header did",
+        MultiframeError.BadFrameCount(n) =>
+            "frame count ${n} is outside 1..=18",
+        MultiframeError.LengthOverrun =>
+            "a declared frame length runs past the end of the envelope",
+        MultiframeError.EmptySubFrame => "a sub-frame is empty",
+    }
+}
+
+// Checked before the TOC is interpreted: under the TOC grammar
+// these bytes read as a SID and would be silenced. Two bytes
+// minimum: the indicator and the count.
+pub fn is_multiframe(payload: [u8]) -> bool {
+    payload.len() >= 2 && payload[0] & 192 != 192
+        && payload[0] & 130 == 130
+}
+
+pub struct MultiframeOutcome {
+    pub error: Option<MultiframeError>,
+    pub frames: Vec<Vec<u8>>,
+}
+
+priv fn multiframe_fail(e: MultiframeError) -> MultiframeOutcome {
+    MultiframeOutcome { error: Option.Some(e), frames: [] }
+}
+
+// Split one envelope into the complete MLow packets it carries,
+// in transmission order. The envelope's RTP timestamp belongs to
+// the last sub-frame and the earlier ones run backwards from
+// it, so array order is time order.
+pub fn split_multiframe(payload: [u8]) -> MultiframeOutcome {
+    if payload.len() < 2 {
+        return multiframe_fail(MultiframeError.Truncated)
+    }
+    let count_byte = payload[1]
+    let frames = (count_byte & 63).to_u64()
+    if frames == 0 || frames > MLOW_MULTIFRAME_MAX_FRAMES {
+        return multiframe_fail(
+            MultiframeError.BadFrameCount(frames))
+    }
+    let offset: u64 = 2
+    // Opus padding: a run of 255s, then a final byte giving the
+    // remaining padding length. Only the accounting matters.
+    let padding: u64 = 0
+    if count_byte & 64 != 0 {
+        while true {
+            if offset >= payload.len() {
+                return multiframe_fail(MultiframeError.Truncated)
+            }
+            let byte = payload[offset]
+            offset += 1
+            if byte == 255 {
+                padding += 254
+            } else {
+                padding += byte.to_u64()
+                break
+            }
+        }
+    }
+    // One explicit length per frame except the last, which
+    // takes whatever is left. Same one-or-two byte encoding
+    // standard Opus uses.
+    let lengths: Vec<u64> = []
+    let declared: u64 = 0
+    let i: u64 = 0
+    while i + 1 < frames {
+        if offset >= payload.len() {
+            return multiframe_fail(MultiframeError.Truncated)
+        }
+        let first = payload[offset]
+        let length: u64 = 0
+        if first < 252 {
+            offset += 1
+            length = first.to_u64()
+        } else {
+            if offset + 1 >= payload.len() {
+                return multiframe_fail(MultiframeError.Truncated)
+            }
+            length = first.to_u64()
+                + payload[offset + 1].to_u64() * 4
+            offset += 2
+        }
+        lengths.push(length)
+        declared += length
+        i += 1
+    }
+    let rest = payload.len() - offset
+    if rest < padding {
+        return multiframe_fail(MultiframeError.LengthOverrun)
+    }
+    let bodies = rest - padding
+    if bodies < declared {
+        return multiframe_fail(MultiframeError.LengthOverrun)
+    }
+    let last = bodies - declared
+    if last == 0 {
+        return multiframe_fail(MultiframeError.EmptySubFrame)
+    }
+    lengths.push(last)
+    let out: Vec<Vec<u8>> = []
+    let cursor = offset
+    for k in 0..lengths.len() {
+        if lengths[k] == 0 {
+            return multiframe_fail(MultiframeError.EmptySubFrame)
+        }
+        if cursor + lengths[k] > payload.len() {
+            return multiframe_fail(MultiframeError.LengthOverrun)
+        }
+        let frame: Vec<u8> = []
+        for j in 0..lengths[k] {
+            frame.push(payload[cursor + j])
+        }
+        out.push(frame)
+        cursor += lengths[k]
+    }
+    MultiframeOutcome { error: Option.None, frames: out }
+}
+
+// Declared samples an envelope totals, each sub-frame clamped
+// the way silence sizing clamps, and whether the packet is
+// accepted at all: refuse before decoding anything when the
+// total passes the 120 ms ceiling, never half-decode.
+pub fn mlow_multiframe_declared_samps(
+    frames: Vec<Vec<u8>>) -> u64 {
+    let declared: u64 = 0
+    for frame in frames {
+        let ms = if frame.len() > 0 {
+            parse_mlow_toc(frame[0]).frame_ms
+        } else {
+            0
+        }
+        declared += mlow_silence_samps(
+            MLOW_OUTPUT_SAMPLES_PER_MS * ms)
+    }
+    declared
+}
+
+pub fn mlow_multiframe_accepted(declared: u64) -> bool {
+    declared > 0 && declared <= MLOW_MAX_PACKET_SAMPS
+}

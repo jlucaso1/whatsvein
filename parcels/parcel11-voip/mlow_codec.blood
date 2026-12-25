@@ -1,0 +1,475 @@
+namespace parcel11_voip
+
+// MLow encoder/decoder state shell: the decisions around the
+// analysis/synthesis body (declared out), exactly as the
+// oracle's MlowEncoder/MlowDecoder make them. Cross-frame
+// predictor and synthesis history are body state and stay out;
+// what is modeled is routing, concealment, reporting, reset
+// and validation, which is what callers observe.
+
+// Why an MLow encode call failed. FrameLength is a caller bug;
+// BufferOverflow is an internal limit the next frame may not hit.
+@derive(Copy, Eq)
+pub enum MlowError {
+    FrameLength(u64, u64),
+    BufferOverflow,
+}
+
+pub fn MlowError.code(e: MlowError) -> str {
+    match e {
+        MlowError.FrameLength(_, _) => "FrameLength",
+        MlowError.BufferOverflow => "BufferOverflow",
+    }
+}
+
+pub fn MlowError.message(e: MlowError) -> str {
+    match e {
+        MlowError.FrameLength(expected, got) =>
+            "mlow encode: expected ${expected} samples (60 ms @16 kHz), got ${got}",
+        MlowError.BufferOverflow =>
+            "mlow encode: range-encoder buffer overflow",
+    }
+}
+
+// Exactly one 60 ms frame, 960 samples at 16 kHz, mono. A
+// frame-length error leaves codec state and output unchanged.
+pub fn mlow_encoder_validate_frame(len: u64) -> Option<MlowError> {
+    if len != MLOW_FRAME_SAMPLES {
+        Option.Some(MlowError.FrameLength(MLOW_FRAME_SAMPLES, len))
+    } else {
+        Option.None
+    }
+}
+
+// Sanitize one normalized sample: NaN to 0, clamp to [-1, 1]
+// (the LPC analysis degenerates on non-finite input).
+pub fn mlow_sanitize_sample(s: f64) -> f64 {
+    if s != s {
+        return 0.0
+    }
+    if s < -1.0 {
+        return -1.0
+    }
+    if s > 1.0 {
+        return 1.0
+    }
+    s
+}
+
+// i16 input normalization: sample / 32768.
+pub fn mlow_i16_normalize(s: i64) -> f64 {
+    s.to_f64() / 32768.0
+}
+
+// The VAD's i16 view of normalized input:
+// round(s * 32768) clamped to the i16 range, halves away from
+// zero as the oracle's float round does.
+pub fn mlow_sample_to_vad_i16(s: f64) -> i64 {
+    let scaled = s * 32768.0
+    let rounded = if scaled >= 0.0 {
+        (scaled + 0.5).to_i64()
+    } else {
+        (scaled - 0.5).to_i64()
+    }
+    if rounded < -32768 {
+        return -32768
+    }
+    if rounded > 32767 {
+        return 32767
+    }
+    rounded
+}
+
+// Speech-activity threshold, Q8: an internal frame is active
+// when its speech-activity probability exceeds 12/256.
+pub const MLOW_VAD_DTX_THRESHOLD_Q8: i64 = 12
+pub const MLOW_VAD_HANGOVER_MS: i64 = 60
+
+pub fn mlow_vad_frame_active(sa_q8: i64) -> bool {
+    sa_q8 > MLOW_VAD_DTX_THRESHOLD_Q8
+}
+
+// Per-packet DTX hangover. Starts full, so a first silent
+// packet is still coded active through the hangover.
+@derive(Copy)
+pub struct MlowVadHangover {
+    pub remaining_ms: i64,
+    pub hangover_ms: i64,
+}
+
+pub fn mlow_vad_hangover_new() -> MlowVadHangover {
+    MlowVadHangover {
+        remaining_ms: MLOW_VAD_HANGOVER_MS,
+        hangover_ms: MLOW_VAD_HANGOVER_MS,
+    }
+}
+
+@derive(Copy)
+pub struct MlowVadPacket {
+    pub coded_as_active_voice: bool,
+    pub speech_detected: bool,
+}
+
+// One 60 ms packet: three internal frames, each active or not
+// by the threshold above. An active frame refills the
+// hangover; an inactive one inside it is promoted to hangover
+// and spends 20 ms of it.
+pub fn mlow_vad_hangover_packet(
+    mut state: MlowVadHangover, active: [bool]) -> MlowVadPacket {
+    let coded = false
+    let speech = false
+    for i in 0..3 {
+        let is_active = i < active.len() && active[i]
+        let promoted = false
+        if is_active {
+            state.remaining_ms = state.hangover_ms
+            speech = true
+            promoted = true
+        } else if state.remaining_ms > 0 {
+            promoted = true
+            state.remaining_ms -= 20
+        }
+        if promoted {
+            coded = true
+        }
+    }
+    MlowVadPacket {
+        coded_as_active_voice: coded,
+        speech_detected: speech,
+    }
+}
+
+// The encoder TOC for a 60 ms 16 kHz config-0 frame: speech
+// 0x50, hangover-only active 0x12, settled noise floor coded
+// inactive 0x10. No SID is ever emitted by this encoder.
+pub fn mlow_encoder_toc(
+    speech_detected: bool, coded_as_active_voice: bool) -> u8 {
+    if speech_detected {
+        return 80
+    }
+    if coded_as_active_voice {
+        return 18
+    }
+    16
+}
+
+// Pulse geometry follows coded activity: p4 is 1 for an active
+// frame (160 pulse capacity) and 0 for background noise (80).
+pub fn mlow_pulse_geometry(coded_as_active_voice: bool)
+    -> (u64, u64) {
+    if coded_as_active_voice {
+        (1, 160)
+    } else {
+        (0, 80)
+    }
+}
+
+// What one decode call did with the packet it was given.
+// Counts, not flags: one packet can chain several internal
+// frames, and a multiframe envelope several packets.
+@derive(Copy)
+pub struct MlowFrameReport {
+    pub decoded: u64,
+    pub concealed: u64,
+    pub off_point: u64,
+    pub inactive_or_sid: u64,
+}
+
+pub fn mlow_frame_report_new() -> MlowFrameReport {
+    MlowFrameReport {
+        decoded: 0, concealed: 0, off_point: 0,
+        inactive_or_sid: 0,
+    }
+}
+
+priv fn mlow_report_bump(value: u64, by: u64) -> u64 {
+    let total = value + by
+    if total > 255 {
+        255
+    } else {
+        total
+    }
+}
+
+pub struct MlowDecoderState {
+    pub redundancy: i64,
+    pub had_error: bool,
+    pub dropped_unsupported: u64,
+    pub malformed: u64,
+    pub report: MlowFrameReport,
+    // Samples the last packet declared, from its TOC, which is
+    // not always what decode returned.
+    pub last_packet_samps: u64,
+}
+
+pub fn mlow_decoder_new() -> MlowDecoderState {
+    MlowDecoderState {
+        redundancy: 0,
+        had_error: false,
+        dropped_unsupported: 0,
+        malformed: 0,
+        report: mlow_frame_report_new(),
+        last_packet_samps: MLOW_FRAME_SAMPLES,
+    }
+}
+
+// Negotiated RED redundancy level: 0 is bare frames. The
+// engine sets 1 exactly on the redundancy payload type.
+pub fn mlow_decoder_set_redundancy(
+    mut state: MlowDecoderState, n: i64) {
+    state.redundancy = n
+}
+
+pub fn mlow_redundancy_for_payload_type(
+    payload_type: u64) -> i64 {
+    if payload_type == RTP_PAYLOAD_TYPE_MLOW_RED {
+        1
+    } else {
+        0
+    }
+}
+
+// Clear cross-frame state at a stream discontinuity. The
+// oracle clears synthesis history and the sticky error only:
+// redundancy, counters, report and declared samples survive.
+pub fn mlow_decoder_reset(mut state: MlowDecoderState) {
+    state.had_error = false
+}
+
+// Take what the last decode did, clearing it, so a caller that
+// forgets to drain cannot accumulate one packet's verdict into
+// the next.
+pub fn mlow_decoder_take_frame_report(
+    mut state: MlowDecoderState) -> MlowFrameReport {
+    let report = state.report
+    state.report = mlow_frame_report_new()
+    report
+}
+
+@derive(Copy, Eq)
+pub enum MlowDecodeKind {
+    EmptyConceal,
+    RedConceal,
+    MultiframeConceal,
+    Multiframe,
+    StdOpus,
+    Sid,
+    OffPoint,
+    Active,
+}
+
+pub fn MlowDecodeKind.code(kind: MlowDecodeKind) -> str {
+    match kind {
+        MlowDecodeKind.EmptyConceal => "EmptyConceal",
+        MlowDecodeKind.RedConceal => "RedConceal",
+        MlowDecodeKind.MultiframeConceal => "MultiframeConceal",
+        MlowDecodeKind.Multiframe => "Multiframe",
+        MlowDecodeKind.StdOpus => "StdOpus",
+        MlowDecodeKind.Sid => "Sid",
+        MlowDecodeKind.OffPoint => "OffPoint",
+        MlowDecodeKind.Active => "Active",
+    }
+}
+
+// Routing plan for one payload. `frames` are the bodies still
+// to run through the active decode (empty when the packet is
+// fully decided here); `output_samps` counts the decided
+// silence plus, for active bodies, their declared output.
+pub struct MlowDecodePlan {
+    pub kind: MlowDecodeKind,
+    pub output_samps: u64,
+    pub frames: Vec<Vec<u8>>,
+    pub internal_frames: u64,
+}
+
+priv fn mlow_plan_frame(
+    mut state: MlowDecoderState, frame: [u8]) -> MlowDecodePlan {
+    let decision = mlow_frame_decision(frame)
+    if decision.route != MlowFrameRoute.Empty {
+        state.last_packet_samps = decision.declared_samps
+    }
+    match decision.route {
+        MlowFrameRoute.Empty => {
+            state.report.concealed =
+                mlow_report_bump(state.report.concealed, 1)
+            MlowDecodePlan {
+                kind: MlowDecodeKind.EmptyConceal,
+                output_samps: MLOW_FRAME_SAMPLES,
+                frames: [], internal_frames: 0,
+            }
+        }
+        MlowFrameRoute.StdOpus => {
+            state.report.off_point =
+                mlow_report_bump(state.report.off_point, 1)
+            MlowDecodePlan {
+                kind: MlowDecodeKind.StdOpus,
+                output_samps: decision.output_samps,
+                frames: [], internal_frames: 0,
+            }
+        }
+        MlowFrameRoute.Sid => {
+            state.report.inactive_or_sid =
+                mlow_report_bump(state.report.inactive_or_sid, 1)
+            MlowDecodePlan {
+                kind: MlowDecodeKind.Sid,
+                output_samps: decision.output_samps,
+                frames: [], internal_frames: 0,
+            }
+        }
+        MlowFrameRoute.OffPointRate => {
+            state.dropped_unsupported += 1
+            state.report.off_point =
+                mlow_report_bump(state.report.off_point, 1)
+            MlowDecodePlan {
+                kind: MlowDecodeKind.OffPoint,
+                output_samps: decision.output_samps,
+                frames: [], internal_frames: 0,
+            }
+        }
+        MlowFrameRoute.OffPointFrameMs => {
+            state.dropped_unsupported += 1
+            state.report.off_point =
+                mlow_report_bump(state.report.off_point, 1)
+            MlowDecodePlan {
+                kind: MlowDecodeKind.OffPoint,
+                output_samps: decision.output_samps,
+                frames: [], internal_frames: 0,
+            }
+        }
+        MlowFrameRoute.Active => {
+            let owned: Vec<u8> = []
+            for b in frame {
+                owned.push(b)
+            }
+            MlowDecodePlan {
+                kind: MlowDecodeKind.Active,
+                output_samps: decision.output_samps,
+                frames: [owned],
+                internal_frames: decision.internal_frames,
+            }
+        }
+    }
+}
+
+priv fn mlow_plan_inner(
+    mut state: MlowDecoderState, payload: [u8]) -> MlowDecodePlan {
+    // Envelope before TOC: under the TOC grammar its first
+    // byte reads as a SID and would be silenced whole.
+    if is_multiframe(payload) {
+        let split = split_multiframe(payload)
+        match split.error {
+            Option.Some(_) => {
+                state.malformed += 1
+                state.report.concealed =
+                    mlow_report_bump(state.report.concealed, 1)
+                state.last_packet_samps = MLOW_FRAME_SAMPLES
+                return MlowDecodePlan {
+                    kind: MlowDecodeKind.MultiframeConceal,
+                    output_samps: MLOW_FRAME_SAMPLES,
+                    frames: [], internal_frames: 0,
+                }
+            }
+            Option.None => {}
+        }
+        let declared =
+            mlow_multiframe_declared_samps(split.frames.clone())
+        if !mlow_multiframe_accepted(declared) {
+            state.malformed += 1
+            state.report.concealed =
+                mlow_report_bump(state.report.concealed, 1)
+            state.last_packet_samps = MLOW_FRAME_SAMPLES
+            return MlowDecodePlan {
+                kind: MlowDecodeKind.MultiframeConceal,
+                output_samps: MLOW_FRAME_SAMPLES,
+                frames: [], internal_frames: 0,
+            }
+        }
+        let output: u64 = 0
+        let active_frames: Vec<Vec<u8>> = []
+        let internal: u64 = 0
+        for frame in split.frames {
+            let sub = mlow_plan_frame(mut state, frame)
+            output += sub.output_samps
+            internal += sub.internal_frames
+            for body in sub.frames {
+                active_frames.push(body.clone())
+            }
+        }
+        // The cushion sizes to the whole envelope, not to one
+        // sub-frame.
+        state.last_packet_samps = declared
+        return MlowDecodePlan {
+            kind: MlowDecodeKind.Multiframe,
+            output_samps: output,
+            frames: active_frames,
+            internal_frames: internal,
+        }
+    }
+    mlow_plan_frame(mut state, payload)
+}
+
+// Route one RTP payload. The report resets at the top of every
+// decode, as in the oracle.
+pub fn mlow_decoder_decode_plan(
+    mut state: MlowDecoderState, payload: [u8]) -> MlowDecodePlan {
+    state.report = mlow_frame_report_new()
+    if payload.len() == 0 {
+        state.report.concealed =
+            mlow_report_bump(state.report.concealed, 1)
+        return MlowDecodePlan {
+            kind: MlowDecodeKind.EmptyConceal,
+            output_samps: MLOW_FRAME_SAMPLES,
+            frames: [], internal_frames: 0,
+        }
+    }
+    if state.redundancy > 0 {
+        let depacked = depack_split_red(payload)
+        match depacked.error {
+            Option.Some(_) => {
+                state.report.concealed =
+                    mlow_report_bump(state.report.concealed, 1)
+                return MlowDecodePlan {
+                    kind: MlowDecodeKind.RedConceal,
+                    output_samps: MLOW_FRAME_SAMPLES,
+                    frames: [], internal_frames: 0,
+                }
+            }
+            Option.None => {}
+        }
+        // The main (current) frame is last, and it may itself
+        // be a multiframe envelope.
+        let main = depacked.frames[depacked.frames.len() - 1]
+        return mlow_plan_inner(mut state, main.data.clone())
+    }
+    mlow_plan_inner(mut state, payload)
+}
+
+// Settle one active body after its range decode: the endpoint
+// check is the only corruption signal, and a body that fails
+// it is concealed as a lost frame with state rolled back
+// (body state, declared out). Returns samples emitted.
+pub fn mlow_decoder_active_outcome(
+    mut state: MlowDecoderState, internal_frames: u64,
+    storage: u64, consumed: u64, range_err: i64) -> u64 {
+    let output = internal_frames * MLOW_INTERNAL_FRAME_SAMPLES
+    if !mlow_endpoint_is_valid(storage, consumed)
+        || range_err != 0 {
+        if range_err != 0 {
+            state.had_error = true
+        }
+        state.malformed += 1
+        state.report.concealed =
+            mlow_report_bump(state.report.concealed, 1)
+        return output
+    }
+    state.report.decoded =
+        mlow_report_bump(state.report.decoded, internal_frames)
+    output
+}
+
+// Concealment (PLC) for a lost packet: silence of the declared
+// duration, clamped, never a fixed slot that would run a run
+// of short frames at multiples of real time.
+pub fn mlow_conceal_samps(declared: u64) -> u64 {
+    mlow_silence_samps(declared)
+}

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e sealed checks
 
-1929 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d).
+2332 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -1936,3 +1936,411 @@ Append-only after P11-1500: 429 new checks, 1929 total.
 - P11-1927 transport11d: driver goodbye True True True False
 - P11-1928 transport11d: driver goodbye False False False False
 - P11-1929 transport11d: datagram memory effect sealed
+
+## Slice 11e
+
+Total: 2332 (appended 403 after P11-1929)
+
+- P11-1930 constants: codec constants
+- P11-1931 toc: mlow toc 0x00
+- P11-1932 toc: mlow toc 0x01
+- P11-1933 toc: mlow toc 0x02
+- P11-1934 toc: mlow toc 0x03
+- P11-1935 toc: mlow toc 0x04
+- P11-1936 toc: mlow toc 0x05
+- P11-1937 toc: mlow toc 0x06
+- P11-1938 toc: mlow toc 0x07
+- P11-1939 toc: mlow toc 0x08
+- P11-1940 toc: mlow toc 0x09
+- P11-1941 toc: mlow toc 0x0a
+- P11-1942 toc: mlow toc 0x0b
+- P11-1943 toc: mlow toc 0x0c
+- P11-1944 toc: mlow toc 0x0d
+- P11-1945 toc: mlow toc 0x0e
+- P11-1946 toc: mlow toc 0x0f
+- P11-1947 toc: mlow toc 0x10
+- P11-1948 toc: mlow toc 0x11
+- P11-1949 toc: mlow toc 0x12
+- P11-1950 toc: mlow toc 0x13
+- P11-1951 toc: mlow toc 0x14
+- P11-1952 toc: mlow toc 0x15
+- P11-1953 toc: mlow toc 0x16
+- P11-1954 toc: mlow toc 0x17
+- P11-1955 toc: mlow toc 0x18
+- P11-1956 toc: mlow toc 0x19
+- P11-1957 toc: mlow toc 0x1a
+- P11-1958 toc: mlow toc 0x1b
+- P11-1959 toc: mlow toc 0x1c
+- P11-1960 toc: mlow toc 0x1d
+- P11-1961 toc: mlow toc 0x1e
+- P11-1962 toc: mlow toc 0x1f
+- P11-1963 toc: mlow toc 0x20
+- P11-1964 toc: mlow toc 0x21
+- P11-1965 toc: mlow toc 0x22
+- P11-1966 toc: mlow toc 0x23
+- P11-1967 toc: mlow toc 0x24
+- P11-1968 toc: mlow toc 0x25
+- P11-1969 toc: mlow toc 0x26
+- P11-1970 toc: mlow toc 0x27
+- P11-1971 toc: mlow toc 0x28
+- P11-1972 toc: mlow toc 0x29
+- P11-1973 toc: mlow toc 0x2a
+- P11-1974 toc: mlow toc 0x2b
+- P11-1975 toc: mlow toc 0x2c
+- P11-1976 toc: mlow toc 0x2d
+- P11-1977 toc: mlow toc 0x2e
+- P11-1978 toc: mlow toc 0x2f
+- P11-1979 toc: mlow toc 0x30
+- P11-1980 toc: mlow toc 0x31
+- P11-1981 toc: mlow toc 0x32
+- P11-1982 toc: mlow toc 0x33
+- P11-1983 toc: mlow toc 0x34
+- P11-1984 toc: mlow toc 0x35
+- P11-1985 toc: mlow toc 0x36
+- P11-1986 toc: mlow toc 0x37
+- P11-1987 toc: mlow toc 0x38
+- P11-1988 toc: mlow toc 0x39
+- P11-1989 toc: mlow toc 0x3a
+- P11-1990 toc: mlow toc 0x3b
+- P11-1991 toc: mlow toc 0x3c
+- P11-1992 toc: mlow toc 0x3d
+- P11-1993 toc: mlow toc 0x3e
+- P11-1994 toc: mlow toc 0x3f
+- P11-1995 toc: mlow toc 0x40
+- P11-1996 toc: mlow toc 0x41
+- P11-1997 toc: mlow toc 0x42
+- P11-1998 toc: mlow toc 0x43
+- P11-1999 toc: mlow toc 0x44
+- P11-2000 toc: mlow toc 0x45
+- P11-2001 toc: mlow toc 0x46
+- P11-2002 toc: mlow toc 0x47
+- P11-2003 toc: mlow toc 0x48
+- P11-2004 toc: mlow toc 0x49
+- P11-2005 toc: mlow toc 0x4a
+- P11-2006 toc: mlow toc 0x4b
+- P11-2007 toc: mlow toc 0x4c
+- P11-2008 toc: mlow toc 0x4d
+- P11-2009 toc: mlow toc 0x4e
+- P11-2010 toc: mlow toc 0x4f
+- P11-2011 toc: mlow toc 0x50
+- P11-2012 toc: mlow toc 0x51
+- P11-2013 toc: mlow toc 0x52
+- P11-2014 toc: mlow toc 0x53
+- P11-2015 toc: mlow toc 0x54
+- P11-2016 toc: mlow toc 0x55
+- P11-2017 toc: mlow toc 0x56
+- P11-2018 toc: mlow toc 0x57
+- P11-2019 toc: mlow toc 0x58
+- P11-2020 toc: mlow toc 0x59
+- P11-2021 toc: mlow toc 0x5a
+- P11-2022 toc: mlow toc 0x5b
+- P11-2023 toc: mlow toc 0x5c
+- P11-2024 toc: mlow toc 0x5d
+- P11-2025 toc: mlow toc 0x5e
+- P11-2026 toc: mlow toc 0x5f
+- P11-2027 toc: mlow toc 0x60
+- P11-2028 toc: mlow toc 0x61
+- P11-2029 toc: mlow toc 0x62
+- P11-2030 toc: mlow toc 0x63
+- P11-2031 toc: mlow toc 0x64
+- P11-2032 toc: mlow toc 0x65
+- P11-2033 toc: mlow toc 0x66
+- P11-2034 toc: mlow toc 0x67
+- P11-2035 toc: mlow toc 0x68
+- P11-2036 toc: mlow toc 0x69
+- P11-2037 toc: mlow toc 0x6a
+- P11-2038 toc: mlow toc 0x6b
+- P11-2039 toc: mlow toc 0x6c
+- P11-2040 toc: mlow toc 0x6d
+- P11-2041 toc: mlow toc 0x6e
+- P11-2042 toc: mlow toc 0x6f
+- P11-2043 toc: mlow toc 0x70
+- P11-2044 toc: mlow toc 0x71
+- P11-2045 toc: mlow toc 0x72
+- P11-2046 toc: mlow toc 0x73
+- P11-2047 toc: mlow toc 0x74
+- P11-2048 toc: mlow toc 0x75
+- P11-2049 toc: mlow toc 0x76
+- P11-2050 toc: mlow toc 0x77
+- P11-2051 toc: mlow toc 0x78
+- P11-2052 toc: mlow toc 0x79
+- P11-2053 toc: mlow toc 0x7a
+- P11-2054 toc: mlow toc 0x7b
+- P11-2055 toc: mlow toc 0x7c
+- P11-2056 toc: mlow toc 0x7d
+- P11-2057 toc: mlow toc 0x7e
+- P11-2058 toc: mlow toc 0x7f
+- P11-2059 toc: mlow toc 0x80
+- P11-2060 toc: mlow toc 0x81
+- P11-2061 toc: mlow toc 0x82
+- P11-2062 toc: mlow toc 0x83
+- P11-2063 toc: mlow toc 0x84
+- P11-2064 toc: mlow toc 0x85
+- P11-2065 toc: mlow toc 0x86
+- P11-2066 toc: mlow toc 0x87
+- P11-2067 toc: mlow toc 0x88
+- P11-2068 toc: mlow toc 0x89
+- P11-2069 toc: mlow toc 0x8a
+- P11-2070 toc: mlow toc 0x8b
+- P11-2071 toc: mlow toc 0x8c
+- P11-2072 toc: mlow toc 0x8d
+- P11-2073 toc: mlow toc 0x8e
+- P11-2074 toc: mlow toc 0x8f
+- P11-2075 toc: mlow toc 0x90
+- P11-2076 toc: mlow toc 0x91
+- P11-2077 toc: mlow toc 0x92
+- P11-2078 toc: mlow toc 0x93
+- P11-2079 toc: mlow toc 0x94
+- P11-2080 toc: mlow toc 0x95
+- P11-2081 toc: mlow toc 0x96
+- P11-2082 toc: mlow toc 0x97
+- P11-2083 toc: mlow toc 0x98
+- P11-2084 toc: mlow toc 0x99
+- P11-2085 toc: mlow toc 0x9a
+- P11-2086 toc: mlow toc 0x9b
+- P11-2087 toc: mlow toc 0x9c
+- P11-2088 toc: mlow toc 0x9d
+- P11-2089 toc: mlow toc 0x9e
+- P11-2090 toc: mlow toc 0x9f
+- P11-2091 toc: mlow toc 0xa0
+- P11-2092 toc: mlow toc 0xa1
+- P11-2093 toc: mlow toc 0xa2
+- P11-2094 toc: mlow toc 0xa3
+- P11-2095 toc: mlow toc 0xa4
+- P11-2096 toc: mlow toc 0xa5
+- P11-2097 toc: mlow toc 0xa6
+- P11-2098 toc: mlow toc 0xa7
+- P11-2099 toc: mlow toc 0xa8
+- P11-2100 toc: mlow toc 0xa9
+- P11-2101 toc: mlow toc 0xaa
+- P11-2102 toc: mlow toc 0xab
+- P11-2103 toc: mlow toc 0xac
+- P11-2104 toc: mlow toc 0xad
+- P11-2105 toc: mlow toc 0xae
+- P11-2106 toc: mlow toc 0xaf
+- P11-2107 toc: mlow toc 0xb0
+- P11-2108 toc: mlow toc 0xb1
+- P11-2109 toc: mlow toc 0xb2
+- P11-2110 toc: mlow toc 0xb3
+- P11-2111 toc: mlow toc 0xb4
+- P11-2112 toc: mlow toc 0xb5
+- P11-2113 toc: mlow toc 0xb6
+- P11-2114 toc: mlow toc 0xb7
+- P11-2115 toc: mlow toc 0xb8
+- P11-2116 toc: mlow toc 0xb9
+- P11-2117 toc: mlow toc 0xba
+- P11-2118 toc: mlow toc 0xbb
+- P11-2119 toc: mlow toc 0xbc
+- P11-2120 toc: mlow toc 0xbd
+- P11-2121 toc: mlow toc 0xbe
+- P11-2122 toc: mlow toc 0xbf
+- P11-2123 toc: mlow toc 0xc0
+- P11-2124 toc: mlow toc 0xc1
+- P11-2125 toc: mlow toc 0xc2
+- P11-2126 toc: mlow toc 0xc3
+- P11-2127 toc: mlow toc 0xc4
+- P11-2128 toc: mlow toc 0xc5
+- P11-2129 toc: mlow toc 0xc6
+- P11-2130 toc: mlow toc 0xc7
+- P11-2131 toc: mlow toc 0xc8
+- P11-2132 toc: mlow toc 0xc9
+- P11-2133 toc: mlow toc 0xca
+- P11-2134 toc: mlow toc 0xcb
+- P11-2135 toc: mlow toc 0xcc
+- P11-2136 toc: mlow toc 0xcd
+- P11-2137 toc: mlow toc 0xce
+- P11-2138 toc: mlow toc 0xcf
+- P11-2139 toc: mlow toc 0xd0
+- P11-2140 toc: mlow toc 0xd1
+- P11-2141 toc: mlow toc 0xd2
+- P11-2142 toc: mlow toc 0xd3
+- P11-2143 toc: mlow toc 0xd4
+- P11-2144 toc: mlow toc 0xd5
+- P11-2145 toc: mlow toc 0xd6
+- P11-2146 toc: mlow toc 0xd7
+- P11-2147 toc: mlow toc 0xd8
+- P11-2148 toc: mlow toc 0xd9
+- P11-2149 toc: mlow toc 0xda
+- P11-2150 toc: mlow toc 0xdb
+- P11-2151 toc: mlow toc 0xdc
+- P11-2152 toc: mlow toc 0xdd
+- P11-2153 toc: mlow toc 0xde
+- P11-2154 toc: mlow toc 0xdf
+- P11-2155 toc: mlow toc 0xe0
+- P11-2156 toc: mlow toc 0xe1
+- P11-2157 toc: mlow toc 0xe2
+- P11-2158 toc: mlow toc 0xe3
+- P11-2159 toc: mlow toc 0xe4
+- P11-2160 toc: mlow toc 0xe5
+- P11-2161 toc: mlow toc 0xe6
+- P11-2162 toc: mlow toc 0xe7
+- P11-2163 toc: mlow toc 0xe8
+- P11-2164 toc: mlow toc 0xe9
+- P11-2165 toc: mlow toc 0xea
+- P11-2166 toc: mlow toc 0xeb
+- P11-2167 toc: mlow toc 0xec
+- P11-2168 toc: mlow toc 0xed
+- P11-2169 toc: mlow toc 0xee
+- P11-2170 toc: mlow toc 0xef
+- P11-2171 toc: mlow toc 0xf0
+- P11-2172 toc: mlow toc 0xf1
+- P11-2173 toc: mlow toc 0xf2
+- P11-2174 toc: mlow toc 0xf3
+- P11-2175 toc: mlow toc 0xf4
+- P11-2176 toc: mlow toc 0xf5
+- P11-2177 toc: mlow toc 0xf6
+- P11-2178 toc: mlow toc 0xf7
+- P11-2179 toc: mlow toc 0xf8
+- P11-2180 toc: mlow toc 0xf9
+- P11-2181 toc: mlow toc 0xfa
+- P11-2182 toc: mlow toc 0xfb
+- P11-2183 toc: mlow toc 0xfc
+- P11-2184 toc: mlow toc 0xfd
+- P11-2185 toc: mlow toc 0xfe
+- P11-2186 toc: mlow toc 0xff
+- P11-2187 frame_decision: frame decision []
+- P11-2188 frame_decision: frame decision [80]
+- P11-2189 frame_decision: frame decision [16]
+- P11-2190 frame_decision: frame decision [18]
+- P11-2191 frame_decision: frame decision [144]
+- P11-2192 frame_decision: frame decision [176]
+- P11-2193 frame_decision: frame decision [112]
+- P11-2194 frame_decision: frame decision [64]
+- P11-2195 frame_decision: frame decision [84]
+- P11-2196 frame_decision: frame decision [24]
+- P11-2197 frame_decision: frame decision [221]
+- P11-2198 frame_decision: frame decision [192]
+- P11-2199 frame_decision: frame decision [196]
+- P11-2200 frame_decision: frame decision [200]
+- P11-2201 frame_decision: frame decision [208]
+- P11-2202 frame_decision: frame decision [48]
+- P11-2203 frame_decision: frame decision [144]
+- P11-2204 frame_decision: frame decision [248]
+- P11-2205 silence: silence samps 0
+- P11-2206 silence: silence samps 1
+- P11-2207 silence: silence samps 48
+- P11-2208 silence: silence samps 320
+- P11-2209 silence: silence samps 960
+- P11-2210 silence: silence samps 1920
+- P11-2211 silence: silence samps 1921
+- P11-2212 silence: silence samps 99999
+- P11-2213 endpoint: endpoint 10/9
+- P11-2214 endpoint: endpoint 10/10
+- P11-2215 endpoint: endpoint 10/14
+- P11-2216 endpoint: endpoint 10/15
+- P11-2217 endpoint: endpoint 0/0
+- P11-2218 endpoint: endpoint 0/4
+- P11-2219 endpoint: endpoint 0/5
+- P11-2220 endpoint: endpoint 512/516
+- P11-2221 red: splitred []
+- P11-2222 red: splitred [0, 80, 17]
+- P11-2223 red: splitred [133, 3, 0]
+- P11-2224 red: splitred [129, 1, 130]
+- P11-2225 red: splitred [144, 1, 2]
+- P11-2226 red: splitred [0]
+- P11-2227 red: splitred [133, 3]
+- P11-2228 red: splitred [133, 9, 0]
+- P11-2229 red: splitred [127, 80]
+- P11-2230 red: splitred [128, 0, 0]
+- P11-2231 multiframe: multiframe [146, 2, 4, 80]
+- P11-2232 multiframe: multiframe [146, 1, 80, 1]
+- P11-2233 multiframe: multiframe [146, 65, 4, 0]
+- P11-2234 multiframe: multiframe [146, 65, 200, 0]
+- P11-2235 multiframe: multiframe [146, 2, 252, 1]
+- P11-2236 multiframe: multiframe [146, 0]
+- P11-2237 multiframe: multiframe [146, 19, 0, 0]
+- P11-2238 multiframe: multiframe [146, 63, 0, 0]
+- P11-2239 multiframe: multiframe [146, 2, 200, 0]
+- P11-2240 multiframe: multiframe [146, 2, 10, 0]
+- P11-2241 multiframe: multiframe [146]
+- P11-2242 multiframe: multiframe [146, 2]
+- P11-2243 multiframe: multiframe [146, 2, 5]
+- P11-2244 multiframe: multiframe [146, 3, 0, 2]
+- P11-2245 multiframe: multiframe [146, 66, 255, 1]
+- P11-2246 is_multiframe: is multiframe [80, 2, 1]
+- P11-2247 is_multiframe: is multiframe [194, 2, 1]
+- P11-2248 is_multiframe: is multiframe [130, 1, 80]
+- P11-2249 is_multiframe: is multiframe [146]
+- P11-2250 is_multiframe: is multiframe []
+- P11-2251 is_multiframe: is multiframe [2, 2, 1]
+- P11-2252 range_script: range script seed 0x13579bdf
+- P11-2253 range_script: range script seed 0x2468ace0
+- P11-2254 range_script: range script seed 0xdeadbeef
+- P11-2255 range_script: range script seed 0xbadf00d
+- P11-2256 range_script: range script seed 0x1
+- P11-2257 range_script: range script seed 0x2a
+- P11-2258 range_degenerate: decode ft zero
+- P11-2259 range_degenerate: cdf too short
+- P11-2260 range_degenerate: cdf flat
+- P11-2261 range_degenerate: icdf empty
+- P11-2262 range_degenerate: encode cdf out of range
+- P11-2263 range_degenerate: encode ft zero
+- P11-2264 range_degenerate: encoder buffer overflow
+- P11-2265 range_cdf_spellings: cdf window and le16
+- P11-2266 decoder_sequence: decoder sequence 0
+- P11-2267 decoder_sequence: decoder sequence 1
+- P11-2268 decoder_sequence: decoder sequence 2
+- P11-2269 decoder_sequence: decoder sequence 3
+- P11-2270 decoder_sequence: decoder sequence 4
+- P11-2271 decoder_sequence: decoder sequence 5
+- P11-2272 vad_hangover: vad hangover packets
+- P11-2273 vad_hangover: vad hangover packets
+- P11-2274 vad_hangover: vad hangover packets
+- P11-2275 vad_hangover: vad hangover packets
+- P11-2276 vad_threshold: vad threshold -5
+- P11-2277 vad_threshold: vad threshold 0
+- P11-2278 vad_threshold: vad threshold 12
+- P11-2279 vad_threshold: vad threshold 13
+- P11-2280 vad_threshold: vad threshold 256
+- P11-2281 pulse_geometry: pulse geometry True
+- P11-2282 pulse_geometry: pulse geometry False
+- P11-2283 mlow_validate: mlow frame length 0
+- P11-2284 mlow_validate: mlow frame length 1
+- P11-2285 mlow_validate: mlow frame length 959
+- P11-2286 mlow_validate: mlow frame length 960
+- P11-2287 mlow_validate: mlow frame length 961
+- P11-2288 mlow_validate: mlow frame length 1920
+- P11-2289 sanitize: sanitize 0.0
+- P11-2290 sanitize: sanitize 0.5
+- P11-2291 sanitize: sanitize -0.25
+- P11-2292 sanitize: sanitize 2.0
+- P11-2293 sanitize: sanitize -7.5
+- P11-2294 sanitize: sanitize 1.0
+- P11-2295 sanitize_nan: sanitize nan
+- P11-2296 i16_normalize: i16 normalize -32768
+- P11-2297 i16_normalize: i16 normalize -16384
+- P11-2298 i16_normalize: i16 normalize 0
+- P11-2299 i16_normalize: i16 normalize 16384
+- P11-2300 i16_normalize: i16 normalize 32767
+- P11-2301 vad_i16: vad i16 0.0
+- P11-2302 vad_i16: vad i16 0.5
+- P11-2303 vad_i16: vad i16 -0.5
+- P11-2304 vad_i16: vad i16 1.0
+- P11-2305 vad_i16: vad i16 -1.0
+- P11-2306 vad_i16: vad i16 2.0
+- P11-2307 vad_i16: vad i16 -2.0
+- P11-2308 vad_i16: vad i16 1.52587890625e-05
+- P11-2309 mlow_error: mlow error FrameLength
+- P11-2310 mlow_error: mlow error BufferOverflow
+- P11-2311 opus_config: opus encoder configs
+- P11-2312 opus_validate: opus frame length 0
+- P11-2313 opus_validate: opus frame length 959
+- P11-2314 opus_validate: opus frame length 960
+- P11-2315 opus_validate: opus frame length 1920
+- P11-2316 opus_error_map: opus error EncoderInit
+- P11-2317 opus_error_map: opus error MlowEncoderInit
+- P11-2318 opus_error_map: opus error MaxBandwidth
+- P11-2319 opus_error_map: opus error Bandwidth
+- P11-2320 opus_error_map: opus error Bitrate
+- P11-2321 opus_error_map: opus error Complexity
+- P11-2322 opus_error_map: opus error Dtx
+- P11-2323 opus_error_map: opus error Encode
+- P11-2324 opus_error_map: opus error Packetize
+- P11-2325 opus_error_map: opus error DecoderInit
+- P11-2326 opus_error_map: opus error Decode
+- P11-2327 opus_error_map: opus error Depacketize
+- P11-2328 opus_conceal: opus conceal 0
+- P11-2329 opus_conceal: opus conceal 1
+- P11-2330 opus_conceal: opus conceal 960
+- P11-2331 foreign_effect: foreign codec effect memory layer
+- P11-2332 redundancy_pt: redundancy by payload type

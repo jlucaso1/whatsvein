@@ -1,0 +1,197 @@
+namespace parcel11_voip
+
+// MLow "smpl_toc": the first byte of a payload after negotiation
+// selected the MLOW profile. Slice 11a sealed the escape marker
+// (top two bits set) and the Opus packet shape; this is the smpl
+// TOC grammar itself, which that marker only tested.
+//
+// Bit layout (LSB = bit0): bit7=SID(DTX/CNG), bit6=VAD,
+// bit5=internal rate (0->16k, 1->32k), bits4:3 frame size index
+// into {10,20,60,120}ms, bit2=low_rate, bit1=FEC, bit0=stereo.
+// (b & 0xC0) == 0xC0 is the in-profile standard Opus/CELT escape;
+// it is not a global codec discriminator.
+
+pub const MLOW_FRAME_SAMPLES: u64 = 960
+pub const MLOW_MAX_PACKET_SAMPS: u64 = 1920
+pub const MLOW_OUTPUT_SAMPLES_PER_MS: u64 = 16
+pub const MLOW_INTERNAL_FRAME_SAMPLES: u64 = 320
+pub const SMPL_ENCODE_BUF_BYTES: u64 = 512
+
+@derive(Copy)
+pub struct MlowToc {
+    pub std_opus: bool,
+    pub sid: bool,
+    pub vad: bool,
+    pub sample_rate: u64,
+    pub frame_ms: u64,
+    // The packet carries an in-band LBRR/FEC copy of the previous
+    // frame: vad && bit1, not bit1 alone.
+    pub fec: bool,
+    // Coded as active voice, which gates two symbols in the LSF
+    // decode: vad || bit1. Not a claim the frame has audio.
+    pub active: bool,
+    // The reduced-rate geometry (2x160 internal frames).
+    pub low_rate: bool,
+    pub stereo: bool,
+}
+
+// Frame duration (ms) of the in-profile CELT escape. This is not
+// the RFC 6716 TOC layout: bits 5:2 are a CELT-only mode, its
+// high two bits select the rate and its low two the duration
+// from {2.5, 5, 10, 20} ms. 2.5 rounds up to 3: the smpl path
+// only needs a length for a slot it fills with silence, and
+// rounding down would under-fill it.
+priv fn celt_escape_frame_ms(b: u8) -> u64 {
+    let durations: Vec<u64> = [3, 5, 10, 20]
+    durations[((b >> 2) & 3).to_u64()]
+}
+
+pub fn parse_mlow_toc(b: u8) -> MlowToc {
+    if b & 192 == 192 {
+        return MlowToc {
+            std_opus: true, sid: false, vad: false,
+            sample_rate: 16000, frame_ms: celt_escape_frame_ms(b),
+            fec: false, active: false, low_rate: false,
+            stereo: false,
+        }
+    }
+    let bit1 = (b >> 1) & 1 != 0
+    let vad = (b >> 6) & 1 != 0
+    let durations: Vec<u64> = [10, 20, 60, 120]
+    MlowToc {
+        std_opus: false,
+        sid: b >> 7 != 0,
+        vad,
+        sample_rate: if b & 32 != 0 { 32000 } else { 16000 },
+        frame_ms: durations[((b >> 3) & 3).to_u64()],
+        fec: vad && bit1,
+        active: vad || bit1,
+        low_rate: (b >> 2) & 1 != 0,
+        stereo: b & 1 != 0,
+    }
+}
+
+// The table config a frame body decodes against: bit2 again,
+// read as config 0/1 by the active-frame path.
+pub fn mlow_frame_config(b: u8) -> u64 {
+    ((b >> 2) & 1).to_u64()
+}
+
+// Samples a frame that produced no audio should occupy: its own
+// declared duration clamped to [1, 1920], not a fixed 60 ms slot.
+pub fn mlow_silence_samps(declared: u64) -> u64 {
+    if declared < 1 {
+        return 1
+    }
+    if declared > MLOW_MAX_PACKET_SAMPS {
+        return MLOW_MAX_PACKET_SAMPS
+    }
+    declared
+}
+
+// Internal 20 ms frames chained inside one packet, or none for a
+// duration this decoder cannot run. 10 ms halves the internal
+// frame length and subframe count, which the synthesis does not
+// implement; decoding it under the wrong geometry would desync
+// the range coder.
+pub fn mlow_internal_frames(frame_ms: u64) -> Option<u64> {
+    if frame_ms > 10 {
+        Option.Some((frame_ms + 10) / 20)
+    } else {
+        Option.None
+    }
+}
+
+// Does a decode that ended after `consumed` bytes of a `storage`
+// byte body land where a valid stream can end? Under-running is
+// always malformed; the upper slack of four absorbs the range
+// coder's final carry bytes, which the encoder does not emit.
+pub fn mlow_endpoint_is_valid(storage: u64, consumed: u64) -> bool {
+    storage <= consumed && consumed <= storage + 4
+}
+
+@derive(Copy, Eq)
+pub enum MlowFrameRoute {
+    Empty,
+    StdOpus,
+    Sid,
+    OffPointRate,
+    OffPointFrameMs,
+    Active,
+}
+
+pub fn MlowFrameRoute.code(route: MlowFrameRoute) -> str {
+    match route {
+        MlowFrameRoute.Empty => "Empty",
+        MlowFrameRoute.StdOpus => "StdOpus",
+        MlowFrameRoute.Sid => "Sid",
+        MlowFrameRoute.OffPointRate => "OffPointRate",
+        MlowFrameRoute.OffPointFrameMs => "OffPointFrameMs",
+        MlowFrameRoute.Active => "Active",
+    }
+}
+
+// The decoder's routing verdict for one bare frame, before any
+// body decode: which path, how many samples it declares and
+// emits, and the geometry an active body would run under.
+@derive(Copy)
+pub struct MlowFrameDecision {
+    pub route: MlowFrameRoute,
+    pub declared_samps: u64,
+    pub output_samps: u64,
+    pub internal_frames: u64,
+    pub subframes: u64,
+    pub config: u64,
+    pub active: bool,
+}
+
+pub fn mlow_frame_decision(frame: [u8]) -> MlowFrameDecision {
+    if frame.len() == 0 {
+        return MlowFrameDecision {
+            route: MlowFrameRoute.Empty,
+            declared_samps: MLOW_FRAME_SAMPLES,
+            output_samps: MLOW_FRAME_SAMPLES,
+            internal_frames: 0, subframes: 0, config: 0,
+            active: false,
+        }
+    }
+    let toc = parse_mlow_toc(frame[0])
+    // In output samples, always 16 kHz: a frame declaring a
+    // 32 kHz internal rate still occupies its duration's worth
+    // of 16 kHz samples.
+    let declared = MLOW_OUTPUT_SAMPLES_PER_MS * toc.frame_ms
+    let base = MlowFrameDecision {
+        route: MlowFrameRoute.Active,
+        declared_samps: declared,
+        output_samps: mlow_silence_samps(declared),
+        internal_frames: 0,
+        subframes: if toc.low_rate { 2 } else { 4 },
+        config: mlow_frame_config(frame[0]),
+        active: toc.active,
+    }
+    if toc.std_opus {
+        base.route = MlowFrameRoute.StdOpus
+        return base
+    }
+    // SID before the operating-point guard: an off-point SID is
+    // the benign silence it is, not a dropped frame. A frame
+    // merely coded inactive is not silence and decodes normally.
+    if toc.sid {
+        base.route = MlowFrameRoute.Sid
+        return base
+    }
+    if toc.sample_rate != 16000 {
+        base.route = MlowFrameRoute.OffPointRate
+        return base
+    }
+    let frames = match mlow_internal_frames(toc.frame_ms) {
+        Option.Some(n) => n,
+        Option.None => {
+            base.route = MlowFrameRoute.OffPointFrameMs
+            return base
+        }
+    }
+    base.internal_frames = frames
+    base.output_samps = frames * MLOW_INTERNAL_FRAME_SAMPLES
+    base
+}
