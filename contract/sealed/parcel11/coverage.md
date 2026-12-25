@@ -1055,3 +1055,26 @@ load, bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11af.py` from
   `oracle/models_11af.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ag coverage (appended after P11-3831)
+
+14 checks appended (P11-3832..P11-3845); parcel 11 total
+3845. Encoder entropy and shell (`encode.rs`).
+
+| Area | Coverage |
+|---|---|
+| Encode | C: normal/quiet/loud/silent/mid/negative/tiny, second/third frame, silent transition. |
+| Shell | C: i16 entry, frame-length error, reset. |
+
+## Out, declared
+
+Decoder orchestration, LR pitch heap window, bit-exact
+real frames.
+
+## Divergences
+
+- Table bundles are explicit inputs; sealed bytes are
+  exact against the independent model.
+- Fixtures are computed by `oracle/seal_11ag.py` from
+  `oracle/models_11ag.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

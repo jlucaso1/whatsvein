@@ -361,3 +361,13 @@ payloads and orchestration stay out; see `coverage.md`.
 - `checks/run_11tb.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   the prior slices plus 11tb.
+# Sealed contract parcel 11 slice 11ag
+
+Append-only after P11-3831. MLow encoder entropy and
+shell (`encode.rs`). Decoder orchestration stays out;
+see `coverage.md`.
+- `fixtures/voip11ag.json` - appended cases computed by
+  `oracle/seal_11ag.py` from `oracle/models_11ag.py`.
+- `checks/run_11ag.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11tb and 11ag.

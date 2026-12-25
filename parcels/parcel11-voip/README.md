@@ -322,3 +322,8 @@ sealed coverage names it.
 - `mlow_tables_blob.blood` - zlib inflate under the
   4 MiB cap, protobuf wire reader, LsfSeed/PitchSeed/
   CcSeed/HeapWindow decoders and load entry points.
+VoIP codec body, slice 11ag: MLow encoder entropy and
+shell. Decoder orchestration stays out; the sealed
+coverage names it.
+- `mlow_encode.blood` - LSF/pulses/gains/pitch entropy
+  writers, frame assembly, MlowEncoder shell.
