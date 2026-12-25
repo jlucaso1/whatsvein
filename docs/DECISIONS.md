@@ -1849,3 +1849,43 @@ and seed outputs are exact.
 Declared out, not a complete codec: the rest of the MLow
 analysis/synthesis body and bit-exact MLow encode/decode
 of real frames, named in the sealed coverage.
+
+## 2026-12-25 Parcel 11 slice 11h declared: DTLS 1.2 handshake between two endpoints
+
+Slice 11h appends to parcel 11 after the 11g seal (3163
+checks, P11-0001..P11-3163), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This closes the DTLS gap declared
+out in 11d with a real handshake run between two Blood
+endpoints over explicit datagram flights:
+- P-256 arithmetic over `std.bigint`: field and point
+  operations, ECDHE shared secret, and ECDSA sign/verify
+  with RFC 6979 deterministic nonces, so sealed flights
+  are byte-reproducible.
+- Self-signed ECDSA P-256 certificate generation (the
+  oracle's `wa-voip` name) as DER, plus certificate parse
+  extracting the subject public key and fingerprint.
+- The full flight exchange: ClientHello,
+  HelloVerifyRequest with an HMAC cookie, second
+  ClientHello, ServerHello, Certificate,
+  ServerKeyExchange (signed ECDHE params),
+  CertificateRequest, ServerHelloDone, client
+  Certificate, ClientKeyExchange, CertificateVerify,
+  ChangeCipherSpec and encrypted Finished on both sides,
+  with use_srtp, supported_groups, signature_algorithms
+  and ec_point_formats extensions, suite
+  ECDHE_ECDSA_WITH_AES_128_GCM_SHA256.
+- Endpoint state as explicit values: phase, transcript,
+  message and record sequences, key material, SRTP key
+  export material, flight retransmission timer, and
+  application-data protect/unprotect after Finished.
+  Randoms and private keys are explicit host inputs.
+
+Declared out, honestly: interop proof against an external
+DTLS peer (the handshake is proven endpoint-to-endpoint
+here, not against rtc-dtls or a browser), other cipher
+suites and curves, client-certificate chains beyond the
+single self-signed certificate, session resumption,
+renegotiation, and live relay or real-account proof. This
+slice does not close parcel 11.
