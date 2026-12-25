@@ -1795,3 +1795,38 @@ lines, zero dependencies.
 Declared out, not a complete codec: the rest of the MLow
 analysis/synthesis body and bit-exact MLow encode/decode of
 real frames, named in the sealed coverage.
+
+## 2026-12-25 Parcel 11 slice 11g declared: MLow nrgres, signal mode, noise generator
+
+Slice 11g appends to parcel 11 after the integrated
+11a+11b+11c+11d+11e+11f seal (2585 checks,
+P11-0001..P11-2585), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with three complete oracle files:
+- Residual-energy quantizer (`smpl_nrgres.rs`, complete):
+  the 98x4 shape codebook verbatim, frame/shape quantization
+  and dbq reconstruction. Integer outputs are exact; the
+  dB front end rides in f64 where the oracle uses f32.
+- Voiced/unvoiced classifier (`smpl_signal_mode.rs`,
+  complete): sigmoid/inv-sigmoid, spectral harmonicity with
+  its cache, f2w build, and the five-strength classifier
+  with tilt background and hysteresis state as an explicit
+  value.
+- CELP noise generator (`smpl_gennoise.rs`, complete):
+  RAND LCG and random pulses, envelopes, MA/AR/ARMA
+  filters, spectral factorization, noise DCT, normalized
+  bitrate, residual-energy decode, and the full voiced and
+  unvoiced `smpl_celp_gen_noise` over explicit generator
+  state. The fcbgains_uv table is an explicit input, as in
+  the oracle signature.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end, harmonic postfilter) and bit-exact MLow encode/decode
+of real frames. Float paths are f64 where the oracle is
+f32, so sealed float checks carry a named tolerance instead
+of bit equality; integer and index outputs stay exact.
+This slice does not close parcel 11.
