@@ -1,0 +1,227 @@
+namespace parcel10_core
+
+test "builder defaults and validation order" {
+    let options = client_options_default()
+    assert options.ab_props_fetch
+    assert !options.skip_history_sync
+    assert options.ack_queue_limits.items == 400
+    assert options.ack_queue_limits.bytes == 262144
+    assert resolve_offline_drain_permits(0, 16) == 8
+    assert resolve_offline_drain_permits(0, 0) == 1
+    assert resolve_offline_drain_permits(3, 16) == 3
+    let builder = client_builder_new()
+    let input = ClientBuildInput {
+        instance_clock_feature: true,
+        persisted_mobile_session: false,
+        mobile_device_valid: true,
+        mobile_clock_wall_ms: Option.None,
+        clock_reading_valid: true,
+        durability_probe: Option.None,
+    }
+    let outcome = try {
+        let _plan = client_builder_build(builder.clone(), input.clone(), 4)?
+        "ok"
+    } catch {
+        e => ClientBuilderError.code(e)
+    }
+    assert outcome == "MissingRuntime"
+    let full = client_builder_with_http(client_builder_with_transport(
+        client_builder_with_persistence(
+            client_builder_with_runtime(builder.clone()))))
+    let plan = client_builder_build(full.clone(), input.clone(), 4)?
+    assert plan.offline_drain_permits == 4
+    assert !plan.durability_probe_required
+    assert plan.steps[0] == "assemble"
+}
+
+test "builder setters last wins and accumulate" {
+    let builder = client_builder_new()
+    builder = client_builder_with_enc_handler(builder, "a", 1)
+    builder = client_builder_with_enc_handler(builder, "b", 2)
+    builder = client_builder_with_enc_handler(builder, "a", 3)
+    assert client_builder_enc_handler(builder.clone(), "a")
+        == Option.Some(3)
+    assert client_builder_enc_handler(builder.clone(), "b")
+        == Option.Some(2)
+    builder = client_builder_with_watched_ab_props(builder, [1, 2])
+    builder = client_builder_with_watched_ab_props(builder, [2])
+    assert builder.options.watched_ab_props.len() == 3
+    builder = client_builder_with_alloc_meter(builder, 7)
+    assert builder.task_instrument == Option.Some(7)
+    builder = client_builder_with_task_instrument(builder, 9)
+    assert builder.alloc_meter.is_none()
+    builder = client_builder_with_mobile_session(builder, "primary")
+    builder = client_builder_with_mobile_session(builder, "companion")
+    assert client_builder_mobile_role(builder.clone())
+        == Option.Some("companion")
+}
+
+test "reachability classification order" {
+    let flags = client_flags_default()
+    assert client_reachability(flags.clone()).code() == "Unsupervised"
+    flags.driving = true
+    assert client_reachability(flags.clone()).code() == "Reconnecting"
+    flags.paused = true
+    assert client_reachability(flags.clone()).code() == "Paused"
+    flags.driving = false
+    assert client_reachability(flags.clone()).code() == "Unsupervised"
+    flags.shutdown_fired = true
+    assert client_reachability(flags.clone()).code() == "Finished"
+    assert reachability_settles(Reachability.Paused, false)
+    assert !reachability_settles(Reachability.Paused, true)
+    assert !reachability_settles(Reachability.Reconnecting, true)
+    assert reachability_recovers_on_its_own(Reachability.Reconnecting)
+}
+
+test "run loop after attempt decisions" {
+    assert run_loop_after_attempt(true, true, false, true, false, false)
+        == "stop:ShutdownRequested"
+    assert run_loop_after_attempt(false, true, false, false, false, false)
+        == "stop:AutoReconnectDisabled"
+    assert run_loop_after_attempt(false, true, true, true, false, false)
+        == "immediate"
+    assert run_loop_after_attempt(false, true, false, true, true, false)
+        == "park"
+    assert run_loop_after_attempt(false, true, false, true, false, false)
+        == "backoff"
+    assert connect_chain(["a: b", "b", "a: b: c", "d"]) == "a: b: c: d"
+}
+
+test "scopes interceptors and subsystems" {
+    let scope = BoundConnection {
+        generation: 3,
+        socket: Option.Some(9),
+        shutdown_fired: false,
+        account_binding: Option.Some(AccountBinding {
+            account: Option.Some("1@s.whatsapp.net"),
+            epoch: 2,
+            account_revision: 5,
+        }),
+    }
+    let snapshot = ConnectionSnapshot {
+        connection_generation: 3,
+        authenticated_generation: 3,
+        can_reach_server: true,
+        current_socket: Option.Some(9),
+        binding_account: Option.Some("1@s.whatsapp.net"),
+        binding_epoch: 2,
+        account_revision: 5,
+    }
+    assert bound_connection_ensure_current(
+        scope.clone(), snapshot.clone())?
+    snapshot.authenticated_generation = 4
+    let stale = try {
+        let _ok = bound_connection_ensure_current(
+            scope.clone(), snapshot.clone())?
+        "ok"
+    } catch {
+        e => ClientScopeError.code(e)
+    }
+    assert stale == "StaleConnectionGeneration"
+    assert !stanza_offered_to_interceptors("success", false, false)
+    assert !stanza_offered_to_interceptors("iq", false, true)
+    assert stanza_offered_to_interceptors("iq", false, false)
+    assert interception_ack_class("message", "direct", true, true, true)
+        == "none:claimant_owes_receipt"
+    assert interception_ack_class("notification", "", true, true, false)
+        == "transport_ack"
+    let registry = interceptor_registry_new()
+    let first = interceptor_add(registry.clone(), "a")
+    let second = interceptor_add(first.0.clone(), "b")
+    let decision = interceptor_chain_decision(
+        second.0.clone(), [(second.1, "Handled")])
+    assert decision.0.code() == "Handled"
+    assert decision.2 == 2
+    let removed = interceptor_remove(second.0.clone(), first.1)
+    assert removed.registrations.len() == 1
+    let claims: Vec<SubsystemClaim> = [
+        SubsystemClaim { name: "a", notifications: [7, 19] },
+        SubsystemClaim { name: "b", notifications: [5] },
+    ]
+    assert subsystem_claims_valid(claims.clone())
+    assert subsystem_dispatch(claims.clone(), 19) == Option.Some("a")
+    assert subsystem_dispatch(claims.clone(), 0).is_none()
+    assert notification_type_parse("w:gp2") == Option.Some(26)
+    assert notification_type_wire(28) == Option.Some("waffle")
+}
+
+test "adapter flush routing and pre-wire gate" {
+    assert signal_flush_route(true, true) == "commit_under_permit"
+    assert signal_flush_route(true, false) == "error:DrainShuttingDown"
+    assert signal_flush_route(false, false) == "raw_flush"
+    assert pre_wire_sender_key_outcome(
+        true, Option.Some("SenderKeyDeletion"), false)
+        == "CommittedWrite"
+    assert pre_wire_sender_key_outcome(
+        true, Option.Some("SenderKeyDeletion"), true) == "error"
+    let cell = signal_flush_memory([true], Option.None)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { SignalCacheFlush.Memory(cell.share()) } {
+        assert signal_flush_batch_safe_run(false, true, true) == "ok"
+        assert pre_wire_gate_run(false) == "DurableLease"
+    }
+    assert signal_flush_calls(cell) == 1
+    let locks = lock_registry_new()
+    let one = lock_registry_get_or_create(locks.clone(), "a:1")
+    let again = lock_registry_get_or_create(one.0.clone(), "a:1")
+    assert one.1 == again.1
+    assert !again.2
+}
+
+test "orchestration connect login pause shutdown" {
+    let state = client_state_new()
+    assert client_state_reachability(state.clone()).code()
+        == "Unsupervised"
+    let run = client_run_claim(state.clone())
+    assert run.1.starts_with("drive:")
+    state = run.0.clone()
+    let cell = client_transport_memory([42], Option.None)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { ClientTransport.Memory(cell.share()) } {
+        let connected = client_connect_run(state.clone(), false, false)
+        assert connected.1 == "published"
+        state = connected.0.clone()
+    }
+    let calls = client_transport_calls(cell)
+    assert calls.0.len() == 1
+    let claimed = client_login_claim(state.clone())
+    state = claimed.0.clone()
+    let generation = client_state_flags(state.clone())
+        .connection_generation
+    let admitted = client_login_admit(state.clone(), generation, 1000)
+    assert admitted.1
+    state = admitted.0.clone()
+    let announced = client_announce_connected(state.clone(), generation)
+    assert announced.1
+    state = announced.0.clone()
+    assert client_state_reachability(state.clone()).code() == "Reachable"
+    let paused = client_pause(state.clone())
+    state = paused.0.clone()
+    assert client_state_flags(state.clone()).paused
+    let resumed = client_resume(state.clone())
+    assert resumed.1
+    state = client_shutdown(resumed.0.clone())
+    assert client_state_reachability(state.clone()).code() == "Finished"
+    let refused = client_connect_begin(state.clone(), false, false)
+    assert refused.3 == "error:Shutdown"
+}
+
+test "orchestration backoff and sync queue" {
+    let state = client_state_new()
+    let run = client_run_claim(state.clone())
+    state = run.0.clone()
+    let delay = client_next_reconnect_delay(state.clone(), 1000, 0)
+    assert delay.2 == "backoff"
+    match delay.1 {
+        Option.Some(pair) => assert pair.0 == 900,
+        Option.None => assert false,
+    }
+    state = delay.0.clone()
+    let penalized = client_apply_penalty(state.clone(), 5)
+    let released = client_release_unpenalized_backoff(penalized.clone())
+    assert !released.1
+    let queued = client_sync_enqueue(state.clone(), "history")
+    assert queued.1 == "queued:1"
+    let dequeued = client_sync_dequeue(queued.0.clone())
+    assert dequeued.1 == Option.Some("history")
+}

@@ -1,0 +1,755 @@
+namespace parcel10_core
+
+// Client orchestration state machine over the sealed lifecycle
+// engine: run/connect/login publication, pause and resume,
+// reconnect, shutdown and logout, cleanup ownership and the
+// major-sync queue. Transport dialing is a service effect with a
+// memory layer; sockets and tasks stay host-side.
+
+pub struct ClientState {
+    pub lifecycle: Lifecycle,
+    pub shutdown_fired: bool,
+    pub lifecycle_active: bool,
+    pub authenticated_generation: u64,
+    pub socket: Option<u64>,
+    pub protocol_terminal: Option<ProtocolTerminalReason>,
+    pub offline_sync_completed: bool,
+    pub offline_generation: Option<u64>,
+    pub sync_queue: Vec<str>,
+    pub sync_worker_started: bool,
+    pub interceptors: InterceptorRegistry,
+}
+pub fn client_state_new() -> ClientState {
+    ClientState {
+        lifecycle: lifecycle_default(),
+        shutdown_fired: false,
+        lifecycle_active: true,
+        authenticated_generation: NO_AUTHENTICATED_GENERATION,
+        socket: Option.None,
+        protocol_terminal: Option.None,
+        offline_sync_completed: false,
+        offline_generation: Option.None,
+        sync_queue: [],
+        sync_worker_started: false,
+        interceptors: interceptor_registry_new(),
+    }
+}
+pub fn client_state_flags(state: ClientState) -> ClientFlags {
+    let snapshot = lifecycle_snapshot(state.lifecycle.clone())
+    let logged_in = match snapshot.authentication {
+        AuthenticationPhase.LoggedOut => false,
+        _ => true,
+    }
+    let expected = match snapshot.intent {
+        DisconnectIntent.Expected => true,
+        DisconnectIntent.ExpectedAndIntentional => true,
+        _ => false,
+    }
+    let auto_reconnect = match snapshot.policy {
+        ReconnectPolicy.Enabled => true,
+        _ => false,
+    }
+    let terminal = match snapshot.policy {
+        ReconnectPolicy.Forbidden => true,
+        _ => false,
+    }
+    ClientFlags {
+        shutdown_fired: state.shutdown_fired,
+        session_terminal: terminal,
+        auto_reconnect,
+        expected_disconnect: expected,
+        driving: lifecycle_driving(state.lifecycle.clone()),
+        socket_connected: lifecycle_connected(state.lifecycle.clone()),
+        logged_in,
+        ready: snapshot.ready_reached,
+        paused: lifecycle_paused(state.lifecycle.clone()),
+        connection_generation: snapshot.generation,
+        authenticated_generation: state.authenticated_generation,
+        reachable: lifecycle_can_reach(state.lifecycle.clone()),
+    }
+}
+pub fn client_state_reachability(state: ClientState) -> Reachability {
+    client_reachability(client_state_flags(state.clone()))
+}
+pub fn client_state_summary(state: ClientState) -> str {
+    let flags = client_state_flags(state.clone())
+    let socket = match state.socket {
+        Option.Some(id) => "${id}",
+        Option.None => "<none>",
+    }
+    "reach=${client_state_reachability(state.clone()).code()} gen=${flags.connection_generation} auth_gen=${state.authenticated_generation} driving=${flags.driving} connected=${flags.socket_connected} logged_in=${flags.logged_in} ready=${flags.ready} paused=${flags.paused} shutdown=${state.shutdown_fired} socket=${socket} offline_done=${state.offline_sync_completed} sync_queue=${state.sync_queue.len()}"
+}
+
+// Run claim: shutdown and terminal verdicts refuse before the
+// driver claim; a second driver reports AlreadyRunning.
+pub fn client_run_claim(state: ClientState) -> (ClientState, str) {
+    if !state.lifecycle_active || state.shutdown_fired {
+        return (state.clone(), "ShutdownRequested")
+    }
+    let claimed: Option<(Lifecycle, u64)> = try {
+        let lease = lifecycle_start_drive(
+            state.lifecycle.clone(), DriveKind.Supervisor)?
+        Option.Some(lease)
+    } catch {
+        e => {
+            let code = LifecycleError.code(e)
+            if code == "AlreadyDriving" {
+                return (state.clone(), "AlreadyRunning")
+            }
+            return (state.clone(), "Stopped")
+        }
+    }
+    match claimed {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            if client_state_flags(out.clone()).session_terminal {
+                out.lifecycle = lifecycle_stop_driving(
+                    out.lifecycle.clone())
+                return (out.clone(), "AutoReconnectDisabled")
+            }
+            (out.clone(), "drive:${pair.1}")
+        },
+        Option.None => (state.clone(), "Stopped"),
+    }
+}
+// Direct reader claim for one driven connection.
+pub fn client_direct_reader_claim(
+    state: ClientState) -> (ClientState, str) {
+    let claimed: Option<(Lifecycle, u64)> = try {
+        let lease = lifecycle_start_drive(
+            state.lifecycle.clone(), DriveKind.DirectReader)?
+        Option.Some(lease)
+    } catch {
+        e => {
+            let code = LifecycleError.code(e)
+            if code == "AlreadyDriving" {
+                return (state.clone(), "already_driving")
+            }
+            return (state.clone(), "error:${code}")
+        }
+    }
+    match claimed {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            (out.clone(), "drive:${pair.1}")
+        },
+        Option.None => (state.clone(), "error"),
+    }
+}
+// Finishing a direct reader consumes the pause-exit fact; any
+// released driver notifies session waiters.
+pub fn client_driver_finish(
+    state: ClientState, lease: u64, cancelled: bool)
+    -> (ClientState, bool) {
+    let snapshot = lifecycle_snapshot(state.lifecycle.clone())
+    let direct = match snapshot.drive {
+        DriveState.DirectReader(_) => true,
+        _ => false,
+    }
+    let finished = if cancelled {
+        lifecycle_cancel_drive(state.lifecycle.clone(), lease)
+    } else {
+        lifecycle_release_drive(state.lifecycle.clone(), lease)
+    }
+    let out = state.clone()
+    out.lifecycle = finished.0.clone()
+    if finished.1 && direct {
+        let consumed = lifecycle_consume_pause_exit_pending(
+            out.lifecycle.clone())
+        out.lifecycle = consumed.0.clone()
+    }
+    (out.clone(), finished.1)
+}
+pub fn client_stop_supervision(state: ClientState) -> ClientState {
+    let out = state.clone()
+    out.lifecycle = lifecycle_stop_driving(out.lifecycle.clone())
+    out.clone()
+}
+
+// Connect attempt: entry refusal, persisted-role check, attempt
+// claim and per-connection state reset, in oracle order.
+pub fn client_connect_begin(
+    state: ClientState, persisted_mobile: bool,
+    configured_mobile: bool)
+    -> (ClientState, Option<AttemptTicket>, u64, str) {
+    let flags = client_state_flags(state.clone())
+    match connect_entry_refusal(state.lifecycle_active, flags.clone()) {
+        Option.Some(error) => {
+            return (state.clone(), Option.None, 0,
+                    "error:${error.code()}")
+        },
+        Option.None => {},
+    }
+    if persisted_mobile != configured_mobile {
+        return (state.clone(), Option.None, 0,
+                "error:InvalidSessionRole")
+    }
+    let begun: Option<(Lifecycle, AttemptTicket)> = try {
+        let pair = lifecycle_begin_attempt(state.lifecycle.clone())?
+        Option.Some(pair)
+    } catch {
+        e => {
+            let mapped = lifecycle_connect_error(e)
+            return (state.clone(), Option.None, 0,
+                    "error:${mapped.code()}")
+        }
+    }
+    match begun {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            out.lifecycle = lifecycle_invalidate_authentication(
+                out.lifecycle.clone())
+            out.lifecycle = lifecycle_clear_readiness(
+                out.lifecycle.clone())
+            out.lifecycle = lifecycle_clear_expected_disconnect(
+                out.lifecycle.clone())
+            out.protocol_terminal = Option.None
+            out.offline_sync_completed = false
+            out.offline_generation = Option.None
+            let pause_generation = lifecycle_snapshot(
+                out.lifecycle.clone()).pause_generation
+            (out.clone(), Option.Some(pair.1.clone()),
+             pause_generation, "attempt")
+        },
+        Option.None => (state.clone(), Option.None, 0, "error"),
+    }
+}
+pub fn client_connect_checkpoint(
+    state: ClientState, attempt_pause_generation: u64) -> str {
+    let snapshot = lifecycle_snapshot(state.lifecycle.clone())
+    match connect_refusal(
+        client_state_flags(state.clone()), attempt_pause_generation,
+        snapshot.pause_generation) {
+        Option.Some(error) => "error:${error.code()}",
+        Option.None => "ok",
+    }
+}
+// Publish after handshake: refusal retracts the socket, success
+// marks the transport established and clears authentication.
+pub fn client_connect_publish(
+    state: ClientState, ticket: AttemptTicket,
+    attempt_pause_generation: u64, socket: u64)
+    -> (ClientState, str) {
+    let checkpoint = client_connect_checkpoint(
+        state.clone(), attempt_pause_generation)
+    if checkpoint != "ok" {
+        return (state.clone(), "${checkpoint}:close_transport")
+    }
+    let published: Option<(Lifecycle, u64)> = try {
+        let pair = lifecycle_handshake_ready(
+            state.lifecycle.clone(), ticket.clone())?
+        Option.Some(pair)
+    } catch {
+        e => {
+            let mapped = lifecycle_connect_error(e)
+            return (state.clone(),
+                    "error:${mapped.code()}:close_transport")
+        }
+    }
+    match published {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            out.socket = Option.Some(socket)
+            out.authenticated_generation = NO_AUTHENTICATED_GENERATION
+            let finished = lifecycle_finish_attempt(
+                out.lifecycle.clone(), ticket.clone())
+            out.lifecycle = finished.0.clone()
+            (out.clone(), "published")
+        },
+        Option.None => (state.clone(), "error:close_transport"),
+    }
+}
+pub fn client_connect_abandon(
+    state: ClientState, ticket: AttemptTicket) -> ClientState {
+    let out = state.clone()
+    let finished = lifecycle_finish_attempt(
+        out.lifecycle.clone(), ticket.clone())
+    out.lifecycle = finished.0.clone()
+    out.clone()
+}
+
+// Login: claim fixes the generation, admit publishes it, and the
+// Connected announcement needs the generation still announceable.
+pub fn client_login_claim(state: ClientState) -> (ClientState, str) {
+    let claimed: Option<(Lifecycle, u64)> = try {
+        let pair = lifecycle_claim_authentication(
+            state.lifecycle.clone())?
+        Option.Some(pair)
+    } catch {
+        e => return (state.clone(),
+                     "error:${LifecycleError.code(e)}")
+    }
+    match claimed {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            (out.clone(), "claimed:${pair.1}")
+        },
+        Option.None => (state.clone(), "error"),
+    }
+}
+pub fn client_login_admit(
+    state: ClientState, generation: u64, now_ms: u64)
+    -> (ClientState, bool) {
+    let admitted = lifecycle_admit_authentication(
+        state.lifecycle.clone(), generation, now_ms)
+    let out = state.clone()
+    out.lifecycle = admitted.0.clone()
+    if admitted.1 {
+        out.authenticated_generation = generation
+    }
+    (out.clone(), admitted.1)
+}
+pub fn client_announce_connected(
+    state: ClientState, generation: u64) -> (ClientState, bool) {
+    if !client_still_announceable(
+        client_state_flags(state.clone()), generation) {
+        return (state.clone(), false)
+    }
+    let ready = lifecycle_ready(state.lifecycle.clone(), generation)
+    let out = state.clone()
+    out.lifecycle = ready.0.clone()
+    (out.clone(), ready.1)
+}
+pub fn client_invalidate_authentication(
+    state: ClientState) -> ClientState {
+    let out = state.clone()
+    out.lifecycle = lifecycle_invalidate_authentication(
+        out.lifecycle.clone())
+    out.authenticated_generation = NO_AUTHENTICATED_GENERATION
+    out.clone()
+}
+pub fn client_advance_generation(
+    state: ClientState) -> (ClientState, str) {
+    let advanced: Option<(Lifecycle, u64)> = try {
+        let pair = lifecycle_advance_worker_generation(
+            state.lifecycle.clone())?
+        Option.Some(pair)
+    } catch {
+        e => return (state.clone(),
+                     "error:${LifecycleError.code(e)}")
+    }
+    match advanced {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            (out.clone(), "previous:${pair.1}")
+        },
+        Option.None => (state.clone(), "error"),
+    }
+}
+
+// Offline sync belongs to one generation; an interrupted drain
+// is abandoned at the next connect, completion recounts badges.
+pub fn client_offline_begin(
+    state: ClientState, generation: u64) -> ClientState {
+    let out = state.clone()
+    out.offline_generation = Option.Some(generation)
+    out.offline_sync_completed = false
+    out.clone()
+}
+pub fn client_offline_complete(
+    state: ClientState, generation: u64) -> (ClientState, str) {
+    if state.offline_generation != Option.Some(generation) {
+        return (state.clone(), "stale")
+    }
+    let out = state.clone()
+    out.offline_sync_completed = true
+    out.offline_generation = Option.None
+    (out.clone(), "completed:recount_badges")
+}
+pub fn client_offline_abandon_if_interrupted(
+    state: ClientState, generation: u64) -> (ClientState, str) {
+    match state.offline_generation {
+        Option.Some(active) => {
+            if active == generation && !state.offline_sync_completed {
+                let out = state.clone()
+                out.offline_generation = Option.None
+                (out.clone(), "abandoned")
+            } else {
+                (state.clone(), "kept")
+            }
+        },
+        Option.None => (state.clone(), "none"),
+    }
+}
+
+// Pause parks the session and owes no backoff; resume lifts it
+// without undoing a shutdown.
+pub fn client_pause(state: ClientState) -> (ClientState, str) {
+    let had_connection = lifecycle_connected(state.lifecycle.clone())
+    let driving = lifecycle_driving(state.lifecycle.clone())
+    let paused: Option<(Lifecycle, bool)> = try {
+        let pair = lifecycle_pause(state.lifecycle.clone())?
+        Option.Some(pair)
+    } catch {
+        e => return (state.clone(),
+                     "error:${LifecycleError.code(e)}")
+    }
+    match paused {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            if had_connection {
+                out.lifecycle =
+                    lifecycle_request_intentional_disconnect(
+                        out.lifecycle.clone())
+            }
+            out.lifecycle = lifecycle_mark_pause_exit_pending(
+                out.lifecycle.clone())
+            let cleanup = had_connection && !driving
+            (out.clone(),
+             "paused:had=${had_connection}:cleanup=${cleanup}")
+        },
+        Option.None => (state.clone(), "error"),
+    }
+}
+pub fn client_resume(state: ClientState) -> (ClientState, bool) {
+    let resumed = lifecycle_resume(state.lifecycle.clone())
+    let out = state.clone()
+    out.lifecycle = resumed.0.clone()
+    (out.clone(), resumed.1)
+}
+pub fn client_reconnect(
+    state: ClientState, immediate: bool) -> ClientState {
+    let out = state.clone()
+    if immediate {
+        out.lifecycle = lifecycle_expect_disconnect(
+            out.lifecycle.clone())
+    } else {
+        out.lifecycle = lifecycle_request_reconnect(
+            out.lifecycle.clone(), false)
+    }
+    out.clone()
+}
+pub fn client_recycle(
+    state: ClientState, generation: u64,
+    connection_shutdown_fired: bool) -> (ClientState, str) {
+    let current = lifecycle_snapshot(
+        state.lifecycle.clone()).generation
+    let decision = recycle_decision(
+        generation, current, connection_shutdown_fired)
+    if decision == "ignore" {
+        return (state.clone(), decision.clone())
+    }
+    let out = state.clone()
+    out.lifecycle = lifecycle_forfeit_stability_anchor(
+        out.lifecycle.clone())
+    out.lifecycle = lifecycle_mark_unexpected_close(
+        out.lifecycle.clone())
+    (out.clone(), decision.clone())
+}
+pub fn client_shutdown(state: ClientState) -> ClientState {
+    let out = state.clone()
+    out.lifecycle = lifecycle_shutdown(out.lifecycle.clone())
+    out.shutdown_fired = true
+    out.socket = Option.None
+    out.clone()
+}
+pub fn client_signal_shutdown_sync(state: ClientState) -> ClientState {
+    client_shutdown(state.clone())
+}
+pub fn client_logout(
+    state: ClientState, mobile_primary: bool,
+    identity_error: Option<str>, deregistration_ok: bool)
+    -> (ClientState, str) {
+    let socket_connected = lifecycle_connected(
+        state.lifecycle.clone())
+    let decision = logout_deregistration_decision(
+        mobile_primary, socket_connected, identity_error.clone())
+    let outcome = if decision == "attempt" {
+        if deregistration_ok {
+            "Confirmed"
+        } else {
+            "Failed"
+        }
+    } else {
+        "NotAttempted(${decision[5..decision.len()]})"
+    }
+    (client_shutdown(state.clone()), outcome.clone())
+}
+pub fn client_set_auto_reconnect(
+    state: ClientState, enabled: bool) -> (ClientState, bool) {
+    let changed = lifecycle_set_reconnect(
+        state.lifecycle.clone(), enabled)
+    let out = state.clone()
+    out.lifecycle = changed.0.clone()
+    (out.clone(), changed.1)
+}
+pub fn client_record_terminal(
+    state: ClientState, reason: ProtocolTerminalReason)
+    -> ClientState {
+    let out = state.clone()
+    out.protocol_terminal = Option.Some(reason.clone())
+    out.clone()
+}
+pub fn client_take_terminal(
+    state: ClientState)
+    -> (ClientState, Option<ProtocolTerminalReason>) {
+    let out = state.clone()
+    let taken = out.protocol_terminal.clone()
+    out.protocol_terminal = Option.None
+    (out.clone(), taken)
+}
+
+// Reconnect delay through the session engine: next connection,
+// then the sampled backoff. None means connect, park or stop.
+pub fn client_next_reconnect_delay(
+    state: ClientState, now_ms: u64, sample: u64)
+    -> (ClientState, Option<(u64, u64)>, str) {
+    let next: Option<(Lifecycle, NextConnection)> = try {
+        let pair = lifecycle_next_connection(
+            state.lifecycle.clone(), now_ms)?
+        Option.Some(pair)
+    } catch {
+        e => return (state.clone(), Option.None,
+                     "error:${LifecycleError.code(e)}")
+    }
+    match next {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            match next_connection_backoff_request(pair.1.clone()) {
+                Option.None => {
+                    let code = NextConnection.code(pair.1.clone())
+                    (out.clone(), Option.None, code.clone())
+                },
+                Option.Some(request) => {
+                    let sampled: Option<(Lifecycle, u64)> = try {
+                        let result = lifecycle_sample_backoff(
+                            out.lifecycle.clone(), request.clone(),
+                            sample)?
+                        Option.Some(result)
+                    } catch {
+                        e => return (out.clone(), Option.None,
+                                     "error:${LifecycleError.code(e)}")
+                    }
+                    match sampled {
+                        Option.Some(result) => {
+                            out.lifecycle = result.0.clone()
+                            (out.clone(),
+                             Option.Some((result.1, request.attempt)),
+                             "backoff")
+                        },
+                        Option.None => (out.clone(), Option.None,
+                                        "error"),
+                    }
+                },
+            }
+        },
+        Option.None => (state.clone(), Option.None, "error"),
+    }
+}
+pub fn client_release_unpenalized_backoff(
+    state: ClientState) -> (ClientState, bool) {
+    if lifecycle_penalty_pending(state.lifecycle.clone()) {
+        return (state.clone(), false)
+    }
+    let out = state.clone()
+    out.lifecycle = lifecycle_reset_backoff(out.lifecycle.clone())
+    (out.clone(), true)
+}
+pub fn client_clear_backoff(state: ClientState) -> ClientState {
+    let out = state.clone()
+    out.lifecycle = lifecycle_reset_backoff(out.lifecycle.clone())
+    out.clone()
+}
+pub fn client_apply_penalty(
+    state: ClientState, steps: u64) -> ClientState {
+    let out = state.clone()
+    out.lifecycle = lifecycle_apply_backoff_penalty(
+        out.lifecycle.clone(), steps)
+    out.clone()
+}
+
+// Cleanup ownership: orphaned cleanup completes at once when no
+// orphan is pending; otherwise the owner ticket fences it.
+pub fn client_cleanup_begin(
+    state: ClientState, orphaned: bool)
+    -> (ClientState, Option<CleanupTicket>, str) {
+    let snapshot = lifecycle_snapshot(state.lifecycle.clone())
+    if orphaned && !snapshot.orphaned {
+        return (state.clone(), Option.None, "completed")
+    }
+    let owner = lifecycle_connection_owner(state.lifecycle.clone())
+    let begun: Option<(Lifecycle, CleanupTicket)> = try {
+        let pair = lifecycle_begin_cleanup(
+            state.lifecycle.clone(), owner.clone())?
+        Option.Some(pair)
+    } catch {
+        _ => return (state.clone(), Option.None, "unobserved")
+    }
+    match begun {
+        Option.Some(pair) => {
+            let out = state.clone()
+            out.lifecycle = pair.0.clone()
+            (out.clone(), Option.Some(pair.1.clone()), "cleanup")
+        },
+        Option.None => (state.clone(), Option.None, "unobserved"),
+    }
+}
+pub fn client_cleanup_complete(
+    state: ClientState, ticket: CleanupTicket)
+    -> (ClientState, bool) {
+    let completed = lifecycle_complete_cleanup(
+        state.lifecycle.clone(), ticket.clone())
+    let out = state.clone()
+    out.lifecycle = completed.0.clone()
+    if completed.1 {
+        out.socket = Option.None
+    }
+    (out.clone(), completed.1)
+}
+pub fn client_cleanup_cancel(
+    state: ClientState, ticket: CleanupTicket)
+    -> (ClientState, bool) {
+    let cancelled = lifecycle_cancel_cleanup(
+        state.lifecycle.clone(), ticket.clone())
+    let out = state.clone()
+    out.lifecycle = cancelled.0.clone()
+    (out.clone(), cancelled.1)
+}
+pub fn client_needs_orphan_cleanup(state: ClientState) -> bool {
+    lifecycle_snapshot(state.lifecycle.clone()).orphaned
+}
+
+// Major-sync queue: eight slots, producers backpressure when
+// full; one worker owns the receiver.
+pub fn client_sync_enqueue(
+    state: ClientState, task: str) -> (ClientState, str) {
+    if state.sync_queue.len() >= MAJOR_SYNC_QUEUE_SLOTS {
+        return (state.clone(), "backpressure")
+    }
+    let out = state.clone()
+    out.sync_queue.push(task.clone())
+    (out.clone(), "queued:${out.sync_queue.len()}")
+}
+pub fn client_sync_dequeue(
+    state: ClientState) -> (ClientState, Option<str>) {
+    if state.sync_queue.is_empty() {
+        return (state.clone(), Option.None)
+    }
+    let out = state.clone()
+    let first = out.sync_queue[0].clone()
+    out.sync_queue = out.sync_queue.slice(1, out.sync_queue.len())
+    (out.clone(), Option.Some(first))
+}
+pub fn client_start_sync_worker(
+    state: ClientState) -> (ClientState, bool) {
+    if state.sync_worker_started {
+        return (state.clone(), false)
+    }
+    let out = state.clone()
+    out.sync_worker_started = true
+    (out.clone(), true)
+}
+
+// --- Transport effect ---
+
+pub service ClientTransport {
+    fn dial(generation: u64) -> u64 fails { ConnectError };
+    fn close(socket: u64) -> bool;
+}
+pub struct ClientTransportScript {
+    pub sockets: Vec<u64>,
+    pub failure: Option<str>,
+    pub dials: Vec<u64>,
+    pub closes: Vec<u64>,
+}
+pub fn client_transport_memory(
+    sockets: Vec<u64>, failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<ClientTransportScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(ClientTransportScript {
+        sockets: sockets.clone(), failure: failure.clone(),
+        dials: [], closes: [],
+    }))
+}
+pub fn client_transport_calls(
+    cell: std.sync.Shared<std.sync.Mutex<ClientTransportScript>>)
+    -> (Vec<u64>, Vec<u64>) {
+    cell.with_mutex { mut script =>
+        (script.dials.clone(), script.closes.clone())
+    }
+}
+pub layer ClientTransport.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<ClientTransportScript>>,
+): ClientTransport {
+    fn dial(generation: u64) -> u64 fails { ConnectError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.dials.push(generation)
+            if script.sockets.is_empty() {
+                Option.None
+            } else {
+                let first = script.sockets[0]
+                script.sockets = script.sockets.slice(
+                    1, script.sockets.len())
+                Option.Some(first)
+            }
+        }
+        match outcome {
+            Option.Some(socket) => socket,
+            Option.None => {
+                let failure = cell.with_mutex { mut script =>
+                    script.failure.clone()
+                }
+                match failure {
+                    Option.Some(detail) => fail ConnectError.Transport(detail.clone()),
+                    Option.None => fail ConnectError.Transport("no queued socket"),
+                }
+            },
+        }
+    }
+    fn close(socket: u64) -> bool {
+        cell.with_mutex { mut script =>
+            script.closes.push(socket)
+            true
+        }
+    }
+}
+
+// One connect turn through the transport effect: begin, dial,
+// checkpoint, publish; a refusal closes the dialed socket.
+pub fn client_connect_run(
+    state: ClientState, persisted_mobile: bool,
+    configured_mobile: bool) -> (ClientState, str)
+    needs { ClientTransport } {
+    let begun = client_connect_begin(
+        state.clone(), persisted_mobile, configured_mobile)
+    if begun.3 != "attempt" {
+        return (begun.0.clone(), begun.3.clone())
+    }
+    let ticket = match begun.1.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => return (begun.0.clone(), "error"),
+    }
+    let generation = lifecycle_snapshot(
+        begun.0.lifecycle.clone()).generation
+    let dialed: Option<u64> = try {
+        let socket = ClientTransport.dial(generation)?
+        Option.Some(socket)
+    } catch {
+        e => {
+            let abandoned = client_connect_abandon(
+                begun.0.clone(), ticket.clone())
+            return (abandoned, "error:${ConnectError.code(e)}")
+        }
+    }
+    match dialed {
+        Option.Some(socket) => {
+            let published = client_connect_publish(
+                begun.0.clone(), ticket.clone(), begun.2, socket)
+            if published.1 != "published" {
+                let _closed = ClientTransport.close(socket)
+                let abandoned = client_connect_abandon(
+                    published.0.clone(), ticket.clone())
+                return (abandoned, published.1.clone())
+            }
+            published.clone()
+        },
+        Option.None => (begun.0.clone(), "error"),
+    }
+}

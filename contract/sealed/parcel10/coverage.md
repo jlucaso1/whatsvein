@@ -264,3 +264,24 @@ reader; TLS trust roots load per HTTPS request; Blood TLS
 unaudited, and a cold package cache needs `blood pkg fetch`
 before check. Live HTTPS against a public endpoint, proxies,
 HTTP/2, content decoding and client orchestration stay out.
+
+## Slice 10l covered
+| `src/client/lifecycle.rs` | P: shutdown/logout reports and cleanliness, deregistration gate, run completion and protocol terminal reasons, conflict classification, connect refusal and admission, run-loop post-attempt and backoff-wait decisions, connection-end unexpected classification, reachability and terminal/shutting-down predicates, ordered shutdown/reconnect/pause/connect/cleanup step plans, watchdog recycle and pause fencing decisions, connect error chain rendering. Sockets, tasks, timers, keepalive and the read loop stay host-side. |
+| `src/client/builder.rs` | P: client options and defaults, ack queue limits, presence/noise-cert/PQ policies, offline drain permit resolution, extension registry with last-wins and accumulating setters, clock alignment and persisted-role validation, build validation in oracle order with the assembly step plan, construction guard and build consumption. Assembly, service startup, plugin/extension-lifecycle installation and durability-probe execution stay host-side; only the probe admission decision is modeled. |
+| `src/client/session_state.rs` | P: driver claim/release/cancel over the sealed lifecycle engine with direct-reader pause-exit consumption, cleanup ownership, terminal verdict, backoff release/penalty, pause/resume, expected/intentional disconnect, authentication claim/admit, generation advance and lifecycle-to-connect error mapping. Atomics, locks and notifiers are explicit state. |
+| `src/client/subsystem.rs` | P: notification type wire table, claim overlap detection, first-match dispatch, hook order and memory rows, attachment lookup. Subsystem state payloads and async handlers stay with their subsystems. |
+| `src/client/connection_scope.rs` | P: bound connection capture, currency check, account binding match/current and retirement decision over explicit socket ids and generations. |
+| `src/client/notification_scope.rs` | P: scope currency and admission run decision (cancelled/completed/pending). |
+| `src/client/interceptor.rs` | P: interception decision and scope, offer classification for connection-critical tags and server ping, acknowledgement class, registry with handle-removal ids and first-handled chain walk over scripted decisions. |
+| `src/client/adapters.rs` | P: signal maintenance currency and begin-loop decisions, migration hook scope, companion account lock decision, batch-safe flush routing, pre-wire gate including sender-key deletion tolerance, adapter part lists, per-key lock registry, flush service effect with memory layer. Semaphore waits and storage I/O stay host-side. |
+Slice 10l divergences: host objects (runtime, transport, socket,
+hooks, handlers, subsystems) are presence flags and ids; shutdown
+signals, generations, lock availability and clock readings are
+explicit inputs where the oracle reads atomics and clocks;
+durations are milliseconds; error payloads keep a detail string
+where the oracle keeps typed sources; the interceptor chain walk
+takes scripted per-id decisions; assembly and teardown are ordered
+step plans the host executes. Declared out: `node_io`,
+`app_state`, `device_registry`, `lid_pn`, `voip`, `messaging`,
+real sockets/tasks/timers, plugin and extension-lifecycle
+installation, and durability-probe execution.

@@ -1134,3 +1134,54 @@ is proven against a loopback TLS server with a test CA. Parcel
 remaining slice, with registry storage, the identity continuity
 journal and backend I/O host-side as declared in
 `contract/sealed/parcel10/coverage.md`.
+
+## 2026-12-24 Parcel 10 slice 10l declared: client orchestration core
+Slice 10l ports the pure client-orchestration core of oracle
+`src/client/lifecycle.rs`, `builder.rs`, `session_state.rs`,
+`subsystem.rs`, `connection_scope.rs`, `notification_scope.rs`,
+`interceptor.rs` and `adapters.rs` at pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, on the integrated
+2911-check base. The contract is sealed append-only after P10-2911
+by an independent `oracle/seal_10l.py`.
+In scope as pure models plus service effects with memory layers,
+reusing the sealed lifecycle, session-engine and sync-engine
+models: the client state machine (connect checkpoints, pairing and
+login publication, offline/online reachability, pause/resume,
+reconnect and immediate reconnect, recycle, shutdown, logout gate,
+run-loop step decisions), builder defaults, setters and validation
+order, subsystem claims and dispatch order, connection and
+notification scopes, the interceptor registry and claim/ack
+classification, and the signal-maintenance adapter decisions
+(quiescence generations, batch-safe flush routing, pre-wire gate,
+per-session and per-group lock registries).
+Declared out: `node_io`, `app_state`, `device_registry`, `lid_pn`,
+`voip` and `messaging` (later slices), real sockets, tasks, timers
+and storage I/O (host-side), plugin and extension-lifecycle
+installation, and durability-probe execution (only its admission
+decision is modeled). Host identity values (runtime, transport,
+socket, hook and handler objects) are explicit presence flags and
+ids; generation, shutdown and clock readings are explicit inputs
+where the oracle reads atomics and clocks.
+## 2026-12-24 Parcel 10 slice 10l sealed: 3332 checks
+Slice 10l is sealed append-only after P10-2911: 421 new checks
+(P10-2912..P10-3332), 3332 total, first 2911 unchanged. Verifier
+PASS (8/8, manifest 42 entries), blood check ok, blood test 75
+passed, check_sizes PASS. Five new Blood files plus tests, all
+under 800 lines, zero dependencies, service effects with memory
+layers for transport dialing and signal-cache flushing.
+Delivered: client orchestration state machine over the sealed
+lifecycle engine (connect checkpoints, login publication,
+reachability, pause/resume, reconnect and backoff, shutdown,
+logout gate, run-loop decisions, cleanup ownership, major-sync
+queue), builder defaults/setters/validation order, subsystem
+claims and dispatch, connection and notification scopes,
+interceptor registry with claim/ack classification, and
+signal-maintenance adapter decisions.
+Divergences are recorded in the sealed coverage: host objects as
+presence flags and ids, explicit generation/shutdown/clock
+inputs, millisecond durations, detail-string error payloads,
+scripted interceptor decisions, and ordered step plans for
+assembly and teardown. Declared out: `node_io`, `app_state`,
+`device_registry`, `lid_pn`, `voip`, `messaging`, real
+sockets/tasks/timers, plugin and extension-lifecycle
+installation, and durability-probe execution.
