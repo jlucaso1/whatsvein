@@ -1483,3 +1483,15 @@ presence), device-registry guarded-write phases already
 modeled in 10m, VoIP (parcel 11), the full SQLite store
 surface beyond the backend batch tables, proxies and
 HTTP/2.
+
+- Parcel 10 slice 10n sealed: 4422 checks (736 appended
+  after P10-3686; P10-3687 through P10-4422, prefix
+  byte-identical), verifier PASS (9/9; manifest 53 files,
+  candidate 104 .blood files, blood test 96 passed),
+  size guard PASS. The first verifier run failed four
+  checks (newsletter status dispatch fell back without a
+  fallback handler; one collection-algebra expectation);
+  both fixed and re-sealed before the passing run. Real
+  SQLite runs through official pkg/bsqlite pinned in
+  package.lock; socket reuse, handler bodies, the full
+  SQLite store and live orchestration remain host-side.
