@@ -208,3 +208,40 @@ SILK/CELT synthesis is claimed. No live call proof.
 - Fixtures are computed by `oracle/seal_11e.py` from
   `oracle/models_11e.py` independently of the candidate; the
   Rust oracle was read, not executed, for this slice.
+
+# Parcel 11 slice 11f coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Append-only after P11-2332. This slice starts the MLow
+analysis/synthesis body with its integer-exact parts and does
+not close parcel 11 or deliver bit-exact MLow frames.
+
+## Covered
+
+| Oracle file | Lines | Status |
+|---|---:|---|
+| `wacore/src/voip/mlow/smpl_lpc.rs` | 879 | P: silk_A2NLSF fixed-point block (rshift-round, SMLAWW, bwexpander_32, trans/eval/init poly, root search) bit-exact Q15; Schur stability; interpol_4 weights and interpolated LSF. FFT/autocorrelation analysis, windows, DCT, ac2rc/rc2a/bwe f32 path, nlsf2a and stabilize loop out. |
+| `wacore/src/voip/mlow/silk_lsf_cos_tab.rs` | 22 | C: 129-entry Q12 cosine table. |
+| `wacore/src/voip/mlow/smpl_gains.rs` | 137 | P: gain reconstruction codebook, energy steps, gain_q reconstruction, nrgres bucket and clamp/min-offset. CDF reads out (cc tables). |
+| `wacore/src/voip/mlow/params.rs` | 66 | C: parameter shapes and zero defaults. |
+
+## Out, declared
+
+The rest of the MLow body named in slice 11e (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end, VAD internals, harmonic postfilter) and bit-exact MLow
+encode/decode of real frames. No live call proof.
+
+## Divergences
+
+- i32 arithmetic rides in i64 with wrapping emulated where
+  the oracle wraps; Q15 NLSF output is bit-exact.
+- LPC stability and interpolation take f64 where the oracle
+  takes f32 (its stability recursion is already f64).
+- Out-of-table gain codebook reads are zero, matching the
+  oracle's `get()` fallback; adjacent-rodata values the seed
+  carries for larger indices stay with the cc tables.
+- Fixtures are computed by `oracle/seal_11f.py` from
+  `oracle/models_11f.py` independently of the candidate; the
+  Rust oracle was read, not executed, for this slice.

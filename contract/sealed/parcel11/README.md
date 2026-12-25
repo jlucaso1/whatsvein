@@ -76,3 +76,13 @@ remaining oracle lines by file.
   `oracle/seal_11e.py` from `oracle/models_11e.py`.
 - `checks/run_11e.py` - sealed runner for the appended checks;
   `checks/run_checks.py` dispatches 11a, 11b and 11e.
+
+# Sealed contract parcel 11 slice 11f
+
+Append-only after P11-2332. MLow LPC/LSF fixed-point core,
+gains arithmetic and frame parameter shapes. The rest of the
+MLow body stays out; see `coverage.md`.
+- `fixtures/voip11f.json` - appended cases computed by
+  `oracle/seal_11f.py` from `oracle/models_11f.py`.
+- `checks/run_11f.py` - sealed runner for the appended checks;
+  `checks/run_checks.py` dispatches 11a through 11f.

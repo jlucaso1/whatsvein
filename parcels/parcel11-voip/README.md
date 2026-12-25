@@ -124,3 +124,11 @@ coverage names the remaining oracle lines.
   encoder validation and TOC selection.
 - `opus_foreign.blood` - libopus setup the oracle requests,
   error mapping, foreign codec effect with memory layer.
+
+VoIP codec body, slice 11f: MLow fixed-point A2NLSF, LPC
+stability and LSF interpolation, gains arithmetic, and frame
+parameter shapes. The rest of the MLow body stays out; the
+sealed coverage names it.
+- `mlow_lpc.blood` - silk_A2NLSF, cos table, stability, interpol.
+- `mlow_gains.blood` - gain_q reconstruction, nrgres bucket/clamp.
+- `mlow_params.blood` - frame parameter shapes and defaults.

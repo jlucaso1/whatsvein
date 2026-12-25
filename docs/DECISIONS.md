@@ -1779,3 +1779,19 @@ excitation/synthesis, pitch estimation, perceptual model,
 LSF quantization, generated tables, analysis front end) and
 bit-exact MLow encode/decode of real frames. This slice does
 not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11f sealed: 253 checks appended
+
+Slice 11f is sealed append-only after P11-2332: 253 checks
+(P11-2333..P11-2585, parcel total 2585), computed by
+`contract/sealed/parcel11/oracle/seal_11f.py` from
+`models_11f.py` independently of the candidate; the first
+2332 check entries are byte-identical to the integrated seal.
+Delivered: bit-exact fixed-point silk_A2NLSF with the Q12
+cosine table, LPC Schur stability, LSF interpolation, gains
+reconstruction/bucket/clamp arithmetic, and frame parameter
+shapes. Three new Blood files plus tests, all under 800
+lines, zero dependencies.
+Declared out, not a complete codec: the rest of the MLow
+analysis/synthesis body and bit-exact MLow encode/decode of
+real frames, named in the sealed coverage.

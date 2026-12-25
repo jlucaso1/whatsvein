@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f sealed checks
 
-2332 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e).
+2585 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -2344,3 +2344,261 @@ Total: 2332 (appended 403 after P11-1929)
 - P11-2330 opus_conceal: opus conceal 960
 - P11-2331 foreign_effect: foreign codec effect memory layer
 - P11-2332 redundancy_pt: redundancy by payload type
+
+## Slice 11f
+
+Total: 2585 (appended 253 after P11-2332)
+
+- P11-2333 constants11f: lpc constants
+- P11-2334 cos_tab: lsf cos tab 0
+- P11-2335 cos_tab: lsf cos tab 1
+- P11-2336 cos_tab: lsf cos tab 2
+- P11-2337 cos_tab: lsf cos tab 3
+- P11-2338 cos_tab: lsf cos tab 4
+- P11-2339 cos_tab: lsf cos tab 5
+- P11-2340 cos_tab: lsf cos tab 6
+- P11-2341 cos_tab: lsf cos tab 7
+- P11-2342 cos_tab: lsf cos tab 8
+- P11-2343 cos_tab: lsf cos tab 9
+- P11-2344 cos_tab: lsf cos tab 10
+- P11-2345 cos_tab: lsf cos tab 11
+- P11-2346 cos_tab: lsf cos tab 12
+- P11-2347 cos_tab: lsf cos tab 13
+- P11-2348 cos_tab: lsf cos tab 14
+- P11-2349 cos_tab: lsf cos tab 15
+- P11-2350 cos_tab: lsf cos tab 16
+- P11-2351 cos_tab: lsf cos tab 17
+- P11-2352 cos_tab: lsf cos tab 18
+- P11-2353 cos_tab: lsf cos tab 19
+- P11-2354 cos_tab: lsf cos tab 20
+- P11-2355 cos_tab: lsf cos tab 21
+- P11-2356 cos_tab: lsf cos tab 22
+- P11-2357 cos_tab: lsf cos tab 23
+- P11-2358 cos_tab: lsf cos tab 24
+- P11-2359 cos_tab: lsf cos tab 25
+- P11-2360 cos_tab: lsf cos tab 26
+- P11-2361 cos_tab: lsf cos tab 27
+- P11-2362 cos_tab: lsf cos tab 28
+- P11-2363 cos_tab: lsf cos tab 29
+- P11-2364 cos_tab: lsf cos tab 30
+- P11-2365 cos_tab: lsf cos tab 31
+- P11-2366 cos_tab: lsf cos tab 32
+- P11-2367 cos_tab: lsf cos tab 33
+- P11-2368 cos_tab: lsf cos tab 34
+- P11-2369 cos_tab: lsf cos tab 35
+- P11-2370 cos_tab: lsf cos tab 36
+- P11-2371 cos_tab: lsf cos tab 37
+- P11-2372 cos_tab: lsf cos tab 38
+- P11-2373 cos_tab: lsf cos tab 39
+- P11-2374 cos_tab: lsf cos tab 40
+- P11-2375 cos_tab: lsf cos tab 41
+- P11-2376 cos_tab: lsf cos tab 42
+- P11-2377 cos_tab: lsf cos tab 43
+- P11-2378 cos_tab: lsf cos tab 44
+- P11-2379 cos_tab: lsf cos tab 45
+- P11-2380 cos_tab: lsf cos tab 46
+- P11-2381 cos_tab: lsf cos tab 47
+- P11-2382 cos_tab: lsf cos tab 48
+- P11-2383 cos_tab: lsf cos tab 49
+- P11-2384 cos_tab: lsf cos tab 50
+- P11-2385 cos_tab: lsf cos tab 51
+- P11-2386 cos_tab: lsf cos tab 52
+- P11-2387 cos_tab: lsf cos tab 53
+- P11-2388 cos_tab: lsf cos tab 54
+- P11-2389 cos_tab: lsf cos tab 55
+- P11-2390 cos_tab: lsf cos tab 56
+- P11-2391 cos_tab: lsf cos tab 57
+- P11-2392 cos_tab: lsf cos tab 58
+- P11-2393 cos_tab: lsf cos tab 59
+- P11-2394 cos_tab: lsf cos tab 60
+- P11-2395 cos_tab: lsf cos tab 61
+- P11-2396 cos_tab: lsf cos tab 62
+- P11-2397 cos_tab: lsf cos tab 63
+- P11-2398 cos_tab: lsf cos tab 64
+- P11-2399 cos_tab: lsf cos tab 65
+- P11-2400 cos_tab: lsf cos tab 66
+- P11-2401 cos_tab: lsf cos tab 67
+- P11-2402 cos_tab: lsf cos tab 68
+- P11-2403 cos_tab: lsf cos tab 69
+- P11-2404 cos_tab: lsf cos tab 70
+- P11-2405 cos_tab: lsf cos tab 71
+- P11-2406 cos_tab: lsf cos tab 72
+- P11-2407 cos_tab: lsf cos tab 73
+- P11-2408 cos_tab: lsf cos tab 74
+- P11-2409 cos_tab: lsf cos tab 75
+- P11-2410 cos_tab: lsf cos tab 76
+- P11-2411 cos_tab: lsf cos tab 77
+- P11-2412 cos_tab: lsf cos tab 78
+- P11-2413 cos_tab: lsf cos tab 79
+- P11-2414 cos_tab: lsf cos tab 80
+- P11-2415 cos_tab: lsf cos tab 81
+- P11-2416 cos_tab: lsf cos tab 82
+- P11-2417 cos_tab: lsf cos tab 83
+- P11-2418 cos_tab: lsf cos tab 84
+- P11-2419 cos_tab: lsf cos tab 85
+- P11-2420 cos_tab: lsf cos tab 86
+- P11-2421 cos_tab: lsf cos tab 87
+- P11-2422 cos_tab: lsf cos tab 88
+- P11-2423 cos_tab: lsf cos tab 89
+- P11-2424 cos_tab: lsf cos tab 90
+- P11-2425 cos_tab: lsf cos tab 91
+- P11-2426 cos_tab: lsf cos tab 92
+- P11-2427 cos_tab: lsf cos tab 93
+- P11-2428 cos_tab: lsf cos tab 94
+- P11-2429 cos_tab: lsf cos tab 95
+- P11-2430 cos_tab: lsf cos tab 96
+- P11-2431 cos_tab: lsf cos tab 97
+- P11-2432 cos_tab: lsf cos tab 98
+- P11-2433 cos_tab: lsf cos tab 99
+- P11-2434 cos_tab: lsf cos tab 100
+- P11-2435 cos_tab: lsf cos tab 101
+- P11-2436 cos_tab: lsf cos tab 102
+- P11-2437 cos_tab: lsf cos tab 103
+- P11-2438 cos_tab: lsf cos tab 104
+- P11-2439 cos_tab: lsf cos tab 105
+- P11-2440 cos_tab: lsf cos tab 106
+- P11-2441 cos_tab: lsf cos tab 107
+- P11-2442 cos_tab: lsf cos tab 108
+- P11-2443 cos_tab: lsf cos tab 109
+- P11-2444 cos_tab: lsf cos tab 110
+- P11-2445 cos_tab: lsf cos tab 111
+- P11-2446 cos_tab: lsf cos tab 112
+- P11-2447 cos_tab: lsf cos tab 113
+- P11-2448 cos_tab: lsf cos tab 114
+- P11-2449 cos_tab: lsf cos tab 115
+- P11-2450 cos_tab: lsf cos tab 116
+- P11-2451 cos_tab: lsf cos tab 117
+- P11-2452 cos_tab: lsf cos tab 118
+- P11-2453 cos_tab: lsf cos tab 119
+- P11-2454 cos_tab: lsf cos tab 120
+- P11-2455 cos_tab: lsf cos tab 121
+- P11-2456 cos_tab: lsf cos tab 122
+- P11-2457 cos_tab: lsf cos tab 123
+- P11-2458 cos_tab: lsf cos tab 124
+- P11-2459 cos_tab: lsf cos tab 125
+- P11-2460 cos_tab: lsf cos tab 126
+- P11-2461 cos_tab: lsf cos tab 127
+- P11-2462 cos_tab: lsf cos tab 128
+- P11-2463 rshift_round: rshift round 0 1
+- P11-2464 rshift_round: rshift round 1 1
+- P11-2465 rshift_round: rshift round 3 1
+- P11-2466 rshift_round: rshift round -1 1
+- P11-2467 rshift_round: rshift round -3 1
+- P11-2468 rshift_round: rshift round 100 4
+- P11-2469 rshift_round: rshift round -100 4
+- P11-2470 rshift_round: rshift round 65535 16
+- P11-2471 rshift_round: rshift round -65535 16
+- P11-2472 rshift_round: rshift round 123456789 16
+- P11-2473 rshift_round: rshift round -123456789 16
+- P11-2474 rshift_round: rshift round 7 2
+- P11-2475 rshift_round: rshift round -7 2
+- P11-2476 smlaww: smlaww 0 0 0
+- P11-2477 smlaww: smlaww 1000 65536 32768
+- P11-2478 smlaww: smlaww -5000 123456 -22222
+- P11-2479 smlaww: smlaww 2147483647 65536 65536
+- P11-2480 smlaww: smlaww -2147483648 -65536 65536
+- P11-2481 smlaww: smlaww 42 -100000 100000
+- P11-2482 bwexpander: bwexpander 65534
+- P11-2483 bwexpander: bwexpander 65530
+- P11-2484 bwexpander: bwexpander 65472
+- P11-2485 bwexpander: bwexpander 64512
+- P11-2486 a2nlsf: a2nlsf vector 0
+- P11-2487 a2nlsf: a2nlsf vector 1
+- P11-2488 a2nlsf: a2nlsf vector 2
+- P11-2489 a2nlsf: a2nlsf vector 3
+- P11-2490 a2nlsf: a2nlsf vector 4
+- P11-2491 a2nlsf: a2nlsf vector 5
+- P11-2492 a2nlsf: a2nlsf vector 6
+- P11-2493 a2nlsf: a2nlsf vector 7
+- P11-2494 lpc_stable: lpc stable 0
+- P11-2495 lpc_stable: lpc stable 1
+- P11-2496 lpc_stable: lpc stable 2
+- P11-2497 lpc_stable: lpc stable 3
+- P11-2498 lpc_stable: lpc stable 4
+- P11-2499 lpc_stable: lpc stable 5
+- P11-2500 interpol_weights: interpol weights 0
+- P11-2501 interpol_weights: interpol weights 1
+- P11-2502 interpol_weights: interpol weights 2
+- P11-2503 interpol_weights: interpol weights 99
+- P11-2504 interpol_lsf: interpol lsf 0 prev0
+- P11-2505 interpol_lsf: interpol lsf 1 prev16
+- P11-2506 interpol_lsf: interpol lsf 0 prev16
+- P11-2507 gain_recon: gain recon 0
+- P11-2508 gain_recon: gain recon 1
+- P11-2509 gain_recon: gain recon 2
+- P11-2510 gain_recon: gain recon 3
+- P11-2511 gain_recon: gain recon 4
+- P11-2512 gain_recon: gain recon 5
+- P11-2513 gain_recon: gain recon 6
+- P11-2514 gain_recon: gain recon 7
+- P11-2515 gain_recon: gain recon 8
+- P11-2516 gain_recon: gain recon 9
+- P11-2517 gain_recon: gain recon 10
+- P11-2518 gain_recon: gain recon 11
+- P11-2519 gain_recon: gain recon 12
+- P11-2520 gain_recon: gain recon 13
+- P11-2521 gain_recon: gain recon 14
+- P11-2522 gain_recon: gain recon 15
+- P11-2523 gain_recon: gain recon 16
+- P11-2524 gain_recon: gain recon 17
+- P11-2525 gain_recon: gain recon 18
+- P11-2526 gain_recon: gain recon 19
+- P11-2527 gain_recon: gain recon 20
+- P11-2528 gain_recon: gain recon 21
+- P11-2529 gain_recon: gain recon 22
+- P11-2530 gain_recon: gain recon 23
+- P11-2531 gain_recon: gain recon 24
+- P11-2532 gain_recon: gain recon 25
+- P11-2533 gain_recon: gain recon 26
+- P11-2534 gain_recon: gain recon 27
+- P11-2535 gain_recon: gain recon 28
+- P11-2536 gain_recon: gain recon 29
+- P11-2537 gain_recon: gain recon 30
+- P11-2538 gain_recon: gain recon 31
+- P11-2539 gain_recon: gain recon 32
+- P11-2540 gain_recon: gain recon 33
+- P11-2541 gain_recon: gain recon 34
+- P11-2542 gain_recon: gain recon 35
+- P11-2543 gain_recon: gain recon 36
+- P11-2544 gain_recon: gain recon 37
+- P11-2545 gain_recon: gain recon 38
+- P11-2546 gain_recon: gain recon 39
+- P11-2547 gain_recon: gain recon 40
+- P11-2548 gain_recon: gain recon 41
+- P11-2549 gain_recon: gain recon 42
+- P11-2550 gain_recon: gain recon 43
+- P11-2551 gain_recon: gain recon 44
+- P11-2552 gain_recon: gain recon 45
+- P11-2553 nrg_step: nrg step 0
+- P11-2554 nrg_step: nrg step 1
+- P11-2555 nrg_step: nrg step 2
+- P11-2556 gain_q_2: gain q2 0 0
+- P11-2557 gain_q_2: gain q2 10 3
+- P11-2558 gain_q_2: gain q2 84 22
+- P11-2559 gain_q_2: gain q2 0 22
+- P11-2560 gain_q_2: gain q2 84 98
+- P11-2561 gain_q_2: gain q2 42 11
+- P11-2562 gain_q_2: gain q2 1 21
+- P11-2563 gain_q_4: gain q4 10
+- P11-2564 gain_q_4: gain q4 0
+- P11-2565 gain_q_4: gain q4 84
+- P11-2566 nrg_bucket: nrg bucket 0
+- P11-2567 nrg_bucket: nrg bucket 1
+- P11-2568 nrg_bucket: nrg bucket 9
+- P11-2569 nrg_bucket: nrg bucket 10
+- P11-2570 nrg_bucket: nrg bucket 19
+- P11-2571 nrg_bucket: nrg bucket 20
+- P11-2572 nrg_bucket: nrg bucket 29
+- P11-2573 nrg_bucket: nrg bucket 30
+- P11-2574 nrg_bucket: nrg bucket 31
+- P11-2575 nrg_bucket: nrg bucket 100
+- P11-2576 nrg_bucket: nrg bucket 1000
+- P11-2577 nrg_min_offset: nrg min offset -2000000
+- P11-2578 nrg_min_offset: nrg min offset -1400000
+- P11-2579 nrg_min_offset: nrg min offset -8192
+- P11-2580 nrg_min_offset: nrg min offset -8193
+- P11-2581 nrg_min_offset: nrg min offset 0
+- P11-2582 nrg_min_offset: nrg min offset 8192
+- P11-2583 nrg_min_offset: nrg min offset 100000
+- P11-2584 nrg_min_offset: nrg min offset 274172
+- P11-2585 params_default: params defaults
