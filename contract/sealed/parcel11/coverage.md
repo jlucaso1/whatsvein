@@ -976,3 +976,28 @@ orchestration, blob load, bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11ad.py` from
   `oracle/models_11ad.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ae coverage (appended after P11-3789)
+
+14 checks appended (P11-3790..P11-3803); parcel 11 total
+3803. Analysis tier 3: candidates.
+
+| Area | Coverage |
+|---|---|
+| Unvoiced | C: normal/quiet/loud/silent, prev conditional, inactive voice, intf 2. |
+| Voiced | C: contour/flat/long/short lags, quiet/loud, prev conditional. |
+
+## Out, declared
+
+Analyze internal/frame, orchestration, blob load,
+bit-exact real frames.
+
+## Divergences
+
+- Table bundles are explicit inputs; silent candidate
+  synth lengths come from the synth table. Float paths
+  ride in f64 where the oracle uses f32; sealed checks
+  here are exact indices, counts and symbols.
+- Fixtures are computed by `oracle/seal_11ae.py` from
+  `oracle/models_11ae.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

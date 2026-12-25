@@ -306,3 +306,8 @@ the sealed coverage names it.
   run_celp_subframes, compute_perc_corrs, build_ltp_buf,
   voiced decision, pitch replay, front-end quantize,
   candidate commit.
+VoIP codec body, slice 11ae: MLow analysis candidates.
+Analyze entry points stay out; the sealed coverage
+names it.
+- `mlow_analysis_cand.blood` - unvoiced and voiced
+  candidate builders.
