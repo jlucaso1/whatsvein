@@ -108,3 +108,14 @@ External-peer interop stays out; see `coverage.md`.
   `oracle/seal_11h.py` from `oracle/models_11h.py`.
 - `checks/run_11h.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11h.
+
+# Sealed contract parcel 11 slice 11i
+
+Append-only after P11-3230. TURN client, ICE gathering
+and nomination, and SCTP congestion control with RTO and
+retransmission. Live server/peer proof stays out; see
+`coverage.md`.
+- `fixtures/voip11i.json` - appended cases computed by
+  `oracle/seal_11i.py` from `oracle/models_11i.py`.
+- `checks/run_11i.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11i.

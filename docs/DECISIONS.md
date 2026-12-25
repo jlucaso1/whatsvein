@@ -1950,3 +1950,16 @@ and any live relay or real-account proof. The oracle
 delegates SCTP to `rtc-sctp` and has no ICE agent; these
 are support models named as such. This slice does not
 close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11i sealed: 83 checks
+
+Slice 11i sealed append-only after P11-3230: 83 checks
+(P11-3231..P11-3313), parcel 11 total 3313, overall sealed
+total 13537. TURN allocation/permission/channel state and
+wire, ICE gathering and regular nomination with 487
+handling, and SCTP congestion control, fast retransmit,
+RTO estimation and timeout collapse are sealed against
+independent RFC models in `oracle/models_11i.py`. Live
+TURN/STUN/peer proof, multihoming and real-account proof
+stay declared out. Parcel 11 remains open: the MLow
+analysis/synthesis body and live-call proof are still out.

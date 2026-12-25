@@ -328,3 +328,34 @@ this slice follows.
 - Fixtures are computed by `oracle/seal_11h.py` from
   `oracle/models_11h.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11i coverage (appended after P11-3230)
+
+83 checks appended (P11-3231..P11-3313); parcel 11 total
+3313. This closes the transport gaps declared out in 11d.
+
+| Area | Coverage |
+|---|---|
+| TURN (RFC 8656) | C: long-term credential key via local MD5, Allocate request shapes with the 401/438 realm/nonce retry and success handling (relayed/mapped address, lifetime, expiry), Refresh including lifetime-zero delete, CreatePermission, ChannelBind, Send/Data indications, ChannelData framing with padding, XOR address codec for IPv4 and IPv6 including invalid input, and allocation, permission (300 s) and channel (600 s) expiry, refresh-due and prune timing. Wire is byte-exact against the independent model. |
+| ICE gathering and nomination (RFC 8445) | C: host, server-reflexive and relay gathering with deduplication, priority ordering and completion (including failure completion), connectivity-check pacing over the existing checklist, regular nomination by the controlling agent, controlled completion on USE-CANDIDATE, selected pair, pair failure advancing to the next pair, and 487 role-conflict switch/keep on check errors. |
+| SCTP congestion (RFC 4960) | C: initial window, send-window accounting against cwnd and peer rwnd, slow start, congestion avoidance with partial bytes acked, SACK cumulative and gap-block processing, miss indications, fast retransmit on four miss indications with ssthresh/cwnd adjustment, RTO estimation (alpha 1/8, beta 1/4, Karn via non-retransmitted samples, 1 s/60 s clamping), and timeout retransmission with cwnd collapse to one MTU and RTO backoff. |
+
+## Out, declared
+
+Live TURN server, STUN server or peer connectivity proof:
+wire and state machines are sealed against independent
+models, not a third party. Multihoming and alternate-path
+retransmission, SCTP bundling policy beyond flight-size
+accounting, and any live relay or real-account proof. The
+oracle delegates SCTP to `rtc-sctp` and has no ICE agent;
+these are support models named as such.
+
+## Divergences
+
+- Allocation, gatherer, agent and congestion state are
+  explicit values; clocks, transaction ids and credentials
+  are host inputs.
+- RTO arithmetic is integer milliseconds.
+- Fixtures are computed by `oracle/seal_11i.py` from
+  `oracle/models_11i.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

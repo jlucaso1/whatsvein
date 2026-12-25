@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i sealed checks
 
-3230 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h).
+3313 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3257,3 +3257,91 @@ Total: 3230 (appended 67 after P11-3163)
 - P11-3228 cookie: dtls cookie value
 - P11-3229 bad_cookie: bad cookie alert
 - P11-3230 peer_alert: peer alert surfaces
+
+## Slice 11i
+
+Total: 3313 (appended 83 after P11-3230)
+
+- P11-3231 constants11i: turn ice sctp congestion constants
+- P11-3232 md5: md5 0
+- P11-3233 md5: md5 1
+- P11-3234 md5: md5 2
+- P11-3235 md5: md5 3
+- P11-3236 md5: md5 4
+- P11-3237 md5: md5 5
+- P11-3238 long_term_key: long term key user example.org
+- P11-3239 long_term_key: long term key u r
+- P11-3240 long_term_key: long term key  realm
+- P11-3241 long_term_key: long term key longusername whatsapp.net
+- P11-3242 xor_address: xor address 203.0.113.7 50000
+- P11-3243 parse_xor_address: parse xor address 203.0.113.7 50000
+- P11-3244 xor_address: xor address 192.0.2.9 40000
+- P11-3245 parse_xor_address: parse xor address 192.0.2.9 40000
+- P11-3246 xor_address: xor address 0.0.0.0 0
+- P11-3247 parse_xor_address: parse xor address 0.0.0.0 0
+- P11-3248 xor_address: xor address 255.255.255.255 65535
+- P11-3249 parse_xor_address: parse xor address 255.255.255.255 65535
+- P11-3250 xor_address: xor address 2001:db8::1 3478
+- P11-3251 parse_xor_address: parse xor address 2001:db8::1 3478
+- P11-3252 xor_address: xor address ::1 9
+- P11-3253 parse_xor_address: parse xor address ::1 9
+- P11-3254 xor_address: xor address fe80::abcd:1234 5060
+- P11-3255 parse_xor_address: parse xor address fe80::abcd:1234 5060
+- P11-3256 xor_address: xor address 2001:db8:0:0:1:0:0:1 1000
+- P11-3257 parse_xor_address: parse xor address 2001:db8:0:0:1:0:0:1 1000
+- P11-3258 xor_address: xor address invalid 999.1.1.1
+- P11-3259 xor_address: xor address invalid not-an-ip
+- P11-3260 xor_address: xor address invalid 1.2.3
+- P11-3261 xor_address: xor address invalid 2001:::1
+- P11-3262 allocate_request: allocate request 0
+- P11-3263 allocate_request: allocate request 1
+- P11-3264 allocate_request: allocate request 2
+- P11-3265 allocate_request: allocate request 3
+- P11-3266 allocate_request: allocate request 4
+- P11-3267 refresh_request: refresh request 0
+- P11-3268 refresh_request: refresh request 1
+- P11-3269 refresh_request: refresh request 2
+- P11-3270 create_permission_request: create permission request 0
+- P11-3271 channel_bind_request: channel bind request 0
+- P11-3272 create_permission_request: create permission request 1
+- P11-3273 channel_bind_request: channel bind request 1
+- P11-3274 channel_bind_request: channel bind bad channel
+- P11-3275 send_indication: send indication 0
+- P11-3276 send_indication: send indication 1
+- P11-3277 send_indication: send indication 2
+- P11-3278 allocate_response: allocate error 401
+- P11-3279 allocate_response: allocate error 438
+- P11-3280 allocate_response: allocate error 403
+- P11-3281 allocate_response: allocate error 486
+- P11-3282 allocate_response: allocate success 0
+- P11-3283 allocate_response: allocate success 1
+- P11-3284 allocate_response: allocate success 2
+- P11-3285 refresh_response: refresh response 0
+- P11-3286 refresh_response: refresh response 1
+- P11-3287 refresh_response: refresh response 2
+- P11-3288 permission_channel: permission and channel expiry
+- P11-3289 refresh_due: allocation refresh due times
+- P11-3290 prune: prune expired allocation state
+- P11-3291 channel_data: channel data 0
+- P11-3292 channel_data: channel data 1
+- P11-3293 channel_data: channel data 2
+- P11-3294 channel_data_bad: channel data rejects low number
+- P11-3295 channel_data_bad: channel data rejects truncated
+- P11-3296 data_indication: data indication 0
+- P11-3297 data_indication: data indication 1
+- P11-3298 gather: gather host only
+- P11-3299 gather: gather full with dedupe
+- P11-3300 gather: gather failures complete
+- P11-3301 gather: gather incomplete relay pending
+- P11-3302 gather: gather relay without mapped
+- P11-3303 agent_nomination: agent regular nomination
+- P11-3304 agent_controlled: agent controlled use-candidate
+- P11-3305 agent_role_conflict: agent 487 switch and keep
+- P11-3306 agent_pair_failure: agent pair failure then next
+- P11-3307 congestion: congestion slow start growth
+- P11-3308 congestion: congestion gap fast retransmit
+- P11-3309 congestion: congestion timeout collapse
+- P11-3310 congestion: congestion rto estimator
+- P11-3311 congestion: congestion avoidance partial bytes
+- P11-3312 congestion: congestion can send window
+- P11-3313 congestion: congestion duplicate sack no ack

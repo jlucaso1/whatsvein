@@ -151,3 +151,13 @@ the sealed coverage names it.
 - `dtls_handshake.blood` - flight exchange and validation.
 - `dtls_endpoint.blood` - endpoint state, retransmission,
   application data with replay rejection.
+
+VoIP transport, slice 11i: TURN client, ICE gathering and
+nomination, SCTP congestion control and retransmission.
+Live server/peer proof stays out; the sealed coverage
+names it.
+- `turn.blood` - allocation state, requests, indications.
+- `turn_codec.blood` - MD5, XOR address codec.
+- `ice_gather.blood` - gathering, pacing, nomination, 487.
+- `sctp_congestion.blood` - cwnd, SACK, fast retransmit,
+  RTO estimation, timeout collapse.
