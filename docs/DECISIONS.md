@@ -2647,3 +2647,13 @@ Declared out, honestly: `encode_subframe` (tier 6), the
 analysis front end, decoder/encoder orchestration, and
 bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11z sealed: 14 checks appended
+
+Slice 11z sealed append-only after P11-3719: 14 checks
+(P11-3720..P11-3733), parcel 11 total 3733, overall sealed
+total 13983. CELP gain quantization (tiers 5 and 7) is
+sealed against the independent model in
+`oracle/models_11z.py` with the named tolerance CELP_TOL
+(1e-9); indices and survivor counts are exact.
+`encode_subframe`, analysis front end, orchestration and
+live-call proof stay declared out. Parcel 11 remains open.
