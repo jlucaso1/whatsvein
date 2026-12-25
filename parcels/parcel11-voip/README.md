@@ -179,3 +179,9 @@ rest of the MLow body stays out; the sealed coverage names
 it.
 - `mlow_harm_postfilter.blood` - LP filter bank, pitch comb
   core, per-packet driver and state.
+
+VoIP codec body, slice 11m: MLow synthesis core. LSF table
+generation and the rest of the MLow body stay out; the
+sealed coverage names it.
+- `mlow_synth.blood` - NLSF reconstruction/stabilize,
+  NLSF2A, LPC synthesis, gain, fractional LTP, frame synth.

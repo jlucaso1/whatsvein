@@ -150,3 +150,15 @@ body stays out; see `coverage.md`.
   `oracle/seal_11l.py` from `oracle/models_11l.py`.
 - `checks/run_11l.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11l.
+
+# Sealed contract parcel 11 slice 11m
+
+Append-only after P11-3513. MLow synthesis core: NLSF
+reconstruction with explicit tables, NLSF2A, LPC
+synthesis, fractional LTP and internal-frame synthesis.
+LSF table generation and the rest of the MLow body stay
+out; see `coverage.md`.
+- `fixtures/voip11m.json` - appended cases computed by
+  `oracle/seal_11m.py` from `oracle/models_11m.py`.
+- `checks/run_11m.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11m.

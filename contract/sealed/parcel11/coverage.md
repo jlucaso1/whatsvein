@@ -443,3 +443,32 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11l.py` from
   `oracle/models_11l.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11m coverage (appended after P11-3513)
+
+45 checks appended (P11-3514..P11-3558); parcel 11 total
+3558. This continues the MLow body with the synthesis core
+of `smpl_synth.rs`.
+
+| Area | Coverage |
+|---|---|
+| Synthesis core | C: FIR16 table, Laroia weights including tight gaps, decorrelation apply, NLSF stabilization ordered and violated, NLSF reconstruction on matrix and grid-16 paths including out-of-range symbols, NLSF2A, LPC synthesis with carried state, gain bit-cast across the range, floor, fractional LTP at integer and fractional lags, excitation gain apply, LTP fractional gain, and internal-frame sequences (unvoiced, voiced, silence) with final frame-synth state. Generated tables are explicit inputs. |
+
+## Out, declared
+
+LSF table generation/seeding, the rest of the MLow body
+(CELP excitation/synthesis, pitch estimation, perceptual
+model, LSF quantization, analysis front end) and bit-exact
+MLow encode/decode of real frames.
+
+## Divergences
+
+- State is an explicit value returned with each frame;
+  generated tables are explicit inputs, as with fcbgains
+  in 11g. Float paths ride in f64 where the oracle uses
+  f32, so sealed float checks carry a named 1e-9
+  tolerance; the gain bit-cast is emulated at f32
+  precision in the model.
+- Fixtures are computed by `oracle/seal_11m.py` from
+  `oracle/models_11m.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

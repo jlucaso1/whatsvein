@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m sealed checks
 
-3513 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l).
+3558 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3560,3 +3560,53 @@ Total: 3513 (appended 24 after P11-3489)
 - P11-3511 harm_packets: harm voiced then silence
 - P11-3512 harm_packets: harm bitrate extremes
 - P11-3513 harm_packets: harm fractional lags round
+
+## Slice 11m
+
+Total: 3558 (appended 45 after P11-3513)
+
+- P11-3514 constants11m: mlow synth constants
+- P11-3515 fir16: fir16 table
+- P11-3516 laroia: laroia weights
+- P11-3517 laroia_tight: laroia weights tight gap
+- P11-3518 decorr: nlsf decorr
+- P11-3519 stabilize_ok: stabilize ordered
+- P11-3520 stabilize_fix: stabilize violated spacing
+- P11-3521 reconstruct: reconstruct grid 3 4
+- P11-3522 reconstruct: reconstruct grid 0 0
+- P11-3523 reconstruct: reconstruct grid 16 4
+- P11-3524 reconstruct: reconstruct grid 16 7
+- P11-3525 reconstruct: reconstruct grid 3 -1
+- P11-3526 nlsf2a: nlsf2a
+- P11-3527 lpc_synthesis: lpc synthesis
+- P11-3528 gain_lin: gain lin -1000
+- P11-3529 gain_lin: gain lin -100
+- P11-3530 gain_lin: gain lin 0
+- P11-3531 gain_lin: gain lin 50
+- P11-3532 gain_lin: gain lin 100
+- P11-3533 gain_lin: gain lin 200
+- P11-3534 gain_lin: gain lin 500
+- P11-3535 gain_lin: gain lin 1000
+- P11-3536 gain_lin: gain lin 5000
+- P11-3537 floor_f32: floor -2.5
+- P11-3538 floor_f32: floor -1.0
+- P11-3539 floor_f32: floor -0.5
+- P11-3540 floor_f32: floor 0.0
+- P11-3541 floor_f32: floor 0.5
+- P11-3542 floor_f32: floor 40.0
+- P11-3543 floor_f32: floor 40.5
+- P11-3544 frac_ltp: frac ltp lag 40.0
+- P11-3545 frac_ltp: frac ltp lag 40.5
+- P11-3546 frac_ltp: frac ltp lag 32.25
+- P11-3547 frac_ltp: frac ltp lag 100.0
+- P11-3548 exc_gain: exc gain 0.0
+- P11-3549 exc_gain: exc gain 0.18
+- P11-3550 exc_gain: exc gain -0.1
+- P11-3551 exc_gain: exc gain 1.0
+- P11-3552 ltp_frac_gain: ltp frac gain 0.0
+- P11-3553 ltp_frac_gain: ltp frac gain 0.5
+- P11-3554 ltp_frac_gain: ltp frac gain 1.0
+- P11-3555 ltp_frac_gain: ltp frac gain 2.0
+- P11-3556 synth_frames: synth unvoiced then voiced
+- P11-3557 synth_frames: synth voiced steady
+- P11-3558 synth_frames: synth silence
