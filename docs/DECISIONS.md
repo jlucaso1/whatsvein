@@ -2144,3 +2144,28 @@ total 13808. LSF and pulse decode (`smpl_decode.rs`,
 model in `oracle/models_11n.py`; CDF tables are explicit
 inputs. Table generation, the rest of the MLow body and
 live-call proof stay declared out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11o declared: MLow pitch decode
+
+Slice 11o appends to parcel 11 after the 11n seal (3584
+checks, P11-0001..P11-3584), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with one complete oracle file:
+- Pitch/LTP decode (`smpl_pitch.rs`, complete): per-
+  subframe ACB gain and FCB filter indices with HR/LR
+  variants, primary lag absolute and delta forms with
+  malformed-interval return, contour-map search, optional
+  64-symbol fine lag, and the fractional per-segment loop
+  with gain-driven segment select, over explicit LSF state.
+  The contour heap window and CC gain tables are explicit
+  inputs in logical form; seed/window construction stays
+  for its own slice.
+
+Declared out, honestly: pitch seed and contour window
+construction, CDF table generation, the rest of the MLow
+body (CELP excitation/synthesis, pitch estimation,
+perceptual model, LSF quantization, analysis front end)
+and bit-exact MLow encode/decode of real frames. This
+slice does not close parcel 11.
