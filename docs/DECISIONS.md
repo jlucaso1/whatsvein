@@ -2695,3 +2695,32 @@ CELP_TOL (1e-9); pulse positions, signs, counts and
 indices are exact. Analysis front end, orchestration,
 blob load and live-call proof stay declared out. Parcel
 11 remains open.
+## 2026-12-25 Parcel 11 slice 11ab declared: MLow LPC analysis front end
+
+Slice 11ab appends to parcel 11 after the 11aa seal (3747
+checks, P11-0001..P11-3747), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the unported remainder of
+`smpl_lpc.rs` (the silk A2NLSF core, stability check and
+LSF interpolation weights were sealed in 11f):
+- Window generation and `smpl_window_lpc20` long/short
+  trailing taper.
+- DCT cosine tables (`gen_cos_row` running-fmod form),
+  `brute_dct` autocorrelation from the power spectrum,
+  `ac2rc_dbl`, `rc2a` and bandwidth expansion.
+- `smpl_lpc_analyze_with_f2`: 512-point real FFT over the
+  sealed perc FFT, power spectrum, DCT, reflection
+  coefficients, post-BWE LPC `A` and `F2`.
+- `lpc_stabilize` and the full `smpl_lpc_interpol` /
+  `smpl_lpc_interpol_idx` per-subframe predcoefs over
+  the sealed NLSF-to-A, plus `smpl_a2nlsf_16` over the
+  sealed fixed-point silk A2NLSF.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; the Q15
+NLSF inside `smpl_a2nlsf_16` is exact.
+
+Declared out, honestly: `analysis.rs` itself,
+decoder/encoder orchestration, the tables blob load, and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
