@@ -1,0 +1,470 @@
+namespace parcel11_voip
+
+// MLow tables blob load (slice 11tb): smpl_tables_blob.rs
+// plus the tables.proto wire shape. Each runtime table is
+// a zlib-compressed protobuf blob; this inflates it under
+// the oracle 4 MiB cap and decodes LsfSeed, PitchSeed,
+// CcSeed and HeapWindow into the sealed seed structs.
+// The embedded .bin payloads stay with the caller, who
+// passes the compressed bytes. Packed f32 widens to f64
+// exactly; byte, integer and pointer fields are exact.
+
+pub const SMPL_TABLES_MAX_BYTES: u64 = 4194304
+
+@derive(Copy, Eq)
+pub enum SmplBlobError {
+    Inflate,
+    Truncated,
+    Malformed,
+}
+
+pub fn SmplBlobError.code(e: SmplBlobError) -> str {
+    match e {
+        SmplBlobError.Inflate => "Inflate",
+        SmplBlobError.Truncated => "Truncated",
+        SmplBlobError.Malformed => "Malformed",
+    }
+}
+
+pub fn SmplBlobError.message(e: SmplBlobError) -> str {
+    match e {
+        SmplBlobError.Inflate =>
+            "mlow table blob must zlib-inflate",
+        SmplBlobError.Truncated =>
+            "mlow table blob protobuf is truncated",
+        SmplBlobError.Malformed =>
+            "mlow table blob must protobuf-decode",
+    }
+}
+
+pub struct SmplHeapRegion {
+    pub base: u64,
+    pub data: Vec<u8>,
+}
+
+pub struct SmplHeapWindow {
+    pub regions: Vec<SmplHeapRegion>,
+    pub g_cc: u64,
+    pub g_nrg: u64,
+    pub g_pitch: u64,
+    pub g_clk: u64,
+}
+
+// Inflate one table blob. Output past the cap, a bad
+// checksum, a truncated stream and trailing garbage all
+// fail, mirroring the oracle pooled inflater expect.
+pub fn smpl_tables_inflate(compressed: [u8]) -> Vec<u8>
+    fails { SmplBlobError } {
+    let opts = std.compress.deflate.Options {
+        max_out: SMPL_TABLES_MAX_BYTES + 1,
+        max_blocks: 4611686018427387904,
+        size_hint: 65536,
+    }
+    let out: Vec<u8> = []
+    let result = try {
+        std.compress.deflate.inflate_zlib_prefix_into(
+            compressed, opts, mut out)?
+    } catch {
+        _ => fail SmplBlobError.Inflate,
+    }
+    match result {
+        std.compress.deflate.InflatePrefix.Complete {
+            written, consumed,
+        } => {
+            if written > SMPL_TABLES_MAX_BYTES
+                || consumed != compressed.len() {
+                fail SmplBlobError.Inflate
+            }
+            out
+        },
+        _ => fail SmplBlobError.Inflate,
+    }
+}
+
+priv struct BlobReader {
+    data: Vec<u8>,
+    pos: u64,
+}
+
+priv fn blob_reader(move data: Vec<u8>) -> BlobReader {
+    BlobReader { data, pos: 0 }
+}
+
+priv fn BlobReader.remaining(r: BlobReader) -> u64 {
+    r.data.len() - r.pos
+}
+
+// Protobuf varint: at most ten bytes, the tenth carries
+// only bit 63. Anything wider is malformed, a stream
+// ending mid-varint is truncated.
+priv fn BlobReader.varint(mut r: BlobReader) -> u64
+    fails { SmplBlobError } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while true {
+        if r.pos >= r.data.len() {
+            fail SmplBlobError.Truncated
+        }
+        let byte = r.data[r.pos].to_u64()
+        r.pos += 1
+        if shift == 63 {
+            if byte > 1 {
+                fail SmplBlobError.Malformed
+            }
+            return value | (byte << shift)
+        }
+        value = value | ((byte & 127) << shift)
+        if byte & 128 == 0 {
+            return value
+        }
+        shift += 7
+        if shift > 63 {
+            fail SmplBlobError.Malformed
+        }
+    }
+    value
+}
+
+priv fn BlobReader.tag(mut r: BlobReader) -> (u64, u64)
+    fails { SmplBlobError } {
+    let raw = r.varint()?
+    let field = raw >> 3
+    if field == 0 {
+        fail SmplBlobError.Malformed
+    }
+    (field, raw & 7)
+}
+
+priv fn BlobReader.take(mut r: BlobReader, n: u64)
+    -> Vec<u8> fails { SmplBlobError } {
+    if n > r.remaining() {
+        fail SmplBlobError.Truncated
+    }
+    let out: Vec<u8> = []
+    for i in 0..n {
+        out.push(r.data[r.pos + i])
+    }
+    r.pos += n
+    out
+}
+
+priv fn BlobReader.len_bytes(mut r: BlobReader)
+    -> Vec<u8> fails { SmplBlobError } {
+    let n = r.varint()?
+    r.take(n)?
+}
+
+priv fn BlobReader.skip(mut r: BlobReader, wire: u64)
+    fails { SmplBlobError } {
+    if wire == 0 {
+        let _v = r.varint()?
+    } else if wire == 1 {
+        let _b = r.take(8)?
+    } else if wire == 2 {
+        let _b = r.len_bytes()?
+    } else if wire == 5 {
+        let _b = r.take(4)?
+    } else {
+        fail SmplBlobError.Malformed
+    }
+}
+
+// One field body as a sub-reader, for packed repeated
+// fields and embedded messages.
+priv fn BlobReader.sub(mut r: BlobReader) -> BlobReader
+    fails { SmplBlobError } {
+    blob_reader(move r.len_bytes()?)
+}
+
+priv fn blob_expect(wire: u64, want: u64)
+    fails { SmplBlobError } {
+    if wire != want {
+        fail SmplBlobError.Malformed
+    }
+}
+
+// Packed or single repeated uint32, appended. Values
+// truncate to u32 like the generated decoder.
+priv fn BlobReader.uint32s(mut r: BlobReader, wire: u64,
+    mut out: Vec<u64>) fails { SmplBlobError } {
+    if wire == 0 {
+        out.push(r.varint()? & 4294967295)
+        return
+    }
+    blob_expect(wire, 2)?
+    let sub = r.sub()?
+    while sub.remaining() > 0 {
+        out.push(sub.varint()? & 4294967295)
+    }
+}
+
+// Packed or single repeated sint32 (zigzag), appended.
+priv fn BlobReader.sint32s(mut r: BlobReader, wire: u64,
+    mut out: Vec<i64>) fails { SmplBlobError } {
+    if wire == 0 {
+        out.push(blob_zigzag(r.varint()?))
+        return
+    }
+    blob_expect(wire, 2)?
+    let sub = r.sub()?
+    while sub.remaining() > 0 {
+        out.push(blob_zigzag(sub.varint()?))
+    }
+}
+
+priv fn blob_zigzag(v: u64) -> i64 {
+    let n = v & 4294967295
+    let mag = (n >> 1).to_i64()
+    if n & 1 == 1 { -mag - 1 } else { mag }
+}
+
+// Packed or single repeated float, appended. Blood has
+// no f32, so the widening is spelled out; it is exact
+// for every finite value, subnormals included.
+priv fn BlobReader.floats(mut r: BlobReader, wire: u64,
+    mut out: Vec<f64>) fails { SmplBlobError } {
+    if wire == 5 {
+        out.push(blob_f32(r.take(4)?))
+        return
+    }
+    blob_expect(wire, 2)?
+    let sub = r.sub()?
+    if sub.remaining() % 4 != 0 {
+        fail SmplBlobError.Malformed
+    }
+    while sub.remaining() > 0 {
+        out.push(blob_f32(sub.take(4)?))
+    }
+}
+
+priv fn blob_f32(b: Vec<u8>) -> f64 {
+    let bits = b[0].to_u64() | (b[1].to_u64() << 8)
+        | (b[2].to_u64() << 16) | (b[3].to_u64() << 24)
+    let sign = if bits >> 31 == 1 { -1.0 } else { 1.0 }
+    let exp = ((bits >> 23) & 255).to_i64()
+    let frac = (bits & 8388607).to_f64()
+    if exp == 255 {
+        if frac == 0.0 {
+            return sign * (1.0 / 0.0)
+        }
+        return 0.0 / 0.0
+    }
+    if exp == 0 {
+        return sign * frac * std.f64.pow(2.0, -149.0)
+    }
+    sign * (1.0 + frac / 8388608.0)
+        * std.f64.pow(2.0, (exp - 127).to_f64())
+}
+
+priv fn BlobReader.bytes_field(mut r: BlobReader,
+    wire: u64) -> Vec<u8> fails { SmplBlobError } {
+    blob_expect(wire, 2)?
+    r.len_bytes()?
+}
+
+priv fn BlobReader.uint32_field(mut r: BlobReader,
+    wire: u64) -> u64 fails { SmplBlobError } {
+    blob_expect(wire, 0)?
+    r.varint()? & 4294967295
+}
+
+pub fn smpl_lsf_seed_decode(move data: Vec<u8>) -> SmplLsfSeed
+    fails { SmplBlobError } {
+    let seed = SmplLsfSeed {
+        rot_8: [], rot_cond_8: [], st2_all_qlvls_8: [],
+        st2_all_qlvl_dcmfs: [], st2_min_qi: [],
+        st2_max_qi: [], cb_16: [], cinv_16: [], cmf: [],
+        cmf_cond: [], lsf_sel: [], lsf_extra: [],
+        mean: [], min_dist: [], reg_cond: [], qstep: [],
+    }
+    let r = blob_reader(move data)
+    while r.remaining() > 0 {
+        let (field, wire) = r.tag()?
+        if field == 1 {
+            seed.rot_8 = r.bytes_field(wire)?
+        } else if field == 2 {
+            seed.rot_cond_8 = r.bytes_field(wire)?
+        } else if field == 3 {
+            seed.st2_all_qlvls_8 = r.bytes_field(wire)?
+        } else if field == 4 {
+            seed.st2_all_qlvl_dcmfs =
+                r.bytes_field(wire)?
+        } else if field == 5 {
+            seed.st2_min_qi = r.bytes_field(wire)?
+        } else if field == 6 {
+            seed.st2_max_qi = r.bytes_field(wire)?
+        } else if field == 7 {
+            r.uint32s(wire, mut seed.cb_16)?
+        } else if field == 8 {
+            r.uint32s(wire, mut seed.cinv_16)?
+        } else if field == 9 {
+            r.uint32s(wire, mut seed.cmf)?
+        } else if field == 10 {
+            r.uint32s(wire, mut seed.cmf_cond)?
+        } else if field == 11 {
+            r.uint32s(wire, mut seed.lsf_sel)?
+        } else if field == 12 {
+            r.uint32s(wire, mut seed.lsf_extra)?
+        } else if field == 13 {
+            r.floats(wire, mut seed.mean)?
+        } else if field == 14 {
+            r.floats(wire, mut seed.min_dist)?
+        } else if field == 15 {
+            r.floats(wire, mut seed.reg_cond)?
+        } else if field == 16 {
+            r.floats(wire, mut seed.qstep)?
+        } else {
+            r.skip(wire)?
+        }
+    }
+    seed
+}
+
+pub fn smpl_pitch_seed_decode(move data: Vec<u8>)
+    -> SmplPitchSeed fails { SmplBlobError } {
+    let seed = SmplPitchSeed {
+        blocksegs_bitstream: [], blocksegs2idx: [],
+        blocksegs_ix: [], firstblock_range: [],
+        blockseg_idx_dcmf: [], delta_lag_dcmfs: [],
+        block_transition_dcmf: [],
+    }
+    let r = blob_reader(move data)
+    while r.remaining() > 0 {
+        let (field, wire) = r.tag()?
+        if field == 1 {
+            seed.blocksegs_bitstream =
+                r.bytes_field(wire)?
+        } else if field == 2 {
+            seed.blocksegs2idx = r.bytes_field(wire)?
+        } else if field == 3 {
+            seed.blocksegs_ix = r.bytes_field(wire)?
+        } else if field == 4 {
+            seed.firstblock_range = r.bytes_field(wire)?
+        } else if field == 5 {
+            seed.blockseg_idx_dcmf = r.bytes_field(wire)?
+        } else if field == 6 {
+            seed.delta_lag_dcmfs = r.bytes_field(wire)?
+        } else if field == 7 {
+            seed.block_transition_dcmf =
+                r.bytes_field(wire)?
+        } else {
+            r.skip(wire)?
+        }
+    }
+    seed
+}
+
+pub fn smpl_cc_seed_decode(move data: Vec<u8>) -> SmplCcSeed
+    fails { SmplBlobError } {
+    let seed = SmplCcSeed {
+        nrgres_gain4_dcmf: [], nrgres_shape4_dcmf: [],
+        fcbg_offset_dcmf: [], acbgains_hr_dcmf: [],
+        fcbgains_v_dcmf: [], fcbgains_v_delta_dcmf: [],
+        acbgains_cb_hr_q14: [], gain_recon_base: 0,
+        gain_recon: [], n_pulses_dcmf_bgn: [],
+        n_pulses_dcmf_uv: [], n_pulses_dcmf_v: [],
+    }
+    let r = blob_reader(move data)
+    while r.remaining() > 0 {
+        let (field, wire) = r.tag()?
+        if field == 1 {
+            seed.nrgres_gain4_dcmf = r.bytes_field(wire)?
+        } else if field == 2 {
+            seed.nrgres_shape4_dcmf =
+                r.bytes_field(wire)?
+        } else if field == 3 {
+            seed.fcbg_offset_dcmf = r.bytes_field(wire)?
+        } else if field == 4 {
+            seed.acbgains_hr_dcmf = r.bytes_field(wire)?
+        } else if field == 5 {
+            seed.fcbgains_v_dcmf = r.bytes_field(wire)?
+        } else if field == 6 {
+            seed.fcbgains_v_delta_dcmf =
+                r.bytes_field(wire)?
+        } else if field == 7 {
+            r.sint32s(wire, mut seed.acbgains_cb_hr_q14)?
+        } else if field == 8 {
+            seed.gain_recon_base =
+                r.uint32_field(wire)?
+        } else if field == 9 {
+            seed.gain_recon = r.bytes_field(wire)?
+        } else if field == 10 {
+            seed.n_pulses_dcmf_bgn = r.bytes_field(wire)?
+        } else if field == 11 {
+            seed.n_pulses_dcmf_uv = r.bytes_field(wire)?
+        } else if field == 12 {
+            seed.n_pulses_dcmf_v = r.bytes_field(wire)?
+        } else {
+            r.skip(wire)?
+        }
+    }
+    seed
+}
+
+priv fn blob_region_decode(move data: Vec<u8>)
+    -> SmplHeapRegion fails { SmplBlobError } {
+    let reg = SmplHeapRegion { base: 0, data: [] }
+    let r = blob_reader(move data)
+    while r.remaining() > 0 {
+        let (field, wire) = r.tag()?
+        if field == 1 {
+            reg.base = r.uint32_field(wire)?
+        } else if field == 2 {
+            reg.data = r.bytes_field(wire)?
+        } else {
+            r.skip(wire)?
+        }
+    }
+    reg
+}
+
+pub fn smpl_heap_window_decode(move data: Vec<u8>)
+    -> SmplHeapWindow fails { SmplBlobError } {
+    let win = SmplHeapWindow {
+        regions: [], g_cc: 0, g_nrg: 0, g_pitch: 0,
+        g_clk: 0,
+    }
+    let r = blob_reader(move data)
+    while r.remaining() > 0 {
+        let (field, wire) = r.tag()?
+        if field == 1 {
+            blob_expect(wire, 2)?
+            win.regions.push(
+                blob_region_decode(move r.len_bytes()?)?)
+        } else if field == 2 {
+            win.g_cc = r.uint32_field(wire)?
+        } else if field == 3 {
+            win.g_nrg = r.uint32_field(wire)?
+        } else if field == 4 {
+            win.g_pitch = r.uint32_field(wire)?
+        } else if field == 5 {
+            win.g_clk = r.uint32_field(wire)?
+        } else {
+            r.skip(wire)?
+        }
+    }
+    win
+}
+
+// The oracle load_blob: inflate, then protobuf-decode.
+pub fn smpl_lsf_seed_load(compressed: [u8])
+    -> SmplLsfSeed fails { SmplBlobError } {
+    smpl_lsf_seed_decode(move smpl_tables_inflate(compressed)?)?
+}
+
+pub fn smpl_pitch_seed_load(compressed: [u8])
+    -> SmplPitchSeed fails { SmplBlobError } {
+    smpl_pitch_seed_decode(
+        smpl_tables_inflate(compressed)?)?
+}
+
+pub fn smpl_cc_seed_load(compressed: [u8]) -> SmplCcSeed
+    fails { SmplBlobError } {
+    smpl_cc_seed_decode(move smpl_tables_inflate(compressed)?)?
+}
+
+pub fn smpl_heap_window_load(compressed: [u8])
+    -> SmplHeapWindow fails { SmplBlobError } {
+    smpl_heap_window_decode(
+        smpl_tables_inflate(compressed)?)?
+}

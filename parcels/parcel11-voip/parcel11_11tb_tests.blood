@@ -1,0 +1,55 @@
+namespace parcel11_voip
+
+test "mlow tables blob cc seed load" {
+    let seed = smpl_cc_seed_load([120, 218, 227, 10, 97, 214, 240, 45, 154, 190, 231, 33, 155, 118, 64, 233, 172, 253, 79, 56, 245, 130, 43, 230, 30, 122, 206, 99, 24, 86, 189, 224, 232, 43, 126, 147, 200, 186, 197, 39, 222, 10, 153, 199, 52, 46, 59, 253, 65, 212, 42, 190, 101, 229, 185, 207, 18, 182, 73, 237, 107, 46, 126, 147, 118, 72, 237, 90, 127, 229, 167, 156, 115, 70, 239, 166, 235, 127, 20, 221, 178, 39, 108, 189, 245, 95, 197, 51, 111, 242, 142, 187, 76, 86, 156, 12, 140, 76, 255, 255, 51, 254, 251, 207, 232, 240, 224, 181, 141, 151, 0, 186, 177, 0, 5, 128, 55, 253])?
+    assert seed.nrgres_gain4_dcmf.len() == 84
+    assert seed.nrgres_gain4_dcmf[0] == 3
+    assert seed.nrgres_gain4_dcmf[83] == 2
+    assert seed.acbgains_cb_hr_q14
+        == [0, -1, 1, -16384, 16383]
+    assert seed.gain_recon_base == 996832
+    assert seed.gain_recon.len() == 16
+    assert seed.n_pulses_dcmf_v.is_empty()
+}
+
+test "mlow tables blob lsf packed fields" {
+    let seed = smpl_lsf_seed_decode(
+        [106, 12, 0, 0, 192, 63, 0, 0, 16, 192, 205,
+         204, 204, 61, 58, 9, 0, 255, 255, 3, 255, 255,
+         255, 255, 15, 72, 172, 2])?
+    assert seed.mean.len() == 3
+    assert seed.mean[0] == 1.5
+    assert seed.mean[1] == -2.25
+    assert std.f64.abs(seed.mean[2]
+        - 0.10000000149011612) < 0.000000000001
+    assert seed.cb_16 == [0, 65535, 4294967295]
+    assert seed.cmf == [300]
+}
+
+test "mlow tables blob heap window and errors" {
+    let win = smpl_heap_window_decode(
+        [10, 8, 8, 128, 32, 18, 3, 97, 98, 99, 16, 128,
+         64, 40, 128, 160, 1])?
+    assert win.regions.len() == 1
+    assert win.regions[0].base == 4096
+    assert win.regions[0].data == [97, 98, 99]
+    assert win.g_cc == 8192 && win.g_clk == 20480
+    let truncated = try {
+        smpl_pitch_seed_decode([10, 5, 1])?.blocksegs2idx.len().to_i64()
+    } catch {
+        e => if e.code() == "Truncated" { -1 } else { -2 }
+    }
+    assert truncated == -1
+    let malformed = try {
+        smpl_pitch_seed_decode([0])?.blocksegs2idx.len().to_i64()
+    } catch {
+        e => if e.code() == "Malformed" { -1 } else { -2 }
+    }
+    assert malformed == -1
+    let inflate = try {
+        smpl_cc_seed_load([1, 2, 3])?.gain_recon_base.to_i64()
+    } catch {
+        e => if e.code() == "Inflate" { -1 } else { -2 }
+    }
+    assert inflate == -1
+}
