@@ -1,0 +1,470 @@
+namespace parcel11_voip
+
+// MLow CELP excitation encoder, tiers 0-1 (slice 11w):
+// constants, raw ACB/FCB gain tables, LTP interpolation
+// kernel, and leaf helpers from smpl_celp.rs. The FCB
+// pulse search and CelpEncoder stay out (later slice).
+// Float paths ride in f64 where the oracle uses f32;
+// integer tables and CMFs are exact. The identical LTP
+// basis, pitch sharpening and ACB dequantize/synthesize
+// sealed in 11t are reused, not duplicated.
+
+pub const SMPL_CELP_PI: f64 = 3.1415926535897
+pub const SMPL_CELP_MAX_L_RESP: u64 = 33
+pub const SMPL_CELP_PERC_RESP_LEN: u64 = 32
+pub const SMPL_CELP_LPC_ORDER: u64 = 16
+pub const SMPL_CELP_LTP_INTERPOL_DELAY: u64 = 8
+pub const SMPL_CELP_LAG_SUBFRLEN: u64 = 40
+pub const SMPL_CELP_MAXPITCH_LEN: u64 = 320
+pub const SMPL_CELP_MAX_PITCH_LAG: u64 = 320
+pub const SMPL_CELP_MAX_PULSES_PER_SF: u64 = 40
+pub const SMPL_CELP_ACBG_N: u64 = 16
+pub const SMPL_CELP_ACBG_M: u64 = 2
+pub const SMPL_CELP_G_ACB_RD_MU: f64 = 0.014999999664723873
+pub const SMPL_CELP_FCBG_V_N: u64 = 34
+pub const SMPL_CELP_FCBG_V_DELTA_N: u64 = 67
+pub const SMPL_CELP_UV_GAIN_IDX_LEN: u64 = 90
+pub const SMPL_CELP_V_GAIN_MIN_DB: f64 = -100.0
+pub const SMPL_CELP_V_GAIN_MAX_DB: f64 = 0.0
+pub const SMPL_CELP_V_GAIN_STEP_DB: f64 = 3.0
+pub const SMPL_CELP_UV_GAIN_MIN_DB: f64 = -90.0
+pub const SMPL_CELP_UV_GAIN_MAX_DB: f64 = 0.0
+pub const SMPL_CELP_UV_GAIN_STEP_DB: f64 = 1.0
+pub const SMPL_CELP_RATE_ACB_SCALE: f64 = 0.9
+pub const SMPL_CELP_PITCH_SHARPENING_COEF: f64 = 0.9881
+pub const SMPL_CELP_FCB_SRV_MAX: i64 = 4
+pub const SMPL_CELP_MAX_NUMSURV: u64 = 8
+pub const SMPL_CELP_N_GAIN_STEPS: u64 = 2
+
+pub fn smpl_celp_cb_acbgains_lr_q14() -> Vec<i64> {
+    [2812, 2484, 0, 0, -362, 2465, -337, 703,
+     3033, 1474, 13536, 220, -2630, 9226, 6032, 3499,
+     -220, 441, 7661, 4243, 11521, 0, 1430, 779,
+     4495, 2724, 15535, 343, -779, 1559, 480, 481]
+}
+
+pub fn smpl_celp_cb_acbgains_hr_q14() -> Vec<i64> {
+    [16039, 91, 0, 0, 4310, 4930, -1431, 2862,
+     2893, 0, 8009, 4075, 2754, 4223, 8367, 354,
+     4640, 1254, -176, 2734, -1222, 5017, -476, 1506,
+     11351, 567, 1243, 0, 10601, 22, 14088, 108]
+}
+
+pub fn smpl_celp_acbgains_dcmf_lr() -> Vec<u64> {
+    [103, 70, 48, 3, 122, 135, 47, 192,
+     2, 255, 99, 96, 186, 194, 4, 28,
+     161, 90, 76, 3, 181, 60, 37, 219,
+     2, 132, 81, 146, 255, 43, 3, 36,
+     114, 222, 55, 6, 203, 34, 42, 154,
+     6, 255, 33, 209, 225, 78, 6, 45,
+     198, 161, 110, 8, 239, 26, 35, 162,
+     4, 117, 42, 214, 255, 33, 6, 72,
+     55, 255, 124, 55, 124, 55, 55, 55,
+     55, 78, 55, 215, 111, 55, 55, 167,
+     154, 136, 77, 4, 220, 33, 38, 166,
+     2, 144, 50, 196, 255, 43, 4, 41,
+     56, 21, 19, 3, 48, 255, 38, 220,
+     2, 225, 107, 31, 122, 227, 2, 11,
+     63, 38, 23, 4, 77, 85, 58, 190,
+     4, 255, 53, 53, 145, 138, 4, 14,
+     95, 47, 33, 2, 110, 146, 53, 255,
+     2, 219, 79, 73, 198, 122, 2, 15,
+     84, 255, 84, 84, 147, 84, 84, 84,
+     84, 120, 84, 120, 84, 84, 84, 84,
+     73, 58, 25, 1, 95, 99, 52, 175,
+     1, 255, 48, 69, 151, 184, 1, 15,
+     105, 32, 43, 2, 84, 225, 34, 255,
+     2, 156, 129, 49, 189, 124, 3, 19,
+     152, 230, 89, 6, 253, 28, 40, 153,
+     2, 195, 31, 255, 249, 58, 5, 61,
+     138, 84, 54, 3, 173, 96, 45, 247,
+     2, 176, 83, 128, 255, 69, 2, 26,
+     22, 17, 8, 1, 23, 106, 26, 88,
+     1, 182, 37, 18, 50, 255, 1, 6,
+     218, 174, 228, 65, 186, 65, 65, 92,
+     65, 65, 65, 255, 174, 65, 65, 174,
+     117, 255, 101, 16, 180, 20, 33, 94,
+     10, 131, 20, 222, 143, 38, 15, 105]
+}
+
+pub fn smpl_celp_acbgains_dcmf_hr() -> Vec<u64> {
+    [254, 105, 212, 26, 110, 255, 202, 93,
+     152, 121, 110, 43, 150, 20, 81, 176,
+     255, 28, 100, 5, 26, 184, 61, 29,
+     36, 26, 28, 9, 61, 4, 27, 116,
+     121, 255, 161, 39, 195, 215, 191, 75,
+     186, 178, 119, 82, 68, 41, 43, 56,
+     188, 65, 243, 15, 74, 255, 205, 79,
+     123, 84, 95, 26, 139, 13, 67, 154,
+     81, 219, 173, 70, 219, 165, 234, 102,
+     231, 255, 191, 119, 87, 60, 62, 59,
+     106, 255, 182, 49, 242, 196, 233, 95,
+     247, 228, 152, 96, 81, 45, 54, 61,
+     236, 55, 178, 10, 56, 255, 131, 54,
+     85, 58, 59, 18, 93, 9, 43, 133,
+     123, 95, 224, 24, 113, 202, 255, 105,
+     186, 134, 135, 38, 141, 18, 82, 111,
+     126, 97, 204, 34, 126, 186, 255, 141,
+     210, 147, 149, 46, 165, 22, 113, 122,
+     96, 156, 185, 42, 188, 178, 255, 116,
+     248, 199, 157, 66, 109, 29, 69, 75,
+     102, 207, 194, 57, 224, 193, 255, 107,
+     253, 242, 180, 95, 97, 44, 60, 64,
+     105, 119, 202, 39, 140, 189, 255, 110,
+     207, 173, 165, 54, 119, 24, 75, 85,
+     74, 255, 142, 59, 214, 150, 182, 76,
+     194, 215, 138, 122, 61, 56, 41, 45,
+     200, 53, 255, 17, 66, 238, 222, 109,
+     129, 78, 101, 21, 227, 11, 110, 243,
+     74, 255, 128, 50, 187, 149, 154, 63,
+     165, 184, 115, 101, 52, 47, 37, 34,
+     159, 66, 232, 26, 86, 196, 255, 146,
+     171, 113, 134, 31, 245, 16, 145, 190,
+     255, 29, 182, 7, 33, 235, 115, 55,
+     59, 37, 47, 11, 139, 6, 60, 234]
+}
+
+pub fn smpl_celp_fcbg_v_dcmf() -> Vec<u64> {
+    [107, 12, 17, 25, 31, 41, 52, 65,
+     83, 103, 122, 146, 169, 191, 210, 227,
+     240, 249, 255, 253, 246, 229, 200, 161,
+     120, 82, 51, 29, 14, 6, 2, 2,
+     2, 2]
+}
+
+pub fn smpl_celp_fcbg_v_delta_dcmf() -> Vec<u64> {
+    [1, 1, 1, 1, 1, 1, 1, 1,
+     2, 3, 4, 6, 8, 10, 12, 12,
+     12, 13, 14, 14, 14, 13, 12, 11,
+     10, 9, 8, 9, 15, 33, 65, 119,
+     196, 255, 220, 144, 90, 57, 36, 23,
+     17, 14, 12, 12, 12, 13, 12, 12,
+     12, 12, 12, 11, 11, 10, 9, 7,
+     6, 4, 3, 2, 1, 1, 1, 1,
+     1, 1, 1]
+}
+
+pub fn smpl_celp_interpol_kernel() -> Vec<f64> {
+    [-6.3925986e-6, 0.00011064114, -0.0009153038, 0.00484772, -0.018698348, 0.05759091, -0.15997477, 0.6170455,
+     0.61704546, -0.15997475, 0.057590906, -0.018698348, 0.00484772, -0.0009153038, 0.000110641144, -6.392598e-6]
+}
+pub fn smpl_celp_dot_prod(
+    a: Vec<f64>, a_off: u64, b: Vec<f64>, b_off: u64,
+    length: u64) -> f64 {
+    let ret: f64 = 0.0
+    for i in 0..length {
+        ret += a[a_off + i] * b[b_off + i]
+    }
+    ret
+}
+
+pub fn smpl_celp_nrg(x: Vec<f64>, n: u64) -> f64 {
+    let nrg: f64 = 0.0
+    for i in 0..n {
+        nrg += x[i] * x[i]
+    }
+    nrg
+}
+
+pub fn smpl_celp_reverse(
+    x_in: Vec<f64>, length: u64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in 0..length / 2 {
+        let tmp = x[i]
+        x[i] = x[length - i - 1]
+        x[length - i - 1] = tmp
+    }
+    x
+}
+
+pub fn smpl_celp_sub_vec_inplace(
+    y: Vec<f64>, x_in: Vec<f64>, length: u64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in 0..length {
+        x[i] -= y[i]
+    }
+    x
+}
+
+pub fn smpl_celp_sub_vec(
+    y: Vec<f64>, z: Vec<f64>, length: u64) -> Vec<f64> {
+    let x: Vec<f64> = []
+    for i in 0..length {
+        x.push(y[i] - z[i])
+    }
+    x
+}
+
+pub fn smpl_celp_add_vec_inplace(
+    y: Vec<f64>, x_in: Vec<f64>, length: u64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in 0..length {
+        x[i] += y[i]
+    }
+    x
+}
+
+pub fn smpl_celp_scale_vec_inplace(
+    x_in: Vec<f64>, length: u64, g: f64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in 0..length {
+        x[i] *= g
+    }
+    x
+}
+
+pub fn smpl_celp_scale_vec(
+    x: Vec<f64>, length: u64, g: f64) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for i in 0..length {
+        y.push(x[i] * g)
+    }
+    y
+}
+
+pub fn smpl_celp_add_scale_vec_inplace(
+    x: Vec<f64>, y_in: Vec<f64>, length: u64,
+    g: f64) -> Vec<f64> {
+    let y = y_in.clone()
+    for i in 0..length {
+        y[i] += g * x[i]
+    }
+    y
+}
+
+pub fn smpl_celp_add_scale_vec(
+    x0: Vec<f64>, x1: Vec<f64>, length: u64,
+    g: f64) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for i in 0..length {
+        y.push(x0[i] + g * x1[i])
+    }
+    y
+}
+
+pub fn smpl_celp_mul_vec_inplace(
+    x: Vec<f64>, y_in: Vec<f64>, length: u64) -> Vec<f64> {
+    let y = y_in.clone()
+    for i in 0..length {
+        y[i] *= x[i]
+    }
+    y
+}
+
+pub fn smpl_celp_q(
+    num: Vec<f64>, den: Vec<f64>, length: u64) -> Vec<f64> {
+    let q: Vec<f64> = []
+    for i in 0..length {
+        q.push((num[i] * num[i]) / den[i])
+    }
+    q
+}
+
+// Symmetric Toeplitz multiply. c carries the trailing
+// zero at 2*l_resp-1 and x is readable to n + l_resp
+// (zero padded past n), as in the oracle.
+pub fn smpl_celp_mult_symtoepl2(
+    c: Vec<f64>, l_resp: u64, x: Vec<f64>,
+    n: u64) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for _i in 0..n {
+        y.push(0.0)
+    }
+    let len = l_resp
+    let nn: u64 = 0
+    while nn < l_resp - 1 {
+        y[nn] = smpl_celp_dot_prod(
+            c.clone(), l_resp - 1 - nn, x.clone(), 0, len)
+        len += 1
+        nn += 1
+    }
+    len = 2 * l_resp
+    while nn < n - l_resp {
+        y[nn] = smpl_celp_dot_prod(
+            c.clone(), 0, x.clone(), nn + 1 - l_resp, len)
+        nn += 1
+    }
+    while nn < n {
+        len -= 1
+        y[nn] = smpl_celp_dot_prod(
+            c.clone(), 0, x.clone(), nn + 1 - l_resp, len)
+        nn += 1
+    }
+    y
+}
+
+// 16th-order AR filter; the 16-sample state sits in
+// y[y_base-16 .. y_base].
+pub fn smpl_celp_filt_ar16(
+    x: Vec<f64>, n: u64, coef: Vec<f64>, y_base: u64,
+    y_in: Vec<f64>) -> Vec<f64> {
+    let y = y_in.clone()
+    for nn in 0..n {
+        let res = x[nn]
+        for i in 0..16 {
+            res -= coef[16 - i] * y[y_base + nn - 16 + i]
+        }
+        y[y_base + nn] = res
+    }
+    y
+}
+
+// MA filter; coef_len-1 history samples sit before
+// x[x_base]. Tap order matches the oracle.
+pub fn smpl_celp_filt_ma(
+    x: Vec<f64>, x_base: u64, n: u64, coef: Vec<f64>,
+    coef_len: u64) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for _i in 0..n {
+        y.push(0.0)
+    }
+    let i: u64 = 0
+    if coef[0] == 1.0 {
+        let c1 = coef[1]
+        for k in 0..n {
+            y[k] = x[x_base + k] + c1 * x[x_base - 1 + k]
+        }
+        i = 2
+    } else {
+        let c0 = coef[0]
+        for k in 0..n {
+            y[k] = c0 * x[x_base + k]
+        }
+        i = 1
+    }
+    while i < coef_len {
+        let ci = coef[i]
+        for k in 0..n {
+            y[k] += ci * x[x_base - i + k]
+        }
+        i += 1
+    }
+    y
+}
+
+// 9th-order MA; 9 history samples sit before x[x_base].
+pub fn smpl_celp_filt_ma9(
+    x: Vec<f64>, x_base: u64, n: u64,
+    coef: Vec<f64>) -> Vec<f64> {
+    let y: Vec<f64> = []
+    for nn in 0..n {
+        let res: f64 = 0.0
+        for i in 0..10 {
+            res += coef[i] * x[x_base + nn - i]
+        }
+        y.push(res)
+    }
+    y
+}
+
+pub fn smpl_celp_cmf_to_bits(
+    cmf: Vec<u64>, cmf_len: u64) -> Vec<f64> {
+    let bits: Vec<f64> = []
+    for i in 0..cmf_len - 1 {
+        let num = (cmf[i + 1] - cmf[i]).to_f64()
+        let den = cmf[cmf_len - 1].to_f64()
+        bits.push(-std.f64.log2(num / den))
+    }
+    bits
+}
+
+// Argmax, lowest index on tie; empty range returns 0.
+pub fn smpl_celp_get_maxi(
+    x: Vec<f64>, x_len: u64) -> u64 {
+    let i: u64 = 0
+    if x_len == 0 {
+        return 0
+    }
+    let maxtmp = x[0]
+    let limit = x_len
+    if limit < 1 {
+        limit = 1
+    }
+    for n in 1..limit {
+        if x[n] > maxtmp {
+            maxtmp = x[n]
+            i = n
+        }
+    }
+    i
+}
+
+priv fn celp_get_maxi_k_scan(
+    x: Vec<f64>, x_len: u64, k: u64) -> Vec<i64> {
+    let taken: Vec<bool> = []
+    for _i in 0..x_len {
+        taken.push(false)
+    }
+    let idx: Vec<i64> = []
+    for _kk in 0..k {
+        let best: f64 = -1.7976931348623157e308
+        let bi: u64 = 0
+        let found = false
+        for n in 0..x_len {
+            if !taken[n] && (!found || x[n] > best) {
+                best = x[n]
+                bi = n
+                found = true
+            }
+        }
+        taken[bi] = true
+        idx.push(bi.to_i64())
+    }
+    idx
+}
+
+// Best k indices, descending by value, lowest-index
+// ties. A NaN routes to the legacy scan; index zero
+// repeats after the candidates are exhausted.
+pub fn smpl_celp_get_maxi_k(
+    x: Vec<f64>, x_len: u64, k: u64) -> Vec<i64> {
+    let idx: Vec<i64> = []
+    if k == 0 {
+        return idx
+    }
+    if k == 1 {
+        idx.push(smpl_celp_get_maxi(x, x_len).to_i64())
+        return idx
+    }
+    let has_nan = false
+    for n in 0..x_len {
+        if x[n] != x[n] {
+            has_nan = true
+        }
+    }
+    if has_nan {
+        return celp_get_maxi_k_scan(x, x_len, k)
+    }
+    let limit = k
+    if x_len < limit {
+        limit = x_len
+    }
+    for _i in 0..k {
+        idx.push(0)
+    }
+    let len: u64 = 0
+    for i in 0..x_len {
+        let v = x[i]
+        let skip = false
+        if len == limit
+            && v <= x[idx[limit - 1].to_u64()] {
+            skip = true
+        }
+        if !skip {
+            let pos = len
+            if limit - 1 < pos {
+                pos = limit - 1
+            }
+            while pos > 0 && v > x[idx[pos - 1].to_u64()] {
+                idx[pos] = idx[pos - 1]
+                pos -= 1
+            }
+            idx[pos] = i.to_i64()
+            len += 1
+            if limit < len {
+                len = limit
+            }
+        }
+    }
+    idx
+}

@@ -1,0 +1,113 @@
+namespace parcel11_voip
+
+// MLow CELP entropy/gain tables (slice 11w, tier 2 of
+// smpl_celp.rs): ACB gain CMFs and inv-probabilities
+// (LR/HR), FCB voiced gain and delta CMFs and
+// inv-probabilities, and voiced/unvoiced gain magnitude
+// tables. Built over explicit state instead of the
+// oracle OnceLock. Integer CMFs are exact; float paths
+// ride in f64 where the oracle uses f32.
+
+pub struct SmplCelpTables {
+    pub acbgains_cmf_lr: Vec<u64>,
+    pub acbgains_cmf_hr: Vec<u64>,
+    pub acbg_inv_prob_lr: Vec<f64>,
+    pub acbg_inv_prob_hr: Vec<f64>,
+    pub fcbgains_v_cmf: Vec<u64>,
+    pub fcbgains_v_delta_cmf: Vec<u64>,
+    pub fcbgains_v: Vec<f64>,
+    pub fcbgains_uv: Vec<f64>,
+    pub fcbg_v_inv_prob: Vec<f64>,
+    pub fcbg_v_delta_inv_prob: Vec<f64>,
+}
+
+priv fn celp_dcmf_row(
+    dcmf: Vec<u64>, row: u64, width: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for j in 0..width {
+        out.push(dcmf[row * width + j].to_u8())
+    }
+    out
+}
+
+priv fn celp_inv_prob(
+    cmf: Vec<u64>, cmf_len: u64) -> Vec<f64> {
+    let bits = smpl_celp_cmf_to_bits(cmf, cmf_len)
+    let out: Vec<f64> = []
+    for b in bits {
+        out.push(std.f64.pow(
+            2.0, b * SMPL_CELP_G_ACB_RD_MU))
+    }
+    out
+}
+
+pub fn smpl_celp_tables_build() -> SmplCelpTables {
+    let dcmf_lr = smpl_celp_acbgains_dcmf_lr()
+    let dcmf_hr = smpl_celp_acbgains_dcmf_hr()
+    let cmf_lr: Vec<u64> = []
+    let cmf_hr: Vec<u64> = []
+    let inv_lr: Vec<f64> = []
+    let inv_hr: Vec<f64> = []
+    for i in 0..SMPL_CELP_ACBG_N + 1 {
+        let row_lr = smpl_dcmf_to_cmf(
+            celp_dcmf_row(dcmf_lr.clone(), i, 16))
+        let row_hr = smpl_dcmf_to_cmf(
+            celp_dcmf_row(dcmf_hr.clone(), i, 16))
+        for v in row_lr.clone() {
+            cmf_lr.push(v)
+        }
+        for v in row_hr.clone() {
+            cmf_hr.push(v)
+        }
+        for v in celp_inv_prob(row_lr, 17) {
+            inv_lr.push(v)
+        }
+        for v in celp_inv_prob(row_hr, 17) {
+            inv_hr.push(v)
+        }
+    }
+    let fcbg_v_dcmf: Vec<u8> = []
+    for v in smpl_celp_fcbg_v_dcmf() {
+        fcbg_v_dcmf.push(v.to_u8())
+    }
+    let fcbg_delta_dcmf: Vec<u8> = []
+    for v in smpl_celp_fcbg_v_delta_dcmf() {
+        fcbg_delta_dcmf.push(v.to_u8())
+    }
+    let fcbgains_v_cmf = smpl_dcmf_to_cmf(fcbg_v_dcmf)
+    let fcbgains_v_delta_cmf =
+        smpl_dcmf_to_cmf(fcbg_delta_dcmf)
+    let fcbg_v_inv_prob = celp_inv_prob(
+        fcbgains_v_cmf.clone(), SMPL_CELP_FCBG_V_N + 1)
+    let fcbg_v_delta_inv_prob = celp_inv_prob(
+        fcbgains_v_delta_cmf.clone(),
+        SMPL_CELP_FCBG_V_DELTA_N + 1)
+    let fcbgains_v: Vec<f64> = []
+    for ix in 0..SMPL_CELP_FCBG_V_N {
+        let gain_db = ix.to_f64()
+            * SMPL_CELP_V_GAIN_STEP_DB
+            + SMPL_CELP_V_GAIN_MIN_DB
+        fcbgains_v.push(
+            std.f64.pow(10.0, 0.05 * gain_db))
+    }
+    let fcbgains_uv: Vec<f64> = []
+    for ix in 0..SMPL_CELP_UV_GAIN_IDX_LEN + 1 {
+        let gain_db = ix.to_f64()
+            * SMPL_CELP_UV_GAIN_STEP_DB
+            + SMPL_CELP_UV_GAIN_MIN_DB
+        fcbgains_uv.push(
+            std.f64.pow(10.0, 0.05 * gain_db))
+    }
+    SmplCelpTables {
+        acbgains_cmf_lr: cmf_lr,
+        acbgains_cmf_hr: cmf_hr,
+        acbg_inv_prob_lr: inv_lr,
+        acbg_inv_prob_hr: inv_hr,
+        fcbgains_v_cmf: fcbgains_v_cmf,
+        fcbgains_v_delta_cmf: fcbgains_v_delta_cmf,
+        fcbgains_v: fcbgains_v,
+        fcbgains_uv: fcbgains_uv,
+        fcbg_v_inv_prob: fcbg_v_inv_prob,
+        fcbg_v_delta_inv_prob: fcbg_v_delta_inv_prob,
+    }
+}

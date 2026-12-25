@@ -1,0 +1,85 @@
+namespace parcel11_voip
+
+priv fn celp11w_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn celp11w_close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) <= 0.000001
+}
+
+test "mlow celp tables shapes" {
+    assert smpl_celp_cb_acbgains_lr_q14().len() == 32
+    assert smpl_celp_cb_acbgains_hr_q14().len() == 32
+    assert smpl_celp_acbgains_dcmf_lr().len() == 272
+    assert smpl_celp_acbgains_dcmf_hr().len() == 272
+    assert smpl_celp_fcbg_v_dcmf().len() == 34
+    assert smpl_celp_fcbg_v_delta_dcmf().len() == 67
+    assert smpl_celp_interpol_kernel().len() == 16
+    let t = smpl_celp_tables_build()
+    assert t.acbgains_cmf_lr.len() == 289
+    assert t.acbgains_cmf_hr.len() == 289
+    assert t.acbg_inv_prob_lr.len() == 272
+    assert t.fcbgains_v_cmf.len() == 35
+    assert t.fcbgains_v_delta_cmf.len() == 68
+    assert t.fcbgains_v.len() == 34
+    assert t.fcbgains_uv.len() == 91
+    assert t.acbgains_cmf_lr[0] == 0
+    assert t.fcbgains_v_cmf[34] > 32000
+}
+
+test "mlow celp leaf helpers" {
+    let x = celp11w_signal(80)
+    let y = celp11w_signal(80)
+    assert celp11w_close(
+        smpl_celp_dot_prod(x.clone(), 0, y.clone(), 0, 80),
+        smpl_celp_nrg(x.clone(), 80))
+    let r = smpl_celp_reverse(x.clone(), 80)
+    assert r[0] == x[79]
+    assert r[79] == x[0]
+    let s = smpl_celp_sub_vec(x.clone(), y.clone(), 80)
+    assert s[10] == 0.0
+    let q = smpl_celp_q(x.clone(), y.clone(), 80)
+    assert q.len() == 80
+    assert smpl_celp_get_maxi(x.clone(), 80) < 80
+    let top = smpl_celp_get_maxi_k(x.clone(), 80, 4)
+    assert top.len() == 4
+    assert x[top[0].to_u64()] >= x[top[1].to_u64()]
+    assert x[top[1].to_u64()] >= x[top[2].to_u64()]
+}
+
+test "mlow celp filters and toeplitz" {
+    let x = celp11w_signal(128)
+    let coef: Vec<f64> = [1.0]
+    for i in 1..17 {
+        coef.push(0.01 * i.to_f64())
+    }
+    let y0: Vec<f64> = []
+    for _i in 0..128 {
+        y0.push(0.0)
+    }
+    let y = smpl_celp_filt_ar16(
+        x.clone(), 80, coef.clone(), 16, y0)
+    assert y.len() == 128
+    let ma = smpl_celp_filt_ma(x.clone(), 32, 32, coef, 17)
+    assert ma.len() == 32
+    let coef9: Vec<f64> = []
+    for i in 0..10 {
+        coef9.push(0.05 * (i.to_f64() + 1.0))
+    }
+    let ma9 = smpl_celp_filt_ma9(x.clone(), 32, 32, coef9)
+    assert ma9.len() == 32
+    let c: Vec<f64> = []
+    for i in 0..64 {
+        c.push(std.f64.pow(0.9, i.to_f64()))
+    }
+    c[63] = 0.0
+    let xp = celp11w_signal(160)
+    let t = smpl_celp_mult_symtoepl2(c, 32, xp, 96)
+    assert t.len() == 96
+}
