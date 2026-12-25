@@ -1045,3 +1045,65 @@ open: real HTTP transport and client orchestration around these
 engines are later slices, with registry storage, the identity
 continuity journal and backend I/O host-side as declared in
 `contract/sealed/parcel10/coverage.md`.
+
+## 2026-12-24 Parcel 10 slice 10m declared: registry storage, identity continuity journal, backend I/O
+
+Slice 10m closes the host-side gaps declared by slices 10i and
+10j, on the integrated 10h/10i/10j base (main `485deb2`, 2911
+sealed checks; new checks append after them as P10-2912 onward)
+and the `parcel10-core` package with pure models and effects
+only; no socket, timer, task, or file I/O enters here. The
+oracle is read, not executed, for this slice. Real SQLite does
+not fit the pure-model contract and stays out: the backend is a
+model plus a store service effect with a memory layer, the same
+shape as the existing store effects. No new dependency; std
+only.
+
+In scope, from the oracle pin:
+
+- Device registry storage (`src/client/device_registry.rs`,
+  `src/client/device_topology.rs`, `src/client/member_index.rs`):
+  the topology change log (generation, bounded fingerprint log,
+  floor eviction, data and forget entries, global poison,
+  `unchanged_for`, `touched_since`, `touch_count_since`), the
+  member index (sorted deduplicated fingerprints, intersection,
+  the large-change filter), registry cache write decisions
+  (insert, batch insert, invalidate, evict, promote, publish
+  outcomes with topology recorded only after confirmation), the
+  group and DM memo validity decisions (bypass, hit, restamp,
+  miss reasons, complete-only store admission, restamp fetch-max
+  and member-set construction rules), durable row reads (single
+  checked and unchecked, include-empty, batch filtering, cache
+  promotion), durable row selection over aliases, the backend
+  error classification for logs, and a `RegistryStore` service
+  effect with a memory layer carrying the durable reads and
+  writes. Client orchestration around these models stays out.
+- Identity continuity journal (`wacore/src/store/signal_cache.rs`
+  `IdentityContinuity`): append through the changing and
+  changing-primary guards, snapshot and primary snapshot,
+  unchanged and unchanged-primary replay over the journal,
+  compaction at the capacity bound with floor and primary-floor
+  metadata, the unscoped reset, guard drop, checked primary
+  change, unavailable continuity, and the bootstrap epoch check.
+  Fingerprints are explicit inputs; the process-local hash seed
+  stays host-side.
+- Backend I/O models (`wacore/src/store/traits.rs` batch
+  defaults, the signal-cache flush order, and
+  `signal_cache_durability_chaos.rs` outcomes): load, save and
+  delete batch semantics over an explicit backend state (only
+  present rows returned, request order, per-item failure stops
+  the default loop with earlier writes kept, transactional
+  all-or-nothing as the override model, typed device-list batch
+  count validation before any write, account-type preserve,
+  store and clear beside the row, delete clearing the type),
+  durability and flush ordering decisions (phase order, gate
+  release only after a successful pre-wire flush, crash reload
+  keeping durable rows only), chaos outcomes as models (action
+  classification, failure selection for a pending gate, pending
+  flush failure choice), and a `BackendIo` service effect with a
+  memory layer carrying batch operations with scripted failure
+  points.
+
+Declared out: real SQLite and every other real backend, client
+orchestration (slice 10l), real HTTP transport (slice 10k),
+sockets, timers and tasks.
