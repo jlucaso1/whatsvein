@@ -2307,3 +2307,30 @@ exact against the independent model in
 constants are explicit inputs. Blob load, the rest of the
 MLow body and live-call proof stay declared out. Parcel
 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11r declared: MLow LSF seed build
+
+Slice 11r appends to parcel 11 after the 11q seal (3622
+checks, P11-0001..P11-3622), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This closes the LSF table
+generation declared out in 11m with one complete oracle
+file:
+- LSF seed build (`smpl_lsf_seed.rs`, complete): ROM
+  reshape, stage-1 codebook expansion (cInv, cbhalf,
+  cbCinv, weighted rotations, Rotcond, bit costs), the
+  stage-2 flat Qlvls/CMF/numBits walk, and assembly of
+  the synth tables, decode tables and codebook, over the
+  seed fields as explicit inputs. Float paths ride in
+  f64 where the oracle uses f32, so sealed float checks
+  carry a named tolerance; integer tables are exact.
+The real LSF seed fields seal the build, including the
+oracle golden stage-2 row; synthetic seeds cover edges.
+
+Declared out, honestly: blob inflate/protobuf load and
+the test-only JSON parser, the rest of the MLow body
+(CELP excitation/synthesis, pitch estimation, perceptual
+model, LSF quantization, analysis front end) and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
