@@ -1,0 +1,503 @@
+namespace parcel11_voip
+
+// Pending control, slice 11c: the pre-offer initial group
+// control buffer and the group-control mailbox. Time is
+// explicit milliseconds; retained bytes are explicit inputs.
+
+pub fn pending_initial_control_ttl_ms() -> u64 {
+    10000
+}
+
+pub fn max_pending_initial_controls() -> u64 {
+    64
+}
+
+pub fn max_pending_initial_control_bytes() -> u64 {
+    1048576
+}
+
+pub struct PendingControl {
+    pub kind: str,
+    pub call_id: str,
+    pub call_creator: str,
+    pub stanza_id: str,
+    pub sender: str,
+    pub retained_bytes: u64,
+    pub expires_at_ms: u64,
+}
+
+pub struct PendingBuffer {
+    pub items: Vec<PendingControl>,
+    pub rekey_sweep_claimed: bool,
+}
+
+pub fn pending_buffer_new() -> PendingBuffer {
+    PendingBuffer { items: [], rekey_sweep_claimed: false }
+}
+
+pub struct PendingControlOutcome {
+    pub buffer: PendingBuffer,
+    pub ok: bool,
+    pub taken: Vec<PendingControl>,
+    pub discarded_rekeys: Vec<PendingControl>,
+}
+
+fn pending_outcome(
+    buffer: PendingBuffer, ok: bool) -> PendingControlOutcome {
+    PendingControlOutcome {
+        buffer: buffer.clone(), ok: ok, taken: [],
+        discarded_rekeys: [],
+    }
+}
+
+fn pending_matches(
+    item: PendingControl, call_id: str, creator: str) -> bool {
+    item.call_id == call_id
+        && jid_non_ad(item.call_creator) == jid_non_ad(creator)
+}
+
+fn pending_bytes(buffer: PendingBuffer) -> u64 {
+    let total: u64 = 0
+    for item in buffer.items {
+        total = total + item.retained_bytes
+    }
+    total
+}
+
+// Expire controls at or past their deadline; expired enc-rekey
+// controls are returned because their sender is owed a receipt.
+pub fn expire_pending_controls(
+    buffer: PendingBuffer, now_ms: u64) -> PendingControlOutcome {
+    let out = buffer.clone()
+    let kept: Vec<PendingControl> = []
+    let discarded: Vec<PendingControl> = []
+    for item in out.items {
+        if item.expires_at_ms > now_ms {
+            kept.push(item.clone())
+        } else if item.kind == "EncRekey" {
+            discarded.push(item.clone())
+        }
+    }
+    out.items = kept
+    let result = pending_outcome(out, true)
+    result.discarded_rekeys = discarded
+    result
+}
+
+pub fn has_pending_initial_rekeys(buffer: PendingBuffer) -> bool {
+    for item in buffer.items {
+        if item.kind == "EncRekey" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn claim_initial_rekey_sweep(
+    buffer: PendingBuffer) -> PendingControlOutcome {
+    let out = buffer.clone()
+    if out.rekey_sweep_claimed {
+        return pending_outcome(out, false)
+    }
+    out.rekey_sweep_claimed = true
+    pending_outcome(out, true)
+}
+
+// Buffer a creator-authenticated group update or enc-rekey
+// that overtook its offer. Duplicates by stanza id are
+// admitted once; unrelated traffic cannot evict, only matching
+// controls make room for their own call.
+pub fn buffer_initial_group_control(
+    buffer: PendingBuffer, control: PendingControl,
+    now_ms: u64, call_active: bool) -> PendingControlOutcome {
+    if control.kind != "GroupUpdate"
+        && control.kind != "EncRekey" {
+        return pending_outcome(buffer.clone(), false)
+    }
+    if control.call_id == ""
+        || jid_non_ad(control.sender)
+            != jid_non_ad(control.call_creator) {
+        return pending_outcome(buffer.clone(), false)
+    }
+    let expired = expire_pending_controls(buffer, now_ms)
+    let out = expired.buffer
+    let discarded = expired.discarded_rekeys
+    if call_active {
+        let result = pending_outcome(out, false)
+        result.discarded_rekeys = discarded
+        return result
+    }
+    if control.stanza_id != "" {
+        for item in out.items {
+            if item.stanza_id == control.stanza_id
+                && pending_matches(
+                    item, control.call_id,
+                    control.call_creator) {
+                let result = pending_outcome(out, true)
+                result.discarded_rekeys = discarded
+                return result
+            }
+        }
+    }
+    if control.retained_bytes
+        > max_pending_initial_control_bytes() {
+        let result = pending_outcome(out, false)
+        result.discarded_rekeys = discarded
+        return result
+    }
+    let matching_entries: u64 = 0
+    let matching_bytes: u64 = 0
+    for item in out.items {
+        if pending_matches(
+            item, control.call_id, control.call_creator) {
+            matching_entries = matching_entries + 1
+            matching_bytes = matching_bytes + item.retained_bytes
+        }
+    }
+    let total_bytes = pending_bytes(out)
+    if out.items.len() - matching_entries
+            >= max_pending_initial_controls()
+        || total_bytes - matching_bytes
+            + control.retained_bytes
+            > max_pending_initial_control_bytes() {
+        let result = pending_outcome(out, false)
+        result.discarded_rekeys = discarded
+        return result
+    }
+    let bytes_now = total_bytes
+    while out.items.len() >= max_pending_initial_controls()
+        || bytes_now + control.retained_bytes
+            > max_pending_initial_control_bytes() {
+        let kept: Vec<PendingControl> = []
+        let evicted = false
+        for item in out.items {
+            if !evicted && pending_matches(
+                item, control.call_id, control.call_creator) {
+                evicted = true
+                bytes_now = bytes_now - item.retained_bytes
+                if item.kind == "EncRekey" {
+                    discarded.push(item.clone())
+                }
+            } else {
+                kept.push(item.clone())
+            }
+        }
+        out.items = kept
+        if !evicted {
+            break
+        }
+    }
+    let queued = control.clone()
+    queued.expires_at_ms =
+        now_ms + pending_initial_control_ttl_ms()
+    out.items.push(queued)
+    let result = pending_outcome(out, true)
+    result.discarded_rekeys = discarded
+    result
+}
+
+// Consume matching controls in wire order, expiring first.
+pub fn take_initial_group_controls(
+    buffer: PendingBuffer, call_id: str, creator: str,
+    now_ms: u64) -> PendingControlOutcome {
+    let expired = expire_pending_controls(buffer, now_ms)
+    let out = expired.buffer
+    let kept: Vec<PendingControl> = []
+    let taken: Vec<PendingControl> = []
+    for item in out.items {
+        if pending_matches(item, call_id, creator) {
+            taken.push(item.clone())
+        } else {
+            kept.push(item.clone())
+        }
+    }
+    out.items = kept
+    let result = pending_outcome(out, true)
+    result.taken = taken
+    result.discarded_rekeys = expired.discarded_rekeys
+    result
+}
+
+// Hand back drained controls ahead of newer ones, deadlines
+// unchanged, without charging the bounds again.
+pub fn restore_initial_group_controls(
+    buffer: PendingBuffer, controls: Vec<PendingControl>)
+    -> PendingBuffer {
+    let out = buffer.clone()
+    let items: Vec<PendingControl> = []
+    for control in controls {
+        items.push(control.clone())
+    }
+    for item in out.items {
+        items.push(item.clone())
+    }
+    out.items = items
+    out
+}
+
+pub fn restore_initial_group_controls_if_current(
+    buffer: PendingBuffer, controls: Vec<PendingControl>,
+    is_current: bool) -> PendingControlOutcome {
+    if !is_current {
+        return pending_outcome(buffer.clone(), false)
+    }
+    pending_outcome(
+        restore_initial_group_controls(buffer, controls), true)
+}
+
+// --- Group control mailbox ---
+
+pub fn max_group_control_queue_bytes() -> u64 {
+    1048576
+}
+
+pub fn default_call_event_queue_capacity() -> u64 {
+    64
+}
+
+// One mailbox entry: kind Update, Transition, RawEpoch or
+// Reaction, with its roster and epoch transactions.
+pub struct GroupControlEntry {
+    pub kind: str,
+    pub update_transaction: Option<u64>,
+    pub epoch_transaction: Option<u64>,
+    pub heap_bytes: u64,
+    pub emoji: str,
+}
+
+pub fn group_control_epoch_transaction(
+    entry: GroupControlEntry) -> Option<u64> {
+    match entry.kind {
+        "Transition" => entry.epoch_transaction,
+        "RawEpoch" => entry.epoch_transaction,
+        _ => Option.None,
+    }
+}
+
+// Normalized form: Transition becomes Update with a paired
+// epoch; the rest keep their kind.
+pub fn group_control_normalized_kind(
+    entry: GroupControlEntry) -> str {
+    match entry.kind {
+        "Transition" => "Update",
+        "Update" => "Update",
+        "RawEpoch" => "RawEpoch",
+        "Reaction" => "Reaction",
+        _ => "Unknown",
+    }
+}
+
+pub fn group_control_has_paired_epoch(
+    entry: GroupControlEntry) -> bool {
+    entry.kind == "Transition"
+}
+
+pub fn group_raw_epoch_debug(transaction_id: u64) -> str {
+    "GroupRawEpoch { transaction_id: ${transaction_id}, raw_epoch: [redacted] }"
+}
+
+// A control is accepted when its retained size fits the
+// per-slot share of the mailbox byte budget. The fixed entry
+// size is an explicit input (host size_of in the oracle).
+pub fn group_control_accepts(
+    entry: GroupControlEntry, entry_size: u64,
+    queue_capacity: u64) -> bool {
+    let capacity = if queue_capacity < 1 {
+        1
+    } else {
+        queue_capacity
+    }
+    let max_bytes = max_group_control_queue_bytes() / capacity
+    entry_size + entry.heap_bytes <= max_bytes
+}
+
+pub struct GroupMailbox {
+    pub items: Vec<GroupControlEntry>,
+    pub capacity: u64,
+    pub max_payload_bytes: u64,
+}
+
+pub fn group_mailbox_new(capacity: u64) -> GroupMailbox {
+    GroupMailbox {
+        items: [], capacity: capacity, max_payload_bytes: 0 }
+}
+
+pub fn group_mailbox_retained_bytes(
+    mailbox: GroupMailbox, entry_size: u64) -> u64 {
+    mailbox.items.len()
+        * (entry_size + mailbox.max_payload_bytes)
+}
+
+pub struct MailboxOutcome {
+    pub mailbox: GroupMailbox,
+    pub ok: bool,
+}
+
+pub fn group_mailbox_try_send(
+    mailbox: GroupMailbox, entry: GroupControlEntry,
+    entry_size: u64) -> MailboxOutcome {
+    let out = mailbox.clone()
+    if !group_control_accepts(entry, entry_size, out.capacity)
+        || out.items.len() >= out.capacity {
+        return MailboxOutcome { mailbox: out, ok: false }
+    }
+    if entry.heap_bytes > out.max_payload_bytes {
+        out.max_payload_bytes = entry.heap_bytes
+    }
+    out.items.push(entry.clone())
+    MailboxOutcome { mailbox: out, ok: true }
+}
+
+// Force-send shedding the oldest entry, never losing the
+// newest epoch or the roster it pairs with: an evicted newer
+// epoch rotates back in, and evicting the just-inserted
+// latest roster puts it back once.
+pub fn group_mailbox_force_send(
+    mailbox: GroupMailbox, entry_in: GroupControlEntry,
+    entry_size: u64) -> MailboxOutcome {
+    let out = mailbox.clone()
+    if !group_control_accepts(
+        entry_in, entry_size, out.capacity) {
+        return MailboxOutcome { mailbox: out, ok: false }
+    }
+    let latest_update: Option<u64> = match entry_in.kind {
+        "Update" => entry_in.update_transaction,
+        "Transition" => entry_in.update_transaction,
+        _ => Option.None,
+    }
+    let command = entry_in.clone()
+    let rounds: u64 = 0
+    while rounds < 64 {
+        rounds = rounds + 1
+        if command.heap_bytes > out.max_payload_bytes {
+            out.max_payload_bytes = command.heap_bytes
+        }
+        if out.items.len() < out.capacity {
+            out.items.push(command.clone())
+            return MailboxOutcome { mailbox: out, ok: true }
+        }
+        if out.items.len() == 0 {
+            return MailboxOutcome { mailbox: out, ok: false }
+        }
+        let evicted = out.items[0].clone()
+        let kept: Vec<GroupControlEntry> = []
+        for i in 1..out.items.len() {
+            kept.push(out.items[i].clone())
+        }
+        out.items = kept
+        out.items.push(command.clone())
+        let evicted_is_latest = match latest_update {
+            Option.Some(latest) => match evicted.kind {
+                "Update" => match evicted.update_transaction {
+                    Option.Some(tx) => tx == latest,
+                    Option.None => false,
+                },
+                "Transition" =>
+                    match evicted.update_transaction {
+                        Option.Some(tx) => tx == latest,
+                        Option.None => false,
+                    },
+                _ => false,
+            },
+            Option.None => false,
+        }
+        if evicted_is_latest {
+            if evicted.heap_bytes > out.max_payload_bytes {
+                out.max_payload_bytes = evicted.heap_bytes
+            }
+            // Put the roster back once, shedding the oldest.
+            let kept2: Vec<GroupControlEntry> = []
+            for i in 1..out.items.len() {
+                kept2.push(out.items[i].clone())
+            }
+            out.items = kept2
+            out.items.push(evicted.clone())
+            return MailboxOutcome { mailbox: out, ok: true }
+        }
+        let queued_epoch =
+            group_control_epoch_transaction(command)
+        let evicted_epoch =
+            group_control_epoch_transaction(evicted)
+        let rotate = match evicted_epoch {
+            Option.Some(evicted_tx) => match queued_epoch {
+                Option.None => true,
+                Option.Some(queued_tx) =>
+                    evicted_tx > queued_tx,
+            },
+            Option.None => false,
+        }
+        if rotate {
+            command = evicted.clone()
+        } else {
+            return MailboxOutcome { mailbox: out, ok: true }
+        }
+    }
+    MailboxOutcome { mailbox: out, ok: false }
+}
+
+// Video control vocabulary codes.
+pub fn video_control_code(kind: str) -> str {
+    match kind {
+        "SetInputGeneration" => "SetInputGeneration",
+        "SetTimestampStride" => "SetTimestampStride",
+        "Enable" => "Enable",
+        "EnableAwaitingAccept" => "EnableAwaitingAccept",
+        "Disable" => "Disable",
+        "DisableOutbound" => "DisableOutbound",
+        "DisableKeepLegacy" => "DisableKeepLegacy",
+        "RequireKeyframe" => "RequireKeyframe",
+        "RequestPeerKeyframe" => "RequestPeerKeyframe",
+        "SetOrientation" => "SetOrientation",
+        "SetFec" => "SetFec",
+        "SetParticipantOrientation" =>
+            "SetParticipantOrientation",
+        _ => "Unknown",
+    }
+}
+
+// Peer keyframe urgency slots: fetch-max raises, never lowers.
+pub fn peer_keyframe_slot(urgency: str) -> u64 {
+    match urgency {
+        "Coalesced" => 1,
+        "Immediate" => 2,
+        _ => 0,
+    }
+}
+
+pub fn peer_keyframe_raise(current: u64, urgency: str) -> u64 {
+    let slot = peer_keyframe_slot(urgency)
+    if slot > current {
+        slot
+    } else {
+        current
+    }
+}
+
+// Participant id formatting for E2E info: strip resource,
+// bare LID gains :0, everything else passes through.
+pub fn format_participant_id(jid: str) -> str {
+    let bare = jid.split("/")[0].clone()
+    let server = jid_server(bare)
+    if server == "" || jid_user_part(bare) == "" {
+        return bare
+    }
+    if server == "lid" {
+        match jid_device(bare) {
+            Option.None => "${jid_user(bare)}:0@lid",
+            Option.Some(_) => bare,
+        }
+    } else {
+        bare
+    }
+}
+
+pub fn encode_varint(value: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let v = value
+    while v > 127 {
+        out.push((v & 127) | 128)
+        v = v >> 7
+    }
+    out.push(v & 255)
+    out
+}

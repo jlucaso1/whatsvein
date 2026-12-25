@@ -1,0 +1,118 @@
+namespace parcel11_voip
+
+test "builder missing audio and replace semantics" {
+    let b = call_builder_new(CallBuilderKind.Outgoing)
+    assert call_builder_start_audio_error(b) == "MissingAudio"
+    let b2 = call_builder_audio(b, AudioEndpointKind.Pcm)
+    assert call_builder_start_audio_error(b2.clone()) == ""
+    let b3 = call_builder_audio(b2, AudioEndpointKind.PcmOpus)
+    assert b3.audio == Option.Some(AudioEndpointKind.PcmOpus)
+    assert audio_endpoint_signaling_rate(
+        AudioEndpointKind.PcmOpus,
+        audio_format_mlow_16khz_60ms()) == 16000
+}
+
+test "negotiated audio plan encoded refusal" {
+    let plan = negotiated_audio_plan(
+        audio_format_mlow_16khz_60ms(), true,
+        Option.Some(AudioCodec.Opus))
+    assert plan.error == "EncodedAudioCodecNotNegotiated"
+    let pcm = negotiated_audio_plan(
+        audio_format_mlow_16khz_60ms(), false,
+        Option.Some(AudioCodec.Opus))
+    assert pcm.error == ""
+    assert pcm.wire_format.codec == AudioCodec.Opus
+    assert pcm.engine_switch == Option.None
+}
+
+test "capability bit clear and unknown" {
+    assert capability_bit(
+        Option.None, capability_offer(), 31)
+        == CapabilityBit.Clear
+    assert capability_bit(
+        Option.Some(1), capability_offer(), 31)
+        == CapabilityBit.Set
+    assert capability_bit(
+        Option.Some(1),
+        capability_without_mlow(capability_offer()), 31)
+        == CapabilityBit.Clear
+    assert mlow_after_peer_capability(
+        true, CapabilityBit.Unknown)
+    assert !mlow_after_peer_capability(
+        true, CapabilityBit.Clear)
+}
+
+test "group snapshot ordering and rekey claim" {
+    let state = group_call_state_new("C1", "1@lid")
+    let snap = GroupSnapshot {
+        call_id: "C1", call_creator: "1@lid",
+        group_jid: Option.None, transaction_id: 2,
+        media: "audio", connected_limit: 4, joinable: true,
+        av_upgradable: false, rekey_requested: true,
+        participants: [], relay: Option.None,
+    }
+    let applied = group_apply_update(state, snap.clone())
+    assert applied.result == GroupStateApply.Applied
+    let stale = group_apply_update(applied.state.clone(), snap)
+    assert stale.result == GroupStateApply.Stale
+    let claimed = group_claim_rekey(applied.state, 2)
+    assert claimed.taken
+    assert !group_claim_rekey(claimed.state, 2).taken
+}
+
+test "video negotiation simultaneous upgrade" {
+    let n = video_negotiation_new(false, false)
+    let begun = begin_local_video_request(n)
+    assert begun.ok
+    let peer = apply_peer_video_state(
+        begun.state, "UpgradeRequestV2")
+    assert peer.transition == "Applied"
+    assert peer.answer_upgrade
+    assert peer.state.self_state == "Enabled"
+    assert peer.state.peer_state == "Enabled"
+}
+
+test "pending control buffer and take" {
+    let control = PendingControl {
+        kind: "GroupUpdate", call_id: "C1",
+        call_creator: "1@lid", stanza_id: "s1",
+        sender: "1@lid", retained_bytes: 100,
+        expires_at_ms: 0,
+    }
+    let buffered = buffer_initial_group_control(
+        pending_buffer_new(), control, 1000, false)
+    assert buffered.ok
+    let taken = take_initial_group_controls(
+        buffered.buffer, "C1", "1@lid", 2000)
+    assert taken.taken.len() == 1
+    assert taken.buffer.items.len() == 0
+}
+
+test "heartbeat third failure ends waiting room" {
+    let h = heartbeat_new()
+    let one = heartbeat_tick(
+        h, true, "WaitingRoom", true, false)
+    assert one.decision == "Continue"
+    let two = heartbeat_tick(
+        one.state, true, "WaitingRoom", true, false)
+    let three = heartbeat_tick(
+        two.state, true, "WaitingRoom", true, false)
+    assert three.decision == "EndWaitingRoom"
+    let reset = heartbeat_tick(
+        heartbeat_new(), true, "WaitingRoom", true, true)
+    assert reset.state.consecutive_failures == 0
+}
+
+test "call host effect memory layer" {
+    let cell = call_host_memory(
+        Option.Some("1@lid"), Option.None)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { CallHost.Memory(cell.share()) } {
+        assert send_group_control_run(
+            "C1", "RaiseHand", "true")?
+        assert !send_group_control_run(
+            "", "RaiseHand", "true")?
+    }
+    assert call_host_calls(cell.share()) == 1
+    assert call_host_sent(cell).len() == 1
+}
