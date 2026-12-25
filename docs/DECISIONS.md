@@ -1397,3 +1397,59 @@ VoIP media core (11a, 445 checks) and engine/driver/state pure
 core (11b, 544 checks) integrated: 989 sealed checks, renumbered
 P11-0001 onward with 11a first. Remaining VoIP: client facade,
 group control, transport (DTLS/SCTP/ICE), codecs and real sockets.
+
+## 2026-12-24 Parcel 11 slice 11e declared: Opus/MLow codec core
+
+Slice 11e appends to parcel 11 after the integrated 11a+11b seal
+(989 checks, P11-0001..P11-0989), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not executed.
+Blood 0.0.22, zero dependencies, std only, every file under 800
+lines. What the oracle actually uses: standard Opus is foreign
+(libopus behind `ForeignAudioCodec`, configured in
+`src/voip/audio.rs`); MLow is its own pure-Rust split-band CELP
+codec (`wacore/src/voip/mlow/`, 24,288 lines including tests and
+generated tables). Slice 11a already sealed the Opus packet
+shape, the MLOW escape packetize/depacketize, audio formats and
+the codec probe; none of that is duplicated here.
+
+In scope, as a pure verifiable core with vectors computed
+independently of the candidate:
+- MLow TOC (`mlow/toc.rs`): the smpl TOC byte the 11a escape
+  marker only tested the top bits of, including the CELT-escape
+  duration reading, SID/VAD/FEC/active/low-rate/stereo fields.
+- MLow framing (`mlow/red.rs`, `mlow/multiframe.rs`): SplitRed
+  depacketization and the multiframe envelope split, with their
+  typed errors, in decoder routing order (RED by payload type,
+  envelope before TOC).
+- Range coder (`mlow/rangecoder.rs`): the complete Opus/CELT
+  `ec_enc`/`ec_dec` entropy coder MLow reuses verbatim, encoder
+  and decoder as explicit state values, every primitive the
+  oracle carries (CDF, icdf, raw symbol, 64-fine, bit_logp,
+  uint, back-bits), bit-exact against independently computed
+  vectors. This is the entropy layer both MLow directions and
+  SILK/CELT framing stand on.
+- Decoder/encoder state shell (`mlow/decoder.rs`,
+  `mlow/encode.rs`): operating-point guard (16 kHz, 20-120 ms
+  internal geometry), SID/DTX silence sizing, concealment
+  (PLC) sample counts, endpoint validity, frame report
+  accounting, redundancy selection, declared-sample tracking,
+  reset semantics, encoder frame-length validation and error
+  taxonomy, VAD/hangover TOC selection (0x50/0x12/0x10), PCM
+  sanitize and i16 normalization decisions.
+- Foreign Opus configuration (`src/voip/audio.rs`): the exact
+  libopus setup the oracle requests (16 kHz mono, Voip versus
+  LowDelay application, wideband cap for the escape, 24 kbit/s,
+  complexity 5, DTX on, 960-sample frames, 1275-byte packets,
+  1920-sample decode ceiling), frame-size validation, silence
+  concealment, decoder-only encode refusal, and error mapping
+  onto `ForeignCodecError`, as a service effect with a memory
+  layer. libopus itself stays platform-supplied, as in the
+  oracle; no Opus encode/decode is claimed.
+
+Declared out, honestly: the MLow analysis/synthesis body
+(LPC/LSF, pitch, CELP excitation, perceptual model, VAD
+internals, harmonic postfilter, generated tables) and with it
+bit-exact MLow encode/decode of real frames. That remainder is
+the bulk of the 24,288 oracle lines; the sealed coverage names
+it file by file with line counts. This slice is a real codec
+core, not a complete codec, and does not close parcel 11.
