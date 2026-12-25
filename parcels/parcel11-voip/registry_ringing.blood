@@ -1,0 +1,205 @@
+namespace parcel11_voip
+
+// Ringing-offer admission and marker decisions.
+
+// --- Ringing admission ---
+
+pub fn ringing_admits(
+    registry: CallRegistry, call_id: str) -> bool {
+    if registry_ringing_index(
+        registry.clone(), call_id.clone()).is_some() {
+        return true
+    }
+    if registry.ringing.len() >= 256 {
+        return false
+    }
+    if call_id.len() > 65536 {
+        return false
+    }
+    let total = 0
+    for slot in registry.ringing {
+        total = total + slot.call_id.len()
+    }
+    total <= 65536 - call_id.len()
+}
+
+pub struct AdmitOutcome {
+    pub registry: CallRegistry,
+    pub token: Option<u64>,
+}
+
+priv fn registry_admit_inner(
+    registry: CallRegistry, call_id: str, replace: bool,
+    refuse_if_active: bool) -> AdmitOutcome {
+    match registry_ringing_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.ringing[i].state
+                == RingingState.TerminalPending {
+                return AdmitOutcome {
+                    registry: registry.clone(),
+                    token: Option.None,
+                }
+            }
+            if !replace {
+                return AdmitOutcome {
+                    registry: registry.clone(),
+                    token: Option.Some(registry.ringing[i].token),
+                }
+            }
+        },
+        Option.None => {},
+    }
+    if refuse_if_active
+        && registry_entry_index(
+            registry.clone(), call_id.clone()).is_some() {
+        return AdmitOutcome {
+            registry: registry.clone(), token: Option.None,
+        }
+    }
+    if !ringing_admits(registry.clone(), call_id.clone()) {
+        return AdmitOutcome {
+            registry: registry.clone(), token: Option.None,
+        }
+    }
+    let out = registry.clone()
+    let token = out.next_gen
+    out.next_gen = out.next_gen + 1
+    match registry_ringing_index(out.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            out.ringing[i] = RingingSlot {
+                call_id: call_id.clone(),
+                state: RingingState.Ringing, token,
+            }
+        },
+        Option.None => {
+            out.ringing.push(RingingSlot {
+                call_id: call_id.clone(),
+                state: RingingState.Ringing, token,
+            })
+        },
+    }
+    AdmitOutcome { registry: out, token: Option.Some(token) }
+}
+
+pub fn registry_try_mark_ringing(
+    registry: CallRegistry, call_id: str) -> AdmitOutcome {
+    registry_admit_inner(registry, call_id, false, false)
+}
+
+pub fn registry_admit_offer(
+    registry: CallRegistry, call_id: str) -> AdmitOutcome {
+    registry_admit_inner(registry, call_id, true, false)
+}
+
+pub fn registry_admit_offer_if_inactive(
+    registry: CallRegistry, call_id: str) -> AdmitOutcome {
+    registry_admit_inner(registry, call_id, true, true)
+}
+
+pub fn registry_is_ringing(
+    registry: CallRegistry, call_id: str) -> bool {
+    match registry_ringing_index(registry, call_id) {
+        Option.Some(i) => registry.ringing[i].state
+            == RingingState.Ringing,
+        Option.None => false,
+    }
+}
+
+pub fn registry_ringing_token(
+    registry: CallRegistry, call_id: str) -> Option<u64> {
+    match registry_ringing_index(registry, call_id) {
+        Option.Some(i) => {
+            if registry.ringing[i].state == RingingState.Ringing {
+                Option.Some(registry.ringing[i].token)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn registry_is_current_ringing_offer(
+    registry: CallRegistry, call_id: str, token: u64) -> bool {
+    match registry_ringing_token(registry, call_id) {
+        Option.Some(t) => t == token,
+        Option.None => false,
+    }
+}
+
+// One-shot: true means a genuine missed call. Any slot state
+// is consumed, including terminal-pending.
+pub fn registry_take_ringing(
+    registry: CallRegistry, call_id: str) -> BoolOutcome {
+    match registry_ringing_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => BoolOutcome {
+            registry: registry_remove_ringing_at(registry, i),
+            ok: true,
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+pub fn registry_take_current_ringing_offer(
+    registry: CallRegistry, call_id: str, token: u64)
+    -> BoolOutcome {
+    if !registry_is_current_ringing_offer(
+        registry.clone(), call_id.clone(), token) {
+        return BoolOutcome {
+            registry: registry.clone(), ok: false,
+        }
+    }
+    registry_take_ringing(registry, call_id)
+}
+
+pub fn registry_take_for_terminal(
+    registry: CallRegistry, call_id: str, token: u64)
+    -> BoolOutcome {
+    match registry_ringing_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.ringing[i].state != RingingState.Ringing
+                || registry.ringing[i].token != token {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            let out = registry.clone()
+            out.ringing[i].state = RingingState.TerminalPending
+            BoolOutcome { registry: out, ok: true }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+// Settling never restores the offer, even on a failed send.
+pub fn registry_settle_terminal(
+    registry: CallRegistry, call_id: str, token: u64)
+    -> BoolOutcome {
+    match registry_ringing_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.ringing[i].state
+                != RingingState.TerminalPending
+                || registry.ringing[i].token != token {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            BoolOutcome {
+                registry: registry_remove_ringing_at(registry, i),
+                ok: true,
+            }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+

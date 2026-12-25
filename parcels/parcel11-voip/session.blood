@@ -1,0 +1,458 @@
+namespace parcel11_voip
+
+// Call direction, lifecycle phase, session record, call-action
+// taxonomy, and the stale-offer ring decision. JIDs are explicit
+// strings; group snapshots are a presence flag in this slice.
+
+@derive(Copy, Eq)
+pub enum CallDirection {
+    Outgoing,
+    Incoming,
+}
+
+pub fn CallDirection.code(d: CallDirection) -> str {
+    match d {
+        CallDirection.Outgoing => "Outgoing",
+        CallDirection.Incoming => "Incoming",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CallPhase {
+    Idle,
+    Calling,
+    Ringing,
+    WaitingRoom,
+    Connecting,
+    Active,
+    Ended,
+}
+
+pub fn CallPhase.code(p: CallPhase) -> str {
+    match p {
+        CallPhase.Idle => "Idle",
+        CallPhase.Calling => "Calling",
+        CallPhase.Ringing => "Ringing",
+        CallPhase.WaitingRoom => "WaitingRoom",
+        CallPhase.Connecting => "Connecting",
+        CallPhase.Active => "Active",
+        CallPhase.Ended => "Ended",
+    }
+}
+
+pub fn call_phase_from_code(code: str) -> Option<CallPhase> {
+    match code {
+        "Idle" => Option.Some(CallPhase.Idle),
+        "Calling" => Option.Some(CallPhase.Calling),
+        "Ringing" => Option.Some(CallPhase.Ringing),
+        "WaitingRoom" => Option.Some(CallPhase.WaitingRoom),
+        "Connecting" => Option.Some(CallPhase.Connecting),
+        "Active" => Option.Some(CallPhase.Active),
+        "Ended" => Option.Some(CallPhase.Ended),
+        _ => Option.None,
+    }
+}
+
+pub fn call_phase_rank(p: CallPhase) -> u64 {
+    match p {
+        CallPhase.Idle => 0,
+        CallPhase.Calling => 1,
+        CallPhase.Ringing => 2,
+        CallPhase.WaitingRoom => 2,
+        CallPhase.Connecting => 3,
+        CallPhase.Active => 4,
+        CallPhase.Ended => 5,
+    }
+}
+
+// Forward progress may skip phases. Ended is a sink reachable
+// from any live phase; Ended to Ended is a no-op false. Idle
+// leaves only to Calling (outgoing) or Ended. Self-transitions
+// on a live phase are idempotent.
+pub fn call_transition_legal(
+    direction: CallDirection, from: CallPhase, to: CallPhase)
+    -> bool {
+    match from {
+        CallPhase.Ended => false,
+        _ => match to {
+            CallPhase.Ended => true,
+            _ => {
+                if from == to {
+                    true
+                } else {
+                    match from {
+                        CallPhase.Idle => match to {
+                            CallPhase.Calling =>
+                                direction == CallDirection.Outgoing,
+                            _ => false,
+                        },
+                        _ => call_phase_rank(to)
+                            > call_phase_rank(from),
+                    }
+                }
+            },
+        },
+    }
+}
+
+pub struct CallSession {
+    pub call_id: str,
+    pub peer_jid: str,
+    pub call_creator: str,
+    pub direction: CallDirection,
+    pub is_video: bool,
+    pub has_audio_format: bool,
+    pub ring_devices: Vec<str>,
+    pub answering_device: Option<str>,
+    pub has_group: bool,
+    pub peer_video_orientation: Option<(str, u64)>,
+    pub phase: CallPhase,
+}
+
+pub fn call_session_outgoing(
+    call_id: str, peer_jid: str, call_creator: str) -> CallSession {
+    CallSession {
+        call_id: call_id.clone(), peer_jid: peer_jid.clone(),
+        call_creator: call_creator.clone(),
+        direction: CallDirection.Outgoing, is_video: false,
+        has_audio_format: false, ring_devices: [],
+        answering_device: Option.None, has_group: false,
+        peer_video_orientation: Option.None,
+        phase: CallPhase.Idle,
+    }
+}
+
+pub fn call_session_incoming(
+    call_id: str, peer_jid: str, call_creator: str) -> CallSession {
+    CallSession {
+        call_id: call_id.clone(), peer_jid: peer_jid.clone(),
+        call_creator: call_creator.clone(),
+        direction: CallDirection.Incoming, is_video: false,
+        has_audio_format: false, ring_devices: [],
+        answering_device: Option.None, has_group: false,
+        peer_video_orientation: Option.None,
+        phase: CallPhase.Ringing,
+    }
+}
+
+pub struct TransitionOutcome {
+    pub session: CallSession,
+    pub ok: bool,
+}
+
+pub fn call_session_transition(
+    session: CallSession, next: CallPhase) -> TransitionOutcome {
+    if call_transition_legal(
+        session.direction, session.phase, next) {
+        let out = session.clone()
+        out.phase = next
+        TransitionOutcome { session: out, ok: true }
+    } else {
+        TransitionOutcome { session: session.clone(), ok: false }
+    }
+}
+
+pub fn call_session_is_active(session: CallSession) -> bool {
+    session.phase == CallPhase.Active
+}
+
+pub fn call_session_is_ended(session: CallSession) -> bool {
+    session.phase == CallPhase.Ended
+}
+
+// The answering device is set once: the first answerer wins.
+pub fn call_session_set_answering(
+    session: CallSession, device: str) -> CallSession {
+    let out = session.clone()
+    if out.answering_device.is_none() {
+        out.answering_device = Option.Some(device.clone())
+    }
+    out
+}
+
+// --- Call-action taxonomy ---
+
+@derive(Copy, Eq)
+pub enum CallActionKind {
+    Offer,
+    OfferNotice,
+    PreAccept,
+    Accept,
+    Reject,
+    Terminate,
+    Transport,
+    RelayLatency,
+    VideoState,
+    GroupUpdate,
+    EncRekey,
+    WaitingRoomUpdate,
+    RaiseHand,
+    ScreenShare,
+    MuteV2,
+}
+
+pub fn CallActionKind.wire(k: CallActionKind) -> str {
+    match k {
+        CallActionKind.Offer => "offer",
+        CallActionKind.OfferNotice => "offer_notice",
+        CallActionKind.PreAccept => "preaccept",
+        CallActionKind.Accept => "accept",
+        CallActionKind.Reject => "reject",
+        CallActionKind.Terminate => "terminate",
+        CallActionKind.Transport => "transport",
+        CallActionKind.RelayLatency => "relaylatency",
+        CallActionKind.VideoState => "video",
+        CallActionKind.GroupUpdate => "group_update",
+        CallActionKind.EncRekey => "enc_rekey",
+        CallActionKind.WaitingRoomUpdate => "waiting_room_update",
+        CallActionKind.RaiseHand => "user_action",
+        CallActionKind.ScreenShare => "screen_share",
+        CallActionKind.MuteV2 => "mute_v2",
+    }
+}
+
+pub fn call_action_from_wire(wire: str) -> Option<CallActionKind> {
+    match wire {
+        "offer" => Option.Some(CallActionKind.Offer),
+        "offer_notice" => Option.Some(CallActionKind.OfferNotice),
+        "preaccept" => Option.Some(CallActionKind.PreAccept),
+        "accept" => Option.Some(CallActionKind.Accept),
+        "reject" => Option.Some(CallActionKind.Reject),
+        "terminate" => Option.Some(CallActionKind.Terminate),
+        "transport" => Option.Some(CallActionKind.Transport),
+        "relaylatency" => Option.Some(CallActionKind.RelayLatency),
+        "video" => Option.Some(CallActionKind.VideoState),
+        "group_update" => Option.Some(CallActionKind.GroupUpdate),
+        "enc_rekey" => Option.Some(CallActionKind.EncRekey),
+        "waiting_room_update" =>
+            Option.Some(CallActionKind.WaitingRoomUpdate),
+        "user_action" => Option.Some(CallActionKind.RaiseHand),
+        "screen_share" => Option.Some(CallActionKind.ScreenShare),
+        "mute_v2" => Option.Some(CallActionKind.MuteV2),
+        _ => Option.None,
+    }
+}
+
+// A reject reason of busy or enc is that device only; the peer's
+// other devices keep ringing. Absent is an explicit decline.
+@derive(Copy, Eq)
+pub enum RejectOutcome {
+    DeviceBusy,
+    DeviceEnc,
+    Declined,
+    Other,
+}
+
+pub fn RejectOutcome.code(o: RejectOutcome) -> str {
+    match o {
+        RejectOutcome.DeviceBusy => "DeviceBusy",
+        RejectOutcome.DeviceEnc => "DeviceEnc",
+        RejectOutcome.Declined => "Declined",
+        RejectOutcome.Other => "Other",
+    }
+}
+
+pub fn reject_outcome(reason: Option<str>) -> RejectOutcome {
+    match reason {
+        Option.None => RejectOutcome.Declined,
+        Option.Some(r) => match r {
+            "busy" => RejectOutcome.DeviceBusy,
+            "enc" => RejectOutcome.DeviceEnc,
+            _ => RejectOutcome.Other,
+        },
+    }
+}
+
+pub fn reject_keeps_ringing(reason: Option<str>) -> bool {
+    match reject_outcome(reason) {
+        RejectOutcome.DeviceBusy => true,
+        RejectOutcome.DeviceEnc => true,
+        _ => false,
+    }
+}
+
+// --- Video state wire values ---
+
+pub fn video_state_wire(code: str) -> i64 {
+    match code {
+        "Disabled" => 0,
+        "Enabled" => 1,
+        "Paused" => 2,
+        "UpgradeRequest" => 3,
+        "UpgradeAccept" => 4,
+        "UpgradeReject" => 5,
+        "Stopped" => 6,
+        "UpgradeRejectByTimeout" => 7,
+        "UpgradeCancel" => 8,
+        "UpgradeCancelByTimeout" => 9,
+        "UnknownPeer" => 10,
+        "UpgradeRequestV2" => 11,
+        "Error" => 20,
+        _ => -1,
+    }
+}
+
+pub fn video_state_from_wire(wire: i64) -> str {
+    match wire {
+        0 => "Disabled",
+        1 => "Enabled",
+        2 => "Paused",
+        3 => "UpgradeRequest",
+        4 => "UpgradeAccept",
+        5 => "UpgradeReject",
+        6 => "Stopped",
+        7 => "UpgradeRejectByTimeout",
+        8 => "UpgradeCancel",
+        9 => "UpgradeCancelByTimeout",
+        10 => "UnknownPeer",
+        11 => "UpgradeRequestV2",
+        20 => "Error",
+        _ => "Unknown",
+    }
+}
+
+pub fn video_state_inactive(code: str) -> bool {
+    match code {
+        "Disabled" => true,
+        "UpgradeReject" => true,
+        "Stopped" => true,
+        "UpgradeRejectByTimeout" => true,
+        "UpgradeCancel" => true,
+        "UpgradeCancelByTimeout" => true,
+        "Error" => true,
+        _ => false,
+    }
+}
+
+pub fn video_state_is_upgrade_request(code: str) -> bool {
+    code == "UpgradeRequest" || code == "UpgradeRequestV2"
+}
+
+// --- Stale offer and missed-call decisions ---
+
+pub fn stale_offer_queued_secs() -> u64 {
+    30
+}
+
+pub fn offer_queued_too_long(queued_secs: Option<u64>) -> bool {
+    match queued_secs {
+        Option.Some(secs) => secs >= 30,
+        Option.None => false,
+    }
+}
+
+pub fn offer_is_stale(
+    call_ended: bool, queued_secs: Option<u64>) -> bool {
+    call_ended || offer_queued_too_long(queued_secs)
+}
+
+@derive(Copy, Eq)
+pub enum OfferRoute {
+    Ring,
+    MissedOffline,
+    MissedEnded,
+    EndedElsewhereAccepted,
+    EndedElsewhereRejected,
+}
+
+pub fn OfferRoute.code(r: OfferRoute) -> str {
+    match r {
+        OfferRoute.Ring => "Ring",
+        OfferRoute.MissedOffline => "MissedOffline",
+        OfferRoute.MissedEnded => "MissedEnded",
+        OfferRoute.EndedElsewhereAccepted =>
+            "EndedElsewhereAccepted",
+        OfferRoute.EndedElsewhereRejected =>
+            "EndedElsewhereRejected",
+    }
+}
+
+// An already-ended offer whose reason says another device dealt
+// with it is ended-elsewhere, never missed. A stale queued
+// offer is missed-offline. The offline flag alone never decides.
+pub fn offer_route(
+    call_ended: bool, queued_secs: Option<u64>,
+    terminate_reason: Option<str>) -> OfferRoute {
+    if call_ended {
+        match terminate_reason {
+            Option.Some(r) => match r {
+                "accepted_elsewhere" =>
+                    OfferRoute.EndedElsewhereAccepted,
+                "rejected_elsewhere" =>
+                    OfferRoute.EndedElsewhereRejected,
+                _ => OfferRoute.MissedEnded,
+            },
+            Option.None => OfferRoute.MissedEnded,
+        }
+    } else if offer_queued_too_long(queued_secs) {
+        OfferRoute.MissedOffline
+    } else {
+        OfferRoute.Ring
+    }
+}
+
+// A group offer_notice replayed from the offline queue does not
+// ring; a live one does.
+pub fn offer_notice_route(offline: bool) -> OfferRoute {
+    if offline {
+        OfferRoute.MissedOffline
+    } else {
+        OfferRoute.Ring
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TerminateOutcome {
+    MissedRemote,
+    Ended,
+    EndedElsewhereAccepted,
+    EndedElsewhereRejected,
+}
+
+pub fn TerminateOutcome.code(o: TerminateOutcome) -> str {
+    match o {
+        TerminateOutcome.MissedRemote => "MissedRemote",
+        TerminateOutcome.Ended => "Ended",
+        TerminateOutcome.EndedElsewhereAccepted =>
+            "EndedElsewhereAccepted",
+        TerminateOutcome.EndedElsewhereRejected =>
+            "EndedElsewhereRejected",
+    }
+}
+
+// Terminate while still ringing is a missed call, except the
+// elsewhere reasons. Once ringing was consumed (answered,
+// outgoing, duplicate terminate) it is merely ended.
+pub fn terminate_outcome(
+    was_ringing: bool, reason: Option<str>) -> TerminateOutcome {
+    match reason {
+        Option.Some(r) => match r {
+            "accepted_elsewhere" =>
+                TerminateOutcome.EndedElsewhereAccepted,
+            "rejected_elsewhere" =>
+                TerminateOutcome.EndedElsewhereRejected,
+            _ => {
+                if was_ringing {
+                    TerminateOutcome.MissedRemote
+                } else {
+                    TerminateOutcome.Ended
+                }
+            },
+        },
+        Option.None => {
+            if was_ringing {
+                TerminateOutcome.MissedRemote
+            } else {
+                TerminateOutcome.Ended
+            }
+        },
+    }
+}
+
+pub fn missed_reason_code(route: OfferRoute) -> str {
+    match route {
+        OfferRoute.MissedOffline => "offline",
+        OfferRoute.MissedEnded => "ended",
+        _ => "",
+    }
+}

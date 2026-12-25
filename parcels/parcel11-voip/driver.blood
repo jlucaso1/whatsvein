@@ -1,0 +1,657 @@
+namespace parcel11_voip
+
+// Driver pure decisions: send-queue bounds and shedding,
+// keyframe gate, packet priority, video pacing, and event
+// publication classification. Packets are explicit sizes and
+// classification flags; the async loop stays host-side.
+
+pub fn send_queue_batch_cap() -> u64 {
+    64
+}
+
+pub fn send_queue_byte_cap() -> u64 {
+    2097152
+}
+
+pub fn relay_reconnect_timeout_ms() -> u64 {
+    10000
+}
+
+pub fn transport_video_congestion_bytes() -> u64 {
+    15000
+}
+
+@derive(Copy, Eq)
+pub enum SendBatchKind {
+    Control,
+    Media,
+    Video,
+    VideoRetransmission,
+}
+
+pub fn SendBatchKind.code(k: SendBatchKind) -> str {
+    match k {
+        SendBatchKind.Control => "Control",
+        SendBatchKind.Media => "Media",
+        SendBatchKind.Video => "Video",
+        SendBatchKind.VideoRetransmission =>
+            "VideoRetransmission",
+    }
+}
+
+pub fn send_batch_is_video(k: SendBatchKind) -> bool {
+    k == SendBatchKind.Video
+        || k == SendBatchKind.VideoRetransmission
+}
+
+// A STUN packet is control; anything else is media.
+pub fn send_batch_kind_for_packet(is_stun: bool) -> SendBatchKind {
+    if is_stun {
+        SendBatchKind.Control
+    } else {
+        SendBatchKind.Media
+    }
+}
+
+pub struct SendBatch {
+    pub kind: SendBatchKind,
+    pub packet_sizes: Vec<u64>,
+    pub started: bool,
+    pub video_keyframe: bool,
+    pub repairable: bool,
+}
+
+pub fn send_batch_bytes(batch: SendBatch) -> u64 {
+    let total = 0
+    for size in batch.packet_sizes {
+        total = total + size
+    }
+    total
+}
+
+pub fn send_batch_packet(
+    size: u64, is_stun: bool) -> SendBatch {
+    SendBatch {
+        kind: send_batch_kind_for_packet(is_stun),
+        packet_sizes: [size], started: false,
+        video_keyframe: false, repairable: false,
+    }
+}
+
+pub fn send_batch_video(
+    packet_sizes: Vec<u64>, first_is_keyframe: bool) -> SendBatch {
+    SendBatch {
+        kind: SendBatchKind.Video,
+        packet_sizes: packet_sizes.clone(), started: false,
+        video_keyframe: first_is_keyframe, repairable: true,
+    }
+}
+
+pub fn send_batch_retransmit(size: u64) -> SendBatch {
+    SendBatch {
+        kind: SendBatchKind.VideoRetransmission,
+        packet_sizes: [size], started: false,
+        video_keyframe: false, repairable: false,
+    }
+}
+
+pub struct DroppedMedia {
+    pub video_access_units: u64,
+    pub packets: u64,
+}
+
+pub fn dropped_media_zero() -> DroppedMedia {
+    DroppedMedia { video_access_units: 0, packets: 0 }
+}
+
+priv fn dropped_add(
+    a: DroppedMedia, b: DroppedMedia) -> DroppedMedia {
+    DroppedMedia {
+        video_access_units: a.video_access_units
+            + b.video_access_units,
+        packets: a.packets + b.packets,
+    }
+}
+
+priv fn dropped_for_batch(batch: SendBatch) -> DroppedMedia {
+    DroppedMedia {
+        video_access_units: if batch.kind == SendBatchKind.Video {
+            1
+        } else {
+            0
+        },
+        packets: batch.packet_sizes.len(),
+    }
+}
+
+// --- Keyframe gate ---
+
+pub struct SendKeyframeGate {
+    pub awaiting: bool,
+    pub raised: u64,
+}
+
+pub fn keyframe_gate_new() -> SendKeyframeGate {
+    SendKeyframeGate { awaiting: false, raised: 0 }
+}
+
+// Raising a standing requirement is not a new one.
+pub fn keyframe_gate_raise(
+    gate: SendKeyframeGate) -> SendKeyframeGate {
+    let out = gate.clone()
+    if !out.awaiting {
+        out.awaiting = true
+        out.raised = out.raised + 1
+    }
+    out
+}
+
+pub fn keyframe_gate_set(
+    gate: SendKeyframeGate, awaiting: bool) -> SendKeyframeGate {
+    if awaiting {
+        keyframe_gate_raise(gate)
+    } else {
+        let out = gate.clone()
+        out.awaiting = false
+        out
+    }
+}
+
+pub fn keyframe_gate_satisfied(
+    gate: SendKeyframeGate) -> SendKeyframeGate {
+    let out = gate.clone()
+    out.awaiting = false
+    out
+}
+
+pub fn keyframe_gate_requirement(
+    gate: SendKeyframeGate) -> Option<u64> {
+    if gate.awaiting {
+        Option.Some(gate.raised)
+    } else {
+        Option.None
+    }
+}
+
+// --- Send queue ---
+
+pub struct SendQueue {
+    pub batches: Vec<SendBatch>,
+    pub pending_video: Vec<u64>,
+    pub gate: SendKeyframeGate,
+    pub batch_cap: u64,
+    pub byte_cap: u64,
+}
+
+pub fn send_queue_new() -> SendQueue {
+    SendQueue {
+        batches: [], pending_video: [],
+        gate: keyframe_gate_new(),
+        batch_cap: 64, byte_cap: 2097152,
+    }
+}
+
+pub fn send_queue_bytes(queue: SendQueue) -> u64 {
+    let total = 0
+    for batch in queue.batches {
+        total = total + send_batch_bytes(batch.clone())
+    }
+    total
+}
+
+pub struct QueueDropOutcome {
+    pub queue: SendQueue,
+    pub dropped: DroppedMedia,
+}
+
+priv fn queue_remove_at(
+    queue: SendQueue, index: u64) -> SendQueue {
+    let out = queue.clone()
+    let kept: Vec<SendBatch> = []
+    for i in 0..out.batches.len() {
+        if i != index {
+            kept.push(out.batches[i].clone())
+        }
+    }
+    out.batches = kept
+    out
+}
+
+// Drop unstarted video deltas ahead of the next keyframe;
+// true when no keyframe remains queued.
+priv fn discard_video_until_keyframe(
+    queue: SendQueue) -> (QueueDropOutcome, bool) {
+    let out = queue.clone()
+    let dropped = dropped_media_zero()
+    let scanning = true
+    while scanning {
+        let index: Option<u64> = Option.None
+        for i in 0..out.batches.len() {
+            if index.is_none() && !out.batches[i].started
+                && out.batches[i].kind == SendBatchKind.Video {
+                index = Option.Some(i)
+            }
+        }
+        match index {
+            Option.None => {
+                scanning = false
+                return (QueueDropOutcome {
+                    queue: out, dropped,
+                }, true)
+            },
+            Option.Some(i) => {
+                if out.batches[i].video_keyframe {
+                    return (QueueDropOutcome {
+                        queue: out, dropped,
+                    }, false)
+                }
+                dropped = dropped_add(
+                    dropped, dropped_for_batch(
+                        out.batches[i].clone()))
+                out = queue_remove_at(out, i)
+            },
+        }
+    }
+    (QueueDropOutcome { queue: out, dropped }, true)
+}
+
+priv fn shed_victim(queue: SendQueue) -> Option<u64> {
+    let kinds = [
+        SendBatchKind.VideoRetransmission,
+        SendBatchKind.Video,
+        SendBatchKind.Media,
+    ]
+    for kind in kinds {
+        for i in 0..queue.batches.len() {
+            if !queue.batches[i].started
+                && queue.batches[i].kind == kind {
+                return Option.Some(i)
+            }
+        }
+    }
+    for i in 0..queue.batches.len() {
+        if !queue.batches[i].started {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+// Shed to the batch and byte caps, retransmissions first,
+// then video, media, and only then control. A started batch
+// is never cut. Shedding video holds the queue for a keyframe.
+pub fn send_queue_shed_to_cap(queue: SendQueue) -> QueueDropOutcome {
+    let out = queue.clone()
+    let dropped = dropped_media_zero()
+    let shedding = true
+    while shedding {
+        if out.batches.len() <= out.batch_cap
+            && send_queue_bytes(out.clone()) <= out.byte_cap {
+            shedding = false
+        } else {
+            match shed_victim(out.clone()) {
+                Option.None => {
+                    shedding = false
+                },
+                Option.Some(i) => {
+                    let batch = out.batches[i].clone()
+                    let was_video =
+                        batch.kind == SendBatchKind.Video
+                    dropped = dropped_add(
+                        dropped, dropped_for_batch(batch))
+                    out = queue_remove_at(out, i)
+                    if was_video {
+                        let pruned =
+                            discard_video_until_keyframe(out)
+                        dropped = dropped_add(
+                            dropped, pruned.0.dropped)
+                        out = pruned.0.queue
+                        out.gate = keyframe_gate_set(
+                            out.gate.clone(), pruned.1)
+                    }
+                },
+            }
+        }
+    }
+    QueueDropOutcome { queue: out, dropped }
+}
+
+pub fn send_queue_enqueue(
+    queue: SendQueue, batch: SendBatch) -> QueueDropOutcome {
+    if batch.kind == SendBatchKind.Video && queue.gate.awaiting {
+        if !batch.video_keyframe {
+            return QueueDropOutcome {
+                queue: queue.clone(),
+                dropped: dropped_for_batch(batch),
+            }
+        }
+        let out = queue.clone()
+        out.gate = keyframe_gate_satisfied(out.gate.clone())
+        out.batches.push(batch.clone())
+        return send_queue_shed_to_cap(out)
+    }
+    let out = queue.clone()
+    out.batches.push(batch.clone())
+    send_queue_shed_to_cap(out)
+}
+
+// FEC joins the access unit it follows; with nothing repairable
+// queued it is dropped. Video packets coalesce to the marker.
+pub struct TransmitInput {
+    pub size: u64,
+    pub is_stun: bool,
+    pub is_video_fec: bool,
+    pub is_h264: bool,
+    pub marker: bool,
+    pub first_is_keyframe: bool,
+}
+
+pub fn send_queue_transmit(
+    queue: SendQueue, input: TransmitInput) -> QueueDropOutcome {
+    if input.is_video_fec {
+        if !queue.pending_video.is_empty() {
+            let out = queue.clone()
+            out.pending_video.push(input.size)
+            return QueueDropOutcome {
+                queue: out, dropped: dropped_media_zero(),
+            }
+        }
+        if !queue.batches.is_empty() {
+            let last = queue.batches.len() - 1
+            if queue.batches[last].repairable {
+                let out = queue.clone()
+                out.batches[last].packet_sizes.push(input.size)
+                return QueueDropOutcome {
+                    queue: out, dropped: dropped_media_zero(),
+                }
+            }
+        }
+        return QueueDropOutcome {
+            queue: queue.clone(),
+            dropped: DroppedMedia {
+                video_access_units: 0, packets: 1,
+            },
+        }
+    }
+    if input.is_h264 {
+        let out = queue.clone()
+        let first = out.pending_video.is_empty()
+        out.pending_video.push(input.size)
+        if input.marker {
+            for i in 0..out.batches.len() {
+                out.batches[i].repairable = false
+            }
+            let sizes = out.pending_video.clone()
+            out.pending_video = []
+            return send_queue_enqueue(out, send_batch_video(
+                sizes, first && input.first_is_keyframe))
+        }
+        return QueueDropOutcome {
+            queue: out, dropped: dropped_media_zero(),
+        }
+    }
+    let out = queue.clone()
+    let dropped = dropped_media_zero()
+    if !out.pending_video.is_empty() {
+        let sizes = out.pending_video.clone()
+        out.pending_video = []
+        let flushed = send_queue_enqueue(
+            out, send_batch_video(sizes, false))
+        out = flushed.queue
+        dropped = dropped_add(dropped, flushed.dropped)
+    }
+    let sent = send_queue_enqueue(out, send_batch_packet(
+        input.size, input.is_stun))
+    QueueDropOutcome {
+        queue: sent.queue,
+        dropped: dropped_add(dropped, sent.dropped),
+    }
+}
+
+// Purge by decision flags: epoch advance drops non-control,
+// audio-only drops video. Pending video counts one unit.
+pub fn send_queue_purge(
+    queue: SendQueue, epoch_advanced: bool, audio_only: bool)
+    -> QueueDropOutcome {
+    if !epoch_advanced && !audio_only {
+        return QueueDropOutcome {
+            queue: queue.clone(), dropped: dropped_media_zero(),
+        }
+    }
+    let out = queue.clone()
+    let dropped = dropped_media_zero()
+    let kept: Vec<SendBatch> = []
+    for batch in out.batches.clone() {
+        let drop_it = (epoch_advanced
+            && batch.kind != SendBatchKind.Control)
+            || (audio_only && send_batch_is_video(batch.kind))
+        if drop_it {
+            dropped = dropped_add(
+                dropped, dropped_for_batch(batch.clone()))
+        } else {
+            kept.push(batch.clone())
+        }
+    }
+    out.batches = kept
+    if !out.pending_video.is_empty() {
+        dropped.video_access_units =
+            dropped.video_access_units + 1
+        dropped.packets = dropped.packets
+            + out.pending_video.len()
+        out.pending_video = []
+    }
+    if dropped.video_access_units > 0 {
+        out.gate = keyframe_gate_raise(out.gate.clone())
+    }
+    QueueDropOutcome { queue: out, dropped }
+}
+
+pub fn send_queue_purge_unstarted_video(
+    queue: SendQueue) -> QueueDropOutcome {
+    let out = queue.clone()
+    let dropped = dropped_media_zero()
+    let kept: Vec<SendBatch> = []
+    for batch in out.batches.clone() {
+        if !batch.started && send_batch_is_video(batch.kind) {
+            dropped = dropped_add(
+                dropped, dropped_for_batch(batch.clone()))
+        } else {
+            kept.push(batch.clone())
+        }
+    }
+    out.batches = kept
+    if dropped.video_access_units > 0 {
+        out.gate = keyframe_gate_raise(out.gate.clone())
+    }
+    QueueDropOutcome { queue: out, dropped }
+}
+
+// Congestion sheds every unstarted video unit whole and holds
+// for a keyframe; started units finish.
+pub fn send_queue_shed_congestion(
+    queue: SendQueue) -> QueueDropOutcome {
+    send_queue_purge_unstarted_video(queue)
+}
+
+// A relay reconnect clears the queue and reopens on a keyframe.
+pub fn send_queue_prepare_reconnect(
+    queue: SendQueue) -> SendQueue {
+    let out = queue.clone()
+    out.batches = []
+    out.pending_video = []
+    out.gate = keyframe_gate_raise(out.gate.clone())
+    out
+}
+
+pub struct PopOutcome {
+    pub queue: SendQueue,
+    pub size: Option<u64>,
+    pub kind: Option<SendBatchKind>,
+}
+
+// Control first, then media, then video while ready.
+pub fn send_queue_pop(
+    queue: SendQueue, video_ready: bool) -> PopOutcome {
+    let index: Option<u64> = Option.None
+    for kind in [SendBatchKind.Control, SendBatchKind.Media] {
+        for i in 0..queue.batches.len() {
+            if index.is_none() && queue.batches[i].kind == kind {
+                index = Option.Some(i)
+            }
+        }
+    }
+    if index.is_none() && video_ready {
+        for i in 0..queue.batches.len() {
+            if index.is_none()
+                && send_batch_is_video(queue.batches[i].kind) {
+                index = Option.Some(i)
+            }
+        }
+    }
+    match index {
+        Option.None => PopOutcome {
+            queue: queue.clone(), size: Option.None,
+            kind: Option.None,
+        },
+        Option.Some(i) => {
+            let out = queue.clone()
+            out.batches[i].started = true
+            let kind = out.batches[i].kind
+            let size = out.batches[i].packet_sizes[0]
+            let kept: Vec<u64> = []
+            for j in 1..out.batches[i].packet_sizes.len() {
+                kept.push(out.batches[i].packet_sizes[j])
+            }
+            out.batches[i].packet_sizes = kept.clone()
+            if kept.is_empty() {
+                out = queue_remove_at(out, i)
+            }
+            PopOutcome {
+                queue: out, size: Option.Some(size),
+                kind: Option.Some(kind),
+            }
+        },
+    }
+}
+
+// In-flight cancel: epoch advance cancels non-control,
+// audio-only cancels video.
+pub fn cancel_in_flight(
+    kind: Option<SendBatchKind>, epoch_advanced: bool,
+    audio_only: bool) -> DroppedMedia {
+    match kind {
+        Option.None => dropped_media_zero(),
+        Option.Some(k) => {
+            let cancel = (epoch_advanced
+                && k != SendBatchKind.Control)
+                || (audio_only && send_batch_is_video(k))
+            if cancel {
+                DroppedMedia {
+                    video_access_units: if k
+                        == SendBatchKind.Video { 1 } else { 0 },
+                    packets: 1,
+                }
+            } else {
+                dropped_media_zero()
+            }
+        },
+    }
+}
+
+// Only local-participant removal is fatal among group-media
+// errors; every non-group engine error is fatal.
+pub fn group_update_error_fatal(
+    is_group_media: bool, local_removed: bool) -> bool {
+    local_removed || !is_group_media
+}
+
+// --- Video pacer ---
+
+pub struct VideoPacer {
+    pub sent: Vec<(u64, u64)>,
+    pub sent_bytes: u64,
+    pub next_us: u64,
+}
+
+pub fn video_pacer_new() -> VideoPacer {
+    VideoPacer { sent: [], sent_bytes: 0, next_us: 0 }
+}
+
+pub fn video_pacer_ready(pacer: VideoPacer, now: u64) -> bool {
+    sat_add(now * 1000, 40000) >= pacer.next_us
+}
+
+pub fn video_pacer_ready_at(pacer: VideoPacer) -> u64 {
+    let rest = sat_sub(pacer.next_us, 40000)
+    (rest + 999) / 1000
+}
+
+pub fn video_pacer_rate_bps(pacer: VideoPacer) -> u64 {
+    let measured = pacer.sent_bytes * 8000 / 1000
+    let paced = measured * 5 / 2
+    if paced > 4000000 { paced } else { 4000000 }
+}
+
+pub fn video_pacer_sent(
+    pacer: VideoPacer, now: u64, bytes: u64) -> VideoPacer {
+    let out = pacer.clone()
+    let kept: Vec<(u64, u64)> = []
+    for entry in out.sent.clone() {
+        if sat_sub(now, entry.0) >= 1000 {
+            out.sent_bytes = sat_sub(out.sent_bytes, entry.1)
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    out.sent = kept
+    out.sent.push((now, bytes))
+    out.sent_bytes = out.sent_bytes + bytes
+    let start = if out.next_us > now * 1000 {
+        out.next_us
+    } else {
+        now * 1000
+    }
+    let spacing = bytes * 8000000 / video_pacer_rate_bps(out.clone())
+    out.next_us = sat_add(start, spacing)
+    out
+}
+
+// Announce a send-queue keyframe requirement once per raise;
+// a refused request joins the outstanding retry.
+pub struct AnnounceOutcome {
+    pub queue: EventQueue,
+    pub announced: Option<u64>,
+    pub outstanding: bool,
+}
+
+pub fn announce_send_queue_keyframe(
+    events: EventQueue, requirement: Option<u64>,
+    announced: Option<u64>, outstanding: bool)
+    -> AnnounceOutcome {
+    match requirement {
+        Option.None => AnnounceOutcome {
+            queue: events.clone(), announced: Option.None,
+            outstanding,
+        },
+        Option.Some(req) => {
+            match announced {
+                Option.Some(a) => {
+                    if a == req {
+                        return AnnounceOutcome {
+                            queue: events.clone(),
+                            announced, outstanding,
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+            let sent = event_queue_try_send(events, queued_event(
+                CallEventKind.VideoKeyframeNeeded, 0))
+            AnnounceOutcome {
+                queue: sent.queue,
+                announced: Option.Some(req),
+                outstanding: outstanding || !sent.ok,
+            }
+        },
+    }
+}

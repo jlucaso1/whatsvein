@@ -1,0 +1,453 @@
+namespace parcel11_voip
+
+// Engine control state machine over explicit milliseconds.
+
+// --- Engine control state ---
+
+pub struct EngineCore {
+    pub direction: CallDirection,
+    pub started: bool,
+    pub terminated: bool,
+    pub allocated: bool,
+    pub allocate_pending: bool,
+    pub keepalive_deadline: u64,
+    pub allocate_deadline: u64,
+    pub rtcp_deadline: u64,
+    pub playout_deadline: u64,
+    pub has_media: bool,
+    pub pcm_io: bool,
+    pub is_group: bool,
+    pub peer_has_answered: bool,
+    pub answer_recv_keys_installed: bool,
+    pub media_connected_notified: bool,
+    pub outbox: Vec<str>,
+    pub video_active: bool,
+    pub video_send_gated: bool,
+    pub video_keyframe_required: bool,
+    pub video_keyframe_announced: bool,
+    pub peer_keyframe_requested: bool,
+    pub peer_keyframe_asked_stream: Option<u64>,
+    pub peer_keyframe_asked_at: u64,
+    pub peer_keyframe_pending_deadline: Option<u64>,
+    pub peer_orientation: u64,
+}
+
+pub fn engine_core_new(
+    direction: CallDirection, has_media: bool, pcm_io: bool,
+    is_group: bool, enable_video: bool) -> EngineCore {
+    let core = EngineCore {
+        direction, started: false, terminated: false,
+        allocated: false, allocate_pending: false,
+        keepalive_deadline: 0, allocate_deadline: 0,
+        rtcp_deadline: never_ms(), playout_deadline: never_ms(),
+        has_media, pcm_io, is_group,
+        peer_has_answered: false,
+        answer_recv_keys_installed: false,
+        media_connected_notified: false, outbox: [],
+        video_active: has_media && enable_video,
+        video_send_gated: false,
+        video_keyframe_required: has_media && enable_video,
+        video_keyframe_announced: false,
+        peer_keyframe_requested: false,
+        peer_keyframe_asked_stream: Option.None,
+        peer_keyframe_asked_at: 0,
+        peer_keyframe_pending_deadline: Option.None,
+        peer_orientation: 0,
+    }
+    engine_announce_video_keyframe(core)
+}
+
+priv fn engine_maybe_media_connected(
+    core: EngineCore) -> EngineCore {
+    let out = core.clone()
+    let ready = !out.media_connected_notified
+        && !out.terminated && out.allocated && out.has_media
+        && !out.is_group
+        && (out.direction == CallDirection.Incoming
+            || (out.peer_has_answered
+                && out.answer_recv_keys_installed))
+    if ready {
+        out.media_connected_notified = true
+        out.outbox.push("Event:MediaConnected")
+    }
+    out
+}
+
+pub fn engine_announce_video_keyframe(
+    core: EngineCore) -> EngineCore {
+    let out = core.clone()
+    if out.has_media && out.video_keyframe_required
+        && !out.video_keyframe_announced && out.video_active
+        && !out.video_send_gated {
+        out.video_keyframe_announced = true
+        out.outbox.push("Event:VideoKeyframeNeeded")
+    }
+    out
+}
+
+// Start is idempotent: one allocate transmit, keepalive and
+// allocate deadlines armed, playout only for PCM media.
+pub fn engine_start(core: EngineCore, now: u64) -> EngineCore {
+    if core.started {
+        return core.clone()
+    }
+    let out = core.clone()
+    out.started = true
+    out.outbox.push("Transmit:Allocate")
+    out.keepalive_deadline = now + 1000
+    out.allocate_pending = true
+    out.allocate_deadline = now + 10000
+    if out.has_media && out.pcm_io {
+        out.playout_deadline = now + 20
+    }
+    out
+}
+
+pub fn engine_allocate_succeeded(
+    core: EngineCore, now: u64) -> EngineCore {
+    let out = core.clone()
+    out.allocated = true
+    out.allocate_pending = false
+    out.allocate_deadline = never_ms()
+    if out.has_media {
+        out.rtcp_deadline = now + 1500
+    }
+    out.outbox.push("Event:RelayAllocated")
+    engine_maybe_media_connected(out)
+}
+
+pub fn engine_allocate_failed(
+    core: EngineCore, code: u64) -> EngineCore {
+    let out = core.clone()
+    out.terminated = true
+    out.allocate_pending = false
+    out.allocated = false
+    out.outbox.push("Event:RelayAllocateFailed:${code}")
+    out
+}
+
+// A replacement transport restarts the allocate budget only
+// while an allocate is still pending with no deadline.
+pub fn engine_relay_reconnected(
+    core: EngineCore, now: u64) -> EngineCore {
+    let out = core.clone()
+    if out.started && out.allocate_pending
+        && out.allocate_deadline == never_ms() {
+        out.allocate_deadline = now + 10000
+    }
+    out
+}
+
+pub fn engine_peer_answered(
+    core: EngineCore, now: u64) -> EngineCore {
+    let out = core.clone()
+    out.peer_has_answered = true
+    engine_maybe_media_connected(out)
+}
+
+// Rekey is a no-op success without media; a malformed key
+// fails and installs nothing.
+pub struct RekeyOutcome {
+    pub core: EngineCore,
+    pub ok: bool,
+}
+
+pub fn engine_rekey_recv(
+    core: EngineCore, key_ok: bool) -> RekeyOutcome {
+    if !core.has_media {
+        return RekeyOutcome { core: core.clone(), ok: true }
+    }
+    if !key_ok {
+        return RekeyOutcome { core: core.clone(), ok: false }
+    }
+    let out = core.clone()
+    out.answer_recv_keys_installed = true
+    out.peer_keyframe_pending_deadline = Option.None
+    RekeyOutcome {
+        core: engine_maybe_media_connected(out), ok: true,
+    }
+}
+
+pub fn engine_accept_peer_answer(
+    core: EngineCore, now: u64, key_ok: bool) -> RekeyOutcome {
+    let rekeyed = engine_rekey_recv(core, key_ok)
+    if !rekeyed.ok {
+        return rekeyed
+    }
+    RekeyOutcome {
+        core: engine_peer_answered(rekeyed.core, now), ok: true,
+    }
+}
+
+// The nearer deadline, or none before start or after terminal
+// failure. Extra deadlines are explicit inputs.
+pub fn engine_poll_timeout(
+    core: EngineCore, extra_deadlines: Vec<u64>) -> Option<u64> {
+    if !core.started || core.terminated {
+        return Option.None
+    }
+    let next = core.keepalive_deadline
+    if core.allocate_pending
+        && core.allocate_deadline != never_ms()
+        && core.allocate_deadline < next {
+        next = core.allocate_deadline
+    }
+    if core.has_media {
+        if core.playout_deadline < next {
+            next = core.playout_deadline
+        }
+        if core.rtcp_deadline < next {
+            next = core.rtcp_deadline
+        }
+        match core.peer_keyframe_pending_deadline {
+            Option.Some(d) => {
+                if !core.is_group && core.video_active && d < next {
+                    next = d
+                }
+            },
+            Option.None => {},
+        }
+    }
+    for d in extra_deadlines {
+        if d < next {
+            next = d
+        }
+    }
+    Option.Some(next)
+}
+
+pub struct PollOutcome {
+    pub core: EngineCore,
+    pub output: str,
+}
+
+// Drain one intent; an empty outbox yields the timeout output.
+pub fn engine_poll_output(core: EngineCore) -> PollOutcome {
+    if core.outbox.is_empty() {
+        let deadline = match engine_poll_timeout(core.clone(), []) {
+            Option.Some(d) => d,
+            Option.None => never_ms(),
+        }
+        return PollOutcome {
+            core: core.clone(), output: "Timeout:${deadline}",
+        }
+    }
+    let out = core.clone()
+    let first = out.outbox[0].clone()
+    let kept: Vec<str> = []
+    for i in 1..out.outbox.len() {
+        kept.push(out.outbox[i].clone())
+    }
+    out.outbox = kept
+    PollOutcome { core: out, output: first }
+}
+
+// Timeout handling: allocate timeout is terminal and once;
+// keepalive re-sends allocate plus ping; playout and RTCP
+// ticks follow their gates. Inert once terminated.
+pub fn engine_on_timeout(core: EngineCore, now: u64) -> EngineCore {
+    if core.terminated {
+        return core.clone()
+    }
+    let out = core.clone()
+    if out.allocate_pending && out.started
+        && out.allocate_deadline != never_ms()
+        && now >= out.allocate_deadline {
+        out.allocate_deadline = never_ms()
+        out.allocate_pending = false
+        out.allocated = false
+        out.terminated = true
+        out.outbox.push("Event:RelayAllocateTimedOut")
+        return out
+    }
+    if out.started && now >= out.keepalive_deadline {
+        out.outbox.push("Transmit:Allocate")
+        out.outbox.push("Transmit:Ping")
+        out.keepalive_deadline = next_tick(
+            out.keepalive_deadline, now, 1000)
+    }
+    if out.started && out.has_media && out.pcm_io
+        && now >= out.playout_deadline {
+        out.outbox.push("Playout")
+        out.playout_deadline = next_tick(
+            out.playout_deadline, now, 20)
+    }
+    if out.started && out.allocated && out.has_media
+        && now >= out.rtcp_deadline {
+        out.outbox.push("Transmit:Rtcp")
+        out.rtcp_deadline = next_tick(out.rtcp_deadline, now, 1500)
+    }
+    out
+}
+
+pub fn engine_handle_input(
+    core: EngineCore, now: u64, kind: EngineInputKind,
+    mic_samples: u64) -> EngineCore {
+    if core.terminated {
+        return core.clone()
+    }
+    match kind {
+        EngineInputKind.Timeout => engine_on_timeout(core, now),
+        EngineInputKind.MicFrame => {
+            if mic_frame_admitted(mic_samples) {
+                let out = core.clone()
+                out.outbox.push("Transmit:Audio")
+                out
+            } else {
+                core.clone()
+            }
+        },
+        EngineInputKind.VideoFrame => {
+            if core.has_media && core.video_active
+                && !core.video_send_gated {
+                let out = core.clone()
+                out.outbox.push("Transmit:Video")
+                out
+            } else {
+                core.clone()
+            }
+        },
+        _ => core.clone(),
+    }
+}
+
+// --- Video plane and peer keyframe decisions ---
+
+pub fn engine_video_send_active(core: EngineCore) -> bool {
+    core.has_media && core.video_active && !core.video_send_gated
+}
+
+pub fn engine_video_keyframe_required(core: EngineCore) -> bool {
+    engine_video_send_active(core) && core.video_keyframe_required
+}
+
+pub fn engine_enable_video(
+    core: EngineCore, send_gated: bool, key_ok: bool)
+    -> RekeyOutcome {
+    if !core.has_media {
+        return RekeyOutcome { core: core.clone(), ok: false }
+    }
+    let out = core.clone()
+    if out.video_active || out.video_keyframe_required {
+        let was_off = !out.video_active
+        let needs = was_off || (out.video_send_gated && !send_gated)
+        out.video_active = true
+        out.video_send_gated = send_gated
+        if needs {
+            out.video_keyframe_required = true
+            out.video_keyframe_announced = false
+        }
+        return RekeyOutcome {
+            core: engine_announce_video_keyframe(out), ok: true,
+        }
+    }
+    if !key_ok {
+        return RekeyOutcome { core: core.clone(), ok: false }
+    }
+    out.video_active = true
+    out.video_send_gated = send_gated
+    out.video_keyframe_required = true
+    out.video_keyframe_announced = false
+    RekeyOutcome {
+        core: engine_announce_video_keyframe(out), ok: true,
+    }
+}
+
+pub fn engine_gate_video_outbound(core: EngineCore) -> EngineCore {
+    let out = core.clone()
+    if out.has_media && out.video_active {
+        out.video_send_gated = true
+    }
+    out
+}
+
+pub fn engine_disable_video(core: EngineCore) -> EngineCore {
+    let out = core.clone()
+    if out.has_media {
+        out.video_active = false
+    }
+    out
+}
+
+pub fn engine_require_video_keyframe(
+    core: EngineCore) -> EngineCore {
+    let out = core.clone()
+    if out.has_media && out.video_active {
+        out.video_keyframe_required = true
+        out.video_keyframe_announced = false
+    }
+    engine_announce_video_keyframe(out)
+}
+
+pub fn engine_set_peer_orientation(
+    core: EngineCore, orientation: u64) -> EngineCore {
+    let out = core.clone()
+    out.peer_orientation = orientation & 3
+    out
+}
+
+@derive(Copy, Eq)
+pub enum KeyframeUrgency {
+    Coalesced,
+    Immediate,
+}
+
+pub fn KeyframeUrgency.code(u: KeyframeUrgency) -> str {
+    match u {
+        KeyframeUrgency.Coalesced => "Coalesced",
+        KeyframeUrgency.Immediate => "Immediate",
+    }
+}
+
+pub struct KeyframeOutcome {
+    pub core: EngineCore,
+    pub sent: bool,
+}
+
+// Throttled per inbound stream; a suppressed coalesced request
+// is retained for its deadline, an immediate one is not.
+pub fn engine_request_peer_keyframe(
+    core: EngineCore, now: u64, urgency: KeyframeUrgency,
+    inbound_stream: Option<u64>, pli_ok: bool)
+    -> KeyframeOutcome {
+    if core.terminated || core.is_group || !core.has_media
+        || !core.video_active {
+        return KeyframeOutcome { core: core.clone(), sent: false }
+    }
+    let stream = match inbound_stream {
+        Option.Some(s) => s,
+        Option.None => {
+            return KeyframeOutcome {
+                core: core.clone(), sent: false,
+            }
+        },
+    }
+    let interval = match urgency {
+        KeyframeUrgency.Coalesced => 1000,
+        KeyframeUrgency.Immediate => 200,
+    }
+    let out = core.clone()
+    match out.peer_keyframe_asked_stream {
+        Option.Some(asked_stream) => {
+            if asked_stream == stream
+                && sat_sub(now, out.peer_keyframe_asked_at)
+                    < interval {
+                if urgency == KeyframeUrgency.Coalesced {
+                    out.peer_keyframe_pending_deadline =
+                        Option.Some(
+                            out.peer_keyframe_asked_at + interval)
+                }
+                return KeyframeOutcome { core: out, sent: false }
+            }
+        },
+        Option.None => {},
+    }
+    if !pli_ok {
+        return KeyframeOutcome { core: out, sent: false }
+    }
+    out.peer_keyframe_asked_stream = Option.Some(stream)
+    out.peer_keyframe_asked_at = now
+    out.peer_keyframe_pending_deadline = Option.None
+    out.outbox.push("Transmit:Pli")
+    KeyframeOutcome { core: out, sent: true }
+}

@@ -1,0 +1,146 @@
+namespace parcel11_voip
+
+// What the VoIP runtime parks on the core: subsystem identity,
+// retained collections, transport-provider precedence, and the
+// connection-cleanup decision. Host objects are presence flags.
+
+pub fn voip_subsystem_name() -> str {
+    "voip"
+}
+
+// Claims no notification type: calls arrive as call stanzas.
+pub fn voip_claims_notification() -> bool {
+    false
+}
+
+pub fn collection_pending_link_updates() -> str {
+    "pending_link_updates"
+}
+
+pub fn collection_active_calls() -> str {
+    "active_calls"
+}
+
+pub fn collection_pending_outgoing() -> str {
+    "pending_outgoing"
+}
+
+pub struct VoipState {
+    pub registry: CallRegistry,
+    pub relay_provider_installed: bool,
+    pub relay_dialer_installed: bool,
+    pub native_relay_build: bool,
+    pub pending_link_updates: u64,
+    pub pending_outgoing: u64,
+}
+
+pub fn voip_state_new(native_relay_build: bool) -> VoipState {
+    VoipState {
+        registry: call_registry_new(),
+        relay_provider_installed: false,
+        relay_dialer_installed: false,
+        native_relay_build,
+        pending_link_updates: 0,
+        pending_outgoing: 0,
+    }
+}
+
+pub fn voip_state_install_provider(
+    state: VoipState) -> VoipState {
+    let out = state.clone()
+    out.relay_provider_installed = true
+    out
+}
+
+pub fn voip_state_install_dialer(state: VoipState) -> VoipState {
+    let out = state.clone()
+    out.relay_dialer_installed = true
+    out
+}
+
+@derive(Copy, Eq)
+pub enum RelayTransportChoice {
+    Provider,
+    NativeDialer,
+    NativeDefault,
+    Unavailable,
+}
+
+pub fn RelayTransportChoice.code(c: RelayTransportChoice) -> str {
+    match c {
+        RelayTransportChoice.Provider => "Provider",
+        RelayTransportChoice.NativeDialer => "NativeDialer",
+        RelayTransportChoice.NativeDefault => "NativeDefault",
+        RelayTransportChoice.Unavailable => "Unavailable",
+    }
+}
+
+// An installed provider replaces the native dialer outright;
+// the dialer is consulted only when no provider is installed.
+// With neither, a native build dials directly and any other
+// build fails setup with a reason instead of not compiling.
+pub fn relay_transport_choice(
+    state: VoipState) -> RelayTransportChoice {
+    if state.relay_provider_installed {
+        RelayTransportChoice.Provider
+    } else if state.native_relay_build
+        && state.relay_dialer_installed {
+        RelayTransportChoice.NativeDialer
+    } else if state.native_relay_build {
+        RelayTransportChoice.NativeDefault
+    } else {
+        RelayTransportChoice.Unavailable
+    }
+}
+
+pub struct MemoryCollection {
+    pub name: str,
+    pub entries: u64,
+    pub bytes: u64,
+}
+
+// Pending outgoing reports entry count only: each parked call
+// retains engine material this side cannot size.
+pub fn voip_memory_collections(
+    state: VoipState, pending_link_bytes: u64,
+    active_bytes: u64) -> Vec<MemoryCollection> {
+    [
+        MemoryCollection {
+            name: collection_pending_link_updates(),
+            entries: state.pending_link_updates,
+            bytes: pending_link_bytes,
+        },
+        MemoryCollection {
+            name: collection_active_calls(),
+            entries: registry_active_count(state.registry.clone()),
+            bytes: active_bytes,
+        },
+        MemoryCollection {
+            name: collection_pending_outgoing(),
+            entries: state.pending_outgoing,
+            bytes: 0,
+        },
+    ]
+}
+
+pub struct CleanupOutcome {
+    pub state: VoipState,
+    pub cleared: u64,
+}
+
+// The relay socket and signaling are connection-scoped, so no
+// call survives a disconnect or reconnect.
+pub fn voip_on_connection_cleanup(
+    state: VoipState) -> CleanupOutcome {
+    let aborted = registry_abort_all(state.registry.clone())
+    let out = state.clone()
+    out.registry = aborted.registry
+    out.pending_link_updates = 0
+    out.pending_outgoing = 0
+    CleanupOutcome { state: out, cleared: aborted.cleared }
+}
+
+// A response binds a pending call-link join acknowledgement.
+pub fn voip_on_response_binds_link_ack() -> bool {
+    true
+}
