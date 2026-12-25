@@ -238,3 +238,29 @@ oracle iterates hash maps; the mediaconn refresh runner collapses a
 fetch failure to the shared-attempt class without the original
 message; lock availability and timestamps are explicit inputs where
 the oracle reads mutexes and clocks.
+
+## Slice 10k covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/net.rs` HttpClient contract | C: GET/POST `execute`, POST-only `execute_upload` with explicit content-length, redirects never followed (3xx returned), non-2xx returned as responses, timeout taxonomy (`Timeout` vs `Adapter`). A live `HttpClient.Live` layer carries the effect over non-blocking std sockets with poll deadlines; the memory layer stays. |
+| `http_clients/ureq-client/src/lib.rs` | P: 2 GiB default success body cap, 64 KiB best-effort non-2xx body truncation keeping the status after truncation or read failure, 10 s connection budget including TLS divided across resolved addresses, no global/read timeout by default, unsupported-method and streaming-method refusals with oracle messages, upload content-length never chunked. Wire encoding, response head parsing and content-length/chunked/close framing are pure models; HTTPS runs through the official `pkg/tls.io` with the system trust store and ALPN `http/1.1`. Loopback tests and sealed checks cover the live plain-HTTP path including upload. |
+| `src/http.rs` | C: status constants and `HTTP status {status}` message already landed in slice 10g; the live layer returns statuses for the caller to classify. |
+
+Slice 10k divergences: no connection pooling or reuse (one
+connection per request, `connection: close`, where the oracle
+pools up to 3 idle connections); no streaming download body (the
+effect model has no streaming operation, so `supports_streaming`
+is false where the oracle adapter reports true; upload streaming
+is real); caller `host`, `content-length`, `connection` and
+`transfer-encoding` headers are replaced by transport-owned
+values; URL parsing reuses the stricter media URI gate and
+refuses userinfo; response heads are capped at 64 KiB and 256
+headers; interim 1xx heads are skipped and 101 is final;
+`execute_upload` takes the whole body as bytes and refuses a
+declared length that differs from it, where the oracle streams a
+reader; TLS trust roots load per HTTPS request; Blood TLS
+(`pkg/tls.io`, pinned in `package.lock`) is early pre-alpha and
+unaudited, and a cold package cache needs `blood pkg fetch`
+before check. Live HTTPS against a public endpoint, proxies,
+HTTP/2, content decoding and client orchestration stay out.

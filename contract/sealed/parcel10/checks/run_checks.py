@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10j.
+"""Sealed-check runner for parcel 10 slices 10a through 10k.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -25,6 +25,7 @@ from gen_10g import gen_10g  # noqa: E402
 from gen_10h import gen_10h  # noqa: E402
 from gen_10i import gen_10i  # noqa: E402
 from gen_10j import gen_10j  # noqa: E402
+from gen_10k import gen_10k  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -138,6 +139,123 @@ priv fn fx_err(e: parcel10_core.StoreError) -> str {{
     "${{parcel10_core.StoreError.code(e)}}:${{parcel10_core.store_error_detail(e)}}"
 }}
 
+
+priv fn fx_http_serve_once(
+    move listener: std.os.Fd, response: Vec<u8>,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    defer {{
+        std.sys.Net.close(move listener) ?? ()
+    }}
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close(move conn) ?? ()
+    }}
+    let incoming = std.bytes.Bytes.new()
+    let request = ""
+    while true {{
+        let received = std.sys.Net.recv_upto(conn, mut incoming, 65536)?
+        if received == 0 {{
+            break
+        }}
+        request = try {{
+            incoming.to_str()?
+        }} catch {{
+            _ => ""
+        }}
+        if request.contains("\r\n\r\n") {{
+            let head_end = (request.find("\r\n\r\n") ?? request.len()) + 4
+            let length: u64 = 0
+            for line in parcel10_core.http_ascii_lower(request).split("\r\n") {{
+                if line.starts_with("content-length: ") {{
+                    length = std.num.parse_u64(line[16..line.len()]) ?? 0
+                }}
+            }}
+            if request.len() >= head_end + length {{
+                break
+            }}
+        }}
+    }}
+    std.sys.Net.send(conn, response)?
+    request
+}}
+
+priv fn fx_http_serve_channel(
+    response: str, channel: std.sync.Channel<str>,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {{}})?
+    let port = try {{
+        std.sys.Net.local_port(listener)?
+    }} catch {{
+        e => {{
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }}
+    }}
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let seen = fx_http_serve_once(move listener, parcel10_core.bytes_of_str(response))?
+    let _seen = std.sync.Channel.send(channel, seen.clone())
+    seen
+}}
+
+priv fn fx_http_client(
+    channel: std.sync.Channel<str>, target: str,
+) -> parcel10_core.HttpResponse needs {{ parcel10_core.HttpClient }} fails {{
+    parcel10_core.HttpError, std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    parcel10_core.http_execute(parcel10_core.http_request_get(
+        "http://127.0.0.1:${{port}}${{target}}"))?
+}}
+
+priv fn fx_http_loopback(
+    response: str, target: str,
+) -> (parcel10_core.HttpResponse, str) needs {{
+    std.sys.Net, std.tasks.Tasks, parcel10_core.HttpClient,
+}} fails {{
+    parcel10_core.HttpError, std.sys.IoError, std.sync.ChannelClosed,
+}} {{
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {{
+        all {{
+            fx_http_serve_channel(response.clone(), channel)?,
+            fx_http_client(channel, target)?,
+        }}
+    }}
+    (outcome.1, outcome.0)
+}}
+
+priv fn fx_http_upload_client(
+    channel: std.sync.Channel<str>,
+) -> parcel10_core.HttpResponse needs {{ parcel10_core.HttpClient }} fails {{
+    parcel10_core.HttpError, std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    parcel10_core.http_execute_upload(
+        parcel10_core.http_request_post("http://127.0.0.1:${{port}}/upload"),
+        parcel10_core.bytes_of_str("payload"), 7)?
+}}
+
+priv fn fx_http_loopback_upload(
+) -> (parcel10_core.HttpResponse, str) needs {{
+    std.sys.Net, std.tasks.Tasks, parcel10_core.HttpClient,
+}} fails {{
+    parcel10_core.HttpError, std.sys.IoError, std.sync.ChannelClosed,
+}} {{
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {{
+        all {{
+            fx_http_serve_channel(
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                channel)?,
+            fx_http_upload_client(channel)?,
+        }}
+    }}
+    (outcome.1, outcome.0)
+}}
+
 """
 
 
@@ -189,6 +307,7 @@ class Fixtures:
         self.cpr = json.loads((contract / "fixtures/cipher_prekey_reporting.json").read_text())
         self.dpaee = json.loads((contract / "fixtures/device_proto_adv_exchange_envelope.json").read_text())
         self.rhmc = json.loads((contract / "fixtures/response_history_mediaconn_checkout.json").read_text())
+        self.http = json.loads((contract / "fixtures/http_transport.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -226,6 +345,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10i(fx.dpaee, check)
     if kind.startswith(("10j.", "invariant.10j.")):
         return gen_10j(fx.rhmc, check)
+    if kind.startswith(("10k.", "invariant.10k.")):
+        return gen_10k(fx.http, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

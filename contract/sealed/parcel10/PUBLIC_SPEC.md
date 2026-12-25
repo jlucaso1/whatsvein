@@ -1704,3 +1704,26 @@ first) cover the session, identity and sender-key caches, plus
 user-index compaction admission. A `SessionCheckoutBackend` service
 effect with a memory layer carries cold loads; identity journal,
 durability and backend I/O stay out.
+
+## Slice 10k: real HTTP transport
+
+Same oracle pin. The `HttpClient` effect gains a live layer.
+`execute` accepts GET and POST only; `execute_upload` accepts
+POST only, sends an explicit `Content-Length` equal to the
+declared length, and never uses chunked transfer-encoding.
+Redirects are never followed: a 3xx response is returned like
+any other status, and non-2xx statuses are responses, not
+errors. The default success body cap is 2147483648 bytes;
+non-2xx bodies truncate at 65536 bytes (or the configured cap
+when smaller) and keep their status after truncation or a read
+failure. The connection budget is 10000 ms including TLS,
+divided across resolved addresses; no global or read timeout
+applies unless configured. Timeout failures are
+`HttpError.Timeout`; DNS, connect, TLS, framing and cap failures
+are `HttpError.Adapter`. Request encoding, URL parsing, response
+head parsing and content-length, chunked and close-delimited
+body framing are pure models; interim 1xx heads are skipped.
+HTTPS uses the official Blood `pkg/tls.io` package pinned by
+`package.lock`, system trust store, ALPN `http/1.1`, and no
+skip-verify option. One connection per request; pooling,
+streaming download bodies, proxies and HTTP/2 stay out.
