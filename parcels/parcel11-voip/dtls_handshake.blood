@@ -1,0 +1,935 @@
+namespace parcel11_voip
+
+// DTLS 1.2 handshake between two endpoints (slice 11h):
+// ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 with use_srtp, cookie
+// exchange, certificate and CertificateVerify, encrypted
+// Finished on both sides, flight retransmission and
+// duplicate-flight resend. Endpoint state is an explicit
+// value; randoms and private keys are host inputs. Incoming
+// handshake fragmentation is not reassembled.
+
+pub const DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256: u64 = 49195
+pub const DTLS_GROUP_SECP256R1: u64 = 23
+pub const DTLS_SIG_ECDSA_SECP256R1_SHA256: u64 = 1027
+pub const DTLS_SRTP_AES128_CM_SHA1_80: u64 = 1
+
+pub struct DtlsEndpoint {
+    pub is_client: bool,
+    pub phase: str,
+    pub random: Vec<u8>,
+    pub eph_priv: Vec<u8>,
+    pub cert_priv: Vec<u8>,
+    pub cert_der: Vec<u8>,
+    pub cookie_secret: Vec<u8>,
+    pub peer_random: Vec<u8>,
+    pub peer_cert_der: Vec<u8>,
+    pub peer_public_key: Vec<u8>,
+    pub peer_eph_public: Vec<u8>,
+    pub transcript: Vec<Vec<u8>>,
+    pub msg_seq: u64,
+    pub epoch0_seq: u64,
+    pub epoch1_seq: u64,
+    pub master_secret: Vec<u8>,
+    pub client_key: Vec<u8>,
+    pub server_key: Vec<u8>,
+    pub client_iv: Vec<u8>,
+    pub server_iv: Vec<u8>,
+    pub srtp_client_key: Vec<u8>,
+    pub srtp_client_salt: Vec<u8>,
+    pub srtp_server_key: Vec<u8>,
+    pub srtp_server_salt: Vec<u8>,
+    pub flight: Vec<u8>,
+    pub flight_attempt: u64,
+    pub flight_deadline_ms: u64,
+    pub established: bool,
+    pub replay: DtlsReplayWindow,
+}
+
+pub struct DtlsOutcome {
+    pub endpoint: DtlsEndpoint,
+    pub flight: Vec<u8>,
+    pub error: str,
+    pub app_data: Vec<u8>,
+}
+
+pub fn dtls_endpoint_new(
+    is_client: bool, random: Vec<u8>, eph_priv: Vec<u8>,
+    cert_priv: Vec<u8>, cert_der: Vec<u8>,
+    cookie_secret: Vec<u8>,
+) -> DtlsEndpoint {
+    DtlsEndpoint {
+        is_client,
+        phase: if is_client { "start" } else { "wait_client" },
+        random: random.clone(),
+        eph_priv: eph_priv.clone(),
+        cert_priv: cert_priv.clone(),
+        cert_der: cert_der.clone(),
+        cookie_secret: cookie_secret.clone(),
+        peer_random: [],
+        peer_cert_der: [],
+        peer_public_key: [],
+        peer_eph_public: [],
+        transcript: [],
+        msg_seq: 0,
+        epoch0_seq: 0,
+        epoch1_seq: 0,
+        master_secret: [],
+        client_key: [],
+        server_key: [],
+        client_iv: [],
+        server_iv: [],
+        srtp_client_key: [],
+        srtp_client_salt: [],
+        srtp_server_key: [],
+        srtp_server_salt: [],
+        flight: [],
+        flight_attempt: 0,
+        flight_deadline_ms: 0,
+        established: false,
+        replay: dtls_replay_window_new(1),
+    }
+}
+
+priv fn hs_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn hs_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+priv fn hs_push_be(
+    out: Vec<u8>, value: u64, width: u64,
+) -> Vec<u8> {
+    let out = out.clone()
+    let i = 0u64
+    while i < width {
+        out.push(
+            ((value >> (8 * (width - 1 - i))) & 255).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn hs_read_be(data: [u8], start: u64, width: u64) -> u64 {
+    let value = 0u64
+    for i in 0..width {
+        value = (value << 8) | data[start + i].to_u64()
+    }
+    value
+}
+
+priv fn hs_ext(ext_type: u64, body: [u8]) -> Vec<u8> {
+    let out = hs_push_be([], ext_type, 2)
+    out = hs_push_be(out, body.len(), 2)
+    hs_extend(out, body)
+}
+
+priv fn hs_use_srtp_ext() -> Vec<u8> {
+    hs_ext(14, [0, 2, 0, 1, 0])
+}
+
+priv fn hs_client_extensions() -> Vec<u8> {
+    let out = hs_ext(65281, [1, 0])
+    out = hs_extend(out, hs_ext(10, [0, 2, 0, 23]))
+    out = hs_extend(out, hs_ext(11, [1, 0]))
+    out = hs_extend(out, hs_ext(13, [0, 2, 4, 3]))
+    hs_extend(out, hs_use_srtp_ext())
+}
+
+priv fn hs_server_extensions() -> Vec<u8> {
+    let out = hs_ext(65281, [1, 0])
+    out = hs_extend(out, hs_ext(11, [1, 0]))
+    hs_extend(out, hs_use_srtp_ext())
+}
+
+priv fn hs_ext_find(
+    extensions: [u8], ext_type: u64,
+) -> Option<Vec<u8>> {
+    let offset = 0u64
+    while offset + 4 <= extensions.len() {
+        let found_type = hs_read_be(extensions, offset, 2)
+        let length = hs_read_be(extensions, offset + 2, 2)
+        if offset + 4 + length > extensions.len() {
+            return Option.None
+        }
+        if found_type == ext_type {
+            return Option.Some(hs_sub(
+                extensions, offset + 4,
+                offset + 4 + length))
+        }
+        offset += 4 + length
+    }
+    Option.None
+}
+
+priv fn hs_ext_has_u16(
+    extensions: [u8], ext_type: u64, value: u64,
+) -> bool {
+    match hs_ext_find(extensions, ext_type) {
+        Option.Some(body) => {
+            if body.len() < 2 {
+                return false
+            }
+            let list_len = hs_read_be(body.clone(), 0, 2)
+            let i = 0u64
+            while i + 1 < list_len && 2 + i + 1 < body.len() {
+                if hs_read_be(body.clone(), 2 + i, 2) == value {
+                    return true
+                }
+                i += 2
+            }
+            false
+        },
+        Option.None => false,
+    }
+}
+
+priv fn hs_cookie(secret: [u8], client_random: [u8]) -> Vec<u8> {
+    let input = hs_extend(
+        std.bytes.of_str("dtls-cookie"), client_random)
+    hs_sub(
+        std.crypto.hmac_sha256(secret, input).to_vec(), 0, 16)
+}
+
+priv fn hs_record0(
+    mut ep: DtlsEndpoint, content_type: u64, fragment: [u8],
+) -> Vec<u8> {
+    let record = dtls_record_encode(DtlsRecord {
+        content_type,
+        version: DTLS_VERSION_1_2,
+        epoch: 0,
+        sequence: ep.epoch0_seq,
+        fragment: fragment.to_vec(),
+    })
+    ep.epoch0_seq += 1
+    record
+}
+
+// Build one handshake message, append it to the transcript
+// when asked, and wrap it in an epoch-0 record.
+priv fn hs_message_record(
+    mut ep: DtlsEndpoint, msg_type: u64, body: [u8],
+    in_transcript: bool,
+) -> Vec<u8> {
+    let message = dtls_handshake_encode(dtls_handshake_new(
+        msg_type, ep.msg_seq, body.to_vec()))
+    ep.msg_seq += 1
+    if in_transcript {
+        ep.transcript.push(message.clone())
+    }
+    hs_record0(mut ep, DTLS_CONTENT_HANDSHAKE, message)
+}
+
+priv fn hs_transcript_bytes(ep: DtlsEndpoint) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..ep.transcript.len() {
+        out = hs_extend(out, ep.transcript[i].clone())
+    }
+    out
+}
+
+priv fn hs_alert(
+    mut ep: DtlsEndpoint, description: u64, error: str,
+) -> DtlsOutcome {
+    let fragment = dtls_alert_encode(DtlsAlert {
+        level: 2, description,
+    })
+    let flight = hs_record0(
+        mut ep, DTLS_CONTENT_ALERT, fragment)
+    ep.phase = "failed"
+    DtlsOutcome {
+        endpoint: ep.clone(), flight: flight.clone(), error: error.clone(), app_data: [],
+    }
+}
+
+priv fn hs_outcome(
+    ep: DtlsEndpoint, flight: Vec<u8>, now_ms: u64,
+) -> DtlsOutcome {
+    let out_ep = ep.clone()
+    out_ep.flight = flight.clone()
+    out_ep.flight_attempt = 0
+    out_ep.flight_deadline_ms = now_ms
+        + dtls_flight_timeout_ms(0)
+    DtlsOutcome {
+        endpoint: out_ep, flight: flight.clone(), error: "", app_data: [],
+    }
+}
+
+priv fn hs_client_hello_body(
+    ep: DtlsEndpoint, cookie: Vec<u8>,
+) -> Vec<u8> {
+    dtls_client_hello_encode(DtlsClientHello {
+        version: DTLS_VERSION_1_2,
+        random: ep.random.clone(),
+        session_id: [],
+        cookie: cookie.clone(),
+        cipher_suites: [
+            DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256],
+        compression_methods: [0],
+        extensions: hs_client_extensions(),
+    })
+}
+
+pub fn dtls_client_start(
+    move ep: DtlsEndpoint, now_ms: u64,
+) -> DtlsOutcome {
+    if !ep.is_client || ep.phase != "start" {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "bad_phase", app_data: [],
+        }
+    }
+    let body = hs_client_hello_body(ep.clone(), [])
+    let flight = hs_message_record(mut ep, 1, body, false)
+    ep.phase = "wait_verify"
+    hs_outcome(ep, flight, now_ms)
+}
+
+priv fn hs_derive_keys(mut ep: DtlsEndpoint, premaster: [u8]) {
+    let client_random = if ep.is_client {
+        ep.random.clone()
+    } else {
+        ep.peer_random.clone()
+    }
+    let server_random = if ep.is_client {
+        ep.peer_random.clone()
+    } else {
+        ep.random.clone()
+    }
+    ep.master_secret = dtls_master_secret(
+        premaster, client_random.clone(), server_random.clone())
+    let suite = match dtls_cipher_suite(
+        DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256) {
+        Option.Some(s) => s,
+        Option.None => return,
+    }
+    let material = dtls_key_material(
+        ep.master_secret.clone(), server_random.clone(),
+        client_random.clone(), suite)
+    ep.client_key = material.client_key.clone()
+    ep.server_key = material.server_key.clone()
+    ep.client_iv = material.client_iv.clone()
+    ep.server_iv = material.server_iv.clone()
+    let seed = hs_extend(client_random, server_random)
+    let srtp = dtls_prf(
+        ep.master_secret.clone(), "EXTRACTOR-dtls_srtp",
+        seed, 60)
+    ep.srtp_client_key = hs_sub(srtp.clone(), 0, 16)
+    ep.srtp_server_key = hs_sub(srtp.clone(), 16, 32)
+    ep.srtp_client_salt = hs_sub(srtp.clone(), 32, 46)
+    ep.srtp_server_salt = hs_sub(srtp, 46, 60)
+}
+
+priv fn hs_finished_record(
+    mut ep: DtlsEndpoint,
+) -> Vec<u8> {
+    let hash = std.crypto.sha256(
+        hs_transcript_bytes(ep.clone())).to_vec()
+    let verify = dtls_finished_verify_data(
+        ep.master_secret.clone(), ep.is_client, hash)
+    let message = dtls_handshake_encode(dtls_handshake_new(
+        20, ep.msg_seq, verify))
+    ep.msg_seq += 1
+    ep.transcript.push(message.clone())
+    let key = if ep.is_client {
+        ep.client_key.clone()
+    } else {
+        ep.server_key.clone()
+    }
+    let iv = if ep.is_client {
+        ep.client_iv.clone()
+    } else {
+        ep.server_iv.clone()
+    }
+    let record = dtls_record_protect(
+        key, iv, 1, ep.epoch1_seq,
+        DTLS_CONTENT_HANDSHAKE, message)
+    ep.epoch1_seq += 1
+    match record {
+        Option.Some(bytes) => bytes,
+        Option.None => [],
+    }
+}
+
+priv fn hs_check_finished(
+    mut ep: DtlsEndpoint, record: DtlsRecord,
+    peer_is_client: bool,
+) -> bool {
+    let key = if peer_is_client {
+        ep.client_key.clone()
+    } else {
+        ep.server_key.clone()
+    }
+    let iv = if peer_is_client {
+        ep.client_iv.clone()
+    } else {
+        ep.server_iv.clone()
+    }
+    let plain = match dtls_record_unprotect(key, iv, record) {
+        Option.Some(bytes) => bytes,
+        Option.None => return false,
+    }
+    let message = match dtls_handshake_parse(plain.clone()) {
+        Option.Some(m) => m,
+        Option.None => return false,
+    }
+    if message.msg_type != 20
+        || !dtls_handshake_is_complete(message.clone()) {
+        return false
+    }
+    let hash = std.crypto.sha256(
+        hs_transcript_bytes(ep.clone())).to_vec()
+    let expected = dtls_finished_verify_data(
+        ep.master_secret.clone(), peer_is_client, hash)
+    if message.body.clone() != expected {
+        return false
+    }
+    ep.transcript.push(plain)
+    true
+}
+
+priv fn hs_certificate_body(cert_der: [u8]) -> Vec<u8> {
+    let inner = hs_push_be([], cert_der.len(), 3)
+    let inner = hs_extend(inner, cert_der)
+    let out = hs_push_be([], inner.len(), 3)
+    hs_extend(out, inner)
+}
+
+priv fn hs_parse_certificate_body(
+    body: [u8],
+) -> Option<Vec<u8>> {
+    if body.len() < 6 {
+        return Option.None
+    }
+    let total = hs_read_be(body, 0, 3)
+    if total + 3 > body.len() {
+        return Option.None
+    }
+    let cert_len = hs_read_be(body, 3, 3)
+    if 6 + cert_len > body.len() {
+        return Option.None
+    }
+    Option.Some(hs_sub(body, 6, 6 + cert_len))
+}
+
+// Handshake messages carried by epoch-0 records, with their
+// raw bytes for the transcript.
+priv fn hs_messages(
+    records: Vec<DtlsRecord>,
+) -> Vec<(DtlsHandshake, Vec<u8>)> {
+    let out: Vec<(DtlsHandshake, Vec<u8>)> = []
+    for r in 0..records.len() {
+        if records[r].content_type != DTLS_CONTENT_HANDSHAKE
+            || records[r].epoch != 0 {
+            continue
+        }
+        let fragment = records[r].fragment.clone()
+        let offset = 0u64
+        while offset < fragment.len() {
+            let rest = hs_sub(
+                fragment.clone(), offset, fragment.len())
+            match dtls_handshake_parse(rest.clone()) {
+                Option.Some(message) => {
+                    let raw_len = DTLS_HANDSHAKE_HEADER_LEN
+                        + message.fragment_length
+                    out.push((message.clone(),
+                              hs_sub(rest, 0, raw_len)))
+                    offset += raw_len
+                },
+                Option.None => break,
+            }
+        }
+    }
+    out
+}
+
+priv fn hs_server_flight(
+    mut ep: DtlsEndpoint, now_ms: u64,
+) -> DtlsOutcome {
+    let sh_body = dtls_server_hello_encode(DtlsServerHello {
+        version: DTLS_VERSION_1_2,
+        random: ep.random.clone(),
+        session_id: [],
+        cipher_suite:
+            DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256,
+        compression_method: 0,
+        extensions: hs_server_extensions(),
+    })
+    let flight = hs_message_record(mut ep, 2, sh_body, true)
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 11,
+        hs_certificate_body(ep.cert_der.clone()), true))
+    let eph_public = p256_public_key(ep.eph_priv.clone())
+    let params: Vec<u8> = [3, 0, 23, 65]
+    let params = hs_extend(params, eph_public)
+    let signed = hs_extend(ep.peer_random.clone(), ep.random.clone())
+    let signed = hs_extend(signed, params.clone())
+    let signature = ecdsa_p256_sign(
+        ep.cert_priv.clone(), signed)
+    let ske_body = hs_extend(params, [4, 3])
+    let ske_body = hs_push_be(ske_body, signature.len(), 2)
+    let ske_body = hs_extend(ske_body, signature)
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 12, ske_body, true))
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 13, [1, 64, 0, 2, 4, 3, 0, 0], true))
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 14, [], true))
+    ep.phase = "wait_client_finished"
+    hs_outcome(ep, flight, now_ms)
+}
+
+priv fn hs_server_handle_hello(
+    move ep: DtlsEndpoint, records: Vec<DtlsRecord>,
+    now_ms: u64,
+) -> DtlsOutcome {
+    let messages = hs_messages(records)
+    if messages.len() != 1 || messages[0].0.msg_type != 1 {
+        return hs_alert(mut ep, 10, "unexpected_message")
+    }
+    let hello = match dtls_client_hello_parse(
+        messages[0].0.body.clone()) {
+        Option.Some(h) => h,
+        Option.None => return hs_alert(
+            mut ep, 50, "decode_error"),
+    }
+    if hello.cookie.is_empty() {
+        let cookie = hs_cookie(
+            ep.cookie_secret.clone(), hello.random.clone())
+        let body = dtls_hello_verify_encode(
+            DtlsHelloVerifyRequest {
+                version: DTLS_VERSION_1_2, cookie,
+            })
+        let flight = hs_message_record(mut ep, 3, body, false)
+        ep.phase = "wait_client_cookie"
+        return hs_outcome(ep, flight, now_ms)
+    }
+    let expected = hs_cookie(
+        ep.cookie_secret.clone(), hello.random.clone())
+    if hello.cookie.clone() != expected {
+        return hs_alert(mut ep, 20, "bad_cookie")
+    }
+    if ep.phase == "wait_client_finished" || ep.established {
+        return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
+    }
+    let suite_offered = false
+    for i in 0..hello.cipher_suites.len() {
+        if hello.cipher_suites[i]
+            == DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256 {
+            suite_offered = true
+        }
+    }
+    if !suite_offered
+        || !hs_ext_has_u16(
+            hello.extensions.clone(), 10,
+            DTLS_GROUP_SECP256R1)
+        || !hs_ext_has_u16(
+            hello.extensions.clone(), 13,
+            DTLS_SIG_ECDSA_SECP256R1_SHA256)
+        || !hs_ext_has_u16(
+            hello.extensions.clone(), 14,
+            DTLS_SRTP_AES128_CM_SHA1_80) {
+        return hs_alert(mut ep, 40, "handshake_failure")
+    }
+    ep.peer_random = hello.random.clone()
+    ep.transcript.push(messages[0].1.clone())
+    hs_server_flight(mut ep, now_ms)
+}
+
+priv fn hs_server_handle_client_flight(
+    move ep: DtlsEndpoint, records: Vec<DtlsRecord>,
+    now_ms: u64,
+) -> DtlsOutcome {
+    if ep.established {
+        return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
+    }
+    let messages = hs_messages(records.clone())
+    if messages.len() != 3 || messages[0].0.msg_type != 11
+        || messages[1].0.msg_type != 16
+        || messages[2].0.msg_type != 15 {
+        return hs_alert(mut ep, 10, "unexpected_message")
+    }
+    let cert_der = match hs_parse_certificate_body(
+        messages[0].0.body.clone()) {
+        Option.Some(d) => d,
+        Option.None => return hs_alert(
+            mut ep, 42, "bad_certificate"),
+    }
+    let cert = match dtls_certificate_parse(cert_der.clone()) {
+        Option.Some(c) => c,
+        Option.None => return hs_alert(
+            mut ep, 42, "bad_certificate"),
+    }
+    if !dtls_certificate_self_signature_valid(cert.clone()) {
+        return hs_alert(mut ep, 42, "bad_certificate")
+    }
+    let cke = messages[1].0.body.clone()
+    if cke.len() != 66 || cke[0] != 65 {
+        return hs_alert(mut ep, 47, "illegal_parameter")
+    }
+    let peer_eph = hs_sub(cke.clone(), 1, 66)
+    let premaster = match p256_ecdh(
+        ep.eph_priv.clone(), peer_eph.clone()) {
+        Option.Some(s) => s,
+        Option.None => return hs_alert(
+            mut ep, 47, "illegal_parameter"),
+    }
+    ep.peer_cert_der = cert_der
+    ep.peer_public_key = cert.public_key.clone()
+    ep.peer_eph_public = peer_eph
+    ep.transcript.push(messages[0].1.clone())
+    ep.transcript.push(messages[1].1.clone())
+    let cv = messages[2].0.body.clone()
+    if cv.len() < 4 || hs_read_be(cv.clone(), 0, 2)
+        != DTLS_SIG_ECDSA_SECP256R1_SHA256
+        || hs_read_be(cv.clone(), 2, 2) != cv.len() - 4 {
+        return hs_alert(mut ep, 50, "decode_error")
+    }
+    let cv_signature = hs_sub(cv, 4, cv.len())
+    if !ecdsa_p256_verify(
+        cert.public_key.clone(),
+        hs_transcript_bytes(ep.clone()), cv_signature) {
+        return hs_alert(mut ep, 51, "decrypt_error")
+    }
+    ep.transcript.push(messages[2].1.clone())
+    hs_derive_keys(mut ep, premaster)
+    let finished = hs_find_finished(records)
+    match finished {
+        Option.Some(record) => {
+            if !hs_check_finished(mut ep, record, true) {
+                return hs_alert(
+                    mut ep, 20, "bad_finished")
+            }
+        },
+        Option.None => return hs_alert(
+            mut ep, 10, "unexpected_message"),
+    }
+    let flight = hs_record0(
+        mut ep, DTLS_CONTENT_CHANGE_CIPHER_SPEC, [1])
+    flight = hs_extend(flight, hs_finished_record(mut ep))
+    ep.established = true
+    ep.phase = "established"
+    ep.replay = DtlsReplayWindow {
+        epoch: 1, highest: 0, bitmap: 1, started: true,
+    }
+    hs_outcome(ep, flight, now_ms)
+}
+
+priv fn hs_find_finished(
+    records: Vec<DtlsRecord>,
+) -> Option<DtlsRecord> {
+    for i in 0..records.len() {
+        if records[i].epoch == 1
+            && records[i].content_type
+                == DTLS_CONTENT_HANDSHAKE {
+            return Option.Some(records[i].clone())
+        }
+    }
+    Option.None
+}
+
+priv fn hs_client_handle_verify(
+    move ep: DtlsEndpoint, records: Vec<DtlsRecord>,
+    now_ms: u64,
+) -> DtlsOutcome {
+    let messages = hs_messages(records)
+    if messages.len() != 1 || messages[0].0.msg_type != 3 {
+        return hs_alert(mut ep, 10, "unexpected_message")
+    }
+    let verify = match dtls_hello_verify_parse(
+        messages[0].0.body.clone()) {
+        Option.Some(v) => v,
+        Option.None => return hs_alert(
+            mut ep, 50, "decode_error"),
+    }
+    let body = hs_client_hello_body(ep.clone(), verify.cookie)
+    let flight = hs_message_record(mut ep, 1, body, true)
+    ep.phase = "wait_server"
+    hs_outcome(ep, flight, now_ms)
+}
+
+priv fn hs_client_handle_server_flight(
+    move ep: DtlsEndpoint, records: Vec<DtlsRecord>,
+    now_ms: u64,
+) -> DtlsOutcome {
+    if ep.phase == "wait_finished" || ep.established {
+        return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
+    }
+    let messages = hs_messages(records)
+    if messages.len() != 5 || messages[0].0.msg_type != 2
+        || messages[1].0.msg_type != 11
+        || messages[2].0.msg_type != 12
+        || messages[3].0.msg_type != 13
+        || messages[4].0.msg_type != 14 {
+        return hs_alert(mut ep, 10, "unexpected_message")
+    }
+    let hello = match dtls_server_hello_parse(
+        messages[0].0.body.clone()) {
+        Option.Some(h) => h,
+        Option.None => return hs_alert(
+            mut ep, 50, "decode_error"),
+    }
+    if hello.cipher_suite
+        != DTLS_SUITE_ECDHE_ECDSA_AES128_GCM_SHA256
+        || hello.compression_method != 0
+        || !hs_ext_has_u16(
+            hello.extensions.clone(), 14,
+            DTLS_SRTP_AES128_CM_SHA1_80) {
+        return hs_alert(mut ep, 40, "handshake_failure")
+    }
+    let cert_der = match hs_parse_certificate_body(
+        messages[1].0.body.clone()) {
+        Option.Some(d) => d,
+        Option.None => return hs_alert(
+            mut ep, 42, "bad_certificate"),
+    }
+    let cert = match dtls_certificate_parse(cert_der.clone()) {
+        Option.Some(c) => c,
+        Option.None => return hs_alert(
+            mut ep, 42, "bad_certificate"),
+    }
+    if !dtls_certificate_self_signature_valid(cert.clone()) {
+        return hs_alert(mut ep, 42, "bad_certificate")
+    }
+    let ske = messages[2].0.body.clone()
+    if ske.len() < 73 || ske[0] != 3
+        || hs_read_be(ske.clone(), 1, 2) != DTLS_GROUP_SECP256R1
+        || ske[3] != 65 {
+        return hs_alert(mut ep, 47, "illegal_parameter")
+    }
+    let params = hs_sub(ske.clone(), 0, 69)
+    let peer_eph = hs_sub(ske.clone(), 4, 69)
+    if hs_read_be(ske.clone(), 69, 2)
+        != DTLS_SIG_ECDSA_SECP256R1_SHA256
+        || hs_read_be(ske.clone(), 71, 2) != ske.len() - 73 {
+        return hs_alert(mut ep, 50, "decode_error")
+    }
+    let signed = hs_extend(ep.random.clone(), hello.random.clone())
+    let signed = hs_extend(signed, params)
+    if !ecdsa_p256_verify(
+        cert.public_key.clone(), signed,
+        hs_sub(ske, 73, ske.len())) {
+        return hs_alert(mut ep, 51, "decrypt_error")
+    }
+    let premaster = match p256_ecdh(
+        ep.eph_priv.clone(), peer_eph.clone()) {
+        Option.Some(s) => s,
+        Option.None => return hs_alert(
+            mut ep, 47, "illegal_parameter"),
+    }
+    ep.peer_random = hello.random.clone()
+    ep.peer_cert_der = cert_der
+    ep.peer_public_key = cert.public_key.clone()
+    ep.peer_eph_public = peer_eph
+    for i in 0..5 {
+        ep.transcript.push(messages[i].1.clone())
+    }
+    let flight = hs_message_record(
+        mut ep, 11,
+        hs_certificate_body(ep.cert_der.clone()), true)
+    let eph_public = p256_public_key(ep.eph_priv.clone())
+    let cke_body: Vec<u8> = [65]
+    let cke_body = hs_extend(cke_body, eph_public)
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 16, cke_body, true))
+    let cv_signature = ecdsa_p256_sign(
+        ep.cert_priv.clone(), hs_transcript_bytes(ep.clone()))
+    let cv_body = hs_push_be([], DTLS_SIG_ECDSA_SECP256R1_SHA256, 2)
+    let cv_body = hs_push_be(cv_body, cv_signature.len(), 2)
+    let cv_body = hs_extend(cv_body, cv_signature)
+    flight = hs_extend(flight, hs_message_record(
+        mut ep, 15, cv_body, true))
+    hs_derive_keys(mut ep, premaster)
+    flight = hs_extend(flight, hs_record0(
+        mut ep, DTLS_CONTENT_CHANGE_CIPHER_SPEC, [1]))
+    flight = hs_extend(flight, hs_finished_record(mut ep))
+    ep.phase = "wait_finished"
+    hs_outcome(ep, flight, now_ms)
+}
+
+priv fn hs_client_handle_finished(
+    move ep: DtlsEndpoint, records: Vec<DtlsRecord>,
+    now_ms: u64,
+) -> DtlsOutcome {
+    if ep.established {
+        return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
+    }
+    match hs_find_finished(records) {
+        Option.Some(record) => {
+            if !hs_check_finished(mut ep, record, false) {
+                return hs_alert(mut ep, 20, "bad_finished")
+            }
+        },
+        Option.None => return hs_alert(
+            mut ep, 10, "unexpected_message"),
+    }
+    ep.established = true
+    ep.phase = "established"
+    ep.replay = DtlsReplayWindow {
+        epoch: 1, highest: 0, bitmap: 1, started: true,
+    }
+    DtlsOutcome {
+        endpoint: ep.clone(), flight: [], error: "",
+        app_data: [],
+    }
+}
+
+pub fn dtls_endpoint_handle(
+    move ep: DtlsEndpoint, datagram: [u8], now_ms: u64,
+) -> DtlsOutcome {
+    let records = dtls_records_parse(datagram)
+    if records.is_empty() {
+        return hs_alert(mut ep, 50, "decode_error")
+    }
+    for i in 0..records.len() {
+        if records[i].content_type == DTLS_CONTENT_ALERT {
+            ep.phase = "failed"
+            return DtlsOutcome {
+                endpoint: ep.clone(), flight: [],
+                error: "peer_alert", app_data: [],
+            }
+        }
+    }
+    if ep.is_client {
+        if ep.phase == "wait_verify" {
+            return hs_client_handle_verify(
+                move ep, records, now_ms)
+        }
+        if ep.phase == "wait_server"
+            || ep.phase == "wait_finished"
+            || ep.established {
+            let messages = hs_messages(records.clone())
+            if !messages.is_empty()
+                && messages[0].0.msg_type == 2 {
+                return hs_client_handle_server_flight(
+                    move ep, records, now_ms)
+            }
+            return hs_client_handle_finished(
+                move ep, records, now_ms)
+        }
+    } else {
+        let messages = hs_messages(records.clone())
+        if !messages.is_empty()
+            && messages[0].0.msg_type == 1 {
+            return hs_server_handle_hello(
+                move ep, records, now_ms)
+        }
+        return hs_server_handle_client_flight(
+            move ep, records, now_ms)
+    }
+    hs_alert(mut ep, 10, "unexpected_message")
+}
+
+pub fn dtls_endpoint_retransmit(
+    move ep: DtlsEndpoint, now_ms: u64,
+) -> DtlsOutcome {
+    if ep.established || ep.flight.is_empty()
+        || now_ms < ep.flight_deadline_ms {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [], error: "",
+            app_data: [],
+        }
+    }
+    ep.flight_attempt += 1
+    ep.flight_deadline_ms = now_ms
+        + dtls_flight_timeout_ms(ep.flight_attempt)
+    DtlsOutcome {
+        endpoint: ep.clone(), flight: ep.flight.clone(),
+        error: "", app_data: [],
+    }
+}
+
+pub fn dtls_endpoint_send_app(
+    move ep: DtlsEndpoint, plaintext: [u8],
+) -> DtlsOutcome {
+    if !ep.established {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "not_established", app_data: [],
+        }
+    }
+    let key = if ep.is_client {
+        ep.client_key.clone()
+    } else {
+        ep.server_key.clone()
+    }
+    let iv = if ep.is_client {
+        ep.client_iv.clone()
+    } else {
+        ep.server_iv.clone()
+    }
+    let record = dtls_record_protect(
+        key, iv, 1, ep.epoch1_seq,
+        DTLS_CONTENT_APPLICATION_DATA, plaintext)
+    ep.epoch1_seq += 1
+    match record {
+        Option.Some(bytes) => DtlsOutcome {
+            endpoint: ep.clone(), flight: bytes, error: "",
+            app_data: [],
+        },
+        Option.None => DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "protect_failed", app_data: [],
+        },
+    }
+}
+
+pub fn dtls_endpoint_recv_app(
+    move ep: DtlsEndpoint, datagram: [u8],
+) -> DtlsOutcome {
+    if !ep.established {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "not_established", app_data: [],
+        }
+    }
+    let records = dtls_records_parse(datagram)
+    if records.len() != 1
+        || records[0].content_type
+            != DTLS_CONTENT_APPLICATION_DATA
+        || records[0].epoch != 1 {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "unexpected_message", app_data: [],
+        }
+    }
+    let replay = dtls_replay_accept(
+        ep.replay.clone(), 1, records[0].sequence)
+    if !replay.1 {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "replay", app_data: [],
+        }
+    }
+    ep.replay = replay.0.clone()
+    let key = if ep.is_client {
+        ep.server_key.clone()
+    } else {
+        ep.client_key.clone()
+    }
+    let iv = if ep.is_client {
+        ep.server_iv.clone()
+    } else {
+        ep.client_iv.clone()
+    }
+    match dtls_record_unprotect(
+        key, iv, records[0].clone()) {
+        Option.Some(plain) => DtlsOutcome {
+            endpoint: ep.clone(), flight: [], error: "",
+            app_data: plain,
+        },
+        Option.None => DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "bad_record_mac", app_data: [],
+        },
+    }
+}

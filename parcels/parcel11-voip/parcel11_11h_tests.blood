@@ -1,0 +1,163 @@
+namespace parcel11_voip
+
+priv fn hex_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 {
+        out.push((hex_val(s.byte(2 * i)) * 16
+            + hex_val(s.byte(2 * i + 1))).to_u8())
+    }
+    out
+}
+
+priv fn hex_val(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        (c - 48).to_u64()
+    } else {
+        (c - 97 + 10).to_u64()
+    }
+}
+
+priv fn bytes_hex(data: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..data.len() {
+        let hi = data[i].to_u64() / 16
+        let lo = data[i].to_u64() % 16
+        out = "${out}${digits[hi..hi + 1]}${digits[lo..lo + 1]}"
+    }
+    out
+}
+
+test "p256 generator multiples" {
+    let one = hex_bytes(
+        "0000000000000000000000000000000000000000000000000000000000000001")
+    let pub1 = p256_public_key(one.clone())
+    assert bytes_hex(pub1.slice(1, 33))
+        == "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+    let two = hex_bytes(
+        "0000000000000000000000000000000000000000000000000000000000000002")
+    let pub2 = p256_public_key(two.clone())
+    assert bytes_hex(pub2.slice(1, 33))
+        == "7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978"
+    assert bytes_hex(pub2.slice(33, 65))
+        == "07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1"
+    let shared = p256_ecdh(one, pub2)
+    match shared {
+        Option.Some(x) => assert bytes_hex(x)
+            == "7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978",
+        Option.None => assert false,
+    }
+}
+
+test "ecdsa sign verify" {
+    let key = hex_bytes(
+        "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+    let pub = p256_public_key(key.clone())
+    let msg = std.bytes.of_str("sample")
+    let sig = ecdsa_p256_sign(key, msg.clone())
+    assert ecdsa_p256_verify(pub.clone(), msg.clone(), sig.clone())
+    assert !ecdsa_p256_verify(
+        pub, std.bytes.of_str("tampered"), sig)
+}
+
+test "p256 debug vectors" {
+    let key = hex_bytes(
+        "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+    let pub = p256_public_key(key.clone())
+    assert bytes_hex(pub.slice(1, 33))
+        == "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"
+    assert bytes_hex(pub.slice(33, 65))
+        == "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+    let sig = ecdsa_p256_sign(key, std.bytes.of_str("sample"))
+    let rs = ecdsa_der_decode(sig)
+    match rs {
+        Option.Some(v) => {
+            assert bytes_hex(v.0)
+                == "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+            assert bytes_hex(v.1)
+                == "0834e36ad29a83bf2bc9385e491d6099c8fdf9d1ed67aa7ea5f51f93782857a9"
+        },
+        Option.None => assert false,
+    }
+}
+
+test "dtls handshake two endpoints" {
+    let client_key = hex_bytes(
+        "1111111111111111111111111111111111111111111111111111111111111111")
+    let server_key = hex_bytes(
+        "2222222222222222222222222222222222222222222222222222222222222222")
+    let client_eph = hex_bytes(
+        "3333333333333333333333333333333333333333333333333333333333333333")
+    let server_eph = hex_bytes(
+        "4444444444444444444444444444444444444444444444444444444444444444")
+    let client_random: Vec<u8> = []
+    let server_random: Vec<u8> = []
+    for i in 0..32 {
+        client_random.push((i + 1).to_u8())
+        server_random.push((101 + i).to_u8())
+    }
+    let client_cert = dtls_certificate_self_signed(
+        client_key.clone(), "wa-voip", 1,
+        "260101000000Z", "360101000000Z")
+    let server_cert = dtls_certificate_self_signed(
+        server_key.clone(), "wa-voip", 2,
+        "260101000000Z", "360101000000Z")
+    let parsed = dtls_certificate_parse(server_cert.clone())
+    match parsed {
+        Option.Some(cert) => {
+            assert cert.common_name == "wa-voip"
+            assert dtls_certificate_self_signature_valid(cert)
+        },
+        Option.None => assert false,
+    }
+    let client = dtls_endpoint_new(
+        true, client_random, client_eph, client_key,
+        client_cert, [])
+    let server = dtls_endpoint_new(
+        false, server_random, server_eph, server_key,
+        server_cert, hex_bytes(
+            "5555555555555555555555555555555555555555555555555555555555555555"))
+    let out = dtls_client_start(move client, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    client = out.endpoint
+    let out = dtls_endpoint_handle(move server, flight, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    server = out.endpoint
+    let out = dtls_endpoint_handle(move client, flight, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    client = out.endpoint
+    let out = dtls_endpoint_handle(move server, flight, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    server = out.endpoint
+    let out = dtls_endpoint_handle(move client, flight, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    client = out.endpoint
+    let out = dtls_endpoint_handle(move server, flight, 0)
+    assert out.error == ""
+    let flight = out.flight.clone()
+    server = out.endpoint
+    assert server.established
+    let out = dtls_endpoint_handle(move client, flight, 0)
+    assert out.error == ""
+    client = out.endpoint
+    assert client.established
+    assert client.master_secret == server.master_secret
+    assert client.srtp_client_key == server.srtp_client_key
+    assert client.peer_cert_der == server.cert_der
+    let out = dtls_endpoint_send_app(
+        move client, std.bytes.of_str("hello dtls"))
+    assert out.error == ""
+    let flight = out.flight.clone()
+    client = out.endpoint
+    let out = dtls_endpoint_recv_app(move server, flight.clone())
+    assert out.error == ""
+    assert out.app_data == std.bytes.of_str("hello dtls")
+    server = out.endpoint
+    let out = dtls_endpoint_recv_app(move server, flight)
+    assert out.error == "replay"
+}

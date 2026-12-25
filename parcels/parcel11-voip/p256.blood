@@ -1,0 +1,606 @@
+namespace parcel11_voip
+
+// P-256 arithmetic for the DTLS handshake (slice 11h):
+// field and Jacobian point operations over std.bigint,
+// ECDHE, and ECDSA with RFC 6979 deterministic nonces.
+// Points cross the API as uncompressed 65-byte encodings;
+// scalars and coordinates as 32-byte big-endian values.
+
+priv fn bi_hex(s: str) -> std.bigint.BigInt {
+    std.bigint.BigInt.parse(s) ?? std.bigint.BigInt.zero()
+}
+
+priv fn p256_p() -> std.bigint.BigInt {
+    bi_hex("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+}
+
+priv fn p256_n() -> std.bigint.BigInt {
+    bi_hex("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+}
+
+priv fn p256_b() -> std.bigint.BigInt {
+    bi_hex("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+}
+
+priv fn p256_gx() -> std.bigint.BigInt {
+    bi_hex("0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+}
+
+priv fn p256_gy() -> std.bigint.BigInt {
+    bi_hex("0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+}
+
+priv fn bi_zero() -> std.bigint.BigInt {
+    std.bigint.BigInt.zero()
+}
+
+priv fn bi_one() -> std.bigint.BigInt {
+    std.bigint.BigInt.one()
+}
+
+priv fn bi_from_u64(v: u64) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_u64(v)
+}
+
+priv fn bi_from_bytes(data: [u8]) -> std.bigint.BigInt {
+    let out = bi_zero()
+    for i in 0..data.len() {
+        out = out.mul(bi_from_u64(256))
+            .add(bi_from_u64(data[i].to_u64()))
+    }
+    out
+}
+
+priv fn bi_to_bytes32(x: std.bigint.BigInt) -> Vec<u8> {
+    let hex = x.to_str_radix(16)
+    let padded = hex.clone()
+    while padded.len() < 64 {
+        padded = "0${padded}"
+    }
+    let out: Vec<u8> = []
+    for i in 0..32 {
+        let hi = hex_digit(padded.byte(2 * i))
+        let lo = hex_digit(padded.byte(2 * i + 1))
+        out.push((hi * 16 + lo).to_u8())
+    }
+    out
+}
+
+priv fn hex_digit(c: u8) -> u64 {
+    if c >= 48 && c <= 57 {
+        (c - 48).to_u64()
+    } else if c >= 97 && c <= 102 {
+        (c - 97 + 10).to_u64()
+    } else {
+        0
+    }
+}
+
+priv fn mod_norm(
+    x: std.bigint.BigInt, m: std.bigint.BigInt,
+) -> std.bigint.BigInt {
+    let r = try { x.rem(m.clone())? } catch { _ => bi_zero() }
+    if r.clone().is_neg() {
+        r.add(m)
+    } else {
+        r
+    }
+}
+
+priv fn mod_add(
+    a: std.bigint.BigInt, b: std.bigint.BigInt,
+    m: std.bigint.BigInt,
+) -> std.bigint.BigInt {
+    mod_norm(a.add(b), m)
+}
+
+priv fn mod_sub(
+    a: std.bigint.BigInt, b: std.bigint.BigInt,
+    m: std.bigint.BigInt,
+) -> std.bigint.BigInt {
+    mod_norm(a.sub(b), m)
+}
+
+priv fn mod_mul(
+    a: std.bigint.BigInt, b: std.bigint.BigInt,
+    m: std.bigint.BigInt,
+) -> std.bigint.BigInt {
+    mod_norm(a.mul(b), m)
+}
+
+priv fn mod_inv(
+    a: std.bigint.BigInt, m: std.bigint.BigInt,
+) -> std.bigint.BigInt {
+    let t = bi_zero()
+    let new_t = bi_one()
+    let r = m.clone()
+    let new_r = mod_norm(a, m.clone())
+    while !new_r.clone().is_zero() {
+        let qr = try {
+            r.clone().div_rem(new_r.clone())?
+        } catch {
+            _ => (bi_zero(), bi_zero())
+        }
+        let tmp_t = t.clone()
+        t = new_t.clone()
+        new_t = tmp_t.sub(qr.0.clone().mul(new_t.clone()))
+        let tmp_r = r.clone()
+        r = new_r.clone()
+        new_r = tmp_r.sub(qr.0.mul(new_r.clone()))
+    }
+    mod_norm(t, m)
+}
+
+priv fn bi_eq(
+    a: std.bigint.BigInt, b: std.bigint.BigInt,
+) -> bool {
+    a.sub(b).is_zero()
+}
+
+priv fn bi_is_even(x: std.bigint.BigInt) -> bool {
+    let r = try {
+        x.rem(bi_from_u64(2))?
+    } catch {
+        _ => bi_one()
+    }
+    r.is_zero()
+}
+
+pub struct P256Point {
+    pub x: Vec<u8>,
+    pub y: Vec<u8>,
+    pub infinity: bool,
+}
+
+pub fn p256_generator() -> P256Point {
+    P256Point {
+        x: bi_to_bytes32(p256_gx()),
+        y: bi_to_bytes32(p256_gy()),
+        infinity: false,
+    }
+}
+
+pub fn p256_point_encode(point: P256Point) -> Vec<u8> {
+    if point.infinity {
+        return [0]
+    }
+    let out: Vec<u8> = [4]
+    for i in 0..32 {
+        out.push(point.x[i])
+    }
+    for i in 0..32 {
+        out.push(point.y[i])
+    }
+    out
+}
+
+pub fn p256_point_decode(data: [u8]) -> Option<P256Point> {
+    if data.len() == 1 && data[0] == 0 {
+        return Option.Some(P256Point {
+            x: [], y: [], infinity: true,
+        })
+    }
+    if data.len() != 65 || data[0] != 4 {
+        return Option.None
+    }
+    let x: Vec<u8> = []
+    let y: Vec<u8> = []
+    for i in 0..32 {
+        x.push(data[1 + i])
+        y.push(data[33 + i])
+    }
+    let point = P256Point { x, y, infinity: false }
+    if p256_point_on_curve(point.clone()) {
+        Option.Some(point)
+    } else {
+        Option.None
+    }
+}
+
+pub fn p256_point_on_curve(point: P256Point) -> bool {
+    if point.infinity {
+        return true
+    }
+    if point.x.len() != 32 || point.y.len() != 32 {
+        return false
+    }
+    let p = p256_p()
+    let x = bi_from_bytes(point.x.clone())
+    let y = bi_from_bytes(point.y.clone())
+    if !x.clone().sub(p.clone()).is_neg()
+        || !y.clone().sub(p.clone()).is_neg() {
+        return false
+    }
+    let lhs = mod_mul(y.clone(), y.clone(), p.clone())
+    let x3 = mod_mul(
+        mod_mul(x.clone(), x.clone(), p.clone()),
+        x.clone(), p.clone())
+    let ax = mod_mul(bi_from_u64(3), x, p.clone())
+    let rhs = mod_add(
+        mod_sub(x3, ax, p.clone()), p256_b(), p)
+    bi_eq(lhs, rhs)
+}
+
+// Jacobian point as (X, Y, Z); Z = 0 is infinity.
+priv fn jac_double(
+    pt: (std.bigint.BigInt, std.bigint.BigInt,
+         std.bigint.BigInt),
+) -> (std.bigint.BigInt, std.bigint.BigInt,
+      std.bigint.BigInt) {
+    let p = p256_p()
+    if pt.2.clone().is_zero() || pt.1.clone().is_zero() {
+        return (bi_zero(), bi_one(), bi_zero())
+    }
+    let y2 = mod_mul(pt.1.clone(), pt.1.clone(), p.clone())
+    let s = mod_mul(
+        bi_from_u64(4),
+        mod_mul(pt.0.clone(), y2.clone(), p.clone()),
+        p.clone())
+    let z2 = mod_mul(pt.2.clone(), pt.2.clone(), p.clone())
+    let m = mod_mul(
+        bi_from_u64(3),
+        mod_mul(
+            mod_sub(pt.0.clone(), z2.clone(), p.clone()),
+            mod_add(pt.0.clone(), z2, p.clone()),
+            p.clone()),
+        p.clone())
+    let t = mod_sub(
+        mod_mul(m.clone(), m.clone(), p.clone()),
+        mod_mul(bi_from_u64(2), s.clone(), p.clone()),
+        p.clone())
+    let y4 = mod_mul(y2.clone(), y2, p.clone())
+    let y_out = mod_sub(
+        mod_mul(
+            m.clone(),
+            mod_sub(s, t.clone(), p.clone()),
+            p.clone()),
+        mod_mul(bi_from_u64(8), y4, p.clone()),
+        p.clone())
+    let z_out = mod_mul(
+        bi_from_u64(2),
+        mod_mul(pt.1.clone(), pt.2.clone(), p.clone()),
+        p)
+    (t, y_out, z_out)
+}
+
+// Jacobian plus affine.
+priv fn jac_add_affine(
+    pt: (std.bigint.BigInt, std.bigint.BigInt,
+         std.bigint.BigInt),
+    qx: std.bigint.BigInt, qy: std.bigint.BigInt,
+) -> (std.bigint.BigInt, std.bigint.BigInt,
+      std.bigint.BigInt) {
+    let p = p256_p()
+    if pt.2.clone().is_zero() {
+        return (qx.clone(), qy.clone(), bi_one())
+    }
+    let z1z1 = mod_mul(pt.2.clone(), pt.2.clone(), p.clone())
+    let u2 = mod_mul(qx.clone(), z1z1.clone(), p.clone())
+    let s2 = mod_mul(
+        qy.clone(),
+        mod_mul(pt.2.clone(), z1z1.clone(), p.clone()),
+        p.clone())
+    let h = mod_sub(u2, pt.0.clone(), p.clone())
+    if h.clone().is_zero() {
+        if bi_eq(s2, pt.1.clone()) {
+            return jac_double((qx.clone(), qy.clone(), bi_one()))
+        }
+        return (bi_zero(), bi_one(), bi_zero())
+    }
+    let hh = mod_mul(h.clone(), h.clone(), p.clone())
+    let i4 = mod_mul(bi_from_u64(4), hh.clone(), p.clone())
+    let j = mod_mul(h.clone(), i4.clone(), p.clone())
+    let r = mod_mul(
+        bi_from_u64(2),
+        mod_sub(s2, pt.1.clone(), p.clone()),
+        p.clone())
+    let v = mod_mul(pt.0.clone(), i4, p.clone())
+    let x_out = mod_sub(
+        mod_sub(
+            mod_mul(r.clone(), r.clone(), p.clone()),
+            j.clone(), p.clone()),
+        mod_mul(bi_from_u64(2), v.clone(), p.clone()),
+        p.clone())
+    let y_out = mod_sub(
+        mod_mul(
+            r,
+            mod_sub(v, x_out.clone(), p.clone()),
+            p.clone()),
+        mod_mul(
+            bi_from_u64(2),
+            mod_mul(pt.1.clone(), j, p.clone()),
+            p.clone()),
+        p.clone())
+    let z_sum = mod_add(pt.2.clone(), h, p.clone())
+    let z_out = mod_sub(
+        mod_sub(
+            mod_mul(z_sum.clone(), z_sum, p.clone()),
+            z1z1, p.clone()),
+        hh, p)
+    (x_out, y_out, z_out)
+}
+
+priv fn jac_to_affine(
+    pt: (std.bigint.BigInt, std.bigint.BigInt,
+         std.bigint.BigInt),
+) -> P256Point {
+    if pt.2.clone().is_zero() {
+        return P256Point { x: [], y: [], infinity: true }
+    }
+    let p = p256_p()
+    let z_inv = mod_inv(pt.2.clone(), p.clone())
+    let z_inv2 = mod_mul(z_inv.clone(), z_inv.clone(), p.clone())
+    let z_inv3 = mod_mul(z_inv2.clone(), z_inv, p.clone())
+    P256Point {
+        x: bi_to_bytes32(mod_mul(pt.0.clone(), z_inv2, p.clone())),
+        y: bi_to_bytes32(mod_mul(pt.1.clone(), z_inv3, p)),
+        infinity: false,
+    }
+}
+
+pub fn p256_scalar_mult(
+    scalar: [u8], point: P256Point,
+) -> P256Point {
+    if point.infinity {
+        return point.clone()
+    }
+    let k = mod_norm(bi_from_bytes(scalar), p256_n())
+    if k.clone().is_zero() {
+        return P256Point { x: [], y: [], infinity: true }
+    }
+    let qx = bi_from_bytes(point.x.clone())
+    let qy = bi_from_bytes(point.y.clone())
+    let acc = (bi_zero(), bi_one(), bi_zero())
+    let started = false
+    let bits = bi_to_bytes32(k)
+    for byte_i in 0..32 {
+        let byte = bits[byte_i].to_u64()
+        let bit_i = 0u64
+        while bit_i < 8 {
+            let bit = (byte >> (7 - bit_i)) & 1
+            if started {
+                acc = jac_double(acc)
+            }
+            if bit == 1 {
+                if !started {
+                    acc = (qx.clone(), qy.clone(), bi_one())
+                    started = true
+                } else {
+                    acc = jac_add_affine(acc, qx.clone(), qy.clone())
+                }
+            }
+            bit_i += 1
+        }
+    }
+    jac_to_affine(acc)
+}
+
+pub fn p256_public_key(private_key: [u8]) -> Vec<u8> {
+    p256_point_encode(
+        p256_scalar_mult(private_key, p256_generator()))
+}
+
+pub fn p256_ecdh(
+    private_key: [u8], peer_public: [u8],
+) -> Option<Vec<u8>> {
+    match p256_point_decode(peer_public) {
+        Option.Some(point) => {
+            if point.infinity {
+                return Option.None
+            }
+            let shared = p256_scalar_mult(private_key, point)
+            if shared.infinity {
+                Option.None
+            } else {
+                Option.Some(shared.x.clone())
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn der_int(data: [u8]) -> Vec<u8> {
+    let start = 0u64
+    while start + 1 < data.len() && data[start] == 0 {
+        start += 1
+    }
+    let body: Vec<u8> = []
+    if data[start] >= 128 {
+        body.push(0)
+    }
+    for i in start..data.len() {
+        body.push(data[i])
+    }
+    let out: Vec<u8> = [2, body.len().to_u8()]
+    for i in 0..body.len() {
+        out.push(body[i])
+    }
+    out
+}
+
+pub fn ecdsa_der_encode(r: [u8], s: [u8]) -> Vec<u8> {
+    let body = der_int(r)
+    let s_der = der_int(s)
+    for i in 0..s_der.len() {
+        body.push(s_der[i])
+    }
+    let out: Vec<u8> = [48, body.len().to_u8()]
+    for i in 0..body.len() {
+        out.push(body[i])
+    }
+    out
+}
+
+pub fn ecdsa_der_decode(
+    data: [u8],
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    if data.len() < 8 || data[0] != 48
+        || data[1].to_u64() != data.len() - 2
+        || data[2] != 2 {
+        return Option.None
+    }
+    let r_len = data[3].to_u64()
+    if data.len() < 4 + r_len + 2 || data[4 + r_len] != 2 {
+        return Option.None
+    }
+    let s_len = data[5 + r_len].to_u64()
+    if data.len() != 6 + r_len + s_len {
+        return Option.None
+    }
+    let r: Vec<u8> = []
+    let s: Vec<u8> = []
+    for i in 0..32 {
+        r.push(0)
+        s.push(0)
+    }
+    let r_src = data.to_vec().slice(4, 4 + r_len)
+    let s_src = data.to_vec().slice(6 + r_len, data.len())
+    copy_int32(mut r, r_src)
+    copy_int32(mut s, s_src)
+    Option.Some((r, s))
+}
+
+priv fn copy_int32(mut out: Vec<u8>, src: Vec<u8>) {
+    let start = 0u64
+    while start + 1 < src.len() && src[start] == 0 {
+        start += 1
+    }
+    let count = src.len() - start
+    if count > 32 {
+        return
+    }
+    for i in 0..count {
+        out[32 - count + i] = src[start + i]
+    }
+}
+
+// RFC 6979 deterministic nonce generation, HMAC-SHA256.
+priv fn rfc6979_k(
+    private_key: [u8], hash: [u8],
+) -> std.bigint.BigInt {
+    let n = p256_n()
+    let z = mod_norm(bi_from_bytes(hash), n.clone())
+    let h1 = bi_to_bytes32(z)
+    let v: Vec<u8> = []
+    let k_state: Vec<u8> = []
+    for _i in 0..32 {
+        v.push(1)
+        k_state.push(0)
+    }
+    let seed1 = v.clone()
+    seed1.push(0)
+    for i in 0..32 {
+        seed1.push(private_key[i])
+    }
+    for i in 0..32 {
+        seed1.push(h1[i])
+    }
+    k_state = std.crypto.hmac_sha256(k_state, seed1).to_vec()
+    v = std.crypto.hmac_sha256(k_state.clone(), v).to_vec()
+    let seed2 = v.clone()
+    seed2.push(1)
+    for i in 0..32 {
+        seed2.push(private_key[i])
+    }
+    for i in 0..32 {
+        seed2.push(h1[i])
+    }
+    k_state = std.crypto.hmac_sha256(k_state, seed2).to_vec()
+    v = std.crypto.hmac_sha256(k_state.clone(), v).to_vec()
+    while true {
+        v = std.crypto.hmac_sha256(k_state.clone(), v).to_vec()
+        let candidate = bi_from_bytes(v.clone())
+        if !candidate.clone().is_zero()
+            && candidate.clone().sub(n.clone()).is_neg() {
+            return candidate
+        }
+        let seed3 = v.clone()
+        seed3.push(0)
+        k_state = std.crypto.hmac_sha256(k_state, seed3).to_vec()
+        v = std.crypto.hmac_sha256(k_state.clone(), v).to_vec()
+    }
+    bi_one()
+}
+
+pub fn ecdsa_p256_sign(
+    private_key: [u8], message: [u8],
+) -> Vec<u8> {
+    let hash = std.crypto.sha256(message).to_vec()
+    let n = p256_n()
+    let z = bi_from_bytes(hash.clone())
+    let d = bi_from_bytes(private_key)
+    let k = rfc6979_k(private_key, hash)
+    let point = p256_scalar_mult(
+        bi_to_bytes32(k.clone()), p256_generator())
+    let r = mod_norm(bi_from_bytes(point.x.clone()), n.clone())
+    let s = mod_mul(
+        mod_inv(k, n.clone()),
+        mod_add(
+            z,
+            mod_mul(r.clone(), d, n.clone()),
+            n.clone()),
+        n.clone())
+    let half_n = try {
+        n.clone().div_rem(bi_from_u64(2))?
+    } catch {
+        _ => (n.clone(), bi_zero())
+    }
+    let s_final = if s.clone().sub(half_n.0).is_neg() {
+        s
+    } else {
+        n.sub(s)
+    }
+    ecdsa_der_encode(
+        bi_to_bytes32(r), bi_to_bytes32(s_final))
+}
+
+pub fn ecdsa_p256_verify(
+    public_key: [u8], message: [u8], signature: [u8],
+) -> bool {
+    let point = match p256_point_decode(public_key) {
+        Option.Some(p) => p,
+        Option.None => return false,
+    }
+    if point.infinity {
+        return false
+    }
+    let rs = match ecdsa_der_decode(signature) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    }
+    let n = p256_n()
+    let r = bi_from_bytes(rs.0.clone())
+    let s = bi_from_bytes(rs.1.clone())
+    if r.clone().is_zero() || s.clone().is_zero()
+        || !r.clone().sub(n.clone()).is_neg()
+        || !s.clone().sub(n.clone()).is_neg() {
+        return false
+    }
+    let hash = std.crypto.sha256(message).to_vec()
+    let z = bi_from_bytes(hash)
+    let w = mod_inv(s, n.clone())
+    let u1 = mod_mul(z, w.clone(), n.clone())
+    let u2 = mod_mul(r.clone(), w, n.clone())
+    let p1 = p256_scalar_mult(
+        bi_to_bytes32(u1), p256_generator())
+    let p2 = p256_scalar_mult(bi_to_bytes32(u2), point)
+    let sum = p256_point_add(p1, p2)
+    if sum.infinity {
+        return false
+    }
+    bi_eq(mod_norm(bi_from_bytes(sum.x.clone()), n), r)
+}
+
+pub fn p256_point_add(a: P256Point, b: P256Point) -> P256Point {
+    if a.infinity {
+        return b.clone()
+    }
+    if b.infinity {
+        return a.clone()
+    }
+    jac_to_affine(jac_add_affine(
+        (bi_from_bytes(a.x.clone()),
+         bi_from_bytes(a.y.clone()), bi_one()),
+        bi_from_bytes(b.x.clone()),
+        bi_from_bytes(b.y.clone())))
+}

@@ -1,0 +1,282 @@
+namespace parcel11_voip
+
+// Self-signed ECDSA P-256 certificate for the DTLS handshake
+// (slice 11h): DER generation with the oracle's `wa-voip`
+// name shape and a minimal parse extracting the subject
+// public key. Validity and serial are explicit inputs.
+
+priv fn der_len(out: Vec<u8>, length: u64) -> Vec<u8> {
+    let out = out.clone()
+    if length < 128 {
+        out.push(length.to_u8())
+    } else if length < 256 {
+        out.push(129)
+        out.push(length.to_u8())
+    } else {
+        out.push(130)
+        out.push((length / 256).to_u8())
+        out.push((length % 256).to_u8())
+    }
+    out
+}
+
+priv fn der_tlv(tag: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [tag.to_u8()]
+    out = der_len(out, body.len())
+    for i in 0..body.len() {
+        out.push(body[i])
+    }
+    out
+}
+
+priv fn der_concat(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    for i in 0..b.len() {
+        out.push(b[i])
+    }
+    out
+}
+
+priv fn der_oid(bytes: [u8]) -> Vec<u8> {
+    der_tlv(6, bytes)
+}
+
+priv fn der_ecdsa_sha256_alg() -> Vec<u8> {
+    // 1.2.840.10045.4.3.2, no parameters.
+    der_tlv(48, der_oid(
+        [42, 134, 72, 206, 61, 4, 3, 2]))
+}
+
+priv fn der_spki_alg() -> Vec<u8> {
+    // id-ecPublicKey with prime256v1.
+    let body = der_oid([42, 134, 72, 206, 61, 2, 1])
+    der_tlv(48, der_concat(
+        body, der_oid([42, 134, 72, 206, 61, 3, 1, 7])))
+}
+
+priv fn der_name(common_name: str) -> Vec<u8> {
+    let attr = der_concat(
+        der_oid([85, 4, 3]),
+        der_tlv(12, std.bytes.of_str(common_name)))
+    der_tlv(48, der_tlv(49, der_tlv(48, attr)))
+}
+
+priv fn der_serial(serial: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let value = serial
+    if value == 0 {
+        bytes.push(0)
+    }
+    while value > 0 {
+        bytes.push((value % 256).to_u8())
+        value = value / 256
+    }
+    let body: Vec<u8> = []
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        body.push(bytes[i])
+    }
+    if body[0] >= 128 {
+        let padded: Vec<u8> = [0]
+        for j in 0..body.len() {
+            padded.push(body[j])
+        }
+        return der_tlv(2, padded)
+    }
+    der_tlv(2, body)
+}
+
+pub fn dtls_certificate_tbs(
+    private_key: [u8], common_name: str, serial: u64,
+    not_before: str, not_after: str,
+) -> Vec<u8> {
+    let version: Vec<u8> = [160, 3, 2, 1, 2]
+    let body = der_concat(version, der_serial(serial))
+    body = der_concat(body, der_ecdsa_sha256_alg())
+    let name = der_name(common_name)
+    body = der_concat(body, name.clone())
+    let validity = der_concat(
+        der_tlv(23, std.bytes.of_str(not_before)),
+        der_tlv(23, std.bytes.of_str(not_after)))
+    body = der_concat(body, der_tlv(48, validity))
+    body = der_concat(body, name)
+    let point = p256_public_key(private_key)
+    let bit_string: Vec<u8> = [0]
+    for i in 0..point.len() {
+        bit_string.push(point[i])
+    }
+    let spki = der_concat(
+        der_spki_alg(), der_tlv(3, bit_string))
+    body = der_concat(body, der_tlv(48, spki))
+    der_tlv(48, body)
+}
+
+pub fn dtls_certificate_self_signed(
+    private_key: [u8], common_name: str, serial: u64,
+    not_before: str, not_after: str,
+) -> Vec<u8> {
+    let tbs = dtls_certificate_tbs(
+        private_key, common_name, serial,
+        not_before, not_after)
+    let signature = ecdsa_p256_sign(private_key, tbs.clone())
+    let bit_string: Vec<u8> = [0]
+    for i in 0..signature.len() {
+        bit_string.push(signature[i])
+    }
+    let body = der_concat(tbs, der_ecdsa_sha256_alg())
+    body = der_concat(body, der_tlv(3, bit_string))
+    der_tlv(48, body)
+}
+
+pub struct DtlsCertificate {
+    pub der: Vec<u8>,
+    pub tbs: Vec<u8>,
+    pub serial: Vec<u8>,
+    pub public_key: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub common_name: str,
+    pub fingerprint: Vec<u8>,
+}
+
+// One DER TLV at offset: (tag, content_start, content_end).
+priv fn der_read_tlv(
+    data: [u8], offset: u64,
+) -> Option<(u64, u64, u64)> {
+    if offset + 2 > data.len() {
+        return Option.None
+    }
+    let tag = data[offset].to_u64()
+    let first = data[offset + 1].to_u64()
+    let start = offset + 2
+    let length = 0u64
+    if first < 128 {
+        length = first
+    } else if first == 129 {
+        if start >= data.len() {
+            return Option.None
+        }
+        length = data[start].to_u64()
+        start += 1
+    } else if first == 130 {
+        if start + 1 >= data.len() {
+            return Option.None
+        }
+        length = data[start].to_u64() * 256
+            + data[start + 1].to_u64()
+        start += 2
+    } else {
+        return Option.None
+    }
+    if start + length > data.len() {
+        return Option.None
+    }
+    Option.Some((tag, start, start + length))
+}
+
+priv fn der_children(
+    data: [u8], start: u64, end: u64,
+) -> Vec<(u64, u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64, u64)> = []
+    let offset = start
+    while offset < end {
+        match der_read_tlv(data, offset) {
+            Option.Some(tlv) => {
+                out.push((tlv.0, offset, tlv.1, tlv.2))
+                offset = tlv.2
+            },
+            Option.None => break,
+        }
+    }
+    out
+}
+
+priv fn der_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+priv fn der_common_name(data: [u8]) -> str {
+    let i = 0u64
+    while i + 5 < data.len() {
+        if data[i] == 85 && data[i + 1] == 4
+            && data[i + 2] == 3 && data[i + 3] == 12 {
+            let length = data[i + 4].to_u64()
+            if i + 5 + length <= data.len() {
+                let bytes = der_sub(
+                    data, i + 5, i + 5 + length)
+                return try {
+                    std.text.from_utf8(bytes)?
+                } catch {
+                    _ => ""
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn dtls_certificate_parse(
+    der: [u8],
+) -> Option<DtlsCertificate> {
+    let outer = match der_read_tlv(der, 0) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if outer.0 != 48 || outer.2 != der.len() {
+        return Option.None
+    }
+    let parts = der_children(der, outer.1, outer.2)
+    if parts.len() != 3 || parts[0].0 != 48
+        || parts[2].0 != 3 {
+        return Option.None
+    }
+    let tbs = der_sub(der, parts[0].1, parts[0].3)
+    let signature = der_sub(
+        der, parts[2].2 + 1, parts[2].3)
+    let fields = der_children(der, parts[0].2, parts[0].3)
+    let index = 0u64
+    if fields.len() > 0 && fields[0].0 == 160 {
+        index = 1
+    }
+    // serial, alg, issuer, validity, subject, spki
+    if fields.len() < index + 6 {
+        return Option.None
+    }
+    let serial = der_sub(
+        der, fields[index].2, fields[index].3)
+    let spki = fields[index + 5]
+    if spki.0 != 48 {
+        return Option.None
+    }
+    let spki_parts = der_children(der, spki.2, spki.3)
+    if spki_parts.len() != 2 || spki_parts[1].0 != 3 {
+        return Option.None
+    }
+    let public_key = der_sub(
+        der, spki_parts[1].2 + 1, spki_parts[1].3)
+    if p256_point_decode(public_key.clone()).is_none() {
+        return Option.None
+    }
+    Option.Some(DtlsCertificate {
+        der: der.to_vec(),
+        tbs,
+        serial,
+        public_key,
+        signature,
+        common_name: der_common_name(der),
+        fingerprint: std.crypto.sha256(der).to_vec(),
+    })
+}
+
+pub fn dtls_certificate_self_signature_valid(
+    cert: DtlsCertificate,
+) -> bool {
+    ecdsa_p256_verify(
+        cert.public_key.clone(), cert.tbs.clone(),
+        cert.signature.clone())
+}
