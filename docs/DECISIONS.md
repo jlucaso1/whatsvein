@@ -2979,3 +2979,8 @@ addresses); lag wire unchanged. Oracle pin
 162a04aa152007cdb9f7fe817dfd8aa6381cc9d2, read not
 executed. Blood 0.0.22, zero dependencies, files under
 800 lines. Bit-exact real frames stay out.
+
+Parcel 11 slice 11ai sealed at 14 appended checks
+(P11-3860..P11-3873; parcel 11 total 3873). LR pitch
+heap-window encode through the explicit SmplMem window.
+Bit-exact real frames stay out.

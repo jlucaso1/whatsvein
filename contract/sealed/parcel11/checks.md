@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai sealed checks
 
-3859 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah).
+3873 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4021,3 +4021,22 @@ Total: 3859 (appended 14 after P11-3845)
 - P11-3857 decode: multiframe two concealed
 - P11-3858 decode: multiframe bad count
 - P11-3859 decode: multiframe truncated
+
+## Slice 11ai
+
+Total: 3873 (appended 14 after P11-3859)
+
+- P11-3860 constants11ai: mlow lr pitch constants
+- P11-3861 pitch_lr: lr basic
+- P11-3862 pitch_lr: lr zero counts
+- P11-3863 pitch_lr: lr high gains
+- P11-3864 pitch_lr: lr two subframes
+- P11-3865 pitch_lr: lr prev state
+- P11-3866 pitch_lr: lr blockseg 0b
+- P11-3867 pitch_lr: lr blockseg 0c
+- P11-3868 pitch_lr: lr mid gains
+- P11-3869 pitch_lr: lr single count
+- P11-3870 pitch_lr: lr descending
+- P11-3871 pitch_lr: lr prev filt zero
+- P11-3872 pitch_lr: lr blockseg 0d
+- P11-3873 pitch_lr: lr repeat
