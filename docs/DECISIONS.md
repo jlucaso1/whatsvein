@@ -2970,3 +2970,12 @@ orchestration: RED/multiframe/TOC routing, active-frame
 decode chain, endpoint rollback, harmonic postfilter,
 frame report. LR pitch heap window and bit-exact real
 frames stay out.
+
+Parcel 11 slice 11ai declared: LR pitch heap-window
+encode (`encode_smpl_pitch` p6!=0 branch). Gain/filter
+CDF rows and ACB weights read through the explicit
+`SmplMem` heap window (`cdf_at`/`i16` at the oracle
+addresses); lag wire unchanged. Oracle pin
+162a04aa152007cdb9f7fe817dfd8aa6381cc9d2, read not
+executed. Blood 0.0.22, zero dependencies, files under
+800 lines. Bit-exact real frames stay out.
