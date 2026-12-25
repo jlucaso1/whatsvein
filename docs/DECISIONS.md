@@ -2179,3 +2179,36 @@ against the independent model in `oracle/models_11o.py`;
 contour and gain tables are explicit inputs. Seed
 construction, the rest of the MLow body and live-call proof
 stay declared out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 10 slice 10o declared: SQLite prekey store
+
+Slice 10o appends to parcel 10 after the 10n seal (4422
+checks, P10-001..P10-4422), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. This closes one declared-out
+piece of the full SQLite store: the prekey tables.
+- Real `prekeys` and `signed_prekeys` tables in the
+  `BackendIo.Sqlite` file, oracle-shaped DDL with
+  `(id, device_id)` primary keys and the `uploaded`
+  boolean defaulting false.
+- Transactional prekey batch store with the uploaded
+  flag, single and batch load, batch remove, update-only
+  mark-uploaded (never resurrects a consumed row), and
+  max prekey id, all device-scoped, mirroring
+  `storages/sqlite-storage` at the pin including the
+  `u32 as i32` id wrap.
+- Signed prekey store, load, load-all and remove,
+  device-scoped.
+- A support reader for the uploaded flag, which the
+  oracle writes but never reads back for regular
+  prekeys, so the flag is observable and sealable.
+
+Declared out, honestly: the remaining SQLite store
+tables (app-state, device registry, lid-pn, kyber,
+tc tokens, sent and pending messages, msg secrets,
+chat labels, business directory, link preview
+settings), migrations over historical databases,
+reader pool and WAL management, packed prekeys, and
+live socket reuse and client orchestration tasks.
+This slice does not close parcel 10.
