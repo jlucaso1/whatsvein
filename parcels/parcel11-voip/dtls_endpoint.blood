@@ -1,0 +1,235 @@
+namespace parcel11_voip
+
+// DTLS endpoint state and datagram dispatch (slice 11h):
+// explicit endpoint value, flight retransmission,
+// duplicate-flight resend through the handshake handlers,
+// and application-data protect/unprotect with replay
+// rejection after Finished.
+
+pub struct DtlsEndpoint {
+    pub is_client: bool,
+    pub phase: str,
+    pub random: Vec<u8>,
+    pub eph_priv: Vec<u8>,
+    pub cert_priv: Vec<u8>,
+    pub cert_der: Vec<u8>,
+    pub cookie_secret: Vec<u8>,
+    pub peer_random: Vec<u8>,
+    pub peer_cert_der: Vec<u8>,
+    pub peer_public_key: Vec<u8>,
+    pub peer_eph_public: Vec<u8>,
+    pub transcript: Vec<Vec<u8>>,
+    pub msg_seq: u64,
+    pub epoch0_seq: u64,
+    pub epoch1_seq: u64,
+    pub master_secret: Vec<u8>,
+    pub client_key: Vec<u8>,
+    pub server_key: Vec<u8>,
+    pub client_iv: Vec<u8>,
+    pub server_iv: Vec<u8>,
+    pub srtp_client_key: Vec<u8>,
+    pub srtp_client_salt: Vec<u8>,
+    pub srtp_server_key: Vec<u8>,
+    pub srtp_server_salt: Vec<u8>,
+    pub flight: Vec<u8>,
+    pub flight_attempt: u64,
+    pub flight_deadline_ms: u64,
+    pub established: bool,
+    pub replay: DtlsReplayWindow,
+}
+
+pub struct DtlsOutcome {
+    pub endpoint: DtlsEndpoint,
+    pub flight: Vec<u8>,
+    pub error: str,
+    pub app_data: Vec<u8>,
+}
+
+pub fn dtls_endpoint_new(
+    is_client: bool, random: Vec<u8>, eph_priv: Vec<u8>,
+    cert_priv: Vec<u8>, cert_der: Vec<u8>,
+    cookie_secret: Vec<u8>,
+) -> DtlsEndpoint {
+    DtlsEndpoint {
+        is_client,
+        phase: if is_client { "start" } else { "wait_client" },
+        random: random.clone(),
+        eph_priv: eph_priv.clone(),
+        cert_priv: cert_priv.clone(),
+        cert_der: cert_der.clone(),
+        cookie_secret: cookie_secret.clone(),
+        peer_random: [],
+        peer_cert_der: [],
+        peer_public_key: [],
+        peer_eph_public: [],
+        transcript: [],
+        msg_seq: 0,
+        epoch0_seq: 0,
+        epoch1_seq: 0,
+        master_secret: [],
+        client_key: [],
+        server_key: [],
+        client_iv: [],
+        server_iv: [],
+        srtp_client_key: [],
+        srtp_client_salt: [],
+        srtp_server_key: [],
+        srtp_server_salt: [],
+        flight: [],
+        flight_attempt: 0,
+        flight_deadline_ms: 0,
+        established: false,
+        replay: dtls_replay_window_new(1),
+    }
+}
+
+pub fn dtls_endpoint_handle(
+    move ep: DtlsEndpoint, datagram: [u8], now_ms: u64,
+) -> DtlsOutcome {
+    let records = dtls_records_parse(datagram)
+    if records.is_empty() {
+        return hs_alert(mut ep, 50, "decode_error")
+    }
+    for i in 0..records.len() {
+        if records[i].content_type == DTLS_CONTENT_ALERT {
+            ep.phase = "failed"
+            return DtlsOutcome {
+                endpoint: ep.clone(), flight: [],
+                error: "peer_alert", app_data: [],
+            }
+        }
+    }
+    if ep.is_client {
+        if ep.phase == "wait_verify" {
+            return hs_client_handle_verify(
+                move ep, records, now_ms)
+        }
+        if ep.phase == "wait_server"
+            || ep.phase == "wait_finished"
+            || ep.established {
+            let messages = hs_messages(records.clone())
+            if !messages.is_empty()
+                && messages[0].0.msg_type == 2 {
+                return hs_client_handle_server_flight(
+                    move ep, records, now_ms)
+            }
+            return hs_client_handle_finished(
+                move ep, records, now_ms)
+        }
+    } else {
+        let messages = hs_messages(records.clone())
+        if !messages.is_empty()
+            && messages[0].0.msg_type == 1 {
+            return hs_server_handle_hello(
+                move ep, records, now_ms)
+        }
+        return hs_server_handle_client_flight(
+            move ep, records, now_ms)
+    }
+    hs_alert(mut ep, 10, "unexpected_message")
+}
+
+pub fn dtls_endpoint_retransmit(
+    move ep: DtlsEndpoint, now_ms: u64,
+) -> DtlsOutcome {
+    if ep.established || ep.flight.is_empty()
+        || now_ms < ep.flight_deadline_ms {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [], error: "",
+            app_data: [],
+        }
+    }
+    ep.flight_attempt += 1
+    ep.flight_deadline_ms = now_ms
+        + dtls_flight_timeout_ms(ep.flight_attempt)
+    DtlsOutcome {
+        endpoint: ep.clone(), flight: ep.flight.clone(),
+        error: "", app_data: [],
+    }
+}
+
+pub fn dtls_endpoint_send_app(
+    move ep: DtlsEndpoint, plaintext: [u8],
+) -> DtlsOutcome {
+    if !ep.established {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "not_established", app_data: [],
+        }
+    }
+    let key = if ep.is_client {
+        ep.client_key.clone()
+    } else {
+        ep.server_key.clone()
+    }
+    let iv = if ep.is_client {
+        ep.client_iv.clone()
+    } else {
+        ep.server_iv.clone()
+    }
+    let record = dtls_record_protect(
+        key, iv, 1, ep.epoch1_seq,
+        DTLS_CONTENT_APPLICATION_DATA, plaintext)
+    ep.epoch1_seq += 1
+    match record {
+        Option.Some(bytes) => DtlsOutcome {
+            endpoint: ep.clone(), flight: bytes, error: "",
+            app_data: [],
+        },
+        Option.None => DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "protect_failed", app_data: [],
+        },
+    }
+}
+
+pub fn dtls_endpoint_recv_app(
+    move ep: DtlsEndpoint, datagram: [u8],
+) -> DtlsOutcome {
+    if !ep.established {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "not_established", app_data: [],
+        }
+    }
+    let records = dtls_records_parse(datagram)
+    if records.len() != 1
+        || records[0].content_type
+            != DTLS_CONTENT_APPLICATION_DATA
+        || records[0].epoch != 1 {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "unexpected_message", app_data: [],
+        }
+    }
+    let replay = dtls_replay_accept(
+        ep.replay.clone(), 1, records[0].sequence)
+    if !replay.1 {
+        return DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "replay", app_data: [],
+        }
+    }
+    ep.replay = replay.0.clone()
+    let key = if ep.is_client {
+        ep.server_key.clone()
+    } else {
+        ep.client_key.clone()
+    }
+    let iv = if ep.is_client {
+        ep.server_iv.clone()
+    } else {
+        ep.client_iv.clone()
+    }
+    match dtls_record_unprotect(
+        key, iv, records[0].clone()) {
+        Option.Some(plain) => DtlsOutcome {
+            endpoint: ep.clone(), flight: [], error: "",
+            app_data: plain,
+        },
+        Option.None => DtlsOutcome {
+            endpoint: ep.clone(), flight: [],
+            error: "bad_record_mac", app_data: [],
+        },
+    }
+}
