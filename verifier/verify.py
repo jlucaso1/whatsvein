@@ -306,6 +306,17 @@ def main() -> int:
             shutil.copytree(candidate, overlay,
                             ignore=shutil.ignore_patterns(*EXCLUDE_DIRS))
 
+            if (overlay / "package.lock").is_file():
+                # Official Blood packages pinned by package.lock
+                # need a fetch into the package cache before check
+                # can load them on a cold cache.
+                fetch = run_cmd([str(blood), "pkg", "fetch"], overlay,
+                                args.timeout)
+                v.add("candidate.pkg_fetch", "pass" if fetch["exit"] == 0
+                      and not fetch["timed_out"] else "fail",
+                      f"blood pkg fetch exit={fetch['exit']}",
+                      duration_ms=fetch["duration_ms"],
+                      output=tail(fetch["output"]))
             result = run_cmd([str(blood), "check"], overlay, args.timeout)
             v.add("candidate.blood_check",
                   "pass" if result["exit"] == 0 and not result["timed_out"] else "fail",

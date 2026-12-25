@@ -139,6 +139,15 @@ def main() -> int:
 
     for parcel_dir in parcels:
         stages: dict[str, dict] = {}
+        if (parcel_dir / "package.lock").is_file():
+            # Official Blood packages pinned by package.lock need a
+            # fetch into the package cache before check can load
+            # them on a cold cache.
+            fetch = run([str(blood), "pkg", "fetch"], parcel_dir,
+                        args.timeout)
+            stages["pkg_fetch"] = {
+                "ok": fetch["exit"] == 0, "exit": fetch["exit"],
+                "output": fetch["output"]}
         check = run([str(blood), "check"], parcel_dir, args.timeout)
         stages["check"] = {"ok": check["exit"] == 0, "exit": check["exit"],
                            "output": check["output"]}
