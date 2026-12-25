@@ -2724,3 +2724,13 @@ Declared out, honestly: `analysis.rs` itself,
 decoder/encoder orchestration, the tables blob load, and
 bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11ab sealed: 14 checks appended
+
+Slice 11ab sealed append-only after P11-3747: 14 checks
+(P11-3748..P11-3761), parcel 11 total 3761, overall sealed
+total 14011. LPC analysis front end (completing
+`smpl_lpc.rs`) is sealed against the independent model
+in `oracle/models_11ab.py` with the named tolerance
+LPC_TOL (1e-9); the Q15 NLSF is exact. `analysis.rs`,
+orchestration, blob load and live-call proof stay
+declared out. Parcel 11 remains open.

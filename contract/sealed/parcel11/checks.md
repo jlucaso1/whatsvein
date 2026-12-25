@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab sealed checks
 
-3747 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa).
+3761 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3869,3 +3869,22 @@ Total: 3747 (appended 14 after P11-3733)
 - P11-3745 packet_boundary: mlow celp encode packet boundary
 - P11-3746 unvoiced_low: mlow celp encode unvoiced low
 - P11-3747 low_importance: mlow celp encode low importance
+
+## Slice 11ab
+
+Total: 3761 (appended 14 after P11-3747)
+
+- P11-3748 window_long: mlow lpc window long
+- P11-3749 window_short: mlow lpc window short
+- P11-3750 gen_windows: mlow lpc gen sin cos windows
+- P11-3751 dct_tables: mlow lpc dct cos tables
+- P11-3752 brute_dct: mlow lpc brute dct
+- P11-3753 bwe: mlow lpc bwe expand
+- P11-3754 analyze_long: mlow lpc analyze long
+- P11-3755 analyze_short: mlow lpc analyze short quiet
+- P11-3756 analyze_loud: mlow lpc analyze loud
+- P11-3757 a2nlsf_flat: mlow lpc a2nlsf flat
+- P11-3758 a2nlsf_pred: mlow lpc a2nlsf predcoef
+- P11-3759 interpol0: mlow lpc interpol idx0 reset
+- P11-3760 interpol1: mlow lpc interpol idx1 prev
+- P11-3761 stabilize: mlow lpc stabilize
