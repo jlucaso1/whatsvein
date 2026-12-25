@@ -272,3 +272,10 @@ names it.
   (plain and pitch-sharpened), deldec search with
   survivor rounds and last-pulse main-only round,
   threshold latch pair, signed pulse packing.
+VoIP codec body, slice 11z: MLow CELP gain quantization
+(tiers 5 and 7 of `smpl_celp.rs`). `encode_subframe` and
+the rest of the MLow body stay out; the sealed coverage
+names it.
+- `mlow_celp_gain.blood` - wnrg2/wnrg3, unvoiced gain
+  quantize, FCB synthesize, ACB gain search, joint
+  voiced ACB/FCB gain search, survivor distribution.

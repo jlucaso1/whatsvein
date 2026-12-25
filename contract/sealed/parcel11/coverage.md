@@ -825,3 +825,34 @@ and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11y.py` from
   `oracle/models_11y.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11z coverage (appended after P11-3719)
+
+14 checks appended (P11-3720..P11-3733); parcel 11 total
+3733. This continues the MLow body with gain
+quantization (tiers 5 and 7 of `smpl_celp.rs`).
+
+| Area | Coverage |
+|---|---|
+| Leaf forms | C: wnrg2/wnrg3 quadratic forms, unvoiced gain quantize clamp/round sweep, FCB synthesize with repeated positions. |
+| ACB gain | C: HR/LR codebooks, previous-index transition row, subframe 40/perc 10; phi_acb, d_acb_lpc, basis-Phi and d_ltp spots. |
+| Voiced gains | C: HR/LR, delta inv-probabilities from previous FCB index, small/large search gains, FEC rate slot. |
+| Survivors | C: distribution spreads and caps, max-pulses 0/1, total below/above capacity. |
+
+## Out, declared
+
+`encode_subframe` (tier 6), the analysis front end,
+decoder/encoder orchestration, and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- Tables are explicit inputs instead of the oracle
+  `OnceLock`; outcomes return as values where the oracle
+  mutates through references. Float paths ride in f64
+  where the oracle uses f32, so sealed float checks carry
+  the named tolerance CELP_TOL (1e-9); indices and
+  survivor counts are exact.
+- Fixtures are computed by `oracle/seal_11z.py` from
+  `oracle/models_11z.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

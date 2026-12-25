@@ -282,3 +282,12 @@ rest of the MLow body stay out; see `coverage.md`.
   `oracle/seal_11y.py` from `oracle/models_11y.py`.
 - `checks/run_11y.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11y.
+# Sealed contract parcel 11 slice 11z
+
+Append-only after P11-3719. MLow CELP gain quantization
+(tiers 5 and 7). `encode_subframe` and the rest of the
+MLow body stay out; see `coverage.md`.
+- `fixtures/voip11z.json` - appended cases computed by
+  `oracle/seal_11z.py` from `oracle/models_11z.py`.
+- `checks/run_11z.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11z.
