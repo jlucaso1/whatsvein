@@ -2271,3 +2271,28 @@ the real seed fields reproduce the oracle golden checksum
 `0x21ce965d809c8048`. Blob load, the rest of the MLow body
 and live-call proof stay declared out. Parcel 11 remains
 open.
+
+## 2026-12-25 Parcel 11 slice 11q declared: MLow CC tables
+
+Slice 11q appends to parcel 11 after the 11p seal (3612
+checks, P11-0001..P11-3612), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This closes the CC table generation
+declared out in 11n/11o with one complete oracle file:
+- CC seed build (`smpl_cc_tables.rs`, complete): SILK
+  fixed-point primitives, PDF-to-CMF, split and run-length
+  pulse CDF generation, nrgres/fcbg/acbgain/fcbgain CDFs
+  from the DCMF seed, gain-reconstruction rodata reads,
+  and every logical accessor, over the seed fields as
+  explicit inputs. The LR DCMF and weight constants from
+  `smpl_celp.rs` are carried as explicit inputs too.
+The real CC seed fields seal the build; synthetic seeds
+and primitive sweeps cover the edges.
+
+Declared out, honestly: blob inflate/protobuf load and
+the test-only JSON parser, the rest of the MLow body
+(CELP excitation/synthesis, pitch estimation, perceptual
+model, LSF quantization/seeding, analysis front end) and
+bit-exact MLow encode/decode of real frames. This slice
+does not close parcel 11.
