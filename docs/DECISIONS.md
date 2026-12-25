@@ -2568,3 +2568,14 @@ quantization, `encode_subframe`, the analysis front end,
 decoder/encoder orchestration, and bit-exact MLow
 encode/decode of real frames. This slice does not close
 parcel 11.
+## 2026-12-25 Parcel 11 slice 11x sealed: 14 checks appended
+
+Slice 11x sealed append-only after P11-3691: 14 checks
+(P11-3692..P11-3705), parcel 11 total 3705, overall sealed
+total 13955. CELP encoder state and greedy FCB search are
+sealed against the independent model in
+`oracle/models_11x.py` with the named tolerance CELP_TOL
+(1e-9); pulse positions, signs, counts and signatures are
+exact. The delayed-decision beam, gain quantization,
+`encode_subframe`, analysis front end, orchestration and
+live-call proof stay declared out. Parcel 11 remains open.

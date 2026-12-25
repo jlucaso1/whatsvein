@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x sealed checks
 
-3691 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w).
+3705 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3793,3 +3793,22 @@ Total: 3691 (appended 14 after P11-3677)
 - P11-3689 get_maxi_k: mlow celp top k ties nan exhaust
 - P11-3690 entropy_cmf: mlow celp entropy cmfs exact
 - P11-3691 entropy_gains: mlow celp inv prob and gains
+
+## Slice 11x
+
+Total: 3705 (appended 14 after P11-3691)
+
+- P11-3692 constants11x: mlow celp encoder constants
+- P11-3693 encoder_new_32: mlow celp encoder new 32 80
+- P11-3694 encoder_new_10: mlow celp encoder new ma9
+- P11-3695 scratch_shapes: mlow celp scratch shapes
+- P11-3696 scratch_ops: mlow celp search scratch ops
+- P11-3697 leaf_helpers: mlow celp search leaf helpers
+- P11-3698 perc_filt_ma: mlow celp perc ma dispatch
+- P11-3699 greedy_main: mlow celp greedy search
+- P11-3700 greedy_fec_capped: mlow celp greedy fec capped
+- P11-3701 greedy_zero_zeroed: mlow celp greedy zero target zeroed
+- P11-3702 greedy_prior_kept: mlow celp greedy prior values kept
+- P11-3703 greedy_no_budget: mlow celp greedy first pulse no budget
+- P11-3704 greedy_subfr40: mlow celp greedy subframe 40 perc 10
+- P11-3705 greedy_never_clears: mlow celp greedy threshold never clears
