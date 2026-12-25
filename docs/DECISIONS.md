@@ -2915,3 +2915,22 @@ independent model in `oracle/models_11tb.py`; byte,
 integer and widened-float values are exact. Embedded
 payloads, analysis candidates, orchestration and
 live-call proof stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11ag declared: MLow encoder entropy and shell
+
+Slice 11ag appends to parcel 11 after the 11tb seal (3831
+checks, P11-0001..P11-3831), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is `encode.rs` production
+code:
+- `encode_smpl_lsf`, `encode_smpl_pulses` with split
+  recursion, `encode_smpl_gains`, `encode_smpl_pitch`
+  (HR path; LR heap-window variant declared out).
+- `encode_smpl_frame_into` over explicit table bundles.
+- `MlowEncoder` shell: frame-length validation,
+  sanitize/clamp, i16 normalization, reset.
+Bytes and indices are exact.
+
+Declared out, honestly: decoder orchestration, LR pitch
+heap window, and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
