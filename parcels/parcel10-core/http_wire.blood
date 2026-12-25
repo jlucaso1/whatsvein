@@ -1,0 +1,767 @@
+namespace parcel10_core
+
+// HTTP/1.1 wire layer for the real transport: URL parsing, request
+// encoding, response head parsing and body framing as pure models.
+// The oracle contract is wacore/src/net.rs with the bundled ureq
+// adapter: GET/POST only, redirects never followed, non-2xx
+// statuses returned as responses, a 2 GiB success body cap,
+// non-2xx bodies truncated at 64 KiB best-effort, and a 10 s
+// connection budget including TLS.
+
+pub const HTTP_DEFAULT_MAX_BODY_BYTES: u64 = 2147483648
+pub const HTTP_ERROR_BODY_CAP: u64 = 65536
+pub const HTTP_CONNECT_TIMEOUT_MS: u64 = 10000
+pub const HTTP_MAX_HEAD_BYTES: u64 = 65536
+pub const HTTP_MAX_HEADERS: u64 = 256
+
+pub struct HttpTransportConfig {
+    pub max_body_bytes: u64,
+    pub error_body_cap: u64,
+    pub connect_timeout_ms: u64,
+    // Overall write/read budget after connect; 0 is no budget,
+    // matching the oracle adapter, which sets none.
+    pub io_timeout_ms: u64,
+}
+
+pub fn http_transport_config_default() -> HttpTransportConfig {
+    HttpTransportConfig {
+        max_body_bytes: HTTP_DEFAULT_MAX_BODY_BYTES,
+        error_body_cap: HTTP_ERROR_BODY_CAP,
+        connect_timeout_ms: HTTP_CONNECT_TIMEOUT_MS,
+        io_timeout_ms: 0,
+    }
+}
+
+pub fn http_transport_config_with_max_body(
+    config: HttpTransportConfig, max_body_bytes: u64,
+) -> HttpTransportConfig {
+    HttpTransportConfig {
+        max_body_bytes,
+        error_body_cap: config.error_body_cap,
+        connect_timeout_ms: config.connect_timeout_ms,
+        io_timeout_ms: config.io_timeout_ms,
+    }
+}
+
+pub struct HttpUrl {
+    pub tls: bool,
+    pub host: str,
+    pub port: u64,
+    pub target: str,
+    pub host_header: str,
+}
+
+priv fn http_adapter(detail: str) -> HttpError {
+    HttpError.Adapter(detail.clone())
+}
+
+pub fn http_url_parse(url: str) -> HttpUrl fails { HttpError } {
+    let parts = match http_parse_uri_ref(url) {
+        Option.Some(parts) => parts,
+        Option.None => fail http_adapter("invalid URL: ${url}"),
+    }
+    let scheme = http_ascii_lower(match parts.scheme {
+        Option.Some(scheme) => scheme,
+        Option.None => fail http_adapter("URL has no scheme: ${url}"),
+    })
+    let tls = if scheme == "https" {
+        true
+    } else if scheme == "http" {
+        false
+    } else {
+        fail http_adapter("unsupported URL scheme: ${scheme}")
+    }
+    let authority = match parts.authority {
+        Option.Some(authority) => authority,
+        Option.None => fail http_adapter("URL has no authority: ${url}"),
+    }
+    let parsed = http_parse_authority(authority)
+    if parsed.userinfo {
+        fail http_adapter("URL userinfo is not supported")
+    }
+    if parsed.host.is_empty() {
+        fail http_adapter("URL has no host: ${url}")
+    }
+    let default_port = if tls { 443 } else { 80 }
+    let port = match parsed.port_text {
+        Option.None => default_port,
+        Option.Some(text) => match http_port_value(Option.Some(text)) {
+            Option.Some(value) => value,
+            Option.None => fail http_adapter("invalid URL port: ${url}"),
+        },
+    }
+    if port == 0 {
+        fail http_adapter("invalid URL port: ${url}")
+    }
+    let host = if parsed.bracketed {
+        if http_ipv6_groups(parsed.host).is_none() {
+            fail http_adapter("invalid IPv6 host: ${url}")
+        }
+        parsed.host[1..parsed.host.len() - 1].clone()
+    } else {
+        if !http_reg_name_valid(parsed.host, true) {
+            fail http_adapter("invalid URL host: ${url}")
+        }
+        http_ascii_lower(parsed.host)
+    }
+    let path = if parts.path.is_empty() { "/" } else { parts.path }
+    let target = match parts.query {
+        Option.Some(query) => "${path}?${query}",
+        Option.None => path.clone(),
+    }
+    let host_text = if parsed.bracketed {
+        parsed.host.clone()
+    } else {
+        http_ascii_lower(parsed.host)
+    }
+    let host_header = if port == default_port {
+        host_text.clone()
+    } else {
+        "${host_text}:${port}"
+    }
+    HttpUrl { tls, host, port, target, host_header }
+}
+
+priv fn http_header_name_valid(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let token = http_is_alnum(c) || c == 33 || c == 35 || c == 36
+            || c == 37 || c == 38 || c == 39 || c == 42 || c == 43
+            || c == 45 || c == 46 || c == 94 || c == 95 || c == 96
+            || c == 124 || c == 126
+        if !token {
+            return false
+        }
+    }
+    true
+}
+
+priv fn http_header_value_valid(value: str) -> bool {
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if (c < 32 && c != 9) || c == 127 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn http_reserved_header(name: str) -> bool {
+    http_eq_ignore_case(name, "host")
+        || http_eq_ignore_case(name, "content-length")
+        || http_eq_ignore_case(name, "connection")
+        || http_eq_ignore_case(name, "transfer-encoding")
+}
+
+// Encode one request. `upload` carries the execute_upload body and
+// its declared length; the request body is then ignored, matching
+// the oracle. GET sends no body. The returned bytes are the whole
+// request; the caller writes them under its own deadline.
+pub fn http_wire_encode(
+    request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
+) -> Vec<u8> fails { HttpError } {
+    let streaming_upload = upload.is_some()
+    if streaming_upload {
+        if request.method != "POST" {
+            fail http_adapter(
+                "Upload streaming only supports POST, got: ${request.method}")
+        }
+    } else if request.method != "GET" && request.method != "POST" {
+        fail http_adapter("Unsupported HTTP method: ${request.method}")
+    }
+    let url = http_url_parse(request.url)?
+    let body: Vec<u8> = match upload {
+        Option.Some(bytes) => {
+            if bytes.len() != upload_length {
+                fail http_adapter(
+                    "upload body length ${bytes.len()} does not match declared ${upload_length}")
+            }
+            bytes.clone()
+        },
+        Option.None => {
+            if request.method == "POST" {
+                match request.body {
+                    Option.Some(bytes) => bytes.clone(),
+                    Option.None => [],
+                }
+            } else {
+                []
+            }
+        },
+    }
+    let head = "${request.method} ${url.target} HTTP/1.1\r\nhost: ${url.host_header}\r\n"
+    for header in request.headers {
+        if http_reserved_header(header.name) {
+            continue
+        }
+        if !http_header_name_valid(header.name) {
+            fail http_adapter("invalid header name: ${header.name}")
+        }
+        if !http_header_value_valid(header.value) {
+            fail http_adapter("invalid header value for: ${header.name}")
+        }
+        head.push("${header.name}: ${header.value}\r\n")
+    }
+    if request.method == "POST" {
+        head.push("content-length: ${body.len()}\r\n")
+    }
+    head.push("connection: close\r\n\r\n")
+    let out = bytes_of_str(head)
+    for byte in body {
+        out.push(byte)
+    }
+    out
+}
+
+pub struct HttpResponseHead {
+    pub status_code: u64,
+    pub headers: Vec<HttpHeader>,
+}
+
+pub fn http_response_head_header(
+    head: HttpResponseHead, name: str,
+) -> Option<str> {
+    for header in head.headers {
+        if http_eq_ignore_case(header.name, name) {
+            return Option.Some(header.value.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn http_status_is_success(status: u64) -> bool {
+    status >= 200 && status < 300
+}
+
+pub fn http_status_is_interim(status: u64) -> bool {
+    status >= 100 && status < 200 && status != 101
+}
+
+priv fn http_trim_ows(text: str) -> str {
+    let start: u64 = 0
+    while start < text.len()
+        && (text.byte(start) == 32 || text.byte(start) == 9) {
+        start += 1
+    }
+    let end = text.len()
+    while end > start
+        && (text.byte(end - 1) == 32 || text.byte(end - 1) == 9) {
+        end -= 1
+    }
+    text[start..end].clone()
+}
+
+priv fn http_find_crlfcrlf(data: [u8]) -> Option<u64> {
+    if data.len() < 4 {
+        return Option.None
+    }
+    let i: u64 = 0
+    while i + 4 <= data.len() {
+        if data[i] == 13 && data[i + 1] == 10
+            && data[i + 2] == 13 && data[i + 3] == 10 {
+            return Option.Some(i)
+        }
+        i += 1
+    }
+    Option.None
+}
+
+pub enum HttpHeadOutcome {
+    NeedMore,
+    Head { head: HttpResponseHead, consumed: u64 },
+}
+
+// Parse a response head from the front of `data`. NeedMore means
+// the terminator has not arrived yet; a head over the cap or a
+// malformed status or header line fails.
+pub fn http_response_head_parse(
+    data: [u8],
+) -> HttpHeadOutcome fails { HttpError } {
+    let end = match http_find_crlfcrlf(data) {
+        Option.Some(end) => end,
+        Option.None => {
+            if data.len() > HTTP_MAX_HEAD_BYTES {
+                fail http_adapter("response head exceeds ${HTTP_MAX_HEAD_BYTES} bytes")
+            }
+            return HttpHeadOutcome.NeedMore
+        },
+    }
+    if end + 4 > HTTP_MAX_HEAD_BYTES {
+        fail http_adapter("response head exceeds ${HTTP_MAX_HEAD_BYTES} bytes")
+    }
+    let text = try {
+        std.text.from_utf8_slice(data[0..end])?
+    } catch {
+        _ => fail http_adapter("response head is not valid UTF-8")
+    }
+    let lines = text.split("\r\n")
+    let status_line = lines[0].clone()
+    // HTTP/1.1 200 OK -- version, three-digit status, reason.
+    if !status_line.starts_with("HTTP/1.") || status_line.len() < 12
+        || status_line.byte(8) != 32 {
+        fail http_adapter("malformed response status line: ${status_line}")
+    }
+    let minor = status_line.byte(7)
+    if minor != 48 && minor != 49 {
+        fail http_adapter("unsupported HTTP version: ${status_line}")
+    }
+    let status: u64 = 0
+    for i in 9..12 {
+        let c = status_line.byte(i)
+        if c < 48 || c > 57 {
+            fail http_adapter("malformed response status line: ${status_line}")
+        }
+        status = status * 10 + (c - 48).to_u64()
+    }
+    if status_line.len() > 12 && status_line.byte(12) != 32 {
+        fail http_adapter("malformed response status line: ${status_line}")
+    }
+    let headers: Vec<HttpHeader> = []
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line.is_empty() {
+            continue
+        }
+        if headers.len() >= HTTP_MAX_HEADERS {
+            fail http_adapter("response has too many headers")
+        }
+        let colon: Option<u64> = Option.None
+        for j in 0..line.len() {
+            if line.byte(j) == 58 {
+                colon = Option.Some(j)
+                break
+            }
+        }
+        let at = match colon {
+            Option.Some(at) => at,
+            Option.None => fail http_adapter("malformed response header: ${line}"),
+        }
+        let name = line[0..at].clone()
+        if !http_header_name_valid(name) {
+            fail http_adapter("malformed response header: ${line}")
+        }
+        let value = http_trim_ows(line[at + 1..line.len()])
+        if !http_header_value_valid(value) {
+            fail http_adapter("malformed response header: ${line}")
+        }
+        headers.push(HttpHeader { name, value })
+    }
+    HttpHeadOutcome.Head {
+        head: HttpResponseHead { status_code: status, headers },
+        consumed: end + 4,
+    }
+}
+
+pub enum HttpBodyFraming {
+    NoBody,
+    Length(u64),
+    Chunked,
+    Close,
+}
+
+pub fn http_body_framing(
+    head: HttpResponseHead,
+) -> HttpBodyFraming fails { HttpError } {
+    let status = head.status_code
+    if status == 204 || status == 304 || http_status_is_interim(status) {
+        return HttpBodyFraming.NoBody
+    }
+    let chunked = false
+    let length: Option<u64> = Option.None
+    for header in head.headers {
+        if http_eq_ignore_case(header.name, "transfer-encoding") {
+            let tokens = http_ascii_lower(header.value).split(",")
+            for token in tokens {
+                if http_trim_ows(token) == "chunked" {
+                    chunked = true
+                }
+            }
+        } else if http_eq_ignore_case(header.name, "content-length") {
+            let pieces = header.value.split(",")
+            for piece in pieces {
+                let text = http_trim_ows(piece)
+                if text.is_empty() {
+                    fail http_adapter("invalid content-length: ${header.value}")
+                }
+                let value: u64 = 0
+                for i in 0..text.len() {
+                    let c = text.byte(i)
+                    if c < 48 || c > 57 {
+                        fail http_adapter("invalid content-length: ${header.value}")
+                    }
+                    if value > (18446744073709551615 - 9) / 10 {
+                        fail http_adapter("invalid content-length: ${header.value}")
+                    }
+                    value = value * 10 + (c - 48).to_u64()
+                }
+                match length {
+                    Option.Some(previous) => {
+                        if previous != value {
+                            fail http_adapter(
+                                "conflicting content-length headers")
+                        }
+                    },
+                    Option.None => length = Option.Some(value),
+                }
+            }
+        }
+    }
+    if chunked {
+        return HttpBodyFraming.Chunked
+    }
+    match length {
+        Option.Some(value) => HttpBodyFraming.Length(value),
+        Option.None => HttpBodyFraming.Close,
+    }
+}
+
+pub struct HttpBodyDecoder {
+    pub framing: HttpBodyFraming,
+    pub cap: u64,
+    pub truncate: bool,
+    pub body: Vec<u8>,
+    pub remaining: u64,
+    pub chunk_left: u64,
+    pub line: Vec<u8>,
+    pub state: u64,
+    pub done: bool,
+}
+
+// Decoder states for chunked framing.
+pub const HTTP_CHUNK_SIZE: u64 = 0
+pub const HTTP_CHUNK_DATA: u64 = 1
+pub const HTTP_CHUNK_CRLF: u64 = 2
+pub const HTTP_CHUNK_TRAILER: u64 = 3
+
+pub fn http_body_decoder_new(
+    head: HttpResponseHead, config: HttpTransportConfig,
+) -> HttpBodyDecoder fails { HttpError } {
+    let framing = http_body_framing(head)?
+    let success = http_status_is_success(head.status_code)
+    let cap = if success {
+        config.max_body_bytes
+    } else if config.max_body_bytes < config.error_body_cap {
+        config.max_body_bytes
+    } else {
+        config.error_body_cap
+    }
+    let remaining = match framing {
+        HttpBodyFraming.Length(value) => value,
+        _ => 0,
+    }
+    let done = match framing {
+        HttpBodyFraming.NoBody => true,
+        HttpBodyFraming.Length(value) => value == 0,
+        _ => false,
+    }
+    HttpBodyDecoder {
+        framing,
+        cap,
+        truncate: !success,
+        body: [],
+        remaining,
+        chunk_left: 0,
+        line: [],
+        state: HTTP_CHUNK_SIZE,
+        done,
+    }
+}
+
+priv fn http_decoder_push(
+    mut decoder: HttpBodyDecoder, data: [u8], from: u64, count: u64,
+) fails { HttpError } {
+    if count == 0 {
+        return
+    }
+    if decoder.body.len() + count > decoder.cap {
+        if !decoder.truncate {
+            fail http_adapter(
+                "response body exceeds ${decoder.cap} bytes")
+        }
+        let room = decoder.cap - decoder.body.len()
+        for i in 0..room {
+            decoder.body.push(data[from + i])
+        }
+        decoder.done = true
+        return
+    }
+    for i in 0..count {
+        decoder.body.push(data[from + i])
+    }
+}
+
+// Feed received bytes. Returns the decoder and how many bytes were
+// consumed; bytes past a complete body are left unconsumed.
+pub fn http_body_decoder_feed(
+    mut decoder: HttpBodyDecoder, data: [u8],
+) -> u64 fails { HttpError } {
+    if decoder.done {
+        return 0
+    }
+    match decoder.framing {
+        HttpBodyFraming.NoBody => 0,
+        HttpBodyFraming.Close => {
+            http_decoder_push(mut decoder, data, 0, data.len())?
+            data.len()
+        },
+        HttpBodyFraming.Length(_) => {
+            let take = if data.len() < decoder.remaining {
+                data.len()
+            } else {
+                decoder.remaining
+            }
+            decoder.remaining -= take
+            http_decoder_push(mut decoder, data, 0, take)?
+            if decoder.remaining == 0 {
+                decoder.done = true
+            }
+            take
+        },
+        HttpBodyFraming.Chunked => http_decoder_feed_chunked(mut decoder, data)?,
+    }
+}
+
+priv fn http_decoder_feed_chunked(
+    mut decoder: HttpBodyDecoder, data: [u8],
+) -> u64 fails { HttpError } {
+    let at: u64 = 0
+    while at < data.len() && !decoder.done {
+        if decoder.state == HTTP_CHUNK_DATA {
+            let take = if data.len() - at < decoder.chunk_left {
+                data.len() - at
+            } else {
+                decoder.chunk_left
+            }
+            decoder.chunk_left -= take
+            http_decoder_push(mut decoder, data, at, take)?
+            at += take
+            if decoder.done {
+                break
+            }
+            if decoder.chunk_left == 0 {
+                decoder.state = HTTP_CHUNK_CRLF
+                decoder.line = []
+            }
+        } else {
+            // Size, CRLF and trailer states read one line at a time.
+            let byte = data[at]
+            at += 1
+            if byte == 10 {
+                let line = decoder.line.clone()
+                decoder.line = []
+                http_decoder_chunk_line(mut decoder, line)?
+            } else {
+                decoder.line.push(byte)
+                if decoder.line.len() > 8192 {
+                    fail http_adapter("chunked framing line too long")
+                }
+            }
+        }
+    }
+    at
+}
+
+priv fn http_decoder_chunk_line(
+    mut decoder: HttpBodyDecoder, line: Vec<u8>,
+) fails { HttpError } {
+    let text = try {
+        std.text.from_utf8_slice(line)?
+    } catch {
+        _ => fail http_adapter("chunked framing line is not valid UTF-8")
+    }
+    let trimmed = if text.ends_with("\r") {
+        text[0..text.len() - 1].clone()
+    } else {
+        text.clone()
+    }
+    if decoder.state == HTTP_CHUNK_CRLF {
+        if !trimmed.is_empty() {
+            fail http_adapter("malformed chunk terminator")
+        }
+        decoder.state = HTTP_CHUNK_SIZE
+        return
+    }
+    if decoder.state == HTTP_CHUNK_TRAILER {
+        if trimmed.is_empty() {
+            decoder.done = true
+        }
+        return
+    }
+    // Chunk size line, extensions after ';' ignored.
+    let size_text = http_trim_ows(trimmed.split(";")[0])
+    if size_text.is_empty() || size_text.len() > 16 {
+        fail http_adapter("invalid chunk size: ${trimmed}")
+    }
+    let value: u64 = 0
+    for i in 0..size_text.len() {
+        let c = size_text.byte(i)
+        let digit = if c >= 48 && c <= 57 {
+            (c - 48).to_u64()
+        } else if c >= 97 && c <= 102 {
+            (c - 87).to_u64()
+        } else if c >= 65 && c <= 70 {
+            (c - 55).to_u64()
+        } else {
+            fail http_adapter("invalid chunk size: ${trimmed}")
+        }
+        value = value * 16 + digit
+    }
+    if value == 0 {
+        decoder.state = HTTP_CHUNK_TRAILER
+    } else {
+        decoder.chunk_left = value
+        decoder.state = HTTP_CHUNK_DATA
+    }
+}
+
+// End of stream: close-delimited bodies complete, length and
+// chunked bodies are truncated. A truncated non-2xx body still
+// returns its partial bytes, matching the oracle best-effort rule.
+pub fn http_body_decoder_eof(
+    mut decoder: HttpBodyDecoder,
+) fails { HttpError } {
+    if decoder.done {
+        return
+    }
+    match decoder.framing {
+        HttpBodyFraming.Close => decoder.done = true,
+        HttpBodyFraming.NoBody => decoder.done = true,
+        _ => {
+            if decoder.truncate {
+                decoder.done = true
+            } else {
+                fail http_adapter("response body truncated by end of stream")
+            }
+        },
+    }
+}
+
+// One request/response exchange as a pure state machine: the live
+// layer writes `outgoing`, feeds received bytes, and reads the
+// outcome. Interim 1xx heads are skipped.
+pub struct HttpExchange {
+    pub outgoing: Vec<u8>,
+    pub head_buffer: Vec<u8>,
+    pub head: Option<HttpResponseHead>,
+    pub decoder: Option<HttpBodyDecoder>,
+    pub config: HttpTransportConfig,
+    pub response: Option<HttpResponse>,
+}
+
+pub fn http_exchange_new(
+    request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
+    config: HttpTransportConfig,
+) -> HttpExchange fails { HttpError } {
+    HttpExchange {
+        outgoing: http_wire_encode(request, upload, upload_length)?,
+        head_buffer: [],
+        head: Option.None,
+        decoder: Option.None,
+        config: config.clone(),
+        response: Option.None,
+    }
+}
+
+priv fn http_exchange_finish(mut exchange: HttpExchange) {
+    match exchange.head {
+        Option.Some(head) => {
+            match exchange.decoder {
+                Option.Some(decoder) => {
+                    if decoder.done {
+                        exchange.response = Option.Some(HttpResponse {
+                            status_code: head.status_code,
+                            body: decoder.body.clone(),
+                        })
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+}
+
+pub fn http_exchange_feed(
+    mut exchange: HttpExchange, data: [u8],
+) fails { HttpError } {
+    if exchange.response.is_some() {
+        return
+    }
+    let rest = data.clone()
+    if exchange.head.is_none() {
+        for byte in data {
+            exchange.head_buffer.push(byte)
+        }
+        match http_response_head_parse(exchange.head_buffer)? {
+            HttpHeadOutcome.NeedMore => return,
+            HttpHeadOutcome.Head { head, consumed } => {
+                rest = exchange.head_buffer.slice(
+                    consumed, exchange.head_buffer.len())
+                exchange.head_buffer = []
+                if http_status_is_interim(head.status_code) {
+                    http_exchange_feed(mut exchange, rest)?
+                    return
+                }
+                exchange.decoder = Option.Some(
+                    http_body_decoder_new(head, exchange.config)?)
+                exchange.head = Option.Some(head)
+            },
+        }
+    }
+    match exchange.decoder {
+        Option.Some(found) => {
+            let decoder = found.clone()
+            let _consumed = http_body_decoder_feed(mut decoder, rest)?
+            exchange.decoder = Option.Some(decoder.clone())
+        },
+        Option.None => {},
+    }
+    http_exchange_finish(mut exchange)
+}
+
+pub fn http_exchange_eof(
+    mut exchange: HttpExchange,
+) fails { HttpError } {
+    if exchange.response.is_some() {
+        return
+    }
+    match exchange.decoder {
+        Option.Some(found) => {
+            let decoder = found.clone()
+            http_body_decoder_eof(mut decoder)?
+            exchange.decoder = Option.Some(decoder.clone())
+            http_exchange_finish(mut exchange)
+        },
+        Option.None => {
+            fail http_adapter("connection closed before response head")
+        },
+    }
+}
+
+// The partial non-2xx response after a read failure, when a head
+// was received; the oracle keeps the status readable that way.
+pub fn http_exchange_partial(exchange: HttpExchange) -> Option<HttpResponse> {
+    match exchange.response {
+        Option.Some(response) => Option.Some(response.clone()),
+        Option.None => {
+            match exchange.head {
+                Option.Some(head) => {
+                    if http_status_is_success(head.status_code) {
+                        return Option.None
+                    }
+                    match exchange.decoder {
+                        Option.Some(decoder) => Option.Some(HttpResponse {
+                            status_code: head.status_code,
+                            body: decoder.body.clone(),
+                        }),
+                        Option.None => Option.None,
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+    }
+}
