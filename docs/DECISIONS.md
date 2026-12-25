@@ -3087,3 +3087,20 @@ Parcel 11 slice 11am sealed at 14 appended checks
 encoder/decoder shells; silence settles inactive and
 speech after silence decodes in candidate tests.
 Sample-exact PCM and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11an declared: MLow PCM quality
+
+Slice 11an appends to parcel 11 after the 11am seal (3929
+checks, P11-0001..P11-3929), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is decoder PCM quality against
+the oracle reference decode, with the oracle harness
+thresholds:
+- Captured frame decode correlates with the reference
+  segment above 0.55 at the best small delay.
+- RMS stays within the oracle 0.4..2.2 reference band.
+
+Declared out, honestly: sample-exact PCM (the oracle
+harness itself is correlation-based) and live-call proof.
+This slice does not close parcel 11.
