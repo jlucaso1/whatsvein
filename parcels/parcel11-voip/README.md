@@ -66,3 +66,17 @@ Std only. No dependencies.
 - `effects.blood` - transaction-id and media-backend service
   effects with memory layers.
 - `parcel11_tests.blood` - candidate tests.
+
+VoIP codec core, slice 11e: MLow TOC, SplitRed/multiframe
+framing, the complete Opus/CELT range coder, MLow
+decoder/encoder state decisions, VAD hangover, and the
+foreign-Opus configuration seam as a service effect. The MLow
+analysis/synthesis body and libopus stay out; the sealed
+coverage names the remaining oracle lines.
+- `mlow_toc.blood` - smpl TOC parse, frame routing decision.
+- `mlow_framing.blood` - SplitRed depack, multiframe split.
+- `range_decoder.blood` / `range_encoder.blood` - ec_dec/ec_enc.
+- `mlow_codec.blood` - decoder state, concealment, VAD hangover,
+  encoder validation and TOC selection.
+- `opus_foreign.blood` - libopus setup the oracle requests,
+  error mapping, foreign codec effect with memory layer.

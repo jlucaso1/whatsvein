@@ -1453,3 +1453,24 @@ bit-exact MLow encode/decode of real frames. That remainder is
 the bulk of the 24,288 oracle lines; the sealed coverage names
 it file by file with line counts. This slice is a real codec
 core, not a complete codec, and does not close parcel 11.
+
+## 2026-12-24 Parcel 11 slice 11e sealed: 403 checks appended
+
+Slice 11e is sealed append-only after P11-0989: 403 checks
+(P11-0990..P11-1392, parcel total 1392), computed by
+`contract/sealed/parcel11/oracle/seal_11e.py` from
+`models_11e.py` independently of the candidate; the first 989
+check entries are byte-identical to the integrated seal.
+Delivered: MLow TOC for all 256 bytes, frame routing and
+operating-point decisions, SplitRed and multiframe framing,
+the complete range coder bit-exact on mixed scripts, decoder
+state/concealment/report transcript, VAD hangover and encoder
+TOC selection, and the foreign-Opus configuration seam as a
+service effect with a memory layer. Seven new Blood files,
+all under 800 lines, zero dependencies.
+Declared out, not a complete codec: the MLow
+analysis/synthesis body (bit-exact encode/decode of real
+frames) and libopus, which is platform-supplied in the oracle
+too. The sealed coverage names the remaining oracle lines by
+file (MLow tree 24,288 lines including tests and generated
+tables; the uncovered body is the bulk of it).

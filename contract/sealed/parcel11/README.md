@@ -45,3 +45,16 @@ Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`. Blood
   also lists `MANIFEST.json`.
 Pass needs every sealed check plus candidate `blood check`
 and `blood test` in the verifier overlay.
+
+# Sealed contract parcel 11 slice 11e
+
+Append-only after P11-0989. Opus/MLow codec core: MLow TOC,
+SplitRed and multiframe framing, the complete range coder,
+decoder/encoder state decisions, VAD hangover, and the
+foreign-Opus configuration seam. The MLow analysis/synthesis
+body and libopus stay out; see `coverage.md` for the
+remaining oracle lines by file.
+- `fixtures/voip11e.json` - appended cases computed by
+  `oracle/seal_11e.py` from `oracle/models_11e.py`.
+- `checks/run_11e.py` - sealed runner for the appended checks;
+  `checks/run_checks.py` dispatches 11a, 11b and 11e.

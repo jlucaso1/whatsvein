@@ -76,3 +76,61 @@ codecs, real sockets, timers and tasks.
   order; supersession records a local close.
 - Fixtures are computed by `oracle/seal_11b.py` independently
   of the candidate; the Rust oracle was not executed.
+
+# Parcel 11 slice 11e coverage
+
+Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Append-only after P11-0989 (11a 445 + 11b 544). This slice
+does not close parcel 11 and is not a complete codec.
+
+## Covered
+
+| Oracle file | Lines | Status |
+|---|---:|---|
+| `wacore/src/voip/mlow/toc.rs` | 184 | C: smpl TOC parse, CELT-escape duration. |
+| `wacore/src/voip/mlow/red.rs` | 154 | C: SplitRed depacketization, typed errors. |
+| `wacore/src/voip/mlow/multiframe.rs` | 316 | C: envelope detection and split, typed errors. |
+| `wacore/src/voip/mlow/rangecoder.rs` | 879 | C: complete ec_enc/ec_dec, every primitive, bit-exact vectors. |
+| `wacore/src/voip/mlow/decoder.rs` | 1514 | P: routing, operating-point guard, SID/off-point/concealment sizing, endpoint check, report/counters/reset, redundancy. Active-body decode out. |
+| `wacore/src/voip/mlow/encode.rs` | 1071 | P: frame-length validation, error taxonomy, sanitize/normalize, TOC selection, pulse geometry. Analysis and entropy symbol order out. |
+| `wacore/src/voip/mlow/smpl_vad.rs` | 627 | P: threshold and DTX hangover packet decision. Filterbank/noise tracking out. |
+| `src/voip/audio.rs` | 367 | P: libopus construction parameters, validation, concealment, error mapping, foreign seam as effect. libopus out, as in the oracle. |
+
+## Out, declared (the remaining MLow body)
+
+Bit-exact MLow encode/decode of real frames is NOT delivered.
+The oracle MLow tree is 24,288 lines including tests and
+generated tables; the uncovered body is the bulk of it:
+`smpl_celp.rs` 2548, `tables.generated.rs` 2158,
+`analysis.rs` 1856, `smpl_perc.rs` 1642, `smpl_pitch_enc.rs`
+1309, `smpl_lpc.rs` 879, `smpl_celpdec.rs` 822,
+`smpl_lsf_seed.rs` 763, `smpl_gennoise.rs` 758,
+`smpl_lsf_quant.rs` 685, `smpl_cc_tables.rs` 662,
+`smpl_synth.rs` 614, `smpl_harmcomb.rs` 541,
+`smpl_harm_postfilter.rs` 485, `smpl_signal_mode.rs` 381,
+`smpl_mem.rs` 297, `smpl_pulse.rs` 280, `smpl_pitch.rs` 271,
+`golden.rs` 253, `smpl_pitch_seed.rs` 249,
+`quality_metrics.rs` 218, `param_decode_match.rs` 218,
+`smpl_decode.rs` 204, `smpl_gains.rs` 137, `smpl_nrgres.rs`
+133, `smpl_tables_blob.rs` 119, `params.rs` 66, `mod.rs` 54,
+plus the uncovered parts of `decoder.rs`/`encode.rs`/
+`smpl_vad.rs` above and test-only files
+(`quality_tests.rs` 897, `fixture.rs` 22,
+`silk_lsf_cos_tab.rs` 22). Standard Opus encode/decode is
+libopus in the oracle and stays platform-supplied here; no
+SILK/CELT synthesis is claimed. No live call proof.
+
+## Divergences
+
+- Codec state is explicit values mutated through `mut`, where
+  the oracle mutates in place; observable routing, counters
+  and bytes are the sealed contract.
+- Range-coder 32-bit fields ride in u64 masked to 32 bits;
+  CDF tables are u64 entries instead of u16.
+- The active-body outcome (endpoint, range error) is an
+  explicit input, since the body that produces it is out.
+- PCM is f64 where the oracle uses f32; sealed conversion
+  vectors use exactly representable values.
+- Fixtures are computed by `oracle/seal_11e.py` from
+  `oracle/models_11e.py` independently of the candidate; the
+  Rust oracle was read, not executed, for this slice.
