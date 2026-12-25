@@ -948,3 +948,31 @@ load, bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11ac.py` from
   `oracle/models_11ac.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ad coverage (appended after P11-3775)
+
+14 checks appended (P11-3776..P11-3789); parcel 11 total
+3789. Analysis tier 2: frame context.
+
+| Area | Coverage |
+|---|---|
+| Perc corrs/ltp buf | C: intf 0 and last-frame, with/without pitch history. |
+| Run CELP | C: unvoiced, voiced lags, quiet residual. |
+| Decision/replay | C: lag contour, clamp at 320, predictor replay. |
+| Quantize/commit | C: plain UV and conditional voiced quantization, silent and voiced commit. |
+
+## Out, declared
+
+Voiced/unvoiced candidates, analyze internal/frame,
+orchestration, blob load, bit-exact real frames.
+
+## Divergences
+
+- Table bundles (synth selection, LSF codebook, CC,
+  CELP, pitch seed) are explicit inputs. Float paths
+  ride in f64 where the oracle uses f32, so sealed
+  float checks carry the named tolerance ANALYSIS_TOL
+  (1e-9); indices, counts and symbols are exact.
+- Fixtures are computed by `oracle/seal_11ad.py` from
+  `oracle/models_11ad.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

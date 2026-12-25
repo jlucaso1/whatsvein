@@ -321,3 +321,13 @@ and analyze entry points stay out; see `coverage.md`.
 - `checks/run_11ac.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11ac.
+# Sealed contract parcel 11 slice 11ad
+
+Append-only after P11-3775. MLow analysis frame context
+(analysis.rs tier 2). Candidates and analyze entry
+points stay out; see `coverage.md`.
+- `fixtures/voip11ad.json` - appended cases computed by
+  `oracle/seal_11ad.py` from `oracle/models_11ad.py`.
+- `checks/run_11ad.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ad.

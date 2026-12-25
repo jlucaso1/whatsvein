@@ -299,3 +299,10 @@ entry points stay out; the sealed coverage names it.
   VoicedDecision shapes, autocorr, pulse params,
   rate-control gains, silent candidate, residual,
   LSF interpolation search, perc weighting.
+VoIP codec body, slice 11ad: MLow analysis frame
+context. Candidates and analyze entry points stay out;
+the sealed coverage names it.
+- `mlow_analysis_frame.blood` - CelpFrameCtx,
+  run_celp_subframes, compute_perc_corrs, build_ltp_buf,
+  voiced decision, pitch replay, front-end quantize,
+  candidate commit.
