@@ -1471,3 +1471,64 @@ collections and record counts over a positive allowance.
 Pagination yields pages 1 to 500. Recovery is eligible only
 for snapshot MAC mismatch or missing outside critical block,
 and a rollout value of `0` or case-insensitive `false` refuses.
+
+## Slice 10h: cipher operations, prekey bundles, reporting tokens, padding
+
+Cipher operations model the libsignal protocol adapter over
+explicit state and engine outcomes; the engine stays parcels 3
+and 6 behind a `SignalCipher` service effect with a scripted
+memory layer. Serialized ciphertexts validate the version nibble
+(legacy below 3, pairwise above 4 and group above 3 refused) and
+the trailer length. Process-bundle refuses the PQ ratchet,
+untrusted identities and short signatures, maps engine
+authentication to signature failure, requires PQ identity
+recovery for Kyber bundles, and yields session version 4 with
+Kyber, else 3. Pairwise encrypt requires session and remote
+identity, trust, and the guard, reserves the sender index when
+it reaches the reserved index, and reports the pending-prekey
+flag. Decrypt dispatch routes whisper and prekey, refuses
+sender-key and the PQ ratchet; owned messages are consumed only
+on success. Signal decrypt falls back to archived sessions and
+surfaces pending identity changes only when the stored change
+is unchanged and the identity matches. Prekey decrypt reports
+consumed classic and used Kyber ids only for new sessions,
+retires non-last-resort Kyber keys only with atomic retirement,
+and archives a differing current session. Sender-key
+distribution re-export of an already-sending, ungated chain
+does not store; group encrypt reserves a 64-counter ceiling
+when the iteration reaches it, unless waived; group decrypt
+selects the chain by id and maps authentication to signature
+failure and a missing key to missing state.
+
+Prekey bundles validate the 64-byte signature and Kyber id,
+public-key and signature lengths. Digests are SHA-1 over
+identity, signed prekey, signature and classic publics, and
+SHA-256 with the Kyber last-resort pair and one-time publics
+appended. Record public-key extraction validates the whole
+protobuf framing and takes the last publicKey field. Fetch and
+upload requests build the oracle node shapes with 3-byte ids.
+The fetch-response parse requires `<list>`, skips malformed
+bundles and unnamed users, narrows rejected-device error codes
+to u16, normalizes `:device` PN/LID users, authenticates
+primaries first from explicit signature outcomes, and requires
+companion device identity with an explicit ADV outcome and
+account-identity fallback. A malformed Kyber entry leaves a
+classic bundle.
+
+Reporting tokens derive the key by HKDF-SHA256 over
+stanza, sender, remote and `Report Token`, extract whitelisted
+protobuf fields in ascending field order with nested re-framing
+and a recursion limit of 100, fail the whole extraction on
+malformed wire, exclude reaction, encrypted-reaction,
+poll-update and keep-in-chat messages, and truncate
+HMAC-SHA256 to 16 bytes. Generation uses a valid existing
+secret or the fallback, builds the `<reporting>` node at
+version 2, and splices the context info carrying secret and
+version.
+
+Plaintext padding is uniform 1..=16 from the low nibble of a
+random byte; unpadding bypasses version 3 and otherwise
+validates the pad length and bytes. Sender-key distribution
+wrappers, context splices, the DM recipient/own-device pair
+and own-device DeviceSentMessage framing are byte-exact over
+pre-encoded content.

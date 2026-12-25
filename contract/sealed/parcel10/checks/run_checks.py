@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10g.
+"""Sealed-check runner for parcel 10 slices 10a through 10h.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -22,6 +22,7 @@ from gen_10d import gen_10d  # noqa: E402
 from gen_10e import gen_10e  # noqa: E402
 from gen_10f import gen_10f  # noqa: E402
 from gen_10g import gen_10g  # noqa: E402
+from gen_10h import gen_10h  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -34,6 +35,16 @@ priv fn fx_fill32(byte: u8) -> [u8; 32] {{
     let i: u64 = 0
     while i < 32 {{
         out[i] = byte
+        i += 1
+    }}
+    out
+}}
+
+priv fn fx_repeat(byte: u8, count: u64) -> Vec<u8> {{
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < count {{
+        out.push(byte)
         i += 1
     }}
     out
@@ -173,6 +184,7 @@ class Fixtures:
         self.e10 = json.loads((contract / "fixtures/encrypt_stanza_ab_payload.json").read_text())
         self.mtpwh = json.loads((contract / "fixtures/mobile_token_primary_wire_history.json").read_text())
         self.mfe = json.loads((contract / "fixtures/media_flush_engines.json").read_text())
+        self.cpr = json.loads((contract / "fixtures/cipher_prekey_reporting.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -204,6 +216,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10f(fx.mtpwh, check)
     if kind.startswith(("10g.", "invariant.10g.")):
         return gen_10g(fx.mfe, check)
+    if kind.startswith(("10h.", "invariant.10h.")):
+        return gen_10h(fx.cpr, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

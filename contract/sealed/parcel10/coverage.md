@@ -154,3 +154,26 @@ typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
 are an ordered list where the oracle uses a map (replacement by
 exact name); upload progress JSON extraction reads the three
 string fields only.
+
+## Slice 10h covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/libsignal/src/protocol/operations.rs` | P: process-bundle, pairwise encrypt, decrypt dispatch/owned, signal and prekey decrypt, sender-key distribution, group encrypt/decrypt as admission and selection plans over explicit state and engine outcomes, plus the `SignalCipher` service effect with a scripted memory layer. Engine cryptography stays parcels 3 and 6. |
+| `wacore/libsignal/src/protocol/messages.rs`, `error.rs`, `protocol.rs` | P: ciphertext types, serialized version/trailer validation over explicit decode outcomes, error taxonomy and messages, engine-error mapping, identity change, direction, PQ-ratchet and reservation constants. Wire view decode stays parcel 3. |
+| `wacore/src/send/encrypt.rs` | P: encrypt-one enc-type classification and group entry expectation. Fan-out preparation landed in slice 10e. |
+| `wacore/src/prekeys.rs` | P: bundle digests (SHA-1 and PQ SHA-256), prekey-record public-key extraction, fetch/upload node building, fetch-response parse with rejected devices, `:device` normalization, primary identity pre-pass and companion device-identity requirement. Signed-prekey signature verification and ADV certificate validation are explicit outcomes; the account key extracted from the blob is an explicit input. |
+| `wacore/libsignal/src/protocol/records.rs` bundle | P: bundle record validation, Kyber attach/without, account identity, identity snapshot. |
+| `wacore/src/iq/prekeys.rs` Kyber node | P: Kyber node build/parse and `<pqkey>`/`<pq>` bundle lookup. IQ specs landed in parcel 8. |
+| `wacore/src/reporting_token.rs` | C over encoded message bytes: whitelist tree, HKDF info/key, extraction with stable order and recursion limit, should-include over the proto field-presence model, token calculate/generate, reporting node, context splice, secret extraction. Live secret generation needs `std.sys.Random`; the explicit form takes a fallback secret. |
+| `wacore/src/messages.rs` padding | P: pad/unpad with version-3 bypass, encode-and-pad over pre-encoded content, SKDM wrapper, context splice padding, DM recipient/own-device pair, own-device wire framing. Typed proto encode/decode stays out. |
+
+Slice 10h divergences: engine, signature-verification and ADV
+outcomes are explicit inputs where the oracle calls parcels 3/6 and
+the ADV validator; bundles and rejected devices keep input order
+where the oracle collects a hash map (duplicate bundle JIDs replace
+in place); the memory cipher layer replays scripted outcomes and
+records calls; plaintext dispatch returns a route name where the
+oracle has no plaintext ciphertext variant; reporting secret
+extraction merges repeated context fields over encoded bytes where
+the oracle reads the decoded proto.

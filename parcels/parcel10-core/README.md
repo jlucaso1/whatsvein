@@ -6,7 +6,7 @@ history-sync and media pure models, encryption and stanza
 preparation, AB props and client-payload assembly, mobile token,
 primary and registration-wire, history extraction, media HTTP and
 crypto, and the signal-flush, session and sync engines, slices 10a
-through 10g of the core parcel:
+through 10h of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -118,3 +118,19 @@ the connection lifecycle state machine), `exchange_retry.blood`
 retry budget, bootstrap word, disposition, recovery, pagination).
 Real HTTP transport, sockets, timers, and client orchestration stay
 host-side.
+
+Slice 10h adds libsignal cipher operations, prekey bundle
+processing, reporting tokens and plaintext padding pure models:
+`signal_error.blood` (protocol error taxonomy, identity change,
+engine-error mapping), `signal_cipher.blood` (serialized
+ciphertext validation, process-bundle/encrypt/decrypt/distribution
+and group plans over explicit outcomes, `SignalCipher` service
+effect with a scripted memory layer), `prekey_bundle.blood` and
+`prekey_nodes.blood` (bundle record validation, digests, record
+public-key extraction, fetch/upload nodes, fetch-response parse
+with explicit signature and ADV outcomes), `reporting_token.blood`
+(whitelist extraction, HKDF key, token generation, reporting
+node), and `plaintext_padding.blood` (pad/unpad, SKDM wrapper,
+context splice, DM plaintext pair). Engine cryptography stays in
+parcels 3 and 6 behind the service effect; ADV validation, proto
+decode and client orchestration stay out.

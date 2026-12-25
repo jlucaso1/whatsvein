@@ -771,3 +771,26 @@ envelope encryption, response JSON parsing, typed history-sync
 decode, real HTTP transport, mediaconn refresh, signal-cache
 checkout and eviction, and client orchestration around these
 operations.
+
+Slice 10h is sealed at 363 new checks (2246 parcel 10 checks total
+with slices 10a to 10g, append-only after P10-1883; the first 1883
+checks are unchanged) and the verifier passes: candidate
+`blood check` and `blood test` (50 tests) plus 2246 of 2246 sealed
+checks, 63 Blood files, 25046 lines, every file under 800 lines.
+Fixtures were computed independently in `oracle/seal_10h.py`; the
+Rust oracle was read, not executed, for this slice. A few
+hand-transcribed expectations were corrected during sealing
+(ciphertext trailer boundary lengths); the candidate follows the
+oracle in each case. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`: engine, signature and ADV
+outcomes are explicit inputs, bundle order is input order,
+plaintext dispatch returns a route name, and reporting secret
+extraction merges repeated context fields over encoded bytes.
+Parcel 10 stays open: device resolution, proto decode, ADV
+signing, DH/AEAD exchange, envelope encryption, response JSON
+parsing, typed history-sync decode, real HTTP transport,
+mediaconn refresh, signal-cache checkout and eviction, and
+client orchestration around these operations are later slices.
+Integration reseals in order `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`,
+then `oracle/seal_10h.py`.
