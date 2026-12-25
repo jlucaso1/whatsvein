@@ -1,0 +1,415 @@
+namespace parcel11_voip
+
+// MLow encoder entropy and shell (slice 11ag):
+// encode.rs production code. LSF/pulses/gains/pitch
+// entropy writers (HR pitch path), frame assembly over
+// explicit table bundles, and the MlowEncoder shell
+// with validation, sanitize/clamp and i16 entry.
+// Decoder orchestration and blob load stay out. Bytes
+// and indices are exact.
+
+pub const SMPL_ENCODE_FRAME_SAMPS: u64 = 960
+
+pub struct SmplEncodeTables {
+    pub analysis: SmplAnalysisTables,
+    pub lsf: SmplLsfTables,
+    pub cc: SmplCcTables,
+}
+
+pub fn smpl_encode_smpl_lsf(
+    mut enc: RangeEncoder,
+    t: SmplLsfTables,
+    mut st: SmplLsfState,
+    config: u64,
+    intf: u64,
+    lsf: SmplLsfParams,
+    coded_as_active_voice: bool) {
+    let sel: u64 = 0
+    if intf == 0 {
+        sel = 0
+    } else if st.prev_stage1 != 0 {
+        sel = 2
+    } else {
+        sel = 1
+    }
+    if coded_as_active_voice {
+        range_encoder_encode_cdf(
+            mut enc, lsf.stage1, t.lsf_sel[sel].clone())
+    }
+    let m = intf != 0 && lsf.stage1 == st.prev_stage1
+    if !m {
+        st.prev_gain_idx = -1
+        st.prev_filt_idx = -1
+        st.prev_lag = -1
+        st.prev_frac_lag = -1
+        st.prev_lagblk = -1
+        st.prev_lagidx = -1
+    }
+    st.prev_stage1 = lsf.stage1
+    let grid_cdf: Vec<u64> = []
+    if m {
+        if lsf.stage1 != 0 {
+            grid_cdf = t.match1.clone()
+        } else {
+            grid_cdf = t.match1_alt.clone()
+        }
+    } else if lsf.stage1 != 0 {
+        grid_cdf = t.match0_alt.clone()
+    } else {
+        grid_cdf = t.match0.clone()
+    }
+    range_encoder_encode_cdf(mut enc, lsf.grid, grid_cdf)
+    st.prev_match = m
+    st.have_prev = true
+    for k in 0..16 {
+        let cdf = t.stage2[lsf.stage1.to_u64()][config][
+            lsf.grid.to_u64()][k].clone()
+        range_encoder_encode_cdf(
+            mut enc, lsf.stage2[k], cdf)
+    }
+    if coded_as_active_voice {
+        range_encoder_encode_cdf(
+            mut enc, lsf.extra, t.extra.clone())
+    }
+}
+
+priv fn enc_tri_t(k: u64, length: u64) -> u64 {
+    let a = ((k + 2) * (length + 1)) & 4294967295
+    let b = (((k + 4294967295) & 4294967295)
+        * ((k + 131070) & 4294967295) >> 1)
+        & 4294967295
+    ((a + 4294967296 - b) & 4294967295) & 65535
+}
+
+pub fn smpl_encode_split_3537(
+    mut enc: RangeEncoder,
+    cc: SmplCcTables,
+    count: i64,
+    granularity: i64,
+    s0: i64) {
+    let lo = count
+    if granularity < lo {
+        lo = granularity
+    }
+    let min_split = count - granularity
+    if min_split < 0 {
+        min_split = 0
+    }
+    if lo < min_split || min_split == lo {
+        return
+    }
+    let n = ((lo - min_split) + 2).to_u64()
+    range_encoder_encode_cdf_window(
+        mut enc, s0 - min_split,
+        smpl_cc_split_cmf(cc, count),
+        min_split.to_u64(), n)
+}
+
+pub fn smpl_encode_smpl_pulses(
+    mut enc: RangeEncoder,
+    cc: SmplCcTables,
+    p2: i64,
+    p3: i64,
+    p4: i64,
+    p6: i64,
+    s1: i64,
+    pp: SmplPulseParams) {
+    let idx = p4 + s1
+    let b_byte = smpl_mem8_static(
+        (0xe8990 + (p6 * 3 + idx).to_u64())
+            & 4294967295).to_i64()
+    let frame_len4k = b_byte * p2 / 320
+    let subfr_len16 = frame_len4k / p3
+    let total = pp.total
+    let length = frame_len4k.to_u64() & 4294967295
+    let ft = enc_tri_t(length, length)
+    if ft == 0 {
+        ft = 1
+    }
+    let fl: u64 = 0
+    if total > 0 {
+        fl = enc_tri_t((total - 1).to_u64(), length)
+    }
+    let fh = enc_tri_t(total.to_u64(), length)
+    range_encoder_encode(mut enc, fl, fh, ft)
+    if total == 0 {
+        return
+    }
+    let final_sum = pp.subfr[0] + pp.subfr[1]
+    let init_sum = total - subfr_len16 * 2
+    if init_sum < 0 {
+        init_sum = 0
+    }
+    let lo = total - 80
+    if lo < 0 {
+        lo = 0
+    }
+    if init_sum < lo {
+        return
+    }
+    let hi_bound = total - lo
+    if init_sum < hi_bound {
+        let n = ((hi_bound - init_sum) + 2).to_u64()
+        range_encoder_encode_cdf_window(
+            mut enc, final_sum - init_sum,
+            smpl_cc_split_cmf(cc.clone(), total),
+            (init_sum - lo).to_u64(), n)
+    }
+    if final_sum > 0 {
+        smpl_encode_split_3537(
+            mut enc, cc.clone(), final_sum, subfr_len16,
+            pp.subfr[0])
+    }
+    if final_sum < total {
+        smpl_encode_split_3537(
+            mut enc, cc.clone(), total - final_sum,
+            subfr_len16, pp.subfr[2])
+    }
+    let pos_per = p2 / p3
+    let mag_idx: u64 = 0
+    for subfr in 0..p3.to_u64() {
+        let cnt = pp.subfr[subfr]
+        if cnt > 0 {
+            let pos = pos_per
+            let c = cnt
+            for k in 0..cnt.to_u64() {
+                let oct = (pos + 7) / 8
+                let bucket = smpl_cc_runlen(
+                    cc.clone(), oct)
+                let start = (bucket.max_samples - pos)
+                    .to_u64()
+                let m = pp.mag_runs[mag_idx]
+                mag_idx += 1
+                range_encoder_encode_cdf_window(
+                    mut enc, m,
+                    smpl_cc_runlen_cmf(bucket, c),
+                    start, (pos + 1).to_u64())
+                if m > 0 || k == 0 {
+                    pos -= m
+                }
+                c -= 1
+            }
+        }
+    }
+    for rs in pp.sign_syms.clone() {
+        range_encoder_encode_raw_symbol(
+            mut enc, rs.sym, rs.nbits)
+    }
+}
+
+pub fn smpl_encode_smpl_gains(
+    mut enc: RangeEncoder,
+    cc: SmplCcTables,
+    p3: i64,
+    subfr_counts: Vec<i64>,
+    gp: SmplGainParams) {
+    range_encoder_encode_cdf(
+        mut enc, gp.gain_main, cc.nrgres_gain4.clone())
+    range_encoder_encode_cdf(
+        mut enc, gp.gain_delta, cc.nrgres_shape4.clone())
+    let off6 = p3 * gp.gain_delta
+    let base7 = gp.gain_main * smpl_cc_nrg_step(cc.clone(), 2)
+        - 1392640
+    let gain_q: Vec<i64> = []
+    for sf in 0..p3.to_u64() {
+        let cbv = smpl_cc_gain_recon(
+            cc.clone(), p3 == 4, sf.to_i64() + off6)
+        gain_q.push(base7 + (cbv << 4))
+    }
+    for sf in 0..p3.to_u64() {
+        let cnt = subfr_counts[sf]
+        if cnt > 0 {
+            let bucket: u64 = 3
+            if cnt < 30 {
+                bucket = ((cnt & 65535) / 10).to_u64()
+            }
+            let g = (gain_q[sf] + 8192) >> 14
+            if g < -85 {
+                g = -85
+            }
+            let neg_part = (g >> 31) & g
+            let min_offset = (-neg_part).to_u64()
+            range_encoder_encode_cdf(
+                mut enc, gp.nrg_res[sf],
+                smpl_cc_fcbg_offset(
+                    cc.clone(), 2, bucket, min_offset))
+        }
+    }
+}
+
+pub fn smpl_encode_smpl_pitch(
+    mut enc: RangeEncoder,
+    cc: SmplCcTables,
+    pitch_tbl: SmplPitchSeedTables,
+    mut st: SmplLsfState,
+    p3: i64,
+    subfr_counts: Vec<i64>,
+    pp: SmplPitchParams) {
+    let gain_accum: i64 = 0
+    let n = p3
+    if n > 4 {
+        n = 4
+    }
+    for sf in 0..n.to_u64() {
+        let gi = pp.gain_idx[sf]
+        range_encoder_encode_cdf(
+            mut enc, gi,
+            smpl_cc_acbgain_row(
+                cc.clone(), st.prev_gain_idx))
+        st.prev_gain_idx = gi
+        let w = smpl_cc_acbgain_weights(cc.clone(), gi)
+        gain_accum += w[0] + 2 * w[1]
+        if subfr_counts[sf] > 0 {
+            let fi = pp.filt_idx[sf]
+            if st.prev_filt_idx == -1 {
+                range_encoder_encode_cdf(
+                    mut enc, fi, cc.fcbgains_v.clone())
+            } else {
+                range_encoder_encode_cdf(
+                    mut enc, fi,
+                    smpl_cc_fcbgain_v_delta(
+                        cc.clone(), st.prev_filt_idx))
+            }
+            st.prev_filt_idx = fi
+        }
+    }
+    let avg_gain = gain_accum / p3
+    let mode: u64 = 2
+    if avg_gain < 10007 {
+        mode = 0
+    } else if avg_gain < 14085 {
+        mode = 1
+    }
+    smpl_pitch_encode_lags_wire(
+        pitch_tbl.clone(), mut enc, pp.blockseg_idx,
+        pp.laginds.clone(), st.prev_lagblk,
+        st.prev_lagidx, mode)
+    let pred = smpl_pitch_lags_predictor_after(
+        pitch_tbl, pp.blockseg_idx, pp.laginds.clone())
+    st.prev_lagblk = pred[0]
+    st.prev_lagidx = pred[1]
+}
+
+pub struct SmplEncodeOutcome {
+    pub bytes: Vec<u8>,
+    pub error: str,
+    pub expected: u64,
+    pub got: u64,
+}
+
+pub fn smpl_encode_smpl_frame(
+    tbl: SmplEncodeTables,
+    fp: SmplFrameParams) -> SmplEncodeOutcome {
+    let enc = range_encoder_new(
+        1 + SMPL_ENCODE_BUF_BYTES)
+    let p4: i64 = 0
+    if fp.coded_as_active_voice {
+        p4 = 1
+    }
+    let st = smpl_lsf_state_default()
+    for f in 0..3 {
+        let ip = fp.internal[f].clone()
+        smpl_encode_smpl_lsf(
+            mut enc, tbl.lsf.clone(), mut st, fp.config,
+            f, ip.lsf.clone(), fp.coded_as_active_voice)
+        smpl_encode_smpl_pulses(
+            mut enc, tbl.cc.clone(), 320, 4, p4,
+            fp.config.to_i64(), ip.lsf.stage1,
+            ip.pulses.clone())
+        if ip.lsf.stage1 == 1 {
+            smpl_encode_smpl_pitch(
+                mut enc, tbl.cc.clone(),
+                tbl.analysis.pitch.clone(), mut st, 4,
+                ip.pulses.subfr.clone(), ip.pitch.clone())
+        } else {
+            smpl_encode_smpl_gains(
+                mut enc, tbl.cc.clone(), 4,
+                ip.pulses.subfr.clone(), ip.gains.clone())
+        }
+    }
+    range_encoder_done(mut enc)
+    if range_encoder_err(enc.clone()) != 0 {
+        return SmplEncodeOutcome {
+            bytes: [],
+            error: "buffer_overflow",
+            expected: 0,
+            got: 0,
+        }
+    }
+    let n = range_encoder_consumed_len(enc.clone())
+    let body = range_encoder_bytes(enc)
+    let out: Vec<u8> = [fp.toc]
+    for i in 0..n {
+        out.push(body[i])
+    }
+    SmplEncodeOutcome {
+        bytes: out,
+        error: "",
+        expected: 0,
+        got: 0,
+    }
+}
+
+pub struct MlowEncoder {
+    pub state: SmplEncoderState,
+}
+
+pub fn mlow_encoder_new() -> MlowEncoder {
+    MlowEncoder {
+        state: smpl_encoder_state_new(),
+    }
+}
+
+pub fn mlow_encoder_reset(mut enc: MlowEncoder) {
+    enc.state = smpl_encoder_state_new()
+}
+
+pub fn mlow_encoder_encode(
+    tbl: SmplEncodeTables,
+    mut enc: MlowEncoder,
+    pcm: Vec<f64>) -> SmplEncodeOutcome {
+    if pcm.len() != SMPL_ENCODE_FRAME_SAMPS {
+        return SmplEncodeOutcome {
+            bytes: [],
+            error: "frame_length",
+            expected: SMPL_ENCODE_FRAME_SAMPS,
+            got: pcm.len(),
+        }
+    }
+    let clean: Vec<f64> = []
+    for s in pcm.clone() {
+        if s != s {
+            clean.push(0.0)
+        } else if s < -1.0 {
+            clean.push(-1.0)
+        } else if s > 1.0 {
+            clean.push(1.0)
+        } else {
+            clean.push(s)
+        }
+    }
+    let fp = smpl_analyze_frame_st(
+        tbl.analysis.clone(), mut enc.state, clean)
+    smpl_encode_smpl_frame(tbl, fp)
+}
+
+pub fn mlow_encoder_encode_i16(
+    tbl: SmplEncodeTables,
+    mut enc: MlowEncoder,
+    pcm: Vec<i64>) -> SmplEncodeOutcome {
+    if pcm.len() != SMPL_ENCODE_FRAME_SAMPS {
+        return SmplEncodeOutcome {
+            bytes: [],
+            error: "frame_length",
+            expected: SMPL_ENCODE_FRAME_SAMPS,
+            got: pcm.len(),
+        }
+    }
+    let clean: Vec<f64> = []
+    for s in pcm.clone() {
+        clean.push(s.to_f64() / 32768.0)
+    }
+    let fp = smpl_analyze_frame_st(
+        tbl.analysis.clone(), mut enc.state, clean)
+    smpl_encode_smpl_frame(tbl, fp)
+}
