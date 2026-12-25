@@ -1,0 +1,725 @@
+namespace parcel10_core
+
+// Client lifecycle pure decisions: reports, reachability, connect
+// refusal, run-loop steps, connection-end classification and the
+// ordered teardown plans. Sockets, tasks and timers stay host-side;
+// readings are explicit inputs.
+
+pub const TRANSPORT_CLOSE_TIMEOUT_MS: u64 = 2000
+pub const SHUTDOWN_FLUSH_BOUND_MS: u64 = 5000
+pub const RECONNECT_FLUSH_BOUND_MS: u64 = 2000
+pub const CONNECT_TIMEOUT_MS: u64 = 20000
+pub const NO_AUTHENTICATED_GENERATION: u64 = 18446744073709551615
+
+pub enum DrainOutcome {
+    Completed,
+    Failed,
+    TimedOut,
+    Unobserved,
+}
+pub fn DrainOutcome.code(outcome: DrainOutcome) -> str {
+    match outcome {
+        DrainOutcome.Completed => "Completed",
+        DrainOutcome.Failed => "Failed",
+        DrainOutcome.TimedOut => "TimedOut",
+        DrainOutcome.Unobserved => "Unobserved",
+    }
+}
+pub fn drain_outcome_is_completed(outcome: DrainOutcome) -> bool {
+    match outcome {
+        DrainOutcome.Completed => true,
+        _ => false,
+    }
+}
+
+pub struct SecretFlushReport {
+    pub failed_batches: u64,
+    pub first_error: Option<str>,
+}
+pub struct ShutdownReport {
+    pub inbound: DrainOutcome,
+    pub outbound: DrainOutcome,
+    pub device_error: Option<str>,
+    pub signal_settle: DrainOutcome,
+    pub message_secrets: SecretFlushReport,
+}
+pub fn shutdown_report_is_clean(report: ShutdownReport) -> bool {
+    drain_outcome_is_completed(report.inbound.clone())
+        && drain_outcome_is_completed(report.outbound.clone())
+        && drain_outcome_is_completed(report.signal_settle.clone())
+        && report.device_error.is_none()
+        && report.message_secrets.failed_batches == 0
+        && report.message_secrets.first_error.is_none()
+}
+
+pub enum DeregistrationSkipReason {
+    MobilePrimary,
+    Offline,
+    MissingIdentity(str),
+}
+pub fn DeregistrationSkipReason.code(
+    reason: DeregistrationSkipReason) -> str {
+    match reason {
+        DeregistrationSkipReason.MobilePrimary => "MobilePrimary",
+        DeregistrationSkipReason.Offline => "Offline",
+        DeregistrationSkipReason.MissingIdentity(_) => "MissingIdentity",
+    }
+}
+pub enum DeregistrationOutcome {
+    NotAttempted(DeregistrationSkipReason),
+    Confirmed,
+    Failed(str),
+}
+pub fn DeregistrationOutcome.code(
+    outcome: DeregistrationOutcome) -> str {
+    match outcome {
+        DeregistrationOutcome.NotAttempted(reason) => "NotAttempted(${reason.code()})",
+        DeregistrationOutcome.Confirmed => "Confirmed",
+        DeregistrationOutcome.Failed(_) => "Failed",
+    }
+}
+pub struct LogoutReport {
+    pub deregistration: DeregistrationOutcome,
+    pub shutdown: ShutdownReport,
+}
+
+// Logout gate in oracle order: primary, offline, identity, then
+// the deregistration request itself.
+pub fn logout_deregistration_decision(
+    mobile_primary: bool, socket_connected: bool,
+    identity_error: Option<str>) -> str {
+    if mobile_primary {
+        return "skip:MobilePrimary"
+    }
+    if !socket_connected {
+        return "skip:Offline"
+    }
+    match identity_error {
+        Option.Some(_) => "skip:MissingIdentity",
+        Option.None => "attempt",
+    }
+}
+
+pub enum ConflictKind {
+    Replaced,
+    DeviceRemoved,
+    Unknown,
+}
+pub fn ConflictKind.code(kind: ConflictKind) -> str {
+    match kind {
+        ConflictKind.Replaced => "Replaced",
+        ConflictKind.DeviceRemoved => "DeviceRemoved",
+        ConflictKind.Unknown => "Unknown",
+    }
+}
+// Empty or absent conflict types create no terminal reason.
+pub fn conflict_kind_of(conflict_type: Option<str>) -> Option<ConflictKind> {
+    match conflict_type {
+        Option.None => Option.None,
+        Option.Some(text) => {
+            if text == "" {
+                Option.None
+            } else if text == "replaced" {
+                Option.Some(ConflictKind.Replaced)
+            } else if text == "device_removed" {
+                Option.Some(ConflictKind.DeviceRemoved)
+            } else {
+                Option.Some(ConflictKind.Unknown)
+            }
+        },
+    }
+}
+
+pub enum ProtocolTerminalReason {
+    StreamErrorCode(u64),
+    ConnectFailure(str),
+    InvalidPrimaryIdentity,
+    Conflict(ConflictKind),
+}
+pub fn ProtocolTerminalReason.code(
+    reason: ProtocolTerminalReason) -> str {
+    match reason {
+        ProtocolTerminalReason.StreamErrorCode(code) => "StreamErrorCode(${code})",
+        ProtocolTerminalReason.ConnectFailure(name) => "ConnectFailure(${name})",
+        ProtocolTerminalReason.InvalidPrimaryIdentity => "InvalidPrimaryIdentity",
+        ProtocolTerminalReason.Conflict(kind) => "Conflict(${kind.code()})",
+    }
+}
+
+pub enum DisconnectReason {
+    ServerClose(Option<u64>, str),
+    StreamEnded,
+    ReadError(str),
+    PrimaryAppStateInitializationFailed,
+    Unknown,
+}
+pub fn DisconnectReason.code(reason: DisconnectReason) -> str {
+    match reason {
+        DisconnectReason.ServerClose(_, _) => "ServerClose",
+        DisconnectReason.StreamEnded => "StreamEnded",
+        DisconnectReason.ReadError(_) => "ReadError",
+        DisconnectReason.PrimaryAppStateInitializationFailed => "PrimaryAppStateInitializationFailed",
+        DisconnectReason.Unknown => "Unknown",
+    }
+}
+pub fn DisconnectReason.message(reason: DisconnectReason) -> str {
+    match reason {
+        DisconnectReason.ServerClose(code, text) => match code {
+            Option.Some(value) => {
+                if text == "" {
+                    "server close frame (code ${value})"
+                } else {
+                    "server close frame (code ${value}: ${text})"
+                }
+            },
+            Option.None => {
+                if text == "" {
+                    "server close frame (no code)"
+                } else {
+                    "server close frame (${text})"
+                }
+            },
+        },
+        DisconnectReason.StreamEnded => "stream ended (EOF)",
+        DisconnectReason.ReadError(detail) => "read error: ${detail}",
+        DisconnectReason.PrimaryAppStateInitializationFailed => "primary app-state initialization failed",
+        DisconnectReason.Unknown => "unknown",
+    }
+}
+pub fn disconnect_is_clean_shutdown(reason: DisconnectReason) -> bool {
+    match reason {
+        DisconnectReason.StreamEnded => true,
+        DisconnectReason.ServerClose(code, _) => match code {
+            Option.None => true,
+            Option.Some(1000) => true,
+            Option.Some(1001) => true,
+            Option.Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
+pub enum ConnectStage {
+    VersionFetch,
+    Transport,
+    Socket,
+    Ready,
+}
+pub fn ConnectStage.code(stage: ConnectStage) -> str {
+    match stage {
+        ConnectStage.VersionFetch => "VersionFetch",
+        ConnectStage.Transport => "Transport",
+        ConnectStage.Socket => "Socket",
+        ConnectStage.Ready => "Ready",
+    }
+}
+pub fn ConnectStage.message(stage: ConnectStage) -> str {
+    match stage {
+        ConnectStage.VersionFetch => "version fetch",
+        ConnectStage.Transport => "transport connect",
+        ConnectStage.Socket => "socket wait",
+        ConnectStage.Ready => "connection wait",
+    }
+}
+
+pub enum ConnectError {
+    Persistence(str),
+    PrimaryMobile(str),
+    InvalidSessionRole,
+    AlreadyConnected,
+    NotActivated,
+    Shutdown,
+    Paused,
+    Timeout(ConnectStage, u64),
+    Version(str),
+    Transport(str),
+    Handshake(str, bool, bool),
+}
+pub fn ConnectError.code(error: ConnectError) -> str {
+    match error {
+        ConnectError.Persistence(_) => "Persistence",
+        ConnectError.PrimaryMobile(_) => "PrimaryMobile",
+        ConnectError.InvalidSessionRole => "InvalidSessionRole",
+        ConnectError.AlreadyConnected => "AlreadyConnected",
+        ConnectError.NotActivated => "NotActivated",
+        ConnectError.Shutdown => "Shutdown",
+        ConnectError.Paused => "Paused",
+        ConnectError.Timeout(_, _) => "Timeout",
+        ConnectError.Version(_) => "Version",
+        ConnectError.Transport(_) => "Transport",
+        ConnectError.Handshake(_, _, _) => "Handshake",
+    }
+}
+pub fn ConnectError.message(error: ConnectError) -> str {
+    match error {
+        ConnectError.Persistence(_) => "failed to persist mobile credentials before connecting",
+        ConnectError.PrimaryMobile(detail) => detail.clone(),
+        ConnectError.InvalidSessionRole => "persisted session role does not match the configured client",
+        ConnectError.AlreadyConnected => "client is already connected",
+        ConnectError.NotActivated => "client construction did not activate",
+        ConnectError.Shutdown => "client has been shut down",
+        ConnectError.Paused => "client is paused",
+        ConnectError.Timeout(stage, timeout_ms) => "${stage.message()} timed out after ${timeout_ms}ms",
+        ConnectError.Version(_) => "failed to resolve app version",
+        ConnectError.Transport(_) => "failed to open transport",
+        ConnectError.Handshake(detail, _, _) => detail.clone(),
+    }
+}
+// Handshake payload flags are (detail, is_timeout, is_transient).
+pub fn connect_error_is_timeout(error: ConnectError) -> bool {
+    match error {
+        ConnectError.Timeout(_, _) => true,
+        ConnectError.Handshake(_, is_timeout, _) => is_timeout,
+        _ => false,
+    }
+}
+pub fn connect_error_is_transient_handshake(
+    error: ConnectError) -> bool {
+    match error {
+        ConnectError.Handshake(_, _, is_transient) => is_transient,
+        _ => false,
+    }
+}
+
+// Session-state mapping of a lifecycle refusal onto ConnectError.
+pub fn lifecycle_connect_error(error: LifecycleError) -> ConnectError {
+    match error {
+        LifecycleError.Paused => ConnectError.Paused,
+        LifecycleError.StaleCompletion => ConnectError.Paused,
+        LifecycleError.Shutdown => ConnectError.Shutdown,
+        LifecycleError.GenerationExhausted => ConnectError.Shutdown,
+        _ => ConnectError.AlreadyConnected,
+    }
+}
+
+pub enum RunCompletionReason {
+    ShutdownRequested,
+    AutoReconnectDisabled(Option<DisconnectReason>, Option<ConnectError>, Option<ProtocolTerminalReason>),
+    Stopped,
+    AlreadyRunning,
+}
+pub fn RunCompletionReason.code(reason: RunCompletionReason) -> str {
+    match reason {
+        RunCompletionReason.ShutdownRequested => "ShutdownRequested",
+        RunCompletionReason.AutoReconnectDisabled(_, _, _) => "AutoReconnectDisabled",
+        RunCompletionReason.Stopped => "Stopped",
+        RunCompletionReason.AlreadyRunning => "AlreadyRunning",
+    }
+}
+pub fn run_completion_summary(reason: RunCompletionReason) -> str {
+    match reason {
+        RunCompletionReason.AutoReconnectDisabled(connection, connect_error, protocol) => {
+            let conn = match connection {
+                Option.Some(value) => value.code(),
+                Option.None => "<none>",
+            }
+            let err = match connect_error {
+                Option.Some(value) => value.code(),
+                Option.None => "<none>",
+            }
+            let proto = match protocol {
+                Option.Some(value) => value.code(),
+                Option.None => "<none>",
+            }
+            "AutoReconnectDisabled(connection=${conn},connect_error=${err},protocol_error=${proto})"
+        },
+        other => other.code(),
+    }
+}
+// A stopped loop under a fired shutdown latch reports shutdown.
+pub fn run_completion_final(
+    completion: RunCompletionReason, shutdown_fired: bool)
+    -> RunCompletionReason {
+    match completion {
+        RunCompletionReason.Stopped => {
+            if shutdown_fired {
+                RunCompletionReason.ShutdownRequested
+            } else {
+                RunCompletionReason.Stopped
+            }
+        },
+        other => other.clone(),
+    }
+}
+
+// Run entry gate in oracle order.
+pub fn run_entry_decision(
+    lifecycle_active: bool, shutdown_fired: bool,
+    driver_claim: str, terminal: bool) -> str {
+    if !lifecycle_active {
+        return "ShutdownRequested"
+    }
+    if shutdown_fired {
+        return "ShutdownRequested"
+    }
+    if driver_claim == "AlreadyDriving" {
+        return "AlreadyRunning"
+    }
+    if driver_claim != "Ok" {
+        return "Stopped"
+    }
+    if terminal {
+        return "AutoReconnectDisabled"
+    }
+    "drive"
+}
+
+pub enum Reachability {
+    Reachable,
+    Reconnecting,
+    Paused,
+    Unsupervised,
+    Finished,
+}
+pub fn Reachability.code(state: Reachability) -> str {
+    match state {
+        Reachability.Reachable => "Reachable",
+        Reachability.Reconnecting => "Reconnecting",
+        Reachability.Paused => "Paused",
+        Reachability.Unsupervised => "Unsupervised",
+        Reachability.Finished => "Finished",
+    }
+}
+pub fn reachability_is_reachable(state: Reachability) -> bool {
+    match state {
+        Reachability.Reachable => true,
+        _ => false,
+    }
+}
+pub fn reachability_recovers_on_its_own(state: Reachability) -> bool {
+    match state {
+        Reachability.Reconnecting => true,
+        _ => false,
+    }
+}
+pub fn reachability_settles(
+    state: Reachability, park_through_pause: bool) -> bool {
+    match state {
+        Reachability.Reachable => true,
+        Reachability.Finished => true,
+        Reachability.Unsupervised => true,
+        Reachability.Paused => !park_through_pause,
+        Reachability.Reconnecting => false,
+    }
+}
+
+pub struct ClientFlags {
+    pub shutdown_fired: bool,
+    pub session_terminal: bool,
+    pub auto_reconnect: bool,
+    pub expected_disconnect: bool,
+    pub driving: bool,
+    pub socket_connected: bool,
+    pub logged_in: bool,
+    pub ready: bool,
+    pub paused: bool,
+    pub connection_generation: u64,
+    pub authenticated_generation: u64,
+    pub reachable: bool,
+}
+pub fn client_flags_default() -> ClientFlags {
+    ClientFlags {
+        shutdown_fired: false,
+        session_terminal: false,
+        auto_reconnect: true,
+        expected_disconnect: false,
+        driving: false,
+        socket_connected: false,
+        logged_in: false,
+        ready: false,
+        paused: false,
+        connection_generation: 0,
+        authenticated_generation: NO_AUTHENTICATED_GENERATION,
+        reachable: false,
+    }
+}
+pub fn client_is_shutting_down(flags: ClientFlags) -> bool {
+    flags.expected_disconnect || !flags.driving
+}
+pub fn client_is_permanently_stopped(flags: ClientFlags) -> bool {
+    flags.shutdown_fired || flags.session_terminal
+}
+pub fn client_is_terminal(flags: ClientFlags) -> bool {
+    if client_is_permanently_stopped(flags.clone()) {
+        return true
+    }
+    !flags.auto_reconnect
+        && (flags.expected_disconnect
+            || (!flags.driving && !flags.socket_connected))
+}
+pub fn client_can_reach_server(flags: ClientFlags) -> bool {
+    flags.reachable
+        && flags.authenticated_generation == flags.connection_generation
+}
+pub fn client_is_socket_ready(flags: ClientFlags) -> bool {
+    flags.socket_connected && !flags.paused
+}
+pub fn client_reachability(flags: ClientFlags) -> Reachability {
+    if client_is_terminal(flags.clone()) {
+        return Reachability.Finished
+    }
+    if client_can_reach_server(flags.clone()) {
+        return Reachability.Reachable
+    }
+    if !flags.driving {
+        return Reachability.Unsupervised
+    }
+    if flags.paused {
+        return Reachability.Paused
+    }
+    Reachability.Reconnecting
+}
+pub fn client_still_announceable(
+    flags: ClientFlags, expected_generation: u64) -> bool {
+    flags.connection_generation == expected_generation
+        && !flags.expected_disconnect
+        && !flags.paused
+        && flags.logged_in
+}
+
+// Connect entry and per-checkpoint refusal. The pause generation
+// catches a pause/resume pair inside one attempt.
+pub fn connect_entry_refusal(
+    lifecycle_active: bool, flags: ClientFlags)
+    -> Option<ConnectError> {
+    if !lifecycle_active {
+        return Option.Some(ConnectError.NotActivated)
+    }
+    if flags.shutdown_fired || flags.session_terminal {
+        return Option.Some(ConnectError.Shutdown)
+    }
+    if flags.paused {
+        return Option.Some(ConnectError.Paused)
+    }
+    Option.None
+}
+pub fn connect_refusal(
+    flags: ClientFlags, attempt_pause_generation: u64,
+    pause_generation: u64) -> Option<ConnectError> {
+    if flags.shutdown_fired || flags.session_terminal {
+        return Option.Some(ConnectError.Shutdown)
+    }
+    if flags.paused || pause_generation != attempt_pause_generation {
+        return Option.Some(ConnectError.Paused)
+    }
+    Option.None
+}
+
+// Admission wait: dial only while driving, unpaused, in the same
+// pause era and not shut down.
+pub fn connect_admission_can_dial(
+    shutdown_fired: bool, driving: bool, paused: bool,
+    pause_generation: u64, reservation_generation: u64) -> bool {
+    !shutdown_fired && driving && !paused
+        && pause_generation == reservation_generation
+}
+// One admission round: serve the delay, then recheck without
+// booking a new reservation.
+pub fn connect_admission_round(
+    delay_ms: u64, recheck_ms: u64, can_dial: bool) -> str {
+    if !can_dial {
+        return "refused"
+    }
+    if delay_ms > 0 {
+        return "wait"
+    }
+    if recheck_ms == 0 {
+        "dial"
+    } else {
+        "wait"
+    }
+}
+
+// Post-attempt run-loop decision in oracle order.
+pub fn run_loop_after_attempt(
+    shutdown_fired: bool, driving: bool, expected_disconnect: bool,
+    auto_reconnect: bool, pause_exit_pending: bool, paused: bool)
+    -> str {
+    let stopping = shutdown_fired || !driving
+        || (expected_disconnect && !driving)
+    if reconnect_action(stopping, false).code() == "Stop" {
+        return "stop:ShutdownRequested"
+    }
+    if !auto_reconnect {
+        return "stop:AutoReconnectDisabled"
+    }
+    if reconnect_action(false, expected_disconnect).code()
+        == "Immediate" {
+        return "immediate"
+    }
+    if pause_exit_pending || paused {
+        return "park"
+    }
+    "backoff"
+}
+// Backoff wait outcome: the first arm to fire decides.
+pub fn run_backoff_wait_outcome(arm: str) -> str {
+    if arm == "sleep" {
+        "retry"
+    } else if arm == "shutdown" {
+        "exit"
+    } else if arm == "reconnect_disabled" {
+        "stop:AutoReconnectDisabled"
+    } else if arm == "pause_changed" {
+        "reread"
+    } else if arm == "immediate" {
+        "retry"
+    } else {
+        "reread"
+    }
+}
+// An immediate request releases the backoff only unpenalized.
+pub fn immediate_reconnect_releases(penalty_pending: bool) -> bool {
+    !penalty_pending
+}
+// Connect-failure classification for the run loop log and state.
+pub fn run_connect_failure_class(error: ConnectError) -> str {
+    match error {
+        ConnectError.Shutdown => "shutdown",
+        ConnectError.Paused => "paused:mark_pause_exit",
+        ConnectError.Handshake(_, _, true) => "transient",
+        _ => "failure",
+    }
+}
+
+// Connection-end classification: whether the end is an unexpected
+// disconnect worth an event, and with what reason.
+pub fn connection_end_unexpected(
+    loop_exit: str, recycle_reason: Option<DisconnectReason>,
+    error_reason: Option<DisconnectReason>, close_unexpected: bool,
+    expected_disconnect: bool, intentional: bool,
+    primary_app_state_failure: bool) -> Option<DisconnectReason> {
+    if primary_app_state_failure {
+        if expected_disconnect || intentional {
+            return Option.None
+        }
+        return Option.Some(
+            DisconnectReason.PrimaryAppStateInitializationFailed)
+    }
+    if loop_exit == "expected" {
+        if close_unexpected && !expected_disconnect && !intentional {
+            Option.Some(DisconnectReason.Unknown)
+        } else {
+            Option.None
+        }
+    } else if expected_disconnect || intentional {
+        Option.None
+    } else if loop_exit == "recycle" {
+        recycle_reason.clone()
+    } else {
+        error_reason.clone()
+    }
+}
+
+// Ordered host steps for each teardown verb.
+pub fn shutdown_steps() -> Vec<str> {
+    ["publish_terminal", "notify_shutdown", "notify_session",
+     "flush_inbound_5s", "close_outbound", "flush_outbound_5s",
+     "notify_connection_shutdown", "flush_device",
+     "close_transport_2s", "cleanup_connection", "clear_device_sync",
+     "seal_secrets", "flush_secrets"]
+}
+pub fn reconnect_teardown_steps() -> Vec<str> {
+    ["flush_inbound_2s", "close_outbound", "flush_outbound_2s",
+     "notify_connection_shutdown", "close_transport_2s"]
+}
+pub fn reconnect_steps(immediate: bool) -> Vec<str> {
+    if immediate {
+        ["cancel_scope", "expect_disconnect", "teardown",
+         "notify_immediate"]
+    } else {
+        ["cancel_scope", "request_manual_reconnect", "teardown"]
+    }
+}
+pub fn pause_steps(had_connection: bool, driving: bool) -> Vec<str> {
+    let steps: Vec<str> = ["cancel_scope", "pause_state",
+        "mark_pause_exit", "notify_session", "notify_pause",
+        "flush_inbound_2s", "fence_outbound", "flush_outbound_2s",
+        "notify_connection_shutdown", "close_transport_2s"]
+    if had_connection && !driving {
+        steps.push("cleanup_connection")
+    }
+    steps.clone()
+}
+pub fn connect_steps() -> Vec<str> {
+    ["check_role", "begin_attempt", "clear_terminal_reason",
+     "invalidate_authentication", "clear_readiness",
+     "clear_expected_disconnect", "abandon_offline_sync",
+     "reset_offline_buffers", "reopen_outbound",
+     "version_and_transport_20s", "refusal_check", "handshake",
+     "refusal_check", "reset_connection_shutdown",
+     "clear_authenticated_generation", "publish", "refusal_check",
+     "notify_socket_ready"]
+}
+pub fn cleanup_steps(orphaned: bool, needs_orphan_cleanup: bool) -> Vec<str> {
+    if orphaned && !needs_orphan_cleanup {
+        return ["completed"]
+    }
+    ["begin_cleanup", "cleanup_inner", "clear_pair_code",
+     "complete_cleanup"]
+}
+// A watchdog recycle names one generation; a retired or already
+// shutting-down connection is left alone.
+pub fn recycle_decision(
+    generation: u64, current_generation: u64,
+    connection_shutdown_fired: bool) -> str {
+    if generation != current_generation
+        || connection_shutdown_fired {
+        "ignore"
+    } else {
+        "forfeit_stability:mark_unexpected:teardown"
+    }
+}
+// Pause fencing: shared connection state is touched only while
+// the captured transport is still the published one.
+pub fn pause_still_owns(
+    captured: Option<u64>, published: Option<u64>) -> bool {
+    match (captured, published) {
+        (Option.Some(mine), Option.Some(current)) => mine == current,
+        _ => false,
+    }
+}
+
+// Error-chain rendering: a message already contained in the
+// previous one is skipped; one that extends it replaces it.
+pub fn connect_chain(messages: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for message in messages.clone() {
+        if out.is_empty() {
+            out.push(message.clone())
+        } else {
+            let last = out[out.len() - 1].clone()
+            if str_contains(last.clone(), message.clone()) {
+                {}
+            } else if str_contains(message.clone(), last.clone()) {
+                out[out.len() - 1] = message.clone()
+            } else {
+                out.push(message.clone())
+            }
+        }
+    }
+    let joined = ""
+    for i in 0..out.len() {
+        if i != 0 {
+            joined.push(": ")
+        }
+        joined.push(out[i].clone())
+    }
+    joined.clone()
+}
+pub fn str_contains(haystack: str, needle: str) -> bool {
+    if needle == "" {
+        return true
+    }
+    if needle.len() > haystack.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i + needle.len() <= haystack.len() {
+        if haystack[i..i + needle.len()] == needle {
+            return true
+        }
+        i += 1
+    }
+    false
+}

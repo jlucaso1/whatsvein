@@ -1,0 +1,409 @@
+namespace parcel10_core
+
+// Connection and notification scopes, the interceptor registry
+// and subsystem claims as pure models. Socket identity, shutdown
+// signals and generations are explicit inputs.
+
+pub enum ClientScopeError {
+    NotConnected,
+    StaleConnectionGeneration,
+}
+pub fn ClientScopeError.code(error: ClientScopeError) -> str {
+    match error {
+        ClientScopeError.NotConnected => "NotConnected",
+        ClientScopeError.StaleConnectionGeneration => "StaleConnectionGeneration",
+    }
+}
+pub fn ClientScopeError.message(error: ClientScopeError) -> str {
+    match error {
+        ClientScopeError.NotConnected => "not connected",
+        ClientScopeError.StaleConnectionGeneration => "stale connection generation",
+    }
+}
+
+pub struct AccountBinding {
+    pub account: Option<str>,
+    pub epoch: u64,
+    pub account_revision: u64,
+}
+pub struct BoundConnection {
+    pub generation: u64,
+    pub socket: Option<u64>,
+    pub shutdown_fired: bool,
+    pub account_binding: Option<AccountBinding>,
+}
+pub struct ConnectionSnapshot {
+    pub connection_generation: u64,
+    pub authenticated_generation: u64,
+    pub can_reach_server: bool,
+    pub current_socket: Option<u64>,
+    pub binding_account: Option<str>,
+    pub binding_epoch: u64,
+    pub account_revision: u64,
+}
+
+// Capture fails NotConnected before any scope exists; a captured
+// scope must still be current at capture time.
+pub fn capture_connection_scope(
+    can_reach_server: bool, generation: u64, socket: Option<u64>,
+    snapshot: ConnectionSnapshot)
+    -> BoundConnection fails { ClientScopeError } {
+    if !can_reach_server {
+        fail ClientScopeError.NotConnected
+    }
+    match socket {
+        Option.None => fail ClientScopeError.NotConnected,
+        Option.Some(_) => {},
+    }
+    let scope = BoundConnection {
+        generation,
+        socket: socket.clone(),
+        shutdown_fired: false,
+        account_binding: Option.None,
+    }
+    bound_connection_ensure_current(scope.clone(), snapshot.clone())?
+    scope.clone()
+}
+// Owned capture for detached work: no socket, no scope.
+pub fn owned_bound_connection_capture(
+    generation: u64, socket: Option<u64>, shutdown_fired: bool)
+    -> Option<BoundConnection> {
+    match socket {
+        Option.None => Option.None,
+        Option.Some(_) => Option.Some(BoundConnection {
+            generation,
+            socket: socket.clone(),
+            shutdown_fired,
+            account_binding: Option.None,
+        }),
+    }
+}
+pub fn account_binding_matches(
+    binding: Option<AccountBinding>, account: Option<str>,
+    account_revision: u64) -> bool {
+    match binding {
+        Option.None => true,
+        Option.Some(bound) => bound.account == account
+            && bound.account_revision == account_revision,
+    }
+}
+pub fn account_binding_current(
+    binding: Option<AccountBinding>, account: Option<str>,
+    epoch: u64, account_revision: u64) -> bool {
+    match binding {
+        Option.None => true,
+        Option.Some(bound) => bound.account == account
+            && bound.epoch == epoch
+            && bound.account_revision == account_revision,
+    }
+}
+pub fn bound_connection_ensure_current(
+    scope: BoundConnection, snapshot: ConnectionSnapshot)
+    -> bool fails { ClientScopeError } {
+    match scope.socket {
+        Option.None => fail ClientScopeError.StaleConnectionGeneration,
+        Option.Some(socket) => {
+            if scope.shutdown_fired
+                || snapshot.connection_generation != scope.generation
+                || snapshot.authenticated_generation != scope.generation
+                || !snapshot.can_reach_server
+                || snapshot.current_socket != Option.Some(socket)
+                || !account_binding_current(
+                    scope.account_binding.clone(),
+                    snapshot.binding_account.clone(),
+                    snapshot.binding_epoch,
+                    snapshot.account_revision) {
+                fail ClientScopeError.StaleConnectionGeneration
+            }
+        },
+    }
+    true
+}
+// Without a binding the retirement wait never completes; with one
+// it completes exactly when the binding stops being current.
+pub fn account_binding_retirement(
+    binding: Option<AccountBinding>, current: bool) -> str {
+    match binding {
+        Option.None => "pending",
+        Option.Some(_) => {
+            if current { "wait" } else { "retired" }
+        },
+    }
+}
+
+pub struct NotificationScope {
+    pub generation: u64,
+    pub shutdown_fired: bool,
+}
+pub fn notification_scope_new(
+    generation: u64, shutdown_fired: bool) -> NotificationScope {
+    NotificationScope { generation, shutdown_fired }
+}
+pub fn notification_scope_is_current(
+    scope: NotificationScope, connection_generation: u64) -> bool {
+    !scope.shutdown_fired
+        && connection_generation == scope.generation
+}
+// Admission, reads and host capture cancel on retirement;
+// already-started mutations finish outside this wrapper.
+pub fn notification_scope_run_decision(
+    scope: NotificationScope, connection_generation: u64,
+    shutdown_ready: bool, future_ready: bool) -> str {
+    if !notification_scope_is_current(scope.clone(), connection_generation)
+        || shutdown_ready {
+        "cancelled"
+    } else if future_ready {
+        "completed"
+    } else {
+        "pending"
+    }
+}
+
+pub enum Interception {
+    Pass,
+    Handled,
+}
+pub fn Interception.code(decision: Interception) -> str {
+    match decision {
+        Interception.Pass => "Pass",
+        Interception.Handled => "Handled",
+    }
+}
+pub fn interception_default() -> Interception {
+    Interception.Pass
+}
+pub fn interception_is_handled(decision: Interception) -> bool {
+    match decision {
+        Interception.Handled => true,
+        Interception.Pass => false,
+    }
+}
+pub struct InterceptionScope {
+    pub generation: u64,
+    pub shutdown_fired: bool,
+}
+pub fn interception_scope_is_cancelled(
+    scope: InterceptionScope) -> bool {
+    scope.shutdown_fired
+}
+
+// Tags that settle connection state are never offered; a
+// server ping iq is not offered either.
+pub fn stanza_offered_to_interceptors(
+    tag: str, correlated_response: bool, server_ping: bool) -> bool {
+    if correlated_response {
+        return false
+    }
+    if tag == "success" || tag == "failure" || tag == "stream:error"
+        || tag == "ack" || tag == "xmlstreamend" {
+        return false
+    }
+    if tag == "iq" && server_ping {
+        return false
+    }
+    true
+}
+// Acknowledgement class preserved by a claim.
+pub fn interception_ack_class(
+    tag: str, message_kind: str, has_id: bool, has_from: bool,
+    has_local_pn: bool) -> str {
+    if tag == "iq" {
+        return "none:claimant_owes_iq_response"
+    }
+    if tag == "message" {
+        if message_kind == "direct" || message_kind == "group" {
+            return "none:claimant_owes_receipt"
+        }
+        if has_id && has_from && has_local_pn {
+            return "transport_ack"
+        }
+        return "none"
+    }
+    if has_id && has_from {
+        "transport_ack"
+    } else {
+        "none"
+    }
+}
+
+pub struct InterceptorRegistry {
+    pub registrations: Vec<(u64, str)>,
+    pub next_id: u64,
+}
+pub fn interceptor_registry_new() -> InterceptorRegistry {
+    InterceptorRegistry { registrations: [], next_id: 1 }
+}
+pub fn interceptor_registry_is_empty(
+    registry: InterceptorRegistry) -> bool {
+    registry.registrations.is_empty()
+}
+// Registration ids are never reused while the registry lives.
+pub fn interceptor_add(
+    registry: InterceptorRegistry, tag: str)
+    -> (InterceptorRegistry, u64) {
+    let out = registry.clone()
+    let id = out.next_id
+    out.registrations.push((id, tag.clone()))
+    out.next_id = id + 1
+    (out.clone(), id)
+}
+// Dropping the handle removes exactly its registration.
+pub fn interceptor_remove(
+    registry: InterceptorRegistry, id: u64) -> InterceptorRegistry {
+    let out = registry.clone()
+    let kept: Vec<(u64, str)> = []
+    for entry in out.registrations.clone() {
+        if entry.0 != id {
+            kept.push(entry.clone())
+        }
+    }
+    out.registrations = kept.clone()
+    out.clone()
+}
+// Chain walk in registration order; the first Handled claims the
+// stanza and stops the walk. Decisions are scripted per id.
+pub fn interceptor_chain_decision(
+    registry: InterceptorRegistry, decisions: Vec<(u64, str)>)
+    -> (Interception, Option<u64>, u64) {
+    let consulted: u64 = 0
+    for entry in registry.registrations.clone() {
+        consulted += 1
+        for decision in decisions.clone() {
+            if decision.0 == entry.0 && decision.1 == "Handled" {
+                return (Interception.Handled, Option.Some(entry.0),
+                        consulted)
+            }
+        }
+    }
+    (Interception.Pass, Option.None, consulted)
+}
+
+pub fn notification_type_wire(code: u64) -> Option<str> {
+    match code {
+        0 => Option.Some("account_sync"),
+        1 => Option.Some("biz_thread_data"),
+        2 => Option.Some("biz_thread_data_bulk"),
+        3 => Option.Some("business"),
+        4 => Option.Some("companion_reg_refresh"),
+        5 => Option.Some("contacts"),
+        6 => Option.Some("crsc_continuation"),
+        7 => Option.Some("devices"),
+        8 => Option.Some("digital_commerce_subscription"),
+        9 => Option.Some("disappearing_mode"),
+        10 => Option.Some("encrypt"),
+        11 => Option.Some("fb:update"),
+        12 => Option.Some("hosted"),
+        13 => Option.Some("link_code_companion_reg"),
+        14 => Option.Some("mediaretry"),
+        15 => Option.Some("mex"),
+        16 => Option.Some("newsletter"),
+        17 => Option.Some("passkey_prologue_request"),
+        18 => Option.Some("pay"),
+        19 => Option.Some("picture"),
+        20 => Option.Some("privacy_token"),
+        21 => Option.Some("psa"),
+        22 => Option.Some("registration"),
+        23 => Option.Some("server"),
+        24 => Option.Some("server_sync"),
+        25 => Option.Some("status"),
+        26 => Option.Some("w:gp2"),
+        27 => Option.Some("w:growth"),
+        28 => Option.Some("waffle"),
+        _ => Option.None,
+    }
+}
+pub fn notification_type_count() -> u64 {
+    29
+}
+pub fn notification_type_parse(wire: str) -> Option<u64> {
+    let code: u64 = 0
+    while code < notification_type_count() {
+        match notification_type_wire(code) {
+            Option.Some(name) => {
+                if name == wire {
+                    return Option.Some(code)
+                }
+            },
+            Option.None => {},
+        }
+        code += 1
+    }
+    Option.None
+}
+
+pub struct SubsystemClaim {
+    pub name: str,
+    pub notifications: Vec<u64>,
+}
+// Two subsystems claiming one type would starve the loser.
+pub fn subsystem_claims_overlap(
+    claims: Vec<SubsystemClaim>) -> bool {
+    let left: u64 = 0
+    while left < claims.len() {
+        let right = left + 1
+        while right < claims.len() {
+            for a in claims[left].notifications.clone() {
+                for b in claims[right].notifications.clone() {
+                    if a == b {
+                        return true
+                    }
+                }
+            }
+            right += 1
+        }
+        left += 1
+    }
+    false
+}
+pub fn subsystem_claims_valid(claims: Vec<SubsystemClaim>) -> bool {
+    !subsystem_claims_overlap(claims.clone())
+}
+// Dispatch picks the first claiming subsystem in list order;
+// false leaves the core fallback in charge.
+pub fn subsystem_dispatch(
+    claims: Vec<SubsystemClaim>, notification_type: u64)
+    -> Option<str> {
+    for claim in claims.clone() {
+        if claim.notifications.contains(notification_type) {
+            return Option.Some(claim.name.clone())
+        }
+    }
+    Option.None
+}
+// Cleanup and response hooks run for every attached subsystem in
+// list order; memory rows are named under the subsystem.
+pub fn subsystem_hook_order(
+    claims: Vec<SubsystemClaim>, hook: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for claim in claims.clone() {
+        out.push("${claim.name}:${hook}")
+    }
+    out.clone()
+}
+pub fn subsystem_memory_rows(
+    claims: Vec<SubsystemClaim>,
+    collections: Vec<(str, str, u64)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for claim in claims.clone() {
+        for row in collections.clone() {
+            if row.0 == claim.name {
+                out.push("${row.0}/${row.1}=${row.2}")
+            }
+        }
+    }
+    out.clone()
+}
+// Attached state lookup is infallible for attached names and a
+// compile-time absence otherwise; the model reports attachment.
+pub fn subsystem_is_attached(
+    claims: Vec<SubsystemClaim>, name: str) -> bool {
+    for claim in claims.clone() {
+        if claim.name == name {
+            return true
+        }
+    }
+    false
+}
+pub fn subsystem_default_claims() -> Vec<SubsystemClaim> {
+    []
+}

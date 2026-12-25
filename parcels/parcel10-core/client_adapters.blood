@@ -1,0 +1,340 @@
+namespace parcel10_core
+
+// Signal store adapter decisions: maintenance quiescence
+// generations, batch-safe flush routing, the pre-wire durability
+// gate and per-session/per-group lock registries. Storage and
+// semaphore waits stay host-side behind the flush effect.
+
+pub enum SignalMaintenanceError {
+    CorruptKey(str),
+    Storage(str),
+    Iq(str),
+    Signal(str),
+    DrainCommitFailed,
+    DrainShuttingDown,
+    InInboundDurabilityHook,
+    ConnectionChanged,
+}
+pub fn SignalMaintenanceError.code(
+    error: SignalMaintenanceError) -> str {
+    match error {
+        SignalMaintenanceError.CorruptKey(_) => "CorruptKey",
+        SignalMaintenanceError.Storage(_) => "Storage",
+        SignalMaintenanceError.Iq(_) => "Iq",
+        SignalMaintenanceError.Signal(_) => "Signal",
+        SignalMaintenanceError.DrainCommitFailed => "DrainCommitFailed",
+        SignalMaintenanceError.DrainShuttingDown => "DrainShuttingDown",
+        SignalMaintenanceError.InInboundDurabilityHook => "InInboundDurabilityHook",
+        SignalMaintenanceError.ConnectionChanged => "ConnectionChanged",
+    }
+}
+pub fn SignalMaintenanceError.message(
+    error: SignalMaintenanceError) -> str {
+    match error {
+        SignalMaintenanceError.CorruptKey(detail) => "corrupt signed pre-key material: ${detail}",
+        SignalMaintenanceError.Storage(detail) => "signal storage failure: ${detail}",
+        SignalMaintenanceError.Iq(detail) => "IQ request failed: ${detail}",
+        SignalMaintenanceError.Signal(detail) => detail.clone(),
+        SignalMaintenanceError.DrainCommitFailed => "inbound drain batch commit failed; Signal cache left unflushed so the server redelivers",
+        SignalMaintenanceError.DrainShuttingDown => "client dropping while inbound drain is active; skipping Signal flush",
+        SignalMaintenanceError.InInboundDurabilityHook => "Signal maintenance cannot run inside an inbound durability hook; retry from a control task",
+        SignalMaintenanceError.ConnectionChanged => "connection or processing permit changed during Signal maintenance",
+    }
+}
+// Corruption keeps failing until material is replaced; the rest
+// is worth retrying.
+pub fn signal_maintenance_is_corruption(
+    error: SignalMaintenanceError) -> bool {
+    match error {
+        SignalMaintenanceError.CorruptKey(_) => true,
+        _ => false,
+    }
+}
+
+pub struct SignalMaintenance {
+    pub connection_generation: u64,
+    pub semaphore_generation: u64,
+    pub permits: u64,
+}
+pub fn signal_maintenance_generation(
+    maintenance: SignalMaintenance) -> (u64, u64) {
+    (maintenance.connection_generation,
+     maintenance.semaphore_generation)
+}
+pub fn signal_maintenance_ensure_current(
+    maintenance: SignalMaintenance, connection_generation: u64,
+    semaphore_generation: u64) -> bool
+    fails { SignalMaintenanceError } {
+    if connection_generation != maintenance.connection_generation
+        || semaphore_generation != maintenance.semaphore_generation {
+        fail SignalMaintenanceError.ConnectionChanged
+    }
+    true
+}
+// Flush inside maintenance checks currency on both sides.
+pub fn signal_maintenance_flush_steps() -> Vec<str> {
+    ["ensure_current", "flush_signal_cache", "ensure_current"]
+}
+pub fn signal_maintenance_clear_steps(for_lookup: bool) -> Vec<str> {
+    if for_lookup {
+        ["ensure_current", "identity_changing", "clear_for_lookup",
+         "flush"]
+    } else {
+        ["ensure_current", "identity_changing", "clear", "flush"]
+    }
+}
+
+// Begin-maintenance loop decision after permits are acquired.
+pub fn signal_maintenance_begin_decision(
+    connection_generation: u64, current_connection_generation: u64,
+    semaphore_generation: u64, current_semaphore_generation: u64,
+    drain_commit_ok: bool) -> str {
+    if current_connection_generation != connection_generation {
+        return "error:ConnectionChanged"
+    }
+    if current_semaphore_generation != semaphore_generation {
+        return "retry:new_semaphore"
+    }
+    if !drain_commit_ok {
+        return "error:DrainCommitFailed"
+    }
+    "ready"
+}
+// Migration scope: inside the durability hook no permits are
+// taken; outside it the full maintenance path runs.
+pub fn signal_maintenance_migration_decision(
+    in_hook: bool, context_error: Option<str>) -> str {
+    if in_hook {
+        return "hook_scope"
+    }
+    match context_error {
+        Option.Some("InInboundDurabilityHook") => "hook_scope",
+        Option.Some(other) => "error:${other}",
+        Option.None => "full_maintenance",
+    }
+}
+// Companion identity writes take the account anchor first;
+// device zero needs no anchor lock.
+pub fn companion_account_lock_decision(device: u64) -> str {
+    if device == 0 {
+        "none"
+    } else {
+        "lock_primary"
+    }
+}
+
+// Batch-safe flush routing.
+pub fn signal_flush_route(
+    drain_active: bool, client_alive: bool) -> str {
+    if drain_active && client_alive {
+        "commit_under_permit"
+    } else if drain_active {
+        "error:DrainShuttingDown"
+    } else {
+        "raw_flush"
+    }
+}
+pub fn signal_flush_batch_safe_outcome(
+    drain_active: bool, client_alive: bool, commit_ok: bool,
+    raw_error: Option<str>) -> str {
+    let route = signal_flush_route(drain_active, client_alive)
+    if route == "commit_under_permit" {
+        if commit_ok { "ok" } else { "error:DrainCommitFailed" }
+    } else if route == "error:DrainShuttingDown" {
+        route.clone()
+    } else {
+        match raw_error {
+            Option.Some(_) => "error:Storage",
+            Option.None => "ok",
+        }
+    }
+}
+
+// Pre-wire gate: flush synchronously only when a lease demands
+// it, otherwise schedule the coalesced flush.
+pub fn pre_wire_gate_decision(needs_flush: Option<bool>) -> str {
+    match needs_flush {
+        Option.Some(true) => "flush_now",
+        Option.Some(false) => "schedule",
+        Option.None => "await_verdict",
+    }
+}
+pub fn pre_wire_gate_outcome(
+    needs_flush: bool, flush_ok: bool) -> str {
+    if needs_flush {
+        if flush_ok {
+            "CommittedWrite"
+        } else {
+            "error"
+        }
+    } else {
+        "DurableLease"
+    }
+}
+// Sender-key scoped gate: a deletion failure that no longer
+// blocks the chain stays pending for the coalesced flush.
+pub fn pre_wire_sender_key_outcome(
+    needs_flush: bool, flush_error_kind: Option<str>,
+    still_needs_flush: bool) -> str {
+    if !needs_flush {
+        return "DurableLease"
+    }
+    match flush_error_kind {
+        Option.None => "CommittedWrite",
+        Option.Some("SenderKeyDeletion") => {
+            if still_needs_flush {
+                "error"
+            } else {
+                "CommittedWrite"
+            }
+        },
+        Option.Some(_) => "error",
+    }
+}
+// Group gate: a known-clean cache schedules; anything else goes
+// through the sender-key verdict.
+pub fn pre_wire_group_decision(
+    try_needs_flush: Option<bool>) -> str {
+    match try_needs_flush {
+        Option.Some(false) => "schedule",
+        _ => "sender_key_verdict",
+    }
+}
+
+// Adapter construction: which stores each adapter binds.
+pub fn signal_adapter_parts(with_runtime: bool) -> Vec<str> {
+    if with_runtime {
+        ["persistence", "signal_cache", "runtime"]
+    } else {
+        ["persistence", "signal_cache"]
+    }
+}
+pub fn sender_key_adapter_parts() -> Vec<str> {
+    ["persistence", "signal_cache"]
+}
+pub fn noise_socket_access(present: bool) -> str {
+    if present { "ok" } else { "error:NotConnected" }
+}
+
+// Per-key lock registry: get-or-create with stable ids.
+pub struct LockRegistry {
+    pub entries: Vec<(str, u64)>,
+    pub next_id: u64,
+}
+pub fn lock_registry_new() -> LockRegistry {
+    LockRegistry { entries: [], next_id: 1 }
+}
+pub fn lock_registry_get_or_create(
+    registry: LockRegistry, key: str) -> (LockRegistry, u64, bool) {
+    for entry in registry.entries.clone() {
+        if entry.0 == key {
+            return (registry.clone(), entry.1, false)
+        }
+    }
+    let out = registry.clone()
+    let id = out.next_id
+    out.entries.push((key.clone(), id))
+    out.next_id = id + 1
+    (out.clone(), id, true)
+}
+// Non-blocking group lock: none while another operation holds it.
+pub fn try_lock_decision(held: bool) -> str {
+    if held { "none" } else { "acquired" }
+}
+
+// --- Flush effect ---
+
+pub service SignalCacheFlush {
+    fn flush() -> bool fails { SignalMaintenanceError };
+}
+pub struct SignalFlushScript {
+    pub outcomes: Vec<bool>,
+    pub failure: Option<str>,
+    pub calls: u64,
+}
+pub fn signal_flush_memory(
+    outcomes: Vec<bool>, failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<SignalFlushScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(SignalFlushScript {
+        outcomes: outcomes.clone(), failure: failure.clone(),
+        calls: 0,
+    }))
+}
+pub fn signal_flush_calls(
+    cell: std.sync.Shared<std.sync.Mutex<SignalFlushScript>>) -> u64 {
+    cell.with_mutex { mut script => script.calls }
+}
+pub layer SignalCacheFlush.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<SignalFlushScript>>,
+): SignalCacheFlush {
+    fn flush() -> bool fails { SignalMaintenanceError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls += 1
+            if script.outcomes.is_empty() {
+                Option.None
+            } else {
+                let first = script.outcomes[0]
+                script.outcomes = script.outcomes.slice(
+                    1, script.outcomes.len())
+                Option.Some(first)
+            }
+        }
+        match outcome {
+            Option.Some(true) => true,
+            Option.Some(false) => {
+                let failure = cell.with_mutex { mut script =>
+                    script.failure.clone()
+                }
+                match failure {
+                    Option.Some(detail) => fail SignalMaintenanceError.Storage(detail.clone()),
+                    Option.None => fail SignalMaintenanceError.Storage("flush failed"),
+                }
+            },
+            Option.None => fail SignalMaintenanceError.Storage("no queued flush outcome"),
+        }
+    }
+}
+
+// Batch-safe flush through the effect: the drain routes are
+// decided purely, the raw flush goes to the backend.
+pub fn signal_flush_batch_safe_run(
+    drain_active: bool, client_alive: bool, commit_ok: bool)
+    -> str needs { SignalCacheFlush } {
+    let route = signal_flush_route(drain_active, client_alive)
+    if route == "commit_under_permit" {
+        if commit_ok {
+            return "ok"
+        }
+        return "error:DrainCommitFailed"
+    }
+    if route == "error:DrainShuttingDown" {
+        return route.clone()
+    }
+    let outcome: Option<bool> = try {
+        let flushed = SignalCacheFlush.flush()?
+        Option.Some(flushed)
+    } catch {
+        _ => Option.None
+    }
+    match outcome {
+        Option.Some(_) => "ok",
+        Option.None => "error:Storage",
+    }
+}
+// Pre-wire gate through the effect.
+pub fn pre_wire_gate_run(needs_flush: bool) -> str
+    needs { SignalCacheFlush } {
+    if !needs_flush {
+        return "DurableLease"
+    }
+    let outcome: Option<bool> = try {
+        let flushed = SignalCacheFlush.flush()?
+        Option.Some(flushed)
+    } catch {
+        _ => Option.None
+    }
+    match outcome {
+        Option.Some(_) => "CommittedWrite",
+        Option.None => "error",
+    }
+}

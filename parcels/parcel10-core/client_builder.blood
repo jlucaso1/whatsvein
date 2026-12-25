@@ -1,0 +1,735 @@
+namespace parcel10_core
+
+// Client builder pure model: options, defaults, setters and the
+// validation order of build(). Host dependencies are presence
+// flags; assembly, service startup and the durability probe
+// execution stay host-side.
+pub const ACK_QUEUE_DEFAULT_ITEMS: u64 = 400
+pub const ACK_QUEUE_DEFAULT_BYTES: u64 = 262144
+pub const ACK_QUEUE_MAX_ITEMS: u64 = 65536
+pub const MAX_OFFLINE_DRAIN_PERMITS: u64 = 8
+pub const MAJOR_SYNC_QUEUE_SLOTS: u64 = 8
+pub enum PresencePolicy { Automatic, Manual }
+pub fn PresencePolicy.code(policy: PresencePolicy) -> str {
+    match policy {
+        PresencePolicy.Automatic => "Automatic",
+        PresencePolicy.Manual => "Manual",
+    }
+}
+pub enum NoiseCertPolicy {
+    Strict,
+    DangerSkipCertChainVerify,
+}
+pub fn NoiseCertPolicy.code(policy: NoiseCertPolicy) -> str {
+    match policy {
+        NoiseCertPolicy.Strict => "Strict",
+        NoiseCertPolicy.DangerSkipCertChainVerify => "DangerSkipCertChainVerify",
+    }
+}
+pub fn noise_cert_skip_signature_check(policy: NoiseCertPolicy) -> bool {
+    match policy {
+        NoiseCertPolicy.DangerSkipCertChainVerify => true,
+        NoiseCertPolicy.Strict => false,
+    }
+}
+pub fn noise_cert_reuse_cached_chain(policy: NoiseCertPolicy) -> bool {
+    match policy {
+        NoiseCertPolicy.Strict => true,
+        NoiseCertPolicy.DangerSkipCertChainVerify => false,
+    }
+}
+pub enum PqSignalPolicy { Disabled, FollowServer }
+pub fn PqSignalPolicy.code(policy: PqSignalPolicy) -> str {
+    match policy {
+        PqSignalPolicy.Disabled => "Disabled",
+        PqSignalPolicy.FollowServer => "FollowServer",
+    }
+}
+pub struct AckQueueLimits { pub items: u64, pub bytes: u64 }
+pub fn ack_queue_limits_default() -> AckQueueLimits {
+    AckQueueLimits {
+        items: ACK_QUEUE_DEFAULT_ITEMS,
+        bytes: ACK_QUEUE_DEFAULT_BYTES,
+    }
+}
+pub fn ack_queue_limits_valid(limits: AckQueueLimits) -> bool {
+    limits.items >= ACK_QUEUE_DEFAULT_ITEMS
+        && limits.items <= ACK_QUEUE_MAX_ITEMS
+        && limits.bytes >= ACK_QUEUE_DEFAULT_BYTES
+}
+pub struct ClientOptions {
+    pub override_version: Option<(u64, u64, u64)>,
+    pub cache_configured: bool,
+    pub skip_history_sync: bool,
+    pub ab_props_fetch: bool,
+    pub watched_ab_props: Vec<u64>,
+    pub presence_policy: PresencePolicy,
+    pub noise_cert_policy: NoiseCertPolicy,
+    pub additional_static_media_hosts: Vec<str>,
+    pub wanted_pre_key_count: Option<u64>,
+    pub resend_rate_limit: Option<(u64, u64)>,
+    pub ack_queue_limits: AckQueueLimits,
+    pub background_saver_interval_ms: Option<u64>,
+    pub offline_drain_permits: u64,
+    pub pq_signal_policy: PqSignalPolicy,
+}
+pub fn client_options_default() -> ClientOptions {
+    ClientOptions {
+        override_version: Option.None,
+        cache_configured: false,
+        skip_history_sync: false,
+        ab_props_fetch: true,
+        watched_ab_props: [],
+        presence_policy: PresencePolicy.Automatic,
+        noise_cert_policy: NoiseCertPolicy.Strict,
+        additional_static_media_hosts: [],
+        wanted_pre_key_count: Option.None,
+        resend_rate_limit: Option.None,
+        ack_queue_limits: ack_queue_limits_default(),
+        background_saver_interval_ms: Option.None,
+        offline_drain_permits: 0,
+        pq_signal_policy: PqSignalPolicy.Disabled,
+    }
+}
+pub fn client_options_summary(options: ClientOptions) -> str {
+    let version = match options.override_version {
+        Option.Some(v) => "${v.0}.${v.1}.${v.2}",
+        Option.None => "<auto>",
+    }
+    let prekeys = match options.wanted_pre_key_count {
+        Option.Some(count) => "${count}",
+        Option.None => "<default>",
+    }
+    let resend = match options.resend_rate_limit {
+        Option.Some(limit) => "${limit.0}/${limit.1}",
+        Option.None => "<default>",
+    }
+    let saver = match options.background_saver_interval_ms {
+        Option.Some(ms) => "${ms}",
+        Option.None => "<none>",
+    }
+    "version=${version} cache=${options.cache_configured} skip_history=${options.skip_history_sync} ab_fetch=${options.ab_props_fetch} watched=${options.watched_ab_props.len()} presence=${options.presence_policy.code()} noise=${options.noise_cert_policy.code()} hosts=${options.additional_static_media_hosts.len()} prekeys=${prekeys} resend=${resend} ack=${options.ack_queue_limits.items}/${options.ack_queue_limits.bytes} saver=${saver} permits=${options.offline_drain_permits} pq=${options.pq_signal_policy.code()}"
+}
+pub struct ClientExtensions {
+    pub mobile_session: Option<str>,
+    pub inbound_durability_hook: Option<u64>,
+    pub history_sync_capture_hook: Option<u64>,
+    pub history_sync_durability_hook: Option<u64>,
+    pub group_notification_durability_hook: Option<u64>,
+    pub enc_handlers: Vec<(str, u64)>,
+    pub retry_admission: Option<u64>,
+    pub decrypt_failure_admission: Option<u64>,
+    pub history_sync_admission: Option<u64>,
+    pub connect_admission: Option<u64>,
+    pub lifecycle: Option<u64>,
+    pub plugins: Vec<u64>,
+}
+pub fn client_extensions_default() -> ClientExtensions {
+    ClientExtensions {
+        mobile_session: Option.None,
+        inbound_durability_hook: Option.None,
+        history_sync_capture_hook: Option.None,
+        history_sync_durability_hook: Option.None,
+        group_notification_durability_hook: Option.None,
+        enc_handlers: [],
+        retry_admission: Option.None,
+        decrypt_failure_admission: Option.None,
+        history_sync_admission: Option.None,
+        connect_admission: Option.None,
+        lifecycle: Option.None,
+        plugins: [],
+    }
+}
+pub fn client_extensions_is_default(ext: ClientExtensions) -> bool {
+    ext.mobile_session.is_none()
+        && ext.inbound_durability_hook.is_none()
+        && ext.history_sync_capture_hook.is_none()
+        && ext.history_sync_durability_hook.is_none()
+        && ext.group_notification_durability_hook.is_none()
+        && ext.enc_handlers.is_empty()
+        && ext.retry_admission.is_none()
+        && ext.decrypt_failure_admission.is_none()
+        && ext.history_sync_admission.is_none()
+        && ext.connect_admission.is_none()
+        && ext.lifecycle.is_none()
+        && ext.plugins.is_empty()
+}
+pub fn client_extensions_needs_durability_probe(
+    ext: ClientExtensions) -> bool {
+    ext.inbound_durability_hook.is_some()
+        || ext.history_sync_durability_hook.is_some()
+}
+pub struct ClientBuilder {
+    pub runtime: bool,
+    pub runtime_instance_clock: Option<u64>,
+    pub persistence_manager: bool,
+    pub storage_instance_clock: Option<u64>,
+    pub transport_factory: bool,
+    pub http_client: bool,
+    pub options: ClientOptions,
+    pub extensions: Option<ClientExtensions>,
+    pub task_instrument: Option<u64>,
+    pub alloc_meter: Option<u64>,
+    pub voip_media_backend: Option<u64>,
+    pub plugin_install_timeout_ms: u64,
+    pub plugin_callback_timeout_ms: u64,
+    pub plugin_task_drain_timeout_ms: u64,
+}
+pub fn client_builder_new() -> ClientBuilder {
+    ClientBuilder {
+        runtime: false,
+        runtime_instance_clock: Option.None,
+        persistence_manager: false,
+        storage_instance_clock: Option.None,
+        transport_factory: false,
+        http_client: false,
+        options: client_options_default(),
+        extensions: Option.None,
+        task_instrument: Option.None,
+        alloc_meter: Option.None,
+        voip_media_backend: Option.None,
+        plugin_install_timeout_ms: 1,
+        plugin_callback_timeout_ms: 1,
+        plugin_task_drain_timeout_ms: 1,
+    }
+}
+priv fn builder_extensions(
+    builder: ClientBuilder) -> ClientExtensions {
+    match builder.extensions.clone() {
+        Option.Some(ext) => ext.clone(),
+        Option.None => client_extensions_default(),
+    }
+}
+pub fn client_builder_with_options(
+    builder: ClientBuilder, options: ClientOptions) -> ClientBuilder {
+    let out = builder.clone()
+    out.options = options.clone()
+    out
+}
+pub fn client_builder_with_runtime(builder: ClientBuilder) -> ClientBuilder {
+    let out = builder.clone()
+    out.runtime = true
+    out
+}
+pub fn client_builder_with_persistence(
+    builder: ClientBuilder) -> ClientBuilder {
+    let out = builder.clone()
+    out.persistence_manager = true
+    out
+}
+pub fn client_builder_with_transport(
+    builder: ClientBuilder) -> ClientBuilder {
+    let out = builder.clone()
+    out.transport_factory = true
+    out
+}
+pub fn client_builder_with_http(builder: ClientBuilder) -> ClientBuilder {
+    let out = builder.clone()
+    out.http_client = true
+    out
+}
+pub fn client_builder_with_mobile_session(
+    builder: ClientBuilder, role: str) -> ClientBuilder {
+    let out = builder.clone()
+    let ext = builder_extensions(out.clone())
+    ext.mobile_session = Option.Some(role.clone())
+    out.extensions = Option.Some(ext.clone())
+    out
+}
+pub fn client_builder_has_mobile_session(
+    builder: ClientBuilder) -> bool {
+    match builder.extensions.clone() {
+        Option.Some(ext) => ext.mobile_session.is_some(),
+        Option.None => false,
+    }
+}
+pub fn client_builder_mobile_role(
+    builder: ClientBuilder) -> Option<str> {
+    match builder.extensions.clone() {
+        Option.Some(ext) => ext.mobile_session.clone(),
+        Option.None => Option.None,
+    }
+}
+pub fn client_builder_with_version_override(
+    builder: ClientBuilder, version: (u64, u64, u64)) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.override_version = Option.Some(version)
+    out
+}
+pub fn client_builder_with_cache_config(
+    builder: ClientBuilder) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.cache_configured = true
+    out
+}
+pub fn client_builder_with_enc_handler(
+    builder: ClientBuilder, payload_type: str,
+    handler: u64) -> ClientBuilder {
+    let out = builder.clone()
+    let ext = builder_extensions(out.clone())
+    let replaced = false
+    let handlers: Vec<(str, u64)> = []
+    for entry in ext.enc_handlers.clone() {
+        if entry.0 == payload_type {
+            handlers.push((payload_type.clone(), handler))
+            replaced = true
+        } else {
+            handlers.push(entry.clone())
+        }
+    }
+    if !replaced {
+        handlers.push((payload_type.clone(), handler))
+    }
+    ext.enc_handlers = handlers.clone()
+    out.extensions = Option.Some(ext.clone())
+    out
+}
+pub fn client_builder_enc_handler(
+    builder: ClientBuilder, payload_type: str) -> Option<u64> {
+    match builder.extensions.clone() {
+        Option.None => Option.None,
+        Option.Some(ext) => {
+            let found: Option<u64> = Option.None
+            for entry in ext.enc_handlers.clone() {
+                if entry.0 == payload_type {
+                    found = Option.Some(entry.1)
+                }
+            }
+            found
+        },
+    }
+}
+pub fn client_builder_with_hook(
+    builder: ClientBuilder, hook: str, id: u64) -> ClientBuilder {
+    let out = builder.clone()
+    let ext = builder_extensions(out.clone())
+    if hook == "inbound_durability" {
+        ext.inbound_durability_hook = Option.Some(id)
+    } else if hook == "history_capture" {
+        ext.history_sync_capture_hook = Option.Some(id)
+    } else if hook == "history_durability" {
+        ext.history_sync_durability_hook = Option.Some(id)
+    } else if hook == "group_notification" {
+        ext.group_notification_durability_hook = Option.Some(id)
+    } else if hook == "retry_admission" {
+        ext.retry_admission = Option.Some(id)
+    } else if hook == "decrypt_failure_admission" {
+        ext.decrypt_failure_admission = Option.Some(id)
+    } else if hook == "history_admission" {
+        ext.history_sync_admission = Option.Some(id)
+    } else if hook == "connect_admission" {
+        ext.connect_admission = Option.Some(id)
+    } else if hook == "lifecycle" {
+        ext.lifecycle = Option.Some(id)
+    }
+    out.extensions = Option.Some(ext.clone())
+    out
+}
+pub fn client_builder_with_skip_history_sync(
+    builder: ClientBuilder, skip: bool) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.skip_history_sync = skip
+    out
+}
+pub fn client_builder_with_ab_props_fetch(
+    builder: ClientBuilder, enabled: bool) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.ab_props_fetch = enabled
+    out
+}
+pub fn client_builder_with_watched_ab_props(
+    builder: ClientBuilder, props: Vec<u64>) -> ClientBuilder {
+    let out = builder.clone()
+    for prop in props.clone() {
+        out.options.watched_ab_props.push(prop)
+    }
+    out
+}
+pub fn client_builder_with_pq_policy(
+    builder: ClientBuilder, policy: PqSignalPolicy) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.pq_signal_policy = policy.clone()
+    out
+}
+pub fn client_builder_with_presence_policy(
+    builder: ClientBuilder, policy: PresencePolicy) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.presence_policy = policy.clone()
+    out
+}
+pub fn client_builder_with_noise_cert_policy(
+    builder: ClientBuilder, policy: NoiseCertPolicy) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.noise_cert_policy = policy.clone()
+    out
+}
+pub fn client_builder_with_wanted_pre_key_count(
+    builder: ClientBuilder, count: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.wanted_pre_key_count = Option.Some(count)
+    out
+}
+pub fn client_builder_with_resend_rate_limit(
+    builder: ClientBuilder, burst: u64,
+    refill_per_min: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.resend_rate_limit = Option.Some((burst, refill_per_min))
+    out
+}
+pub fn client_builder_with_ack_queue_limits(
+    builder: ClientBuilder, items: u64, bytes: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.ack_queue_limits = AckQueueLimits { items, bytes }
+    out
+}
+pub fn client_builder_with_task_instrument(
+    builder: ClientBuilder, instrument: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.task_instrument = Option.Some(instrument)
+    out.alloc_meter = Option.None
+    out
+}
+pub fn client_builder_with_alloc_meter(
+    builder: ClientBuilder, meter: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.task_instrument = Option.Some(meter)
+    out.alloc_meter = Option.Some(meter)
+    out
+}
+pub fn client_builder_with_background_saver_interval(
+    builder: ClientBuilder, interval_ms: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.background_saver_interval_ms = Option.Some(interval_ms)
+    out
+}
+pub fn client_builder_with_offline_drain_permits(
+    builder: ClientBuilder, permits: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.options.offline_drain_permits = permits
+    out
+}
+pub fn client_builder_with_plugin(
+    builder: ClientBuilder, plugin: u64) -> ClientBuilder {
+    let out = builder.clone()
+    let ext = builder_extensions(out.clone())
+    ext.plugins.push(plugin)
+    out.extensions = Option.Some(ext.clone())
+    out
+}
+pub fn client_builder_with_voip_media_backend(
+    builder: ClientBuilder, backend: u64) -> ClientBuilder {
+    let out = builder.clone()
+    out.voip_media_backend = Option.Some(backend)
+    out
+}
+pub fn resolve_offline_drain_permits(
+    requested: u64, available_cores: u64) -> u64 {
+    let base = if requested == 0 {
+        if available_cores == 0 { 1 } else { available_cores }
+    } else {
+        requested
+    }
+    if base < 1 {
+        1
+    } else if base > MAX_OFFLINE_DRAIN_PERMITS {
+        MAX_OFFLINE_DRAIN_PERMITS
+    } else {
+        base
+    }
+}
+pub enum ClientBuilderError {
+    MobileSessionConfiguration(str),
+    MobileSession(str),
+    MissingRuntime,
+    InstanceClockFeatureDisabled,
+    InstanceClockMismatch,
+    InvalidInstanceClock(str),
+    MissingPersistenceManager,
+    MissingTransportFactory,
+    MissingHttpClient,
+    InvalidBackgroundSaverInterval,
+    InvalidAckQueueLimits,
+    InvalidPluginInstallTimeout,
+    InvalidPluginCallbackTimeout,
+    InvalidPluginTaskDrainTimeout,
+    UnsupportedDurabilityBackend(str),
+    VoipMediaBackendAlreadyInstalled,
+    LifecycleInstall(str),
+    PluginInstall(str),
+    PluginPlan(str),
+}
+pub fn ClientBuilderError.code(e: ClientBuilderError) -> str {
+    match e {
+        ClientBuilderError.MobileSessionConfiguration(_) => "MobileSessionConfiguration",
+        ClientBuilderError.MobileSession(_) => "MobileSession",
+        ClientBuilderError.MissingRuntime => "MissingRuntime",
+        ClientBuilderError.InstanceClockFeatureDisabled => "InstanceClockFeatureDisabled",
+        ClientBuilderError.InstanceClockMismatch => "InstanceClockMismatch",
+        ClientBuilderError.InvalidInstanceClock(_) => "InvalidInstanceClock",
+        ClientBuilderError.MissingPersistenceManager => "MissingPersistenceManager",
+        ClientBuilderError.MissingTransportFactory => "MissingTransportFactory",
+        ClientBuilderError.MissingHttpClient => "MissingHttpClient",
+        ClientBuilderError.InvalidBackgroundSaverInterval => "InvalidBackgroundSaverInterval",
+        ClientBuilderError.InvalidAckQueueLimits => "InvalidAckQueueLimits",
+        ClientBuilderError.InvalidPluginInstallTimeout => "InvalidPluginInstallTimeout",
+        ClientBuilderError.InvalidPluginCallbackTimeout => "InvalidPluginCallbackTimeout",
+        ClientBuilderError.InvalidPluginTaskDrainTimeout => "InvalidPluginTaskDrainTimeout",
+        ClientBuilderError.UnsupportedDurabilityBackend(_) => "UnsupportedDurabilityBackend",
+        ClientBuilderError.VoipMediaBackendAlreadyInstalled => "VoipMediaBackendAlreadyInstalled",
+        ClientBuilderError.LifecycleInstall(_) => "LifecycleInstall",
+        ClientBuilderError.PluginInstall(_) => "PluginInstall",
+        ClientBuilderError.PluginPlan(_) => "PluginPlan",
+    }
+}
+pub fn ClientBuilderError.message(e: ClientBuilderError) -> str {
+    match e {
+        ClientBuilderError.MobileSessionConfiguration(detail) => "invalid mobile session configuration: ${detail}",
+        ClientBuilderError.MobileSession(detail) => detail.clone(),
+        ClientBuilderError.MissingRuntime => "missing async runtime",
+        ClientBuilderError.InstanceClockFeatureDisabled => "an instance clock requires the instance-clock SDK feature",
+        ClientBuilderError.InstanceClockMismatch => "runtime and storage must share the same instance clock",
+        ClientBuilderError.InvalidInstanceClock(_) => "invalid instance clock",
+        ClientBuilderError.MissingPersistenceManager => "missing persistence manager",
+        ClientBuilderError.MissingTransportFactory => "missing transport factory",
+        ClientBuilderError.MissingHttpClient => "missing HTTP client",
+        ClientBuilderError.InvalidBackgroundSaverInterval => "background saver interval must be greater than zero",
+        ClientBuilderError.InvalidAckQueueLimits => "ack queue limits must be at least the defaults and at most 65536 items",
+        ClientBuilderError.InvalidPluginInstallTimeout => "plugin install timeout must be greater than zero",
+        ClientBuilderError.InvalidPluginCallbackTimeout => "plugin callback timeout must be greater than zero",
+        ClientBuilderError.InvalidPluginTaskDrainTimeout => "plugin task-drain timeout must be greater than zero",
+        ClientBuilderError.UnsupportedDurabilityBackend(detail) => "the configured backend does not support the pending-inbound journal required by durability hooks: ${detail}",
+        ClientBuilderError.VoipMediaBackendAlreadyInstalled => "a VoIP media backend is already installed on this client",
+        ClientBuilderError.LifecycleInstall(detail) => "client lifecycle installation failed: ${detail}",
+        ClientBuilderError.PluginInstall(detail) => "plugin host installation failed: ${detail}",
+        ClientBuilderError.PluginPlan(detail) => "invalid plugin plan: ${detail}",
+    }
+}
+pub fn validate_clock_alignment(
+    feature_enabled: bool, runtime_clock: Option<u64>,
+    storage_clock: Option<u64>) -> Option<ClientBuilderError> {
+    if !feature_enabled
+        && (runtime_clock.is_some() || storage_clock.is_some()) {
+        return Option.Some(
+            ClientBuilderError.InstanceClockFeatureDisabled)
+    }
+    let aligned = match (runtime_clock, storage_clock) {
+        (Option.None, Option.None) => true,
+        (Option.Some(runtime), Option.Some(storage)) => runtime == storage,
+        _ => false,
+    }
+    if aligned {
+        Option.None
+    } else {
+        Option.Some(ClientBuilderError.InstanceClockMismatch)
+    }
+}
+pub fn validate_persisted_session_role(
+    persisted_mobile: bool, configured_mobile: bool)
+    -> Option<ClientBuilderError> {
+    if persisted_mobile != configured_mobile {
+        Option.Some(ClientBuilderError.MobileSessionConfiguration(
+            "persisted role mismatch"))
+    } else {
+        Option.None
+    }
+}
+pub struct ClientBuildInput {
+    pub instance_clock_feature: bool,
+    pub persisted_mobile_session: bool,
+    pub mobile_device_valid: bool,
+    pub mobile_clock_wall_ms: Option<i64>,
+    pub clock_reading_valid: bool,
+    pub durability_probe: Option<str>,
+}
+pub struct ClientBuildPlan {
+    pub options: ClientOptions,
+    pub extensions: ClientExtensions,
+    pub offline_drain_permits: u64,
+    pub durability_probe_required: bool,
+    pub steps: Vec<str>,
+}
+pub fn client_builder_build(
+    builder: ClientBuilder, input: ClientBuildInput,
+    available_cores: u64) -> ClientBuildPlan
+    fails { ClientBuilderError } {
+    if !builder.runtime {
+        fail ClientBuilderError.MissingRuntime
+    }
+    if builder.runtime_instance_clock.is_some()
+        && !input.instance_clock_feature {
+        fail ClientBuilderError.InstanceClockFeatureDisabled
+    }
+    if !builder.persistence_manager {
+        fail ClientBuilderError.MissingPersistenceManager
+    }
+    let role_error = validate_persisted_session_role(
+        input.persisted_mobile_session,
+        client_builder_has_mobile_session(builder.clone()))
+    match role_error {
+        Option.Some(error) => fail error,
+        Option.None => {},
+    }
+    if client_builder_has_mobile_session(builder.clone()) {
+        if !input.mobile_device_valid {
+            fail ClientBuilderError.MobileSession(
+                "mobile device validation failed")
+        }
+        match input.mobile_clock_wall_ms {
+            Option.None => fail ClientBuilderError.MobileSessionConfiguration(
+                "missing instance clock"),
+            Option.Some(wall_ms) => {
+                if wall_ms < 0 {
+                    fail ClientBuilderError.MobileSessionConfiguration(
+                        "negative instance clock")
+                }
+            },
+        }
+        if builder.options.override_version.is_some() {
+            fail ClientBuilderError.MobileSessionConfiguration(
+                "mobile version belongs in its profile")
+        }
+    }
+    let alignment = validate_clock_alignment(
+        input.instance_clock_feature,
+        builder.runtime_instance_clock,
+        builder.storage_instance_clock)
+    match alignment {
+        Option.Some(error) => fail error,
+        Option.None => {},
+    }
+    if builder.runtime_instance_clock.is_some()
+        && !input.clock_reading_valid {
+        fail ClientBuilderError.InvalidInstanceClock("invalid reading")
+    }
+    if !builder.transport_factory {
+        fail ClientBuilderError.MissingTransportFactory
+    }
+    if !builder.http_client {
+        fail ClientBuilderError.MissingHttpClient
+    }
+    if !ack_queue_limits_valid(builder.options.ack_queue_limits.clone()) {
+        fail ClientBuilderError.InvalidAckQueueLimits
+    }
+    match builder.options.background_saver_interval_ms {
+        Option.Some(0) => fail ClientBuilderError.InvalidBackgroundSaverInterval,
+        _ => {},
+    }
+    if builder.plugin_install_timeout_ms == 0 {
+        fail ClientBuilderError.InvalidPluginInstallTimeout
+    }
+    if builder.plugin_callback_timeout_ms == 0 {
+        fail ClientBuilderError.InvalidPluginCallbackTimeout
+    }
+    if builder.plugin_task_drain_timeout_ms == 0 {
+        fail ClientBuilderError.InvalidPluginTaskDrainTimeout
+    }
+    let ext = builder_extensions(builder.clone())
+    let probe_required = client_extensions_needs_durability_probe(
+        ext.clone())
+    if probe_required {
+        match input.durability_probe.clone() {
+            Option.Some(detail) => fail ClientBuilderError.UnsupportedDurabilityBackend(detail.clone()),
+            Option.None => {},
+        }
+    }
+    let steps: Vec<str> = ["assemble"]
+    if builder.voip_media_backend.is_some() {
+        steps.push("install_voip_backend")
+    }
+    if builder.options.skip_history_sync {
+        steps.push("skip_history_sync")
+    }
+    if !builder.options.ab_props_fetch {
+        steps.push("disable_ab_props_fetch")
+    }
+    if !builder.options.watched_ab_props.is_empty() {
+        steps.push("watch_ab_props")
+    }
+    steps.push("presence_policy")
+    steps.push("pq_signal_policy")
+    if builder.options.wanted_pre_key_count.is_some() {
+        steps.push("wanted_pre_key_count")
+    }
+    if builder.options.resend_rate_limit.is_some() {
+        steps.push("resend_rate_limit")
+    }
+    if builder.options.ack_queue_limits.items != ACK_QUEUE_DEFAULT_ITEMS
+        || builder.options.ack_queue_limits.bytes
+            != ACK_QUEUE_DEFAULT_BYTES {
+        steps.push("ack_queue_limits")
+    }
+    if builder.alloc_meter.is_some() {
+        steps.push("alloc_meter")
+    }
+    if ext.lifecycle.is_some() {
+        steps.push("lifecycle_install")
+    }
+    steps.push("start_services")
+    if builder.options.background_saver_interval_ms.is_some() {
+        steps.push("background_saver")
+    }
+    if ext.lifecycle.is_some() {
+        steps.push("lifecycle_activate")
+    }
+    ClientBuildPlan {
+        options: builder.options.clone(),
+        extensions: ext.clone(),
+        offline_drain_permits: resolve_offline_drain_permits(
+            builder.options.offline_drain_permits, available_cores),
+        durability_probe_required: probe_required,
+        steps: steps.clone(),
+    }
+}
+pub fn voip_backend_install(
+    installed: Option<u64>, requested: Option<u64>)
+    -> Option<u64> fails { ClientBuilderError } {
+    match requested {
+        Option.None => installed,
+        Option.Some(backend) => match installed {
+            Option.Some(_) => fail ClientBuilderError.VoipMediaBackendAlreadyInstalled,
+            Option.None => Option.Some(backend),
+        },
+    }
+}
+pub struct ClientConstructionGuard { pub armed: bool }
+pub fn construction_guard_new() -> ClientConstructionGuard {
+    ClientConstructionGuard { armed: true }
+}
+pub fn construction_guard_disarm(
+    guard: ClientConstructionGuard) -> ClientConstructionGuard {
+    ClientConstructionGuard { armed: false }
+}
+pub fn construction_guard_drop_signals_shutdown(
+    guard: ClientConstructionGuard) -> bool {
+    guard.armed
+}
+pub struct ClientBuild {
+    pub client_id: u64,
+    pub sync_receiver_owned: bool,
+    pub worker_started: bool,
+    pub consumed: bool,
+}
+pub fn client_build_new(client_id: u64) -> ClientBuild {
+    ClientBuild {
+        client_id,
+        sync_receiver_owned: true,
+        worker_started: false,
+        consumed: false,
+    }
+}
+pub fn client_build_into_client(build: ClientBuild) -> ClientBuild {
+    ClientBuild {
+        client_id: build.client_id,
+        sync_receiver_owned: false,
+        worker_started: true,
+        consumed: true,
+    }
+}
+pub fn client_build_into_parts(build: ClientBuild) -> ClientBuild {
+    ClientBuild {
+        client_id: build.client_id,
+        sync_receiver_owned: false,
+        worker_started: false,
+        consumed: true,
+    }
+}
