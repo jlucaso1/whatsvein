@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u sealed checks
 
-3649 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t).
+3663 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3736,3 +3736,22 @@ Total: 3649 (appended 11 after P11-3638)
 - P11-3647 synth: synth low-rate voiced two subframes
 - P11-3648 synth: synth low-rate unvoiced two subframes
 - P11-3649 synth_carry: synth state carry voiced to unvoiced
+
+## Slice 11u
+
+Total: 3663 (appended 14 after P11-3649)
+
+- P11-3650 constants11u: mlow pitch encoder constants
+- P11-3651 helpers: pitch hp downsample maxi slot deltas
+- P11-3652 e1_c_e2: pitch stage1 e1 c e2
+- P11-3653 upsamp: pitch upsamp e c fast and core
+- P11-3654 lags_bits: pitch encode lags bits synthetic
+- P11-3655 lags_wire: pitch encode lags wire synthetic
+- P11-3656 predictor_bias_harm: pitch predictor prev bias harm cache
+- P11-3657 pitch_synth: pitch unvoiced synthetic
+- P11-3658 pitch_synth: pitch voiced synthetic 80
+- P11-3659 pitch_synth: pitch voiced synthetic 53 prev state
+- P11-3660 pitch_synth_search: pitch low complexity low rate synthetic
+- P11-3661 pitch_real: pitch voiced real tables 80
+- P11-3662 pitch_real_search: pitch real tables 120 capture search
+- P11-3663 lags_wire_real: pitch encode lags wire real contour

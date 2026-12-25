@@ -2444,3 +2444,14 @@ test-only JSON parser and fixtures, the rest of the MLow
 body (CELP excitation/synthesis, perceptual model,
 analysis front end) and bit-exact MLow encode/decode of
 real frames. This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11u sealed: 14 checks appended
+
+Slice 11u sealed append-only after P11-3649: 14 checks
+(P11-3650..P11-3663), parcel 11 total 3663, overall sealed
+total 13913. Pitch encoder (`smpl_pitch_enc.rs`) is sealed
+against the independent model in `oracle/models_11u.py`
+with a named 1e-9 float tolerance; lag indices and wire
+bytes are exact. Pitch tables are explicit inputs. The
+rest of the MLow body and live-call proof stay declared
+out. Parcel 11 remains open.
