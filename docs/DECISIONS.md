@@ -2843,3 +2843,29 @@ independent model in `oracle/models_11ae.py`; indices,
 counts and symbols are exact. Analyze entry points,
 orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11af declared: MLow analysis entry points
+
+Slice 11af appends to parcel 11 after the 11ae seal (3803
+checks, P11-0001..P11-3803), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope completes `analysis.rs`
+production code:
+- `SmplEncoderState` shape over explicit persistent
+  state (history, HP filter, CELP/perc/bitrate, VAD,
+  VUV, pitch predictor, LPC FFT scratch).
+- `smpl_analyze_internal`: perc corrs, ltp buf, pitch
+  estimator, signal-mode classifier, voiced/unvoiced
+  candidate choice, commit, predictor replay.
+- `smpl_analyze_frame_st`: VAD, encoder HP filter,
+  window/history assembly, LPC front end per internal
+  frame, TOC/activity bits, cross-packet carry.
+Table bundles (synth, LSF codebook, CC, CELP, pitch
+seed) are explicit inputs. Float paths ride in f64
+where the oracle uses f32, so sealed float checks carry
+a named tolerance; indices, counts and symbols exact.
+
+Declared out, honestly: decoder/encoder orchestration
+beyond analysis, the tables blob load, and bit-exact
+MLow encode/decode of real frames. This slice does not
+close parcel 11.
