@@ -241,3 +241,161 @@ test "http live loopback upload and caps" {
         assert error_body.body.len() == 4
     }
 }
+
+// Test-only TLS identity for example.test, from the Blood tls.io
+// package tests; never used outside this file.
+priv const HTTP_TEST_LEAF: str = "308201443081f7a00302010202146445f627b57a94948f3c64131e6e214494fef625300506032b6570301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74301e170d3236313231303034353330325a170d3336313230373034353330325a30173115301306035504030c0c6578616d706c652e74657374302a300506032b65700321009da9a7e9e477a5c0f9dda42ba089c15e3c37b6d9fda81bf09f1aa0c904a2c073a34e304c30170603551d110410300e820c6578616d706c652e74657374300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301300506032b6570034100d0ca78eaf02afe051646863b2688b30a07a7f6f2eca414957ada67647d2260bea69e1ebbe157661ca9ee736e763d033e3cb9b9db3e589c14c8e47c54714b530a"
+priv const HTTP_TEST_ROOT: str = "3082013f3081f2a003020102021462cd07d49c852b7668efda18059855616aa4603d300506032b6570301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74301e170d3236313231303034353330325a170d3336313230373034353330325a301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74302a300506032b657003210058c62fda4dfd055e3c2e597f4d5c9c6358c2eb6662cd0d73780363301e285f9aa3423040301d0603551d0e04160414076157fd2fba4741d3bb0cc313d07d5c6c430b4b300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300506032b65700341009bdf2f5288f5744bd3286f127905bed991649367463a4c28f7fb678aedd9bcfc786a69fbcffe4c786514a66b0145b191b19e6642e3830e57f5be43ab44421a0c"
+priv const HTTP_TEST_KEY: str = "fe342124635834258ddf04d2975d9b352672b8546cfa440f384eedfa1ea9c19a"
+
+priv fn http_test_tls_serve(
+    channel: std.sync.Channel<str>,
+) -> str needs {
+    std.sys.Net, std.sys.Clock,
+} fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    try {
+        std.sys.Net.set_nonblocking(conn, true)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move conn)
+            fail e
+        }
+    }
+    let raw_key = std.text.from_hex(HTTP_TEST_KEY) ?? []
+    let key = tls.ServerKey.ed25519(tls.array32(raw_key.view_of()))
+    let server = try {
+        tls.TlsServer.from_config(tls.ServerConfig {
+        identities: [tls.ServerIdentity {
+            chain: [std.text.from_hex(HTTP_TEST_LEAF) ?? []],
+            key,
+            names: ["example.test"],
+        }],
+        fallback: Option.Some(0),
+        alpn: ["http/1.1"],
+        })?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move conn)
+            fail e
+        }
+    }
+    let seed: [u8; 32] = [7; 32]
+    let handshake = tls.io.Handshake.server_manual(
+        server, move conn, seed)
+    server.close()
+    let stream = http_test_tls_drive(move handshake)?
+    let incoming = std.bytes.Bytes.new()
+    let request = ""
+    while !request.contains("\r\n\r\n") {
+        let (next, flow) = tls.io.Stream.read(move stream, mut incoming)
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { .. } => {
+                request = incoming.to_str() ?? ""
+            },
+            tls.io.Flow.Blocked => {
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+            _ => break,
+        }
+    }
+    let response = bytes_of_str(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+    let sent: u64 = 0
+    while sent < response.len() {
+        let (next, flow) = tls.io.Stream.write(
+            move stream, response.slice(sent, response.len()))
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { n } => sent += n,
+            tls.io.Flow.Blocked => {
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+            _ => break,
+        }
+    }
+    match tls.io.Stream.shutdown_write(move stream) {
+        tls.io.Shutdown.Done => {},
+        tls.io.Shutdown.Pending { closing } => {
+            tls.io.Closing.close(move closing)
+        },
+        tls.io.Shutdown.Failed { .. } => {},
+    }
+    let _seen = std.sync.Channel.send(channel, request.clone())
+    request
+}
+
+priv fn http_test_tls_drive(
+    move handshake: tls.io.Handshake,
+) -> tls.io.Stream needs {
+    std.sys.Net, std.sys.Clock,
+} fails { tls.Error } {
+    let drive = tls.io.Handshake.advance(move handshake)?
+    match drive {
+        tls.io.Drive.Open { stream } => stream,
+        tls.io.Drive.Waiting { hs } => {
+            std.sys.Clock.sleep(std.time.millis(1))
+            http_test_tls_drive(move hs)?
+        },
+    }
+}
+
+priv fn http_test_tls_client(
+    channel: std.sync.Channel<str>,
+) -> HttpResponse needs { HttpClient } fails {
+    HttpError, std.sync.ChannelClosed,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    http_execute(http_request_get(
+        "https://example.test:${port}/secure"))?
+}
+
+test "http live loopback https" {
+    let config = http_transport_config_default()
+    config.io_timeout_ms = 10000
+    config.trust_roots_der = [std.text.from_hex(HTTP_TEST_ROOT) ?? []]
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Memory,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.tasks.PoolTasks,
+        HttpClient.Live(config),
+    } {
+        std.sys.DnsTable.set("example.test", ["127.0.0.1"])
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = scope {
+            all {
+                http_test_tls_serve(channel)?,
+                http_test_tls_client(channel)?,
+            }
+        }
+        assert outcome.1.status_code == 200
+        assert std.text.from_utf8_slice(outcome.1.body)? == "hello"
+        assert outcome.0.starts_with("GET /secure HTTP/1.1\r\n")
+        assert outcome.0.contains("host: example.test:")
+    }
+}

@@ -226,29 +226,45 @@ priv fn http_tls_error(what: str, error: tls.Error) -> HttpError {
     match error {
         tls.Error.Io { fault } => http_io_error(what, fault),
         tls.Error.Truncated { .. } => HttpError.Adapter(
-            "${what}: TLS stream truncated without close_notify"),
+            "${what}: TLS stream truncated without close_notify: ${error}"),
         tls.Error.Cert { .. } => HttpError.Adapter(
-            "${what}: TLS certificate rejected"),
+            "${what}: TLS certificate rejected: ${error}"),
         tls.Error.Alert { code, .. } => HttpError.Adapter(
             "${what}: TLS alert ${code}"),
         tls.Error.Protocol { .. } => HttpError.Adapter(
-            "${what}: TLS protocol error"),
+            "${what}: TLS protocol error: ${error}"),
     }
 }
 
 priv fn http_tls_connect(
     move fd: std.os.Fd, url: HttpUrl, deadline_ms: u64,
+    trust_roots_der: Vec<Vec<u8>>,
 ) -> tls.io.Stream needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
     std.sys.TlsRoots,
 } fails { HttpError } {
-    let roots = try {
-        tls.TrustStore.system()?
-    } catch {
-        e => {
-            std.sys.Net.close_quiet(move fd)
-            fail http_tls_error("TLS trust store", e)
+    let roots = if trust_roots_der.is_empty() {
+        try {
+            tls.TrustStore.system()?
+        } catch {
+            e => {
+                std.sys.Net.close_quiet(move fd)
+                fail http_tls_error("TLS trust store", e)
+            }
         }
+    } else {
+        let store = tls.TrustStore.new()
+        for der in trust_roots_der {
+            try {
+                store.insert_der(der)?
+            } catch {
+                e => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail HttpError.Adapter("TLS trust root rejected: ${e}")
+                }
+            }
+        }
+        store
     }
     let server_name = try {
         tls.ServerName.parse(url.host)?
@@ -276,10 +292,8 @@ priv fn http_tls_connect(
         roots,
         alpn: ["http/1.1"],
     }
-    let handshake = tls.io.Handshake.client(
-        move config, move fd, seed, std.sys.Clock.wall(),
-        http_now_ms(),
-        if deadline_ms == 0 { 0 } else { deadline_ms - http_now_ms() })
+    let handshake = tls.io.Handshake.client_manual(
+        move config, move fd, seed, std.sys.Clock.wall())
     http_tls_drive(move handshake, url, deadline_ms)?
 }
 
@@ -288,17 +302,14 @@ priv fn http_tls_drive(
 ) -> tls.io.Stream needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { HttpError } {
+    if deadline_ms != 0 && http_now_ms() >= deadline_ms {
+        tls.io.Handshake.close(move handshake)
+        fail HttpError.Timeout("TLS handshake with ${url.host}: timed out")
+    }
     let drive = try {
-        tls.io.Handshake.drive(move handshake, http_now_ms())?
+        tls.io.Handshake.advance(move handshake)?
     } catch {
-        e => {
-            match e {
-                tls.io.HandshakeError.Timeout => fail HttpError.Timeout(
-                    "TLS handshake with ${url.host}: timed out"),
-                _ => fail HttpError.Adapter(
-                    "TLS handshake with ${url.host} failed"),
-            }
-        }
+        e => fail http_tls_error("TLS handshake with ${url.host}", e)
     }
     match drive {
         tls.io.Drive.Open { stream } => stream,
@@ -437,7 +448,7 @@ priv fn http_live_execute(
     let fd = http_connect(url, config)?
     let io_deadline = http_deadline_after(config.io_timeout_ms)
     if url.tls {
-        let stream = http_tls_connect(move fd, url, connect_deadline)?
+        let stream = http_tls_connect(move fd, url, connect_deadline, config.trust_roots_der.clone())?
         http_tls_exchange(move stream, mut exchange, io_deadline)?
     } else {
         http_plain_exchange(move fd, mut exchange, io_deadline)?
