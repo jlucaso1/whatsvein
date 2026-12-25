@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae sealed checks
 
-3789 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad).
+3803 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3926,3 +3926,22 @@ Total: 3789 (appended 14 after P11-3775)
 - P11-3787 quantize_cond: mlow analysis quantize cond
 - P11-3788 commit_silent: mlow analysis commit silent
 - P11-3789 commit_voiced: mlow analysis commit voiced
+
+## Slice 11ae
+
+Total: 3803 (appended 14 after P11-3789)
+
+- P11-3790 uv: mlow analysis unvoiced candidate
+- P11-3791 uv_quiet: mlow analysis unvoiced quiet
+- P11-3792 uv_loud: mlow analysis unvoiced loud
+- P11-3793 uv_silent: mlow analysis unvoiced silent
+- P11-3794 uv_prev: mlow analysis unvoiced prev
+- P11-3795 uv_inactive: mlow analysis unvoiced inactive
+- P11-3796 uv_intf2: mlow analysis unvoiced intf2
+- P11-3797 v: mlow analysis voiced candidate
+- P11-3798 v_flat: mlow analysis voiced flat lag
+- P11-3799 v_quiet: mlow analysis voiced quiet
+- P11-3800 v_loud: mlow analysis voiced loud
+- P11-3801 v_prev: mlow analysis voiced prev
+- P11-3802 v_long: mlow analysis voiced long lag
+- P11-3803 v_short: mlow analysis voiced short lag

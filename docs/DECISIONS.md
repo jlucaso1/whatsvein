@@ -2834,3 +2834,12 @@ Declared out, honestly: `smpl_analyze_internal`,
 `smpl_analyze_frame_st`, decoder/encoder orchestration,
 the tables blob load, and bit-exact MLow encode/decode
 of real frames. This slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11ae sealed: 14 checks appended
+
+Slice 11ae sealed append-only after P11-3789: 14 checks
+(P11-3790..P11-3803), parcel 11 total 3803, overall sealed
+total 14053. Analysis candidates are sealed against the
+independent model in `oracle/models_11ae.py`; indices,
+counts and symbols are exact. Analyze entry points,
+orchestration, blob load and live-call proof stay
+declared out. Parcel 11 remains open.
