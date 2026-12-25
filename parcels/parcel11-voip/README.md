@@ -349,3 +349,8 @@ names it.
 - `mlow_lsf_seed_blob.blood`, `mlow_pitch_seed_blob.blood`,
   `mlow_cc_seed_blob.blood` - embedded seed payloads.
 - `mlow_tables_real.blood` - real encode/decode bundles.
+VoIP codec body, slice 11al: MLow real frames over the
+embedded tables. Sample-exact PCM stays out; the sealed
+coverage names it.
+- `parcel11_11al_tests.blood` - captured-frame exact
+  params, decode and encode roundtrip.

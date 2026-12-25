@@ -410,3 +410,13 @@ see `coverage.md`.
 - `checks/run_11ak.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11aj and 11ak.
+# Sealed contract parcel 11 slice 11al
+
+Append-only after P11-3901. MLow real frames over the
+embedded tables. Sample-exact PCM and live-call proof stay
+out; see `coverage.md`.
+- `fixtures/voip11al.json` - appended cases computed by
+  `oracle/seal_11al.py` from `oracle/models_11al.py`.
+- `checks/run_11al.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ak and 11al.

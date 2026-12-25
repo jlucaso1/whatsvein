@@ -1166,3 +1166,26 @@ Bit-exact real frames, live-call proof.
 - Fixtures are computed by `oracle/seal_11ak.py` from
   `oracle/models_11ak.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11al
+
+14 checks appended (P11-3902..P11-3915); parcel 11 total
+3915. Real captured frames over the embedded tables.
+
+| Area | Coverage |
+|---|---|
+| Params | C: 6 captured frames, exact LSF/pitch indices. |
+| Decode | C: captured frames, 960 samples, decoded report. |
+| Roundtrip | C: real-table tone/quiet encode to decode. |
+
+## Out, declared
+
+Sample-exact PCM against the reference decode, live-call
+proof. Silence encode exceeds the 30 s case budget and
+stays a named performance gap.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11al.py` from
+  `oracle/models_11al.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
