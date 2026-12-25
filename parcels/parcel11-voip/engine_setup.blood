@@ -1,0 +1,440 @@
+namespace parcel11_voip
+
+// Sans-IO engine control core: constants, setup decisions, and
+// the allocate, keepalive, readiness and keyframe state
+// machines over explicit monotonic milliseconds. Media crypto,
+// codecs and packet paths stay with slice 11a.
+
+pub fn never_ms() -> u64 {
+    18446744073709551615
+}
+
+pub fn keepalive_ms() -> u64 {
+    1000
+}
+
+pub fn rtcp_ms() -> u64 {
+    1500
+}
+
+pub fn min_peer_keyframe_interval_ms() -> u64 {
+    1000
+}
+
+pub fn min_immediate_peer_keyframe_interval_ms() -> u64 {
+    200
+}
+
+pub fn allocate_timeout_ms() -> u64 {
+    10000
+}
+
+pub fn playout_ms() -> u64 {
+    20
+}
+
+pub fn app_data_retransmit_ms() -> u64 {
+    50
+}
+
+pub fn app_data_retransmit_count() -> u64 {
+    10
+}
+
+pub fn max_pending_reactions() -> u64 {
+    64
+}
+
+pub fn playout_drain() -> u64 {
+    320
+}
+
+pub fn mic_frame_samples() -> u64 {
+    960
+}
+
+pub fn max_prime_ticks() -> u64 {
+    10
+}
+
+pub fn max_invalid_audio_warnings() -> u64 {
+    3
+}
+
+pub fn sat_add(a: u64, b: u64) -> u64 {
+    if a > 18446744073709551615 - b {
+        18446744073709551615
+    } else {
+        a + b
+    }
+}
+
+pub fn sat_sub(a: u64, b: u64) -> u64 {
+    if a >= b {
+        a - b
+    } else {
+        0
+    }
+}
+
+// Next tick on the original grid, or one interval past now
+// when the grid has fallen behind.
+pub fn next_tick(deadline: u64, now: u64, interval: u64) -> u64 {
+    let stepped = deadline + interval
+    if stepped <= now {
+        now + interval
+    } else {
+        stepped
+    }
+}
+
+// --- Sequential transaction ids ---
+
+pub struct SequentialTxIds {
+    pub counter: u64,
+}
+
+pub fn sequential_tx_ids_new() -> SequentialTxIds {
+    SequentialTxIds { counter: 0 }
+}
+
+pub struct TxIdOutcome {
+    pub source: SequentialTxIds,
+    pub id: Vec<u64>,
+}
+
+// Counter first, big-endian in the first eight bytes.
+pub fn sequential_next_tx_id(
+    source: SequentialTxIds) -> TxIdOutcome {
+    let out = source.clone()
+    out.counter = out.counter + 1
+    let id: Vec<u64> = []
+    for shift in [56u64, 48, 40, 32, 24, 16, 8, 0] {
+        id.push((out.counter >> shift) & 255)
+    }
+    id.push(0)
+    id.push(0)
+    id.push(0)
+    id.push(0)
+    TxIdOutcome { source: out, id }
+}
+
+// --- Setup decisions ---
+
+// Slot 0 is an ordinary index. An absent or empty slot answers
+// empty; a missing auth token never fails setup.
+pub fn select_auth_token(
+    tokens: Vec<Vec<u64>>, auth_token_id: u64) -> Vec<u64> {
+    if auth_token_id < tokens.len() {
+        tokens[auth_token_id].clone()
+    } else {
+        []
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SetupError {
+    NoRelayEndpoint,
+    NoRelayIpv4,
+    NoRelayToken,
+    NoIntegrityKey,
+    BadWarpMiTagLen,
+}
+
+pub fn SetupError.code(e: SetupError) -> str {
+    match e {
+        SetupError.NoRelayEndpoint => "NoRelayEndpoint",
+        SetupError.NoRelayIpv4 => "NoRelayIpv4",
+        SetupError.NoRelayToken => "NoRelayToken",
+        SetupError.NoIntegrityKey => "NoIntegrityKey",
+        SetupError.BadWarpMiTagLen => "BadWarpMiTagLen",
+    }
+}
+
+pub struct RelaySetupInput {
+    pub has_endpoint: bool,
+    pub has_ipv4: bool,
+    pub has_port: bool,
+    pub token_present: bool,
+    pub token_id: u64,
+    pub integrity_present: bool,
+    pub warp_mi_tag_len: Option<u64>,
+    pub group: bool,
+}
+
+pub struct RelaySetupOutcome {
+    pub error: Option<SetupError>,
+    pub warp_mi_tag_len: u64,
+    pub enable_media: bool,
+    pub enable_video: bool,
+    pub enable_sframe: bool,
+}
+
+// Validation order: endpoint, address, token, integrity key,
+// warp tag length. Direct calls enable sframe; group do not.
+pub fn relay_setup_decide(
+    input: RelaySetupInput) -> RelaySetupOutcome {
+    let warp = match input.warp_mi_tag_len {
+        Option.Some(n) => n,
+        Option.None => 4,
+    }
+    let base = RelaySetupOutcome {
+        error: Option.None, warp_mi_tag_len: warp,
+        enable_media: true, enable_video: false,
+        enable_sframe: !input.group,
+    }
+    if !input.has_endpoint || (input.group && !input.has_port) {
+        base.error = Option.Some(SetupError.NoRelayEndpoint)
+        return base
+    }
+    if !input.has_ipv4 {
+        base.error = Option.Some(SetupError.NoRelayIpv4)
+        return base
+    }
+    if !input.token_present {
+        base.error = Option.Some(SetupError.NoRelayToken)
+        return base
+    }
+    if !input.integrity_present {
+        base.error = Option.Some(SetupError.NoIntegrityKey)
+        return base
+    }
+    if warp < 1 || warp > 20 {
+        base.error = Option.Some(SetupError.BadWarpMiTagLen)
+        return base
+    }
+    base
+}
+
+@derive(Copy, Eq)
+pub enum EngineError {
+    BadCallKey,
+    BadEndpoint,
+    BadAudioFormat,
+    UnsupportedPcmAudio,
+    MlowUnavailable,
+    GroupMedia,
+}
+
+pub fn EngineError.code(e: EngineError) -> str {
+    match e {
+        EngineError.BadCallKey => "BadCallKey",
+        EngineError.BadEndpoint => "BadEndpoint",
+        EngineError.BadAudioFormat => "BadAudioFormat",
+        EngineError.UnsupportedPcmAudio => "UnsupportedPcmAudio",
+        EngineError.MlowUnavailable => "MlowUnavailable",
+        EngineError.GroupMedia => "GroupMedia",
+    }
+}
+
+pub fn EngineError.message(e: EngineError) -> str {
+    match e {
+        EngineError.BadCallKey =>
+            "callKey too short for E2E keys (need 32 bytes)",
+        EngineError.BadEndpoint =>
+            "relay endpoint is not a valid IPv4 address",
+        EngineError.BadAudioFormat =>
+            "audio format contains a zero timing or channel value",
+        EngineError.UnsupportedPcmAudio =>
+            "PCM audio is supported only for mono 16 kHz / 60 ms MLOW or standard Opus",
+        EngineError.MlowUnavailable =>
+            "PCM MLOW audio requires the `voip-mlow` feature",
+        EngineError.GroupMedia => "group media setup failed",
+    }
+}
+
+pub struct EngineConfigInput {
+    pub enable_media: bool,
+    pub audio_format_valid: bool,
+    pub pcm_io: bool,
+    pub format_is_mlow_pair: bool,
+    pub format_is_opus_pair: bool,
+    pub format_codec_mlow: bool,
+    pub mlow_available: bool,
+    pub endpoint_valid: bool,
+    pub call_key_len: u64,
+    pub payload_type_ok: bool,
+    pub enable_video: bool,
+}
+
+// Construction validation order: audio format, PCM pair, mlow
+// availability, endpoint, call key, payload type, video key.
+pub fn engine_config_decide(
+    input: EngineConfigInput) -> Option<EngineError> {
+    if input.enable_media && !input.audio_format_valid {
+        return Option.Some(EngineError.BadAudioFormat)
+    }
+    if input.enable_media && input.pcm_io
+        && !input.format_is_mlow_pair
+        && !input.format_is_opus_pair {
+        return Option.Some(EngineError.UnsupportedPcmAudio)
+    }
+    if input.enable_media && input.pcm_io
+        && input.format_codec_mlow && !input.mlow_available {
+        return Option.Some(EngineError.MlowUnavailable)
+    }
+    if !input.endpoint_valid {
+        return Option.Some(EngineError.BadEndpoint)
+    }
+    if input.enable_media && input.call_key_len < 32 {
+        return Option.Some(EngineError.BadCallKey)
+    }
+    if input.enable_media && !input.payload_type_ok {
+        return Option.Some(EngineError.BadAudioFormat)
+    }
+    if input.enable_media && input.enable_video
+        && input.call_key_len < 32 {
+        return Option.Some(EngineError.BadCallKey)
+    }
+    Option.None
+}
+
+@derive(Copy, Eq)
+pub enum CodecSwitchError {
+    NoMedia,
+    NotASiblingFormat,
+    Latched,
+}
+
+pub fn CodecSwitchError.code(e: CodecSwitchError) -> str {
+    match e {
+        CodecSwitchError.NoMedia => "NoMedia",
+        CodecSwitchError.NotASiblingFormat => "NotASiblingFormat",
+        CodecSwitchError.Latched => "Latched",
+    }
+}
+
+// --- Input and output taxonomy ---
+
+@derive(Copy, Eq)
+pub enum EngineInputKind {
+    RelayPacket,
+    MicFrame,
+    EncodedAudio,
+    VideoFrame,
+    Timeout,
+}
+
+pub fn EngineInputKind.code(k: EngineInputKind) -> str {
+    match k {
+        EngineInputKind.RelayPacket => "RelayPacket",
+        EngineInputKind.MicFrame => "MicFrame",
+        EngineInputKind.EncodedAudio => "EncodedAudio",
+        EngineInputKind.VideoFrame => "VideoFrame",
+        EngineInputKind.Timeout => "Timeout",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum EngineOutputKind {
+    Transmit,
+    RetransmitVideo,
+    Playout,
+    EncodedAudio,
+    VideoPlayout,
+    Event,
+    ReconnectRelay,
+    Timeout,
+}
+
+pub fn EngineOutputKind.code(k: EngineOutputKind) -> str {
+    match k {
+        EngineOutputKind.Transmit => "Transmit",
+        EngineOutputKind.RetransmitVideo => "RetransmitVideo",
+        EngineOutputKind.Playout => "Playout",
+        EngineOutputKind.EncodedAudio => "EncodedAudio",
+        EngineOutputKind.VideoPlayout => "VideoPlayout",
+        EngineOutputKind.Event => "Event",
+        EngineOutputKind.ReconnectRelay => "ReconnectRelay",
+        EngineOutputKind.Timeout => "Timeout",
+    }
+}
+
+// A mic frame must carry exactly 960 samples; a wrong length
+// is dropped, never sent.
+pub fn mic_frame_admitted(samples: u64) -> bool {
+    samples == 960
+}
+
+// --- Playout decisions over sample counts ---
+
+pub struct PlayoutBounds {
+    pub target: u64,
+    pub cap: u64,
+}
+
+pub fn playout_bounds(packet_samps: u64) -> PlayoutBounds {
+    let doubled = packet_samps * 2
+    let target = if doubled > 1920 { doubled } else { 1920 }
+    let want_cap = target + 4480
+    let cap = if want_cap > 6400 { want_cap } else { 6400 }
+    PlayoutBounds { target, cap }
+}
+
+// The ceiling rises at once and falls one packet at a time
+// while the backlog is above the wanted ceiling.
+pub fn effective_playout_cap(
+    current: u64, packet_samps: u64, queued: u64) -> u64 {
+    let want = playout_bounds(packet_samps).cap
+    if want >= current || queued <= want {
+        want
+    } else {
+        let step = if packet_samps > 1 { packet_samps } else { 1 }
+        let lowered = sat_sub(current, step)
+        if lowered > want { lowered } else { want }
+    }
+}
+
+pub struct PlayoutState {
+    pub queued: u64,
+    pub priming: bool,
+    pub priming_ticks: u64,
+    pub packet_samps: u64,
+    pub cap: u64,
+}
+
+pub struct PlayoutOutcome {
+    pub state: PlayoutState,
+    pub drained: u64,
+    pub silence: u64,
+    pub trimmed: u64,
+}
+
+// Cap first, then priming holds silence until the cushion or
+// the bounded partial-buffer timeout; an underrun re-arms
+// priming. Empty-buffer ticks never age the timeout.
+pub fn drain_playout(state: PlayoutState) -> PlayoutOutcome {
+    let out = state.clone()
+    let trimmed = 0
+    if out.queued > out.cap {
+        trimmed = out.queued - out.cap
+        out.queued = out.cap
+    }
+    if out.priming {
+        let target = playout_bounds(out.packet_samps).target
+        let reached = out.queued >= target
+        let timed_out = out.priming_ticks >= 10 && out.queued > 0
+        if reached || timed_out {
+            out.priming = false
+            out.priming_ticks = 0
+        } else {
+            if out.queued == 0 {
+                out.priming_ticks = 0
+            } else {
+                out.priming_ticks = out.priming_ticks + 1
+            }
+            return PlayoutOutcome {
+                state: out, drained: 0, silence: 320, trimmed,
+            }
+        }
+    }
+    let take = if out.queued < 320 { out.queued } else { 320 }
+    out.queued = out.queued - take
+    let silence = 320 - take
+    if take < 320 {
+        out.priming = true
+        out.priming_ticks = 0
+    }
+    PlayoutOutcome { state: out, drained: take, silence, trimmed }
+}
+

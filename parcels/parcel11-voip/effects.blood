@@ -1,0 +1,178 @@
+namespace parcel11_voip
+
+// Service effects with memory layers: transaction ids and the
+// media backend seam the registry reserves, publishes and
+// closes through. Failures are typed, never panics.
+
+@derive(Eq)
+pub enum VoipError {
+    Backend(str),
+    Setup(str),
+    NoBackend,
+}
+
+pub fn VoipError.code(e: VoipError) -> str {
+    match e {
+        VoipError.Backend(_) => "Backend",
+        VoipError.Setup(_) => "Setup",
+        VoipError.NoBackend => "NoBackend",
+    }
+}
+
+pub service TxIdSource {
+    fn next_tx_id() -> Vec<u64> fails { VoipError };
+}
+
+pub struct TxIdScript {
+    pub source: SequentialTxIds,
+    pub failure: Option<str>,
+    pub calls: u64,
+}
+
+pub fn tx_id_memory(
+    failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<TxIdScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(TxIdScript {
+        source: sequential_tx_ids_new(),
+        failure: failure.clone(), calls: 0,
+    }))
+}
+
+pub fn tx_id_calls(
+    cell: std.sync.Shared<std.sync.Mutex<TxIdScript>>) -> u64 {
+    cell.with_mutex { mut script => script.calls }
+}
+
+pub layer TxIdSource.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<TxIdScript>>,
+): TxIdSource {
+    fn next_tx_id() -> Vec<u64> fails { VoipError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls = script.calls + 1
+            let next = sequential_next_tx_id(
+                script.source.clone())
+            script.source = next.source
+            (next.id, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => outcome.0.clone(),
+        }
+    }
+}
+
+pub fn tx_id_next() -> Vec<u64>
+    needs { TxIdSource } fails { VoipError } {
+    TxIdSource.next_tx_id()?
+}
+
+// The neutral media seam: reserve at registration, publish
+// events, close with the recorded reason on removal.
+pub service MediaBackend {
+    fn reserve(call_id: str, generation: u64, direction: str)
+        -> bool fails { VoipError };
+    fn publish(call_id: str, generation: u64, event: str)
+        -> bool fails { VoipError };
+    fn close(call_id: str, generation: u64, reason: str)
+        fails { VoipError };
+}
+
+pub struct BackendScript {
+    pub calls: Vec<str>,
+    pub failure: Option<str>,
+    pub publish_ok: bool,
+}
+
+pub fn media_backend_memory(
+    failure: Option<str>, publish_ok: bool)
+    -> std.sync.Shared<std.sync.Mutex<BackendScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(BackendScript {
+        calls: [], failure: failure.clone(), publish_ok,
+    }))
+}
+
+pub fn media_backend_calls(
+    cell: std.sync.Shared<std.sync.Mutex<BackendScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub layer MediaBackend.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<BackendScript>>,
+): MediaBackend {
+    fn reserve(call_id: str, generation: u64, direction: str)
+        -> bool fails { VoipError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls.push(
+                "reserve:${call_id}:${generation}:${direction}")
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => true,
+        }
+    }
+
+    fn publish(call_id: str, generation: u64, event: str)
+        -> bool fails { VoipError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push(
+                "publish:${call_id}:${generation}:${event}")
+            (script.publish_ok, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => outcome.0,
+        }
+    }
+
+    fn close(call_id: str, generation: u64, reason: str)
+        fails { VoipError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls.push(
+                "close:${call_id}:${generation}:${reason}")
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(message) => fail VoipError.Backend(
+                message.clone()),
+            Option.None => {},
+        }
+    }
+}
+
+// Register through the seam: reserve first, then insert. A
+// refused reserve registers nothing.
+pub fn registry_register_run(
+    registry: CallRegistry, session: CallSession)
+    -> InsertOutcome needs { MediaBackend } fails { VoipError } {
+    let generation = registry.next_gen
+    let reserved = MediaBackend.reserve(
+        session.call_id.clone(), generation,
+        CallDirection.code(session.direction))?
+    if !reserved {
+        fail VoipError.NoBackend
+    }
+    registry_insert(registry, session)
+}
+
+// Close every record the registry produced, in order.
+pub fn registry_close_records_run(
+    records: Vec<ClosedRecord>)
+    needs { MediaBackend } fails { VoipError } {
+    for record in records {
+        MediaBackend.close(
+            record.call_id.clone(), record.generation,
+            CloseReason.code(record.reason))?
+    }
+}
+
+pub fn publish_event_run(
+    call_id: str, generation: u64, kind: CallEventKind)
+    -> bool needs { MediaBackend } fails { VoipError } {
+    MediaBackend.publish(
+        call_id, generation, CallEventKind.code(kind))?
+}

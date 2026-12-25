@@ -1,0 +1,494 @@
+namespace parcel11_voip
+
+// Call-event taxonomy, heap accounting over explicit payload
+// sizes, and the bounded single-reader event queue. Payload
+// contents stay with their slices; kinds and sizes decide here.
+
+@derive(Copy, Eq)
+pub enum CallEventKind {
+    RelayAllocated,
+    MediaConnected,
+    ForeignAudio,
+    ForeignGroupAudio,
+    AudioFormatMismatch,
+    RelayAllocateFailed,
+    RelayAllocateTimedOut,
+    MediaSetupFailed,
+    RelayReconnectTimedOut,
+    PeerVideoStateChanged,
+    VideoKeyframeNeeded,
+    GroupUpdated,
+    WaitingRoomUpdated,
+    WaitingRoomHeartbeatFailed,
+    GroupControlRejected,
+    GroupRekeyFailed,
+    HandRaised,
+    ScreenShareChanged,
+    PeerMuteChanged,
+    Reaction,
+    RtcpReceived,
+    OutboundMediaDropped,
+    AudioSilent,
+    AudioCodecSwitched,
+    AudioCodecSourceIsFixed,
+    AudioReceptionStalled,
+    Closed,
+}
+
+pub fn CallEventKind.code(k: CallEventKind) -> str {
+    match k {
+        CallEventKind.RelayAllocated => "RelayAllocated",
+        CallEventKind.MediaConnected => "MediaConnected",
+        CallEventKind.ForeignAudio => "ForeignAudio",
+        CallEventKind.ForeignGroupAudio => "ForeignGroupAudio",
+        CallEventKind.AudioFormatMismatch => "AudioFormatMismatch",
+        CallEventKind.RelayAllocateFailed => "RelayAllocateFailed",
+        CallEventKind.RelayAllocateTimedOut =>
+            "RelayAllocateTimedOut",
+        CallEventKind.MediaSetupFailed => "MediaSetupFailed",
+        CallEventKind.RelayReconnectTimedOut =>
+            "RelayReconnectTimedOut",
+        CallEventKind.PeerVideoStateChanged =>
+            "PeerVideoStateChanged",
+        CallEventKind.VideoKeyframeNeeded => "VideoKeyframeNeeded",
+        CallEventKind.GroupUpdated => "GroupUpdated",
+        CallEventKind.WaitingRoomUpdated => "WaitingRoomUpdated",
+        CallEventKind.WaitingRoomHeartbeatFailed =>
+            "WaitingRoomHeartbeatFailed",
+        CallEventKind.GroupControlRejected =>
+            "GroupControlRejected",
+        CallEventKind.GroupRekeyFailed => "GroupRekeyFailed",
+        CallEventKind.HandRaised => "HandRaised",
+        CallEventKind.ScreenShareChanged => "ScreenShareChanged",
+        CallEventKind.PeerMuteChanged => "PeerMuteChanged",
+        CallEventKind.Reaction => "Reaction",
+        CallEventKind.RtcpReceived => "RtcpReceived",
+        CallEventKind.OutboundMediaDropped =>
+            "OutboundMediaDropped",
+        CallEventKind.AudioSilent => "AudioSilent",
+        CallEventKind.AudioCodecSwitched => "AudioCodecSwitched",
+        CallEventKind.AudioCodecSourceIsFixed =>
+            "AudioCodecSourceIsFixed",
+        CallEventKind.AudioReceptionStalled =>
+            "AudioReceptionStalled",
+        CallEventKind.Closed => "Closed",
+    }
+}
+
+pub fn call_event_from_code(code: str) -> Option<CallEventKind> {
+    match code {
+        "RelayAllocated" => Option.Some(CallEventKind.RelayAllocated),
+        "MediaConnected" => Option.Some(CallEventKind.MediaConnected),
+        "ForeignAudio" => Option.Some(CallEventKind.ForeignAudio),
+        "ForeignGroupAudio" =>
+            Option.Some(CallEventKind.ForeignGroupAudio),
+        "AudioFormatMismatch" =>
+            Option.Some(CallEventKind.AudioFormatMismatch),
+        "RelayAllocateFailed" =>
+            Option.Some(CallEventKind.RelayAllocateFailed),
+        "RelayAllocateTimedOut" =>
+            Option.Some(CallEventKind.RelayAllocateTimedOut),
+        "MediaSetupFailed" =>
+            Option.Some(CallEventKind.MediaSetupFailed),
+        "RelayReconnectTimedOut" =>
+            Option.Some(CallEventKind.RelayReconnectTimedOut),
+        "PeerVideoStateChanged" =>
+            Option.Some(CallEventKind.PeerVideoStateChanged),
+        "VideoKeyframeNeeded" =>
+            Option.Some(CallEventKind.VideoKeyframeNeeded),
+        "GroupUpdated" => Option.Some(CallEventKind.GroupUpdated),
+        "WaitingRoomUpdated" =>
+            Option.Some(CallEventKind.WaitingRoomUpdated),
+        "WaitingRoomHeartbeatFailed" =>
+            Option.Some(CallEventKind.WaitingRoomHeartbeatFailed),
+        "GroupControlRejected" =>
+            Option.Some(CallEventKind.GroupControlRejected),
+        "GroupRekeyFailed" =>
+            Option.Some(CallEventKind.GroupRekeyFailed),
+        "HandRaised" => Option.Some(CallEventKind.HandRaised),
+        "ScreenShareChanged" =>
+            Option.Some(CallEventKind.ScreenShareChanged),
+        "PeerMuteChanged" =>
+            Option.Some(CallEventKind.PeerMuteChanged),
+        "Reaction" => Option.Some(CallEventKind.Reaction),
+        "RtcpReceived" => Option.Some(CallEventKind.RtcpReceived),
+        "OutboundMediaDropped" =>
+            Option.Some(CallEventKind.OutboundMediaDropped),
+        "AudioSilent" => Option.Some(CallEventKind.AudioSilent),
+        "AudioCodecSwitched" =>
+            Option.Some(CallEventKind.AudioCodecSwitched),
+        "AudioCodecSourceIsFixed" =>
+            Option.Some(CallEventKind.AudioCodecSourceIsFixed),
+        "AudioReceptionStalled" =>
+            Option.Some(CallEventKind.AudioReceptionStalled),
+        "Closed" => Option.Some(CallEventKind.Closed),
+        _ => Option.None,
+    }
+}
+
+// Terminal events end the media session or the call setup.
+pub fn call_event_terminal(k: CallEventKind) -> bool {
+    match k {
+        CallEventKind.RelayAllocateFailed => true,
+        CallEventKind.RelayAllocateTimedOut => true,
+        CallEventKind.MediaSetupFailed => true,
+        CallEventKind.Closed => true,
+        _ => false,
+    }
+}
+
+// Said once and actionable: force-sent by the driver. A codec
+// switch stays ordinary; the fixed-source demand is forced.
+pub fn call_event_force_sent(k: CallEventKind) -> bool {
+    match k {
+        CallEventKind.RelayAllocated => true,
+        CallEventKind.RelayAllocateFailed => true,
+        CallEventKind.RelayAllocateTimedOut => true,
+        CallEventKind.RelayReconnectTimedOut => true,
+        CallEventKind.AudioReceptionStalled => true,
+        CallEventKind.AudioCodecSourceIsFixed => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum CloseReason {
+    Local,
+    RelayDisconnected,
+    SendFailed,
+    SetupFailed,
+}
+
+pub fn CloseReason.code(r: CloseReason) -> str {
+    match r {
+        CloseReason.Local => "Local",
+        CloseReason.RelayDisconnected => "RelayDisconnected",
+        CloseReason.SendFailed => "SendFailed",
+        CloseReason.SetupFailed => "SetupFailed",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum GroupControlKind {
+    Update,
+    Epoch,
+    Reaction,
+}
+
+pub fn GroupControlKind.code(k: GroupControlKind) -> str {
+    match k {
+        GroupControlKind.Update => "Update",
+        GroupControlKind.Epoch => "Epoch",
+        GroupControlKind.Reaction => "Reaction",
+    }
+}
+
+pub fn silence_reason_code(index: u64) -> str {
+    match index {
+        0 => "NoDecoderForNegotiatedCodec",
+        1 => "AuthenticationFailing",
+        2 => "UnexpectedPayloadType",
+        3 => "CodecRejectingFrames",
+        4 => "CodecFlapping",
+        5 => "Unknown",
+        _ => "",
+    }
+}
+
+pub fn codec_decision_source_code(index: u64) -> str {
+    match index {
+        0 => "Negotiated",
+        1 => "Content",
+        _ => "",
+    }
+}
+
+// One queued event: kind plus explicit payload heap bytes and
+// the inline size the byte budget charges.
+pub struct QueuedEvent {
+    pub kind: CallEventKind,
+    pub heap_bytes: u64,
+    pub inline_bytes: u64,
+}
+
+pub fn queued_event(
+    kind: CallEventKind, heap_bytes: u64) -> QueuedEvent {
+    QueuedEvent { kind: kind.clone(), heap_bytes, inline_bytes: 0 }
+}
+
+// Heap retained by an event payload, from explicit part sizes.
+// Parts not named by a kind contribute nothing.
+pub struct EventParts {
+    pub data_len: u64,
+    pub sender_heap: u64,
+    pub device_heap: u64,
+    pub rates_capacity: u64,
+    pub snapshot_heap: u64,
+    pub participant_heap: u64,
+    pub emoji_capacity: u64,
+    pub reason_capacity: u64,
+    pub source_heap: u64,
+    pub creator_heap: u64,
+    pub packet_types_capacity: u64,
+    pub referenced_capacity: u64,
+    pub report_blocks_capacity: u64,
+    pub report_ext_bytes: u64,
+    pub feedback_capacity: u64,
+    pub feedback_fci_bytes: u64,
+}
+
+pub fn event_parts_zero() -> EventParts {
+    EventParts {
+        data_len: 0, sender_heap: 0, device_heap: 0,
+        rates_capacity: 0, snapshot_heap: 0, participant_heap: 0,
+        emoji_capacity: 0, reason_capacity: 0, source_heap: 0,
+        creator_heap: 0, packet_types_capacity: 0,
+        referenced_capacity: 0, report_blocks_capacity: 0,
+        report_ext_bytes: 0, feedback_capacity: 0,
+        feedback_fci_bytes: 0,
+    }
+}
+
+pub fn event_heap_bytes(
+    kind: CallEventKind, parts: EventParts,
+    close_reason: CloseReason, snapshot_inline: u64) -> u64 {
+    match kind {
+        CallEventKind.ForeignAudio => parts.data_len,
+        CallEventKind.ForeignGroupAudio =>
+            parts.data_len + parts.sender_heap + parts.device_heap,
+        CallEventKind.AudioFormatMismatch =>
+            parts.rates_capacity * 4,
+        CallEventKind.GroupUpdated =>
+            snapshot_inline + parts.snapshot_heap,
+        CallEventKind.WaitingRoomUpdated =>
+            snapshot_inline + parts.snapshot_heap,
+        CallEventKind.HandRaised => parts.participant_heap,
+        CallEventKind.ScreenShareChanged => parts.participant_heap,
+        CallEventKind.PeerMuteChanged => parts.participant_heap,
+        CallEventKind.Reaction => parts.participant_heap
+            + parts.device_heap + parts.emoji_capacity,
+        CallEventKind.RtcpReceived => parts.packet_types_capacity
+            + parts.referenced_capacity * 4
+            + parts.report_blocks_capacity * 32
+            + parts.report_ext_bytes
+            + parts.feedback_capacity * 16
+            + parts.feedback_fci_bytes,
+        CallEventKind.MediaSetupFailed => parts.reason_capacity,
+        CallEventKind.Closed => match close_reason {
+            CloseReason.SendFailed => parts.reason_capacity,
+            CloseReason.SetupFailed => parts.reason_capacity,
+            _ => 0,
+        },
+        CallEventKind.PeerVideoStateChanged =>
+            parts.source_heap + parts.creator_heap,
+        _ => 0,
+    }
+}
+
+// --- Bounded single-reader queue ---
+
+pub fn default_event_queue_capacity() -> u64 {
+    64
+}
+
+pub fn max_event_queue_bytes() -> u64 {
+    1048576
+}
+
+pub struct EventQueue {
+    pub capacity: u64,
+    pub closed: bool,
+    pub items: Vec<QueuedEvent>,
+}
+
+pub fn event_queue_new(capacity: u64) -> EventQueue {
+    EventQueue { capacity, closed: false, items: [] }
+}
+
+pub struct QueueOutcome {
+    pub queue: EventQueue,
+    pub ok: bool,
+    pub evicted: Option<CallEventKind>,
+}
+
+pub fn event_queue_try_send(
+    queue: EventQueue, event: QueuedEvent) -> QueueOutcome {
+    if queue.closed || queue.items.len() >= queue.capacity {
+        return QueueOutcome {
+            queue: queue.clone(), ok: false,
+            evicted: Option.None,
+        }
+    }
+    let out = queue.clone()
+    out.items.push(event.clone())
+    QueueOutcome { queue: out, ok: true, evicted: Option.None }
+}
+
+// Force-send sheds the oldest entry when full, but never loses
+// a keyframe request: a displaced request goes back, shedding
+// the next entry. In a single-slot queue the restore displaces
+// the new event, which is then reported not delivered.
+pub fn event_queue_force_send(
+    queue: EventQueue, event: QueuedEvent) -> QueueOutcome {
+    if queue.closed {
+        return QueueOutcome {
+            queue: queue.clone(), ok: false,
+            evicted: Option.None,
+        }
+    }
+    if queue.capacity == 0 {
+        return QueueOutcome {
+            queue: queue.clone(), ok: false,
+            evicted: Option.None,
+        }
+    }
+    let out = queue.clone()
+    let evicted: Option<CallEventKind> = Option.None
+    if out.items.len() >= out.capacity {
+        evicted = Option.Some(out.items[0].kind)
+        let kept: Vec<QueuedEvent> = []
+        for i in 1..out.items.len() {
+            kept.push(out.items[i].clone())
+        }
+        out.items = kept
+    }
+    out.items.push(event.clone())
+    match evicted {
+        Option.Some(CallEventKind.VideoKeyframeNeeded) => {
+            if out.capacity <= 1 {
+                // The request goes back and displaces the event.
+                out.items = [QueuedEvent {
+                    kind: CallEventKind.VideoKeyframeNeeded,
+                    heap_bytes: 0, inline_bytes: 0,
+                }]
+                QueueOutcome {
+                    queue: out, ok: false, evicted,
+                }
+            } else {
+                let kept2: Vec<QueuedEvent> = []
+                for i in 1..out.items.len() {
+                    kept2.push(out.items[i].clone())
+                }
+                kept2.push(QueuedEvent {
+                    kind: CallEventKind.VideoKeyframeNeeded,
+                    heap_bytes: 0, inline_bytes: 0,
+                })
+                out.items = kept2
+                QueueOutcome { queue: out, ok: true, evicted }
+            }
+        },
+        _ => QueueOutcome { queue: out, ok: true, evicted },
+    }
+}
+
+// Publish with the per-event byte budget: one event larger than
+// the queue budget over capacity is refused outright.
+pub fn event_queue_publish(
+    queue: EventQueue, event: QueuedEvent) -> QueueOutcome {
+    let capacity = queue.capacity
+    let eff = if capacity == 0 { 1 } else { capacity }
+    let max_event = 1048576 / eff
+    if event.inline_bytes + event.heap_bytes > max_event {
+        return QueueOutcome {
+            queue: queue.clone(), ok: false,
+            evicted: Option.None,
+        }
+    }
+    event_queue_force_send(queue, event)
+}
+
+@derive(Copy, Eq)
+pub enum RecvOutcome {
+    Event,
+    Empty,
+    Closed,
+}
+
+pub fn RecvOutcome.code(o: RecvOutcome) -> str {
+    match o {
+        RecvOutcome.Event => "Event",
+        RecvOutcome.Empty => "Empty",
+        RecvOutcome.Closed => "Closed",
+    }
+}
+
+pub struct RecvResult {
+    pub queue: EventQueue,
+    pub outcome: RecvOutcome,
+    pub kind: Option<CallEventKind>,
+}
+
+// Queued events drain after the producer closes; closed is
+// reported only once the queue is empty.
+pub fn event_queue_try_recv(queue: EventQueue) -> RecvResult {
+    if queue.items.is_empty() {
+        let outcome = if queue.closed {
+            RecvOutcome.Closed
+        } else {
+            RecvOutcome.Empty
+        }
+        return RecvResult {
+            queue: queue.clone(), outcome, kind: Option.None,
+        }
+    }
+    let out = queue.clone()
+    let kind = out.items[0].kind
+    let kept: Vec<QueuedEvent> = []
+    for i in 1..out.items.len() {
+        kept.push(out.items[i].clone())
+    }
+    out.items = kept
+    RecvResult {
+        queue: out, outcome: RecvOutcome.Event,
+        kind: Option.Some(kind),
+    }
+}
+
+pub fn event_queue_close(queue: EventQueue) -> EventQueue {
+    let out = queue.clone()
+    out.closed = true
+    out
+}
+
+// Media-connected stays pending only while the queue is full;
+// a closed queue clears it like a delivered one.
+pub struct PendingOutcome {
+    pub queue: EventQueue,
+    pub pending: bool,
+}
+
+pub fn retry_media_connected(
+    queue: EventQueue, pending: bool) -> PendingOutcome {
+    if !pending {
+        return PendingOutcome { queue: queue.clone(), pending }
+    }
+    let sent = event_queue_try_send(
+        queue, queued_event(CallEventKind.MediaConnected, 0))
+    if sent.ok {
+        PendingOutcome { queue: sent.queue, pending: false }
+    } else if sent.queue.closed {
+        PendingOutcome { queue: sent.queue, pending: false }
+    } else {
+        PendingOutcome { queue: sent.queue, pending: true }
+    }
+}
+
+// A refused keyframe request stays outstanding while still
+// required; once not required it is dropped, not re-offered.
+pub fn retry_keyframe_request(
+    queue: EventQueue, outstanding: bool, still_required: bool)
+    -> PendingOutcome {
+    if !outstanding {
+        return PendingOutcome {
+            queue: queue.clone(), pending: false,
+        }
+    }
+    if !still_required {
+        return PendingOutcome {
+            queue: queue.clone(), pending: false,
+        }
+    }
+    let sent = event_queue_try_send(
+        queue, queued_event(CallEventKind.VideoKeyframeNeeded, 0))
+    PendingOutcome { queue: sent.queue, pending: !sent.ok }
+}

@@ -1,0 +1,719 @@
+namespace parcel11_voip
+
+// Per-call registry of active sessions and ringing offers.
+// Generations and ringing tokens share one counter from 0.
+// Media sessions, tasks and locks are presence flags and close
+// records here; group roster internals stay with their slice.
+
+pub fn max_ringing_calls() -> u64 {
+    256
+}
+
+pub fn max_ringing_call_id_bytes() -> u64 {
+    65536
+}
+
+pub fn max_ringing_group_calls() -> u64 {
+    64
+}
+
+pub fn max_pending_initial_group_controls() -> u64 {
+    64
+}
+
+pub fn pending_initial_group_control_ttl_secs() -> u64 {
+    10
+}
+
+@derive(Copy, Eq)
+pub enum RingingState {
+    Ringing,
+    TerminalPending,
+}
+
+pub fn RingingState.code(s: RingingState) -> str {
+    match s {
+        RingingState.Ringing => "Ringing",
+        RingingState.TerminalPending => "TerminalPending",
+    }
+}
+
+pub struct CallEntry {
+    pub session: CallSession,
+    pub generation: u64,
+    pub is_group_call: bool,
+    pub is_call_link: bool,
+    pub direct_media_connected: bool,
+    pub close_reason: CloseReason,
+    pub close_detail: str,
+    pub offer_attempts: u64,
+    pub offer_unpresented: bool,
+    pub offer_replays_pending: u64,
+}
+
+pub struct RingingSlot {
+    pub call_id: str,
+    pub state: RingingState,
+    pub token: u64,
+}
+
+pub struct ClosedRecord {
+    pub call_id: str,
+    pub generation: u64,
+    pub reason: CloseReason,
+    pub detail: str,
+}
+
+pub struct CallRegistry {
+    pub entries: Vec<CallEntry>,
+    pub ringing: Vec<RingingSlot>,
+    pub next_gen: u64,
+    pub backend_installed: bool,
+    pub closed: Vec<ClosedRecord>,
+    pub pending_controls: u64,
+}
+
+pub fn call_registry_new() -> CallRegistry {
+    CallRegistry {
+        entries: [], ringing: [], next_gen: 0,
+        backend_installed: false, closed: [],
+        pending_controls: 0,
+    }
+}
+
+// The backend installs at most once.
+pub struct InstallOutcome {
+    pub registry: CallRegistry,
+    pub ok: bool,
+}
+
+pub fn registry_install_backend(
+    registry: CallRegistry) -> InstallOutcome {
+    if registry.backend_installed {
+        return InstallOutcome {
+            registry: registry.clone(), ok: false,
+        }
+    }
+    let out = registry.clone()
+    out.backend_installed = true
+    InstallOutcome { registry: out, ok: true }
+}
+
+pub fn registry_entry_index(
+    registry: CallRegistry, call_id: str) -> Option<u64> {
+    for i in 0..registry.entries.len() {
+        if registry.entries[i].session.call_id == call_id {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+pub fn registry_ringing_index(
+    registry: CallRegistry, call_id: str) -> Option<u64> {
+    for i in 0..registry.ringing.len() {
+        if registry.ringing[i].call_id == call_id {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+pub fn registry_record_close(
+    registry: CallRegistry, entry: CallEntry) -> CallRegistry {
+    let out = registry.clone()
+    out.closed.push(ClosedRecord {
+        call_id: entry.session.call_id.clone(),
+        generation: entry.generation,
+        reason: entry.close_reason,
+        detail: entry.close_detail.clone(),
+    })
+    out
+}
+
+pub fn registry_remove_entry_at(
+    registry: CallRegistry, index: u64) -> CallRegistry {
+    let out = registry.clone()
+    let kept: Vec<CallEntry> = []
+    for i in 0..out.entries.len() {
+        if i != index {
+            kept.push(out.entries[i].clone())
+        }
+    }
+    out.entries = kept
+    out
+}
+
+pub fn registry_remove_ringing_at(
+    registry: CallRegistry, index: u64) -> CallRegistry {
+    let out = registry.clone()
+    let kept: Vec<RingingSlot> = []
+    for i in 0..out.ringing.len() {
+        if i != index {
+            kept.push(out.ringing[i].clone())
+        }
+    }
+    out.ringing = kept
+    out
+}
+
+pub fn registry_active_count(registry: CallRegistry) -> u64 {
+    registry.entries.len()
+}
+
+pub fn registry_generation_of(
+    registry: CallRegistry, call_id: str) -> Option<u64> {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) =>
+            Option.Some(registry.entries[i].generation),
+        Option.None => Option.None,
+    }
+}
+
+pub fn registry_is_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> bool {
+    match registry_generation_of(registry, call_id) {
+        Option.Some(g) => g == generation,
+        Option.None => false,
+    }
+}
+
+pub fn registry_phase(
+    registry: CallRegistry, call_id: str) -> Option<CallPhase> {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) =>
+            Option.Some(registry.entries[i].session.phase),
+        Option.None => Option.None,
+    }
+}
+
+pub fn registry_phase_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> Option<CallPhase> {
+    if registry_is_current(registry.clone(), call_id.clone(),
+        generation) {
+        registry_phase(registry, call_id)
+    } else {
+        Option.None
+    }
+}
+
+pub fn registry_snapshot(
+    registry: CallRegistry, call_id: str)
+    -> Option<CallSession> {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) =>
+            Option.Some(registry.entries[i].session.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn registry_is_group_call(
+    registry: CallRegistry, call_id: str) -> bool {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) => registry.entries[i].is_group_call
+            || registry.entries[i].session.has_group,
+        Option.None => false,
+    }
+}
+
+pub fn registry_is_outgoing(
+    registry: CallRegistry, call_id: str) -> bool {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) => registry.entries[i].session.direction
+            == CallDirection.Outgoing,
+        Option.None => false,
+    }
+}
+
+pub fn registry_is_call_link_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> bool {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) => registry.entries[i].generation
+            == generation && registry.entries[i].is_call_link,
+        Option.None => false,
+    }
+}
+
+// --- Insert and supersession ---
+
+pub struct InsertOutcome {
+    pub registry: CallRegistry,
+    pub generation: u64,
+    pub superseded: bool,
+}
+
+pub fn registry_insert_inner(
+    registry: CallRegistry, session: CallSession,
+    consume_ringing: bool, force_group: bool,
+    is_call_link: bool) -> InsertOutcome {
+    let out = registry.clone()
+    let generation = out.next_gen
+    out.next_gen = out.next_gen + 1
+    if consume_ringing {
+        let taken = registry_take_ringing(out.clone(),
+            session.call_id.clone())
+        out = taken.registry
+    }
+    let superseded = false
+    match registry_entry_index(out.clone(),
+        session.call_id.clone()) {
+        Option.Some(i) => {
+            let old = out.entries[i].clone()
+            out = registry_record_close(out, old)
+            out = registry_remove_entry_at(out, i)
+            superseded = true
+        },
+        Option.None => {},
+    }
+    out.entries.push(CallEntry {
+        session: session.clone(), generation,
+        is_group_call: force_group || session.has_group,
+        is_call_link, direct_media_connected: false,
+        close_reason: CloseReason.Local, close_detail: "",
+        offer_attempts: 0, offer_unpresented: false,
+        offer_replays_pending: 0,
+    })
+    InsertOutcome { registry: out, generation, superseded }
+}
+
+pub fn registry_insert(
+    registry: CallRegistry, session: CallSession)
+    -> InsertOutcome {
+    registry_insert_inner(registry, session, true, false, false)
+}
+
+pub fn registry_insert_group(
+    registry: CallRegistry, session: CallSession)
+    -> InsertOutcome {
+    registry_insert_inner(registry, session, true, true, false)
+}
+
+pub fn registry_insert_call_link(
+    registry: CallRegistry, session: CallSession)
+    -> InsertOutcome {
+    registry_insert_inner(registry, session, true, true, true)
+}
+
+// A ringing group invitation keeps its ringing marker.
+pub fn registry_insert_ringing_group(
+    registry: CallRegistry, session: CallSession)
+    -> InsertOutcome {
+    registry_insert_inner(registry, session, false, true, false)
+}
+
+pub struct BoolOutcome {
+    pub registry: CallRegistry,
+    pub ok: bool,
+}
+
+// --- Accept, reject, transition ---
+
+pub fn registry_transition(
+    registry: CallRegistry, call_id: str, next: CallPhase)
+    -> BoolOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            let moved = call_session_transition(
+                registry.entries[i].session.clone(), next)
+            if !moved.ok {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            let out = registry.clone()
+            out.entries[i].session = moved.session
+            BoolOutcome { registry: out, ok: true }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+pub fn registry_transition_if_current(
+    registry: CallRegistry, call_id: str, generation: u64,
+    next: CallPhase) -> BoolOutcome {
+    if !registry_is_current(
+        registry.clone(), call_id.clone(), generation) {
+        return BoolOutcome {
+            registry: registry.clone(), ok: false,
+        }
+    }
+    registry_transition(registry, call_id, next)
+}
+
+// Accept exactly the ringing generation: phase to Connecting
+// and the ringing marker consumed.
+pub fn registry_accept_ringing_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> BoolOutcome {
+    if !registry_is_current(
+        registry.clone(), call_id.clone(), generation) {
+        return BoolOutcome {
+            registry: registry.clone(), ok: false,
+        }
+    }
+    let moved = registry_transition(
+        registry, call_id.clone(), CallPhase.Connecting)
+    if !moved.ok {
+        return moved
+    }
+    let taken = registry_take_ringing(moved.registry, call_id)
+    BoolOutcome { registry: taken.registry, ok: true }
+}
+
+// Reject exactly the ringing generation still in Ringing.
+pub fn registry_reject_ringing_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> BoolOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.entries[i].generation != generation
+                || registry.entries[i].session.phase
+                    != CallPhase.Ringing {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            let entry = registry.entries[i].clone()
+            let out = registry_record_close(registry, entry)
+            let out2 = registry_remove_entry_at(out, i)
+            let taken = registry_take_ringing(out2, call_id)
+            BoolOutcome { registry: taken.registry, ok: true }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+// Register a direct answer only while its offer owns the token
+// and no active entry exists.
+pub struct DirectInsertOutcome {
+    pub registry: CallRegistry,
+    pub generation: Option<u64>,
+}
+
+pub fn registry_insert_direct_for_offer(
+    registry: CallRegistry, session: CallSession, token: u64)
+    -> DirectInsertOutcome {
+    if !registry_is_current_ringing_offer(
+        registry.clone(), session.call_id.clone(), token) {
+        return DirectInsertOutcome {
+            registry: registry.clone(), generation: Option.None,
+        }
+    }
+    if registry_entry_index(
+        registry.clone(), session.call_id.clone()).is_some() {
+        return DirectInsertOutcome {
+            registry: registry.clone(), generation: Option.None,
+        }
+    }
+    let taken = registry_take_ringing(
+        registry, session.call_id.clone())
+    let inserted = registry_insert_inner(
+        taken.registry, session, false, false, false)
+    DirectInsertOutcome {
+        registry: inserted.registry,
+        generation: Option.Some(inserted.generation),
+    }
+}
+
+// --- Media-connected, answering, dismiss, terminate ---
+
+pub fn registry_direct_media_connected(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> BoolOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            let entry = registry.entries[i].clone()
+            if entry.generation != generation
+                || entry.is_group_call || entry.is_call_link {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            let moved = call_session_transition(
+                entry.session.clone(), CallPhase.Active)
+            if !moved.ok {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            let out = registry.clone()
+            out.entries[i].session = moved.session
+            out.entries[i].direct_media_connected = true
+            BoolOutcome { registry: out, ok: true }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+pub fn registry_media_connected(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> bool {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) => {
+            let entry = registry.entries[i].clone()
+            entry.generation == generation
+                && !entry.is_group_call && !entry.is_call_link
+                && entry.session.phase != CallPhase.Ended
+                && entry.direct_media_connected
+        },
+        Option.None => false,
+    }
+}
+
+pub fn registry_set_answering_device(
+    registry: CallRegistry, call_id: str, device: str)
+    -> CallRegistry {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            let out = registry.clone()
+            out.entries[i].session = call_session_set_answering(
+                out.entries[i].session.clone(), device)
+            out
+        },
+        Option.None => registry.clone(),
+    }
+}
+
+pub fn registry_answering_device_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> Option<str> {
+    match registry_entry_index(registry, call_id) {
+        Option.Some(i) => {
+            if registry.entries[i].generation == generation {
+                registry.entries[i].session.answering_device.clone()
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct DismissOutcome {
+    pub registry: CallRegistry,
+    pub creator: Option<str>,
+    pub devices: Vec<str>,
+}
+
+pub fn registry_take_dismiss_targets(
+    registry: CallRegistry, call_id: str,
+    generation: Option<u64>) -> DismissOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            match generation {
+                Option.Some(g) => {
+                    if registry.entries[i].generation != g {
+                        return DismissOutcome {
+                            registry: registry.clone(),
+                            creator: Option.None, devices: [],
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+            if registry.entries[i].session.ring_devices
+                .is_empty() {
+                return DismissOutcome {
+                    registry: registry.clone(),
+                    creator: Option.None, devices: [],
+                }
+            }
+            let out = registry.clone()
+            let devices =
+                out.entries[i].session.ring_devices.clone()
+            let creator =
+                out.entries[i].session.call_creator.clone()
+            out.entries[i].session.ring_devices = []
+            DismissOutcome {
+                registry: out,
+                creator: Option.Some(creator), devices,
+            }
+        },
+        Option.None => DismissOutcome {
+            registry: registry.clone(),
+            creator: Option.None, devices: [],
+        },
+    }
+}
+
+pub struct TerminateTargets {
+    pub targets: Vec<str>,
+    pub creator: str,
+}
+
+// Group or call-link: the call JID. Else the answering device,
+// else every rung device, else the peer.
+pub fn registry_terminate_targets(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> Option<TerminateTargets> {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            let entry = registry.entries[i].clone()
+            if entry.generation != generation {
+                return Option.None
+            }
+            let targets: Vec<str> = []
+            if entry.is_group_call || entry.session.has_group {
+                targets.push("${call_id}@call")
+            } else {
+                match entry.session.answering_device.clone() {
+                    Option.Some(device) => {
+                        targets.push(device.clone())
+                    },
+                    Option.None => {
+                        if entry.session.ring_devices.is_empty() {
+                            targets.push(
+                                entry.session.peer_jid.clone())
+                        } else {
+                            for d in entry.session.ring_devices {
+                                targets.push(d.clone())
+                            }
+                        }
+                    },
+                }
+            }
+            Option.Some(TerminateTargets {
+                targets,
+                creator: entry.session.call_creator.clone(),
+            })
+        },
+        Option.None => Option.None,
+    }
+}
+
+// --- Removal and abort ---
+
+pub fn registry_set_close_reason(
+    registry: CallRegistry, call_id: str, generation: u64,
+    reason: CloseReason, detail: str) -> CallRegistry {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.entries[i].generation != generation {
+                return registry.clone()
+            }
+            let out = registry.clone()
+            out.entries[i].close_reason = reason
+            out.entries[i].close_detail = detail.clone()
+            out
+        },
+        Option.None => registry.clone(),
+    }
+}
+
+pub fn registry_remove(
+    registry: CallRegistry, call_id: str) -> BoolOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            let entry = registry.entries[i].clone()
+            let out = registry_record_close(registry, entry)
+            BoolOutcome {
+                registry: registry_remove_entry_at(out, i),
+                ok: true,
+            }
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+pub struct RemovePhaseOutcome {
+    pub registry: CallRegistry,
+    pub phase: Option<CallPhase>,
+}
+
+pub fn registry_remove_if_current_with_phase(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> RemovePhaseOutcome {
+    match registry_entry_index(
+        registry.clone(), call_id.clone()) {
+        Option.Some(i) => {
+            if registry.entries[i].generation != generation {
+                return RemovePhaseOutcome {
+                    registry: registry.clone(),
+                    phase: Option.None,
+                }
+            }
+            let entry = registry.entries[i].clone()
+            let out = registry_record_close(registry, entry)
+            RemovePhaseOutcome {
+                registry: registry_remove_entry_at(out, i),
+                phase: Option.Some(entry.session.phase),
+            }
+        },
+        Option.None => RemovePhaseOutcome {
+            registry: registry.clone(), phase: Option.None,
+        },
+    }
+}
+
+pub fn registry_remove_if_current(
+    registry: CallRegistry, call_id: str, generation: u64)
+    -> BoolOutcome {
+    let removed = registry_remove_if_current_with_phase(
+        registry, call_id, generation)
+    BoolOutcome {
+        registry: removed.registry,
+        ok: removed.phase.is_some(),
+    }
+}
+
+// End only while the generation still owns the call in phase.
+pub fn registry_end_if_current_in_phase(
+    registry: CallRegistry, call_id: str, generation: u64,
+    phase: CallPhase) -> BoolOutcome {
+    match registry_phase_if_current(
+        registry.clone(), call_id.clone(), generation) {
+        Option.Some(p) => {
+            if p != phase {
+                return BoolOutcome {
+                    registry: registry.clone(), ok: false,
+                }
+            }
+            registry_remove_if_current(registry, call_id,
+                generation)
+        },
+        Option.None => BoolOutcome {
+            registry: registry.clone(), ok: false,
+        },
+    }
+}
+
+pub struct AbortOutcome {
+    pub registry: CallRegistry,
+    pub cleared: u64,
+}
+
+// Disconnect: ringing cleared, every entry closes as
+// relay-disconnected, pending controls cleared.
+pub fn registry_abort_all(registry: CallRegistry) -> AbortOutcome {
+    let out = registry.clone()
+    let cleared = out.entries.len()
+    for entry in out.entries.clone() {
+        let marked = entry.clone()
+        marked.close_reason = CloseReason.RelayDisconnected
+        marked.close_detail = ""
+        out = registry_record_close(out, marked)
+    }
+    out.entries = []
+    out.ringing = []
+    out.pending_controls = 0
+    AbortOutcome { registry: out, cleared }
+}

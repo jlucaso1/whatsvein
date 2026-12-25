@@ -1,0 +1,144 @@
+namespace parcel11_voip
+
+test "phase transitions skip forward and end sinks" {
+    assert call_transition_legal(
+        CallDirection.Outgoing, CallPhase.Idle, CallPhase.Calling)
+    assert !call_transition_legal(
+        CallDirection.Incoming, CallPhase.Idle, CallPhase.Calling)
+    assert call_transition_legal(
+        CallDirection.Outgoing, CallPhase.Calling,
+        CallPhase.Active)
+    assert !call_transition_legal(
+        CallDirection.Outgoing, CallPhase.Active,
+        CallPhase.Ringing)
+    assert call_transition_legal(
+        CallDirection.Incoming, CallPhase.Ringing,
+        CallPhase.Ended)
+    assert !call_transition_legal(
+        CallDirection.Incoming, CallPhase.Ended,
+        CallPhase.Ended)
+    assert call_transition_legal(
+        CallDirection.Incoming, CallPhase.Ringing,
+        CallPhase.Ringing)
+    assert !call_transition_legal(
+        CallDirection.Incoming, CallPhase.Ringing,
+        CallPhase.WaitingRoom)
+}
+
+test "stale offer and terminate decisions" {
+    assert OfferRoute.code(offer_route(
+        false, Option.Some(30), Option.None)) == "MissedOffline"
+    assert OfferRoute.code(offer_route(
+        false, Option.Some(29), Option.None)) == "Ring"
+    assert OfferRoute.code(offer_route(
+        true, Option.None, Option.Some("accepted_elsewhere")))
+        == "EndedElsewhereAccepted"
+    assert TerminateOutcome.code(terminate_outcome(
+        true, Option.Some("timeout"))) == "MissedRemote"
+    assert TerminateOutcome.code(terminate_outcome(
+        false, Option.None)) == "Ended"
+    assert reject_keeps_ringing(Option.Some("busy"))
+    assert !reject_keeps_ringing(Option.None)
+}
+
+test "registry generations ringing and abort" {
+    let admitted = registry_admit_offer(
+        call_registry_new(), "C1")
+    assert admitted.token == Option.Some(0)
+    let session = call_session_incoming("C1", "2@lid", "2@lid")
+    let inserted = registry_insert(admitted.registry, session)
+    assert inserted.generation == 1
+    assert !registry_is_ringing(inserted.registry.clone(), "C1")
+    let accepted = registry_accept_ringing_if_current(
+        inserted.registry, "C1", 1)
+    assert accepted.ok
+    assert registry_phase(accepted.registry.clone(), "C1")
+        == Option.Some(CallPhase.Connecting)
+    let aborted = registry_abort_all(accepted.registry)
+    assert aborted.cleared == 1
+    assert aborted.registry.closed[0].reason
+        == CloseReason.RelayDisconnected
+}
+
+test "event queue force preserves keyframe" {
+    let queue = event_queue_new(1)
+    let filled = event_queue_try_send(queue, queued_event(
+        CallEventKind.VideoKeyframeNeeded, 0))
+    assert filled.ok
+    let forced = event_queue_force_send(filled.queue,
+        queued_event(CallEventKind.RelayAllocated, 0))
+    assert !forced.ok
+    let received = event_queue_try_recv(forced.queue)
+    assert received.kind
+        == Option.Some(CallEventKind.VideoKeyframeNeeded)
+    assert call_event_force_sent(CallEventKind.RelayAllocated)
+    assert !call_event_force_sent(
+        CallEventKind.AudioCodecSwitched)
+}
+
+test "engine allocate timeout and media connected" {
+    let core = engine_core_new(
+        CallDirection.Outgoing, true, true, false, false)
+    let started = engine_start(core, 100)
+    assert engine_poll_timeout(started.clone(), [])
+        == Option.Some(120)
+    let allocated = engine_allocate_succeeded(started, 200)
+    assert allocated.outbox.len() == 2
+    let answered = engine_accept_peer_answer(
+        allocated, 300, true)
+    assert answered.ok
+    assert answered.core.media_connected_notified
+    let wedged = engine_start(engine_core_new(
+        CallDirection.Incoming, false, false, false, false), 0)
+    let timed = engine_on_timeout(wedged, 10000)
+    assert timed.terminated
+    assert engine_poll_timeout(timed, []).is_none()
+}
+
+test "driver queue shed pop and pacer" {
+    let queue = send_queue_new()
+    queue.batch_cap = 2
+    let one = send_queue_enqueue(queue, send_batch_packet(10, true))
+    let two = send_queue_enqueue(
+        one.queue, send_batch_video([20], true))
+    let three = send_queue_enqueue(
+        two.queue, send_batch_packet(30, false))
+    assert three.dropped.video_access_units == 1
+    let popped = send_queue_pop(three.queue, true)
+    assert popped.kind == Option.Some(SendBatchKind.Control)
+    let pacer = video_pacer_sent(video_pacer_new(), 0, 40000)
+    assert video_pacer_rate_bps(pacer.clone()) == 4000000
+    assert !video_pacer_ready(pacer.clone(), 0)
+    assert video_pacer_ready(pacer, 100)
+}
+
+test "effects memory layers" {
+    let backend = media_backend_memory(Option.None, true)
+    defer std.sync.Shared.release_mutex(move backend)
+    provide { MediaBackend.Memory(backend.share()) } {
+        let inserted = registry_register_run(
+            call_registry_new(),
+            call_session_outgoing("C9", "2@lid", "1@lid"))?
+        assert inserted.generation == 0
+        assert publish_event_run(
+            "C9", 0, CallEventKind.MediaConnected)?
+    }
+    assert media_backend_calls(backend) == [
+        "reserve:C9:0:Outgoing", "publish:C9:0:MediaConnected"]
+    let tx = tx_id_memory(Option.None)
+    defer std.sync.Shared.release_mutex(move tx)
+    provide { TxIdSource.Memory(tx.share()) } {
+        let id = tx_id_next()?
+        assert id == [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+    }
+}
+
+test "state transport choice and cleanup" {
+    let state = voip_state_new(false)
+    assert RelayTransportChoice.code(
+        relay_transport_choice(state.clone())) == "Unavailable"
+    let with_provider = voip_state_install_provider(state)
+    assert RelayTransportChoice.code(
+        relay_transport_choice(with_provider)) == "Provider"
+    assert collection_active_calls() == "active_calls"
+}
