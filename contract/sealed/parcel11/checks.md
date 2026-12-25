@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s sealed checks
 
-3629 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r).
+3638 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3706,3 +3706,17 @@ Total: 3629 (appended 7 after P11-3622)
 - P11-3627 real_lsf_build: real lsf seed build synth
 - P11-3628 real_lsf_build: real lsf seed build tables
 - P11-3629 synthetic_lsf_build: synthetic lsf seed build
+
+## Slice 11s
+
+Total: 3638 (appended 9 after P11-3629)
+
+- P11-3630 constants11s: mlow lsf quantizer constants
+- P11-3631 primitives11s: lsf quantizer primitives
+- P11-3632 quant: quant voiced hr
+- P11-3633 quant: quant unvoiced lr
+- P11-3634 quant: quant voiced lr surv8
+- P11-3635 quant: quant unvoiced hr surv1
+- P11-3636 quant: quant rd zero
+- P11-3637 quant_cond: quant cond voiced
+- P11-3638 quant_cond: quant cond unvoiced lr

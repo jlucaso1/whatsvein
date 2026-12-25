@@ -2372,3 +2372,13 @@ excitation/synthesis, pitch estimation, perceptual
 model, analysis front end) and bit-exact MLow
 encode/decode of real frames. This slice does not close
 parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11s sealed: 9 checks appended
+
+Slice 11s sealed append-only after P11-3629: 9 checks
+(P11-3630..P11-3638), parcel 11 total 3638, overall sealed
+total 13888. LSF quantizer (`smpl_lsf_quant.rs`) is sealed
+against the independent model in `oracle/models_11s.py`
+with a named 1e-9 float tolerance; quantized indices are
+exact. The rest of the MLow body and live-call proof stay
+declared out. Parcel 11 remains open.

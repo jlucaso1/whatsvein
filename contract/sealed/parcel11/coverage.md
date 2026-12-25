@@ -615,3 +615,29 @@ frames.
 - Fixtures are computed by `oracle/seal_11r.py` from
   `oracle/models_11r.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11s coverage (appended after P11-3629)
+
+9 checks appended (P11-3630..P11-3638); parcel 11 total
+3638. This continues the MLow body with
+`smpl_lsf_quant.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| LSF quantizer | C: VQ shortlist, RD beam with clamps and alt-refinement, conditional and non-conditional entry points over a synthetic codebook; quantized indices exact, qlsf within tolerance. |
+| Primitives | C: top-K ties, spectral and Laroia weights, min-distance push-apart. |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation/synthesis,
+pitch estimation, perceptual model, analysis front end)
+and bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- The codebook is an explicit input (built in 11r).
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a named 1e-9 tolerance.
+- Fixtures are computed by `oracle/seal_11s.py` from
+  `oracle/models_11s.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -217,3 +217,8 @@ load and the rest of the MLow body stay out; the sealed
 coverage names it.
 - `mlow_lsf_seed.blood` - ROM reshape, stage-1/stage-2
   expansion, synth/decode/codebook assembly.
+
+VoIP codec body, slice 11s: MLow LSF quantizer. The rest
+of the MLow body stays out; the sealed coverage names it.
+- `mlow_lsf_quant.blood` - VQ shortlist, RD beam,
+  conditional and non-conditional quantization.
