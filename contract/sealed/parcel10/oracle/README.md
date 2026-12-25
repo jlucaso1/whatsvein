@@ -97,3 +97,11 @@ rules transcribed from `mobile/registration_wire/response.rs`,
 `src/upload.rs` response parsing, `history_sync.rs`,
 `src/mediaconn.rs` and `wacore/src/store/signal_cache.rs` at the
 same pin; the oracle was read, not executed.
+
+Slice 10l: `seal_10l.py` appends the client orchestration core
+fixtures and checks after P10-2911 and reseals the manifest. Run
+the earlier seal scripts in order, then `seal_10l.py`. Tables and
+rules transcribed from `src/client/lifecycle.rs`, `builder.rs`,
+`session_state.rs`, `subsystem.rs`, `connection_scope.rs`,
+`notification_scope.rs`, `interceptor.rs` and `adapters.rs` at the
+same pin; the oracle was read, not executed.

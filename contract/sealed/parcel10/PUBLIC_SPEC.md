@@ -1704,3 +1704,20 @@ first) cover the session, identity and sender-key caches, plus
 user-index compaction admission. A `SessionCheckoutBackend` service
 effect with a memory layer carries cold loads; identity journal,
 durability and backend I/O stay out.
+
+## Slice 10l: client orchestration core
+
+Pure models of `src/client/lifecycle.rs`, `builder.rs`,
+`session_state.rs`, `subsystem.rs`, `connection_scope.rs`,
+`notification_scope.rs`, `interceptor.rs` and `adapters.rs`:
+client state machine over the sealed lifecycle engine (connect
+checkpoints, login publication, reachability, pause/resume,
+reconnect, shutdown, logout gate, run-loop decisions), builder
+defaults, setters and validation order, subsystem claims and
+dispatch, connection and notification scopes, interceptor
+registry and claim/ack classification, and signal-maintenance
+adapter decisions, with service effects and memory layers for
+transport dialing and signal-cache flushing. Real sockets, tasks,
+timers and storage I/O stay host-side; `node_io`, `app_state`,
+`device_registry`, `lid_pn`, `voip` and `messaging` are later
+slices.
