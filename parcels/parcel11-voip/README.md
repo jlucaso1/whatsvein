@@ -354,3 +354,8 @@ embedded tables. Sample-exact PCM stays out; the sealed
 coverage names it.
 - `parcel11_11al_tests.blood` - captured-frame exact
   params, decode and encode roundtrip.
+VoIP codec body, slice 11am: MLow codec shells over the
+embedded tables. Sample-exact PCM stays out; the sealed
+coverage names it.
+- `mlow_codec_shell.blood` - cached-table encoder and
+  decoder shells with reset.

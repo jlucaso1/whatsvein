@@ -1189,3 +1189,28 @@ stays a named performance gap.
 - Fixtures are computed by `oracle/seal_11al.py` from
   `oracle/models_11al.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11am
+
+14 checks appended (P11-3916..P11-3929); parcel 11 total
+3929. Cached-table codec shells.
+
+| Area | Coverage |
+|---|---|
+| Shells | C: construct, reset, tone/quiet encode. |
+| Decode | C: captured frames through the decoder shell. |
+| Roundtrip | C: shell tone encode to shell decode. |
+
+## Out, declared
+
+Sample-exact PCM against the reference decode, live-call
+proof. Silence sequence is candidate-test proof; sealed
+cases keep the 30 s budget under parallel load.
+
+## Divergences
+
+- Shells clone the bundle per frame under Blood value
+  semantics instead of the oracle OnceLock reference.
+- Fixtures are computed by `oracle/seal_11am.py` from
+  `oracle/models_11am.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
