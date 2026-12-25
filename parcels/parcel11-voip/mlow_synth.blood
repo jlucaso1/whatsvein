@@ -282,9 +282,36 @@ pub fn smpl_lpc_synthesis(
 }
 
 // Quantized log-gain to linear gain, fast pow2 bit-cast.
+// Round to f32 precision (normal range), ties away from
+// zero; the oracle gain path is f32 arithmetic.
+priv fn synth_f32_round(x: f64) -> f64 {
+    if x == 0.0 {
+        return 0.0
+    }
+    let ax = std.f64.abs(x)
+    let e = std.f64.floor(std.f64.log2(ax)).to_i64()
+    let ulp_exp = e - 23
+    let ulp: f64 = 1.0
+    let n = if ulp_exp >= 0 { ulp_exp } else { -ulp_exp }
+    for _i in 0..n {
+        if ulp_exp >= 0 {
+            ulp = ulp * 2.0
+        } else {
+            ulp = ulp / 2.0
+        }
+    }
+    std.f64.round(x / ulp) * ulp
+}
+
 pub fn smpl_gain_lin(gain_q: i64) -> f64 {
-    let y = gain_q.to_f64() * 6.103515625e-05
-        * 0.10000000149011612 * 27749388.0 + 1064866816.0
+    let y = synth_f32_round(
+        synth_f32_round(
+            synth_f32_round(
+                synth_f32_round(gain_q.to_f64() * 6.103515625e-05)
+                    * 0.10000000149011612,
+            ) * 27749388.0,
+        ) + 1064866816.0,
+    )
     let i: i64 = 0
     if y < 2147483648.0 && y > -2147483648.0 {
         i = std.f64.floor(y).to_i64()
@@ -295,7 +322,9 @@ pub fn smpl_gain_lin(gain_q: i64) -> f64 {
         i = -2147483648
     }
     let bits = i & 4294967295
-    let f = synth_f32_from_bits(bits) - 3.1622775509276835e-09
+    let f = synth_f32_round(
+        synth_f32_from_bits(bits) - 3.1622775509276835e-09,
+    )
     if f < 0.0 {
         0.0
     } else {
