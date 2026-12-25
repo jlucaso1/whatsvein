@@ -1076,3 +1076,30 @@ decision is modeled). Host identity values (runtime, transport,
 socket, hook and handler objects) are explicit presence flags and
 ids; generation, shutdown and clock readings are explicit inputs
 where the oracle reads atomics and clocks.
+
+## 2026-12-24 Parcel 10 slice 10l sealed: 3332 checks
+
+Slice 10l is sealed append-only after P10-2911: 421 new checks
+(P10-2912..P10-3332), 3332 total, first 2911 unchanged. Verifier
+PASS (8/8, manifest 42 entries), blood check ok, blood test 75
+passed, check_sizes PASS. Five new Blood files plus tests, all
+under 800 lines, zero dependencies, service effects with memory
+layers for transport dialing and signal-cache flushing.
+
+Delivered: client orchestration state machine over the sealed
+lifecycle engine (connect checkpoints, login publication,
+reachability, pause/resume, reconnect and backoff, shutdown,
+logout gate, run-loop decisions, cleanup ownership, major-sync
+queue), builder defaults/setters/validation order, subsystem
+claims and dispatch, connection and notification scopes,
+interceptor registry with claim/ack classification, and
+signal-maintenance adapter decisions.
+
+Divergences are recorded in the sealed coverage: host objects as
+presence flags and ids, explicit generation/shutdown/clock
+inputs, millisecond durations, detail-string error payloads,
+scripted interceptor decisions, and ordered step plans for
+assembly and teardown. Declared out: `node_io`, `app_state`,
+`device_registry`, `lid_pn`, `voip`, `messaging`, real
+sockets/tasks/timers, plugin and extension-lifecycle
+installation, and durability-probe execution.
