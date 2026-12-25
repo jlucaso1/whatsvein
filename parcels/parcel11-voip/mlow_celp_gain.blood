@@ -1,0 +1,362 @@
+namespace parcel11_voip
+
+// MLow CELP gain quantization (slice 11z): tiers 5 and 7
+// of smpl_celp.rs. Quadratic forms, unvoiced gain
+// quantization, FCB pulse synthesis, the ACB gain search,
+// the joint voiced ACB/FCB gain search, and survivor
+// distribution. Tables are explicit inputs built by
+// smpl_celp_tables_build; encode_subframe stays out.
+// Float paths ride in f64 where the oracle uses f32;
+// indices, pulse positions and survivor counts are exact.
+
+pub fn smpl_celp_wnrg2(c: Vec<f64>, x: Vec<f64>) -> f64 {
+    x[0] * (c[0] * x[0] + c[1] * x[1])
+        + x[1] * (c[2] * x[0] + c[3] * x[1])
+}
+
+pub fn smpl_celp_wnrg3(c: Vec<f64>, x: Vec<f64>) -> f64 {
+    x[0] * (c[0] * x[0] + c[1] * x[1] + c[2] * x[2])
+        + x[1] * (c[3] * x[0] + c[4] * x[1] + c[5] * x[2])
+        + x[2] * (c[6] * x[0] + c[7] * x[1] + c[8] * x[2])
+}
+
+// Unvoiced FCB gain index: dB of the search gain clamped
+// to the unvoiced range, rounded to the step grid.
+pub fn smpl_celp_quant_gain_uv(
+    gain_from_search: f64) -> i64 {
+    let gain_db = 20.0
+        * std.f64.log10(gain_from_search + 0.0000000000000001)
+    if gain_db < SMPL_CELP_UV_GAIN_MIN_DB {
+        gain_db = SMPL_CELP_UV_GAIN_MIN_DB
+    }
+    if SMPL_CELP_UV_GAIN_MAX_DB < gain_db {
+        gain_db = SMPL_CELP_UV_GAIN_MAX_DB
+    }
+    std.f64.round(
+        (gain_db - SMPL_CELP_UV_GAIN_MIN_DB)
+            / SMPL_CELP_UV_GAIN_STEP_DB).to_i64()
+}
+
+// Signed-pulse expansion: pulse p is sign*(pos+1), so a
+// repeated position accumulates.
+pub fn smpl_celp_fcb_synthesize(
+    fcb_subfrlen: u64, pulses: Vec<i64>,
+    n_pulses: u64) -> Vec<f64> {
+    let fcb: Vec<f64> = []
+    for _i in 0..fcb_subfrlen {
+        fcb.push(0.0)
+    }
+    for n in 0..n_pulses {
+        let sign: i64 = 1
+        if pulses[n] < 0 {
+            sign = -1
+        }
+        let pos = pulses[n] * sign - 1
+        fcb[pos.to_u64()] += sign.to_f64()
+    }
+    fcb
+}
+
+priv fn celp_gain_slice(
+    x: Vec<f64>, off: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in off..x.len() {
+        out.push(x[i])
+    }
+    out
+}
+
+priv fn celp_gain_cb(low_rate: bool) -> Vec<i64> {
+    if low_rate {
+        return smpl_celp_cb_acbgains_lr_q14()
+    }
+    smpl_celp_cb_acbgains_hr_q14()
+}
+
+priv fn celp_gain_acbg_inv_prob(
+    tbl: SmplCelpTables, low_rate: bool) -> Vec<f64> {
+    if low_rate {
+        return tbl.acbg_inv_prob_lr.clone()
+    }
+    tbl.acbg_inv_prob_hr.clone()
+}
+
+pub struct SmplCalcAcbGainOutcome {
+    pub idx: i64,
+    pub acbg: SmplAcbgParams,
+    pub d_ltp: Vec<f64>,
+}
+
+// ACB gain search: projects the basis through Phi, builds
+// phi_acb/d_acb_lpc into acbg, picks the codebook entry
+// minimizing rate-distortion over the transition row for
+// the previous main-rate index, and returns the FCB
+// target d_ltp alongside.
+pub fn smpl_celp_calc_acb_gain(
+    enc: SmplCelpEncoder, tbl: SmplCelpTables,
+    l_resp: u64, acb_basis: Vec<f64>, d_lpc: Vec<f64>,
+    acbg_in: SmplAcbgParams) -> SmplCalcAcbGainOutcome {
+    let fcb_subfrlen = enc.fcb_subfrlen
+    let acbg = SmplAcbgParams {
+        werr_in: acbg_in.werr_in,
+        phi_acb: acbg_in.phi_acb.clone(),
+        d_acb_lpc: acbg_in.d_acb_lpc.clone(),
+        acb_basis_phi: [],
+    }
+    for _i in 0..SMPL_CELP_ACBG_M * fcb_subfrlen {
+        acbg.acb_basis_phi.push(0.0)
+    }
+    let c_off = SMPL_CELP_MAX_SF_LEN - l_resp + 1
+    let phi_c = celp_gain_slice(enc.phi_flip.clone(), c_off)
+    for m in 0..SMPL_CELP_ACBG_M {
+        let tmp = smpl_celp_mult_symtoepl2(
+            phi_c.clone(), l_resp,
+            celp_gain_slice(
+                acb_basis.clone(), m * fcb_subfrlen),
+            fcb_subfrlen)
+        for i in 0..fcb_subfrlen {
+            acbg.acb_basis_phi[m * fcb_subfrlen + i] = tmp[i]
+        }
+        for i in 0..SMPL_CELP_ACBG_M {
+            acbg.phi_acb[m * SMPL_CELP_ACBG_M + i] =
+                smpl_celp_dot_prod(
+                    acb_basis.clone(), i * fcb_subfrlen,
+                    acbg.acb_basis_phi.clone(),
+                    m * fcb_subfrlen, fcb_subfrlen)
+        }
+        acbg.d_acb_lpc[m] = smpl_celp_dot_prod(
+            acb_basis.clone(), m * fcb_subfrlen,
+            d_lpc.clone(), 0, fcb_subfrlen)
+    }
+    let best_rd: f64 = 1e30
+    let best_acbg_idx: i64 = 0
+    let transition_idx: u64 = 0
+    if enc.prev_acb_idx[SMPL_CELP_IDX_MAIN] != -1 {
+        transition_idx =
+            (enc.prev_acb_idx[SMPL_CELP_IDX_MAIN] + 1)
+                .to_u64()
+    }
+    let inv_prob = celp_gain_acbg_inv_prob(
+        tbl.clone(), enc.low_rate)
+    let cb = celp_gain_cb(enc.low_rate)
+    let sc_q14 = 1.0 / 16384.0
+    for n in 0..SMPL_CELP_ACBG_N {
+        let acb_gains: Vec<f64> = [
+            cb[n * SMPL_CELP_ACBG_M].to_f64() * sc_q14,
+            cb[n * SMPL_CELP_ACBG_M + 1].to_f64() * sc_q14,
+        ]
+        let werr_out = acbg.werr_in
+            + smpl_celp_wnrg2(
+                acbg.phi_acb.clone(), acb_gains.clone())
+            - 2.0 * (acbg.d_acb_lpc[0] * acb_gains[0]
+                + acbg.d_acb_lpc[1] * acb_gains[1])
+        let rd = werr_out
+            * inv_prob[transition_idx * SMPL_CELP_ACBG_N + n]
+        if rd < best_rd {
+            best_rd = rd
+            best_acbg_idx = n.to_i64()
+        }
+    }
+    let g0 = -cb[(best_acbg_idx.to_u64())
+        * SMPL_CELP_ACBG_M].to_f64() * sc_q14
+    let d_ltp = smpl_celp_add_scale_vec(
+        d_lpc.clone(), acbg.acb_basis_phi.clone(),
+        fcb_subfrlen, g0)
+    let g1 = -cb[(best_acbg_idx.to_u64())
+        * SMPL_CELP_ACBG_M + 1].to_f64() * sc_q14
+    let d_ltp_out = smpl_celp_add_scale_vec_inplace(
+        celp_gain_slice(
+            acbg.acb_basis_phi.clone(), fcb_subfrlen),
+        d_ltp, fcb_subfrlen, g1)
+    SmplCalcAcbGainOutcome {
+        idx: best_acbg_idx,
+        acbg: acbg,
+        d_ltp: d_ltp_out,
+    }
+}
+
+pub struct SmplCalcGainsVOutcome {
+    pub fcbgain: f64,
+    pub acb_idx: Vec<i64>,
+    pub fcb_idx: Vec<i64>,
+}
+
+// Joint voiced ACB/FCB gain search over the 3x3 Phi form.
+// The FCB gain steps form a window around the search
+// gain; inv-probabilities come from the delta table when
+// a previous FCB index exists for the rate, else the
+// absolute table. Only the rate slot of acb_idx/fcb_idx
+// is written.
+pub fn smpl_celp_calc_gains_v(
+    enc: SmplCelpEncoder, tbl: SmplCelpTables,
+    fcb_wnrg: f64, gain_from_search: f64,
+    exc_fcb: Vec<f64>, d_lpc: Vec<f64>,
+    acbg: SmplAcbgParams, rate_idx: u64,
+    acb_idx_in: Vec<i64>, fcb_idx_in: Vec<i64>)
+    -> SmplCalcGainsVOutcome {
+    let fcb_subfrlen = enc.fcb_subfrlen
+    let acb_idx = acb_idx_in.clone()
+    let fcb_idx = fcb_idx_in.clone()
+    let fcbgain_in = gain_from_search
+    if fcbgain_in < 0.0 {
+        fcbgain_in = 0.0
+    }
+    let gain_db = 20.0
+        * std.f64.log10(fcbgain_in + 0.0000000000000001)
+    if gain_db < SMPL_CELP_V_GAIN_MIN_DB {
+        gain_db = SMPL_CELP_V_GAIN_MIN_DB
+    }
+    if SMPL_CELP_V_GAIN_MAX_DB < gain_db {
+        gain_db = SMPL_CELP_V_GAIN_MAX_DB
+    }
+    let max_gain_idx = std.f64.round(
+        (SMPL_CELP_V_GAIN_MAX_DB - SMPL_CELP_V_GAIN_MIN_DB)
+            / SMPL_CELP_V_GAIN_STEP_DB).to_i64()
+    let best_acbg_idx: i64 = 0
+    let best_fcbg_idx: i64 = 0
+    let acb_fcb: Vec<f64> = []
+    for i in 0..SMPL_CELP_ACBG_M {
+        acb_fcb.push(smpl_celp_dot_prod(
+            acbg.acb_basis_phi.clone(), i * fcb_subfrlen,
+            exc_fcb.clone(), 0, fcb_subfrlen))
+    }
+    let stride = SMPL_CELP_ACBG_M + 1
+    let phi_all: Vec<f64> = []
+    for _i in 0..stride * stride {
+        phi_all.push(0.0)
+    }
+    for i in 0..SMPL_CELP_ACBG_M {
+        for j in 0..SMPL_CELP_ACBG_M {
+            phi_all[i * stride + j] =
+                acbg.phi_acb[i * SMPL_CELP_ACBG_M + j]
+        }
+        phi_all[i * stride + SMPL_CELP_ACBG_M] = acb_fcb[i]
+        phi_all[SMPL_CELP_ACBG_M * stride + i] = acb_fcb[i]
+    }
+    phi_all[SMPL_CELP_ACBG_M * stride
+        + SMPL_CELP_ACBG_M] = fcb_wnrg
+    let dall: Vec<f64> = [
+        acbg.d_acb_lpc[0],
+        acbg.d_acb_lpc[1],
+        smpl_celp_dot_prod(
+            d_lpc.clone(), 0, exc_fcb.clone(), 0,
+            fcb_subfrlen),
+    ]
+    let gain_idxs: Vec<i64> = []
+    let fcbgains: Vec<f64> = []
+    let fcbg_inv_prob: Vec<f64> = []
+    let first_gain_idx = std.f64.floor(
+        (gain_db - SMPL_CELP_V_GAIN_MIN_DB)
+            / SMPL_CELP_V_GAIN_STEP_DB).to_i64()
+        - (SMPL_CELP_N_GAIN_STEPS.to_i64() - 1) / 2
+    if first_gain_idx < 0 {
+        first_gain_idx = 0
+    }
+    if max_gain_idx - 1 < first_gain_idx {
+        first_gain_idx = max_gain_idx - 1
+    }
+    let offset = std.f64.floor(
+        (SMPL_CELP_V_GAIN_MIN_DB - SMPL_CELP_V_GAIN_MAX_DB)
+            / SMPL_CELP_V_GAIN_STEP_DB).to_i64()
+    for i in 0..SMPL_CELP_N_GAIN_STEPS {
+        let gain_idx = first_gain_idx + i.to_i64()
+        gain_idxs.push(gain_idx)
+        fcbgains.push(tbl.fcbgains_v[gain_idx.to_u64()])
+        if enc.prev_fcb_idx[rate_idx] == -1 {
+            fcbg_inv_prob.push(
+                tbl.fcbg_v_inv_prob[gain_idx.to_u64()])
+        } else {
+            let delta = enc.prev_fcb_idx[rate_idx] - gain_idx
+            let cmf_idx = delta - offset
+            fcbg_inv_prob.push(
+                tbl.fcbg_v_delta_inv_prob[cmf_idx.to_u64()])
+        }
+    }
+    let best_rd: f64 = 1e30
+    let transition_idx: u64 = 0
+    if enc.prev_acb_idx[rate_idx] != -1 {
+        transition_idx =
+            (enc.prev_acb_idx[rate_idx] + 1).to_u64()
+    }
+    let cb = celp_gain_cb(enc.low_rate)
+    let inv_prob = celp_gain_acbg_inv_prob(
+        tbl.clone(), enc.low_rate)
+    let sc_q14 = 1.0 / 16384.0
+    for n in 0..SMPL_CELP_ACBG_N {
+        let gains: Vec<f64> = [
+            cb[n * SMPL_CELP_ACBG_M].to_f64() * sc_q14,
+            cb[n * SMPL_CELP_ACBG_M + 1].to_f64() * sc_q14,
+            0.0,
+        ]
+        for i in 0..SMPL_CELP_N_GAIN_STEPS {
+            gains[SMPL_CELP_ACBG_M] = fcbgains[i]
+            let werr_out = acbg.werr_in
+                + smpl_celp_wnrg3(
+                    phi_all.clone(), gains.clone())
+                - 2.0 * (dall[0] * gains[0]
+                    + dall[1] * gains[1]
+                    + dall[2] * gains[2])
+            let rd = werr_out * fcbg_inv_prob[i]
+                * inv_prob[
+                    transition_idx * SMPL_CELP_ACBG_N + n]
+            if rd < best_rd {
+                best_rd = rd
+                best_acbg_idx = n.to_i64()
+                best_fcbg_idx = gain_idxs[i]
+            }
+        }
+    }
+    acb_idx[rate_idx] = best_acbg_idx
+    let clamped = best_fcbg_idx
+    if clamped < 0 {
+        clamped = 0
+    }
+    if max_gain_idx < clamped {
+        clamped = max_gain_idx
+    }
+    fcb_idx[rate_idx] = clamped
+    SmplCalcGainsVOutcome {
+        fcbgain: tbl.fcbgains_v[clamped.to_u64()],
+        acb_idx: acb_idx,
+        fcb_idx: fcb_idx,
+    }
+}
+
+// Survivor distribution: one per pulse count, the extra
+// spread evenly over all but the last count (capped),
+// then filled from the back. Counts past max_pulses in
+// the input are carried through untouched.
+pub fn smpl_celp_distribute_fcb_surv(
+    numsurv_in: Vec<i64>, max_pulses: i64,
+    tot_surv: i64) -> Vec<i64> {
+    let numsurv = numsurv_in.clone()
+    if max_pulses <= 1 {
+        numsurv[0] = 1
+        return numsurv
+    }
+    for i in 0..max_pulses.to_u64() {
+        numsurv[i] = 1
+    }
+    let sum_surv = max_pulses
+    let extra_surv = tot_surv - max_pulses
+    let extra = extra_surv / (max_pulses - 1)
+    if SMPL_CELP_FCB_SRV_MAX - 1 < extra {
+        extra = SMPL_CELP_FCB_SRV_MAX - 1
+    }
+    for i in 0..(max_pulses - 1).to_u64() {
+        numsurv[i] += extra
+    }
+    sum_surv += extra * (max_pulses - 1)
+    let ix = max_pulses - 2
+    while sum_surv < tot_surv {
+        if numsurv[ix.to_u64()] < SMPL_CELP_FCB_SRV_MAX {
+            numsurv[ix.to_u64()] += 1
+            sum_surv += 1
+        }
+        ix -= 1
+        if ix < 0 {
+            break
+        }
+    }
+    numsurv
+}

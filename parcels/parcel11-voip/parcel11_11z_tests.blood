@@ -1,0 +1,113 @@
+namespace parcel11_voip
+
+priv fn celp11z_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn celp11z_encoder(
+    low_rate: bool) -> SmplCelpEncoder {
+    let enc = smpl_celp_encoder_new(low_rate, 32, 80, 4)
+    for i in 0..160 {
+        enc.phi[i] = std.f64.pow(0.9, i.to_f64())
+    }
+    for i in 0..320 {
+        let k = i.to_i64() - 160
+        if k < 0 {
+            k = -k
+        }
+        enc.phi_flip[i] = std.f64.pow(0.9, k.to_f64())
+    }
+    enc
+}
+
+priv fn celp11z_basis() -> Vec<f64> {
+    let basis: Vec<f64> = []
+    for _i in 0..320 {
+        basis.push(0.0)
+    }
+    let sig = celp11z_signal(80)
+    for i in 0..80 {
+        basis[i] = sig[i]
+        basis[80 + i] = sig[(i + 7) % 80]
+    }
+    basis
+}
+
+test "mlow celp wnrg forms and uv gain quant" {
+    assert smpl_celp_wnrg2(
+        [1.0, 2.0, 3.0, 4.0], [0.5, -1.0]) == 1.75
+    assert smpl_celp_wnrg3(
+        [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0],
+        [1.0, 2.0, 3.0]) == 36.0
+    assert smpl_celp_quant_gain_uv(0.0) == 0
+    assert smpl_celp_quant_gain_uv(0.001) == 30
+    assert smpl_celp_quant_gain_uv(0.1) == 70
+    assert smpl_celp_quant_gain_uv(10.0) == 90
+}
+
+test "mlow celp fcb synthesize accumulates" {
+    let exc = smpl_celp_fcb_synthesize(
+        80, [1, -34, 31, 1], 4)
+    assert exc[0] == 2.0
+    assert exc[33] == -1.0
+    assert exc[30] == 1.0
+    assert exc[1] == 0.0
+}
+
+test "mlow celp calc acb gain high rate" {
+    let enc = celp11z_encoder(false)
+    let tbl = smpl_celp_tables_build()
+    let acbg = smpl_acbg_params_default()
+    acbg.werr_in = 1.0
+    let out = smpl_celp_calc_acb_gain(
+        enc, tbl, 32, celp11z_basis(),
+        celp11z_signal(80), acbg)
+    assert out.idx == 0
+    assert std.f64.abs(out.acbg.phi_acb[0]
+        - 5.962164987285794) < 0.000000001
+    assert std.f64.abs(out.acbg.d_acb_lpc[0]
+        - 27.7152) < 0.000000001
+    assert std.f64.abs(out.d_ltp[0]
+        - 0.15616889941567574) < 0.000000001
+}
+
+test "mlow celp calc gains voiced" {
+    let enc = celp11z_encoder(false)
+    let tbl = smpl_celp_tables_build()
+    let acbg = smpl_acbg_params_default()
+    acbg.werr_in = 1.0
+    let acb = smpl_celp_calc_acb_gain(
+        enc.clone(), tbl.clone(), 32, celp11z_basis(),
+        celp11z_signal(80), acbg)
+    let exc = smpl_celp_fcb_synthesize(
+        80, [1, -34, 31], 3)
+    let out = smpl_celp_calc_gains_v(
+        enc, tbl, 1.5, 0.01, exc, celp11z_signal(80),
+        acb.acbg, 1, [-1, -1], [-1, -1])
+    assert out.acb_idx[1] == 0
+    assert out.fcb_idx[1] == 21
+    assert out.acb_idx[0] == -1
+    assert std.f64.abs(out.fcbgain
+        - 0.01412537544622754) < 0.000000001
+}
+
+test "mlow celp distribute fcb surv" {
+    let zeros: Vec<i64> = []
+    for _i in 0..16 {
+        zeros.push(0)
+    }
+    let out = smpl_celp_distribute_fcb_surv(zeros, 12, 32)
+    assert out[0] == 2
+    assert out[2] == 3
+    assert out[11] == 1
+    assert out[12] == 0
+    let one = smpl_celp_distribute_fcb_surv(
+        [9, 9, 9], 1, 32)
+    assert one[0] == 1
+    assert one[1] == 9
+}
