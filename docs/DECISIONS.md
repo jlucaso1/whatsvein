@@ -2418,3 +2418,29 @@ sealed against the independent model in
 integer state is exact. ACB codebooks are explicit inputs.
 The rest of the MLow body and live-call proof stay declared
 out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11u declared: MLow pitch encoder
+
+Slice 11u appends to parcel 11 after the 11t seal (3649
+checks, P11-0001..P11-3649),
+against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only,
+every file under 800 lines (the estimator splits across
+two files). One complete oracle file:
+- Pitch encoder (`smpl_pitch_enc.rs`, complete): HP
+  filter, 2x downsample, E1/C/E2 stage-1 energies,
+  coarse and half-sample upsampling, block-track survivor
+  selection, fine search over blocksegs, the final
+  utility search with rate, prev-lag and spectral
+  harmonicity biases, and the lag wire encode with its
+  bit-cost twin, over the pitch tables built in 11p as an
+  explicit input. Float paths ride in f64 where the
+  oracle uses f32, so sealed float checks carry a named
+  tolerance; lag indices and wire bytes are exact.
+A synthetic table set seals the search edges; the real
+pitch seed tables seal integration. 
+Declared out, honestly: blob inflate/protobuf load, the
+test-only JSON parser and fixtures, the rest of the MLow
+body (CELP excitation/synthesis, perceptual model,
+analysis front end) and bit-exact MLow encode/decode of
+real frames. This slice does not close parcel 11.
