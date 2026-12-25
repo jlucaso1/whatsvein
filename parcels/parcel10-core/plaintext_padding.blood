@@ -1,0 +1,249 @@
+namespace parcel10_core
+
+// Plaintext padding and wire framing pure models from
+// wacore/src/messages.rs: uniform 1..=16 pad, version-3 unpad
+// bypass, sender-key distribution wrapper, message-context-info
+// splice, and the DM recipient/own-device plaintext pair over
+// pre-encoded content. Typed proto encode/decode stays parcel 4/7;
+// the encoded bytes are the input here.
+
+pub const PAD_MAX: u64 = 16
+pub const TAG_DEVICE_SENT_MESSAGE: u64 = 31
+pub const TAG_MESSAGE_CONTEXT_INFO: u64 = 35
+pub const TAG_DSM_DESTINATION_JID: u64 = 1
+pub const TAG_DSM_MESSAGE: u64 = 2
+pub const TAG_SENDER_KEY_DISTRIBUTION_MESSAGE: u64 = 2
+pub const TAG_SKDM_GROUP_ID: u64 = 1
+pub const TAG_SKDM_AXOLOTL: u64 = 2
+pub const MCI_MESSAGE_SECRET_FIELD: u64 = 3
+pub const MCI_REPORTING_TOKEN_VERSION_FIELD: u64 = 8
+
+pub enum PaddingError {
+    Empty,
+    InvalidLength(u64),
+    InvalidBytes,
+}
+
+pub fn PaddingError.code(e: PaddingError) -> str {
+    match e {
+        PaddingError.Empty => "Empty",
+        PaddingError.InvalidLength(_) => "InvalidLength",
+        PaddingError.InvalidBytes => "InvalidBytes",
+    }
+}
+
+pub fn PaddingError.message(e: PaddingError) -> str {
+    match e {
+        PaddingError.Empty => "plaintext is empty, cannot unpad",
+        PaddingError.InvalidLength(n) => "invalid padding length: ${n}",
+        PaddingError.InvalidBytes => "invalid padding bytes",
+    }
+}
+
+pub fn PaddingError.debug(e: PaddingError) -> str {
+    match e {
+        PaddingError.Empty => "Empty",
+        PaddingError.InvalidLength(n) => "InvalidLength(${n})",
+        PaddingError.InvalidBytes => "InvalidBytes",
+    }
+}
+
+pub enum PlaintextDecodeError {
+    Padding(PaddingError),
+    Wire(str),
+    Decode(str),
+    MissingHistoryNotification,
+}
+
+pub fn PlaintextDecodeError.code(e: PlaintextDecodeError) -> str {
+    match e {
+        PlaintextDecodeError.Padding(_) => "Padding",
+        PlaintextDecodeError.Wire(_) => "Wire",
+        PlaintextDecodeError.Decode(_) => "Decode",
+        PlaintextDecodeError.MissingHistoryNotification => "MissingHistoryNotification",
+    }
+}
+
+pub fn PlaintextDecodeError.message(e: PlaintextDecodeError) -> str {
+    match e {
+        PlaintextDecodeError.Padding(inner) => PaddingError.message(inner),
+        PlaintextDecodeError.Wire(detail) => detail.clone(),
+        PlaintextDecodeError.Decode(detail) => "Failed to decode decrypted plaintext: ${detail}",
+        PlaintextDecodeError.MissingHistoryNotification => "inline history-sync payload had no decoded notification",
+    }
+}
+
+// Uniform 1..=16, matching WA Web / whatsmeow (rand%16 + 1) over the
+// low nibble of one random byte.
+pub fn pad_len_from_random(byte: u8) -> u64 {
+    (byte & 15).to_u64() + 1
+}
+
+pub fn proto_varint_len(value: u64) -> u64 {
+    let len: u64 = 1
+    let rest = value >> 7
+    while rest != 0 {
+        len += 1
+        rest >>= 7
+    }
+    len
+}
+
+pub fn proto_len_delimited_len(field: u64, payload_len: u64) -> u64 {
+    proto_varint_len(field << 3 | 2) + proto_varint_len(payload_len) + payload_len
+}
+
+pub fn proto_push_varint(move out: Vec<u8>, value: u64) -> Vec<u8> {
+    let rest = value
+    loop {
+        let byte = (rest & 127).to_u8()
+        rest >>= 7
+        if rest != 0 {
+            out.push(byte | 128)
+        } else {
+            out.push(byte)
+            break
+        }
+    }
+    out
+}
+
+pub fn proto_push_len_delimited(move out: Vec<u8>, field: u64, payload: Vec<u8>) -> Vec<u8> {
+    let framed = proto_push_varint(move out, field << 3 | 2)
+    framed = proto_push_varint(move framed, payload.len())
+    for byte in payload {
+        framed.push(byte)
+    }
+    framed
+}
+
+// Append `pad` copies of the pad byte. The oracle only ever passes
+// 1..=16; the explicit form keeps that range the caller's contract.
+pub fn pad_message_v2_with_pad(plaintext: Vec<u8>, pad: u64) -> Vec<u8> {
+    let out = plaintext.clone()
+    for _i in 0..pad {
+        out.push(pad.to_u8())
+    }
+    out
+}
+
+pub fn pad_message_v2_live(plaintext: Vec<u8>) -> Vec<u8> needs { std.sys.Random } fails { std.os.Errno } {
+    let drawn = std.sys.Random.bytes(1)?
+    pad_message_v2_with_pad(plaintext, pad_len_from_random(drawn[0]))
+}
+
+pub fn encode_and_pad_from_encoded(content: Vec<u8>, pad: u64) -> Vec<u8> {
+    pad_message_v2_with_pad(content, pad)
+}
+
+// Message { sender_key_distribution_message { group_id,
+// axolotl_sender_key_distribution_message } } framed directly, then
+// padded: byte-identical to encode-and-pad over that message.
+pub fn skdm_wrapper_plaintext(group_id: str, axolotl_skdm: Vec<u8>, pad: u64) -> Vec<u8> {
+    let inner: Vec<u8> = []
+    inner = proto_push_len_delimited(move inner, TAG_SKDM_GROUP_ID, std.bytes.of_str(group_id))
+    inner = proto_push_len_delimited(move inner, TAG_SKDM_AXOLOTL, axolotl_skdm)
+    let out: Vec<u8> = []
+    out = proto_push_len_delimited(move out, TAG_SENDER_KEY_DISTRIBUTION_MESSAGE, inner)
+    pad_message_v2_with_pad(out, pad)
+}
+
+// MessageContextInfo inner bytes carrying only the reporting-token
+// fields, in field order. A negative version sign-extends to the
+// 10-byte varint protobuf writes for int32.
+pub fn message_context_info_bytes(secret: Option<Vec<u8>>, version: Option<i64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match secret {
+        Option.Some(bytes) => {
+            out = proto_push_len_delimited(move out, MCI_MESSAGE_SECRET_FIELD, bytes)
+        },
+        Option.None => {},
+    }
+    match version {
+        Option.Some(v) => {
+            out = proto_push_varint(move out, MCI_REPORTING_TOKEN_VERSION_FIELD << 3)
+            out = proto_push_varint(move out, v.to_u64())
+        },
+        Option.None => {},
+    }
+    out
+}
+
+// Append the extra message_context_info field after the content's
+// own fields; the wire decoder merges the two occurrences with later
+// set fields winning.
+pub fn splice_message_context(content: Vec<u8>, mci_inner: Option<Vec<u8>>) -> Vec<u8> {
+    match mci_inner {
+        Option.Some(inner) => {
+            let owned = content.clone()
+            proto_push_len_delimited(move owned, TAG_MESSAGE_CONTEXT_INFO, inner)
+        },
+        Option.None => content.clone(),
+    }
+}
+
+pub fn pad_with_context_from_encoded(content: Vec<u8>, mci_inner: Option<Vec<u8>>, pad: u64) -> Vec<u8> {
+    pad_message_v2_with_pad(splice_message_context(content, mci_inner), pad)
+}
+
+pub struct DmPlaintexts {
+    pub recipient: Vec<u8>,
+    pub own_devices: Vec<u8>,
+}
+
+// Unpadded DeviceSentMessage wire bytes with the context hoisted
+// onto the outer message, after the wrapper field.
+pub fn own_device_wire_bytes(content: Vec<u8>, mci_inner: Option<Vec<u8>>, destination_jid: str) -> Vec<u8> {
+    let inner: Vec<u8> = []
+    inner = proto_push_len_delimited(move inner, TAG_DSM_DESTINATION_JID, std.bytes.of_str(destination_jid))
+    inner = proto_push_len_delimited(move inner, TAG_DSM_MESSAGE, content)
+    let out: Vec<u8> = []
+    out = proto_push_len_delimited(move out, TAG_DEVICE_SENT_MESSAGE, inner)
+    splice_message_context(out, mci_inner)
+}
+
+pub fn own_device_plaintext_from_encoded(content: Vec<u8>, mci_inner: Option<Vec<u8>>, destination_jid: str, pad: u64) -> Vec<u8> {
+    pad_message_v2_with_pad(own_device_wire_bytes(content, mci_inner, destination_jid), pad)
+}
+
+// Both DM plaintexts from one shared encode: the recipient appends
+// the context field, the own-device plaintext frames the content as
+// device_sent_message.message with the context hoisted outside.
+pub fn dm_plaintexts_from_encoded(content: Vec<u8>, mci_inner: Option<Vec<u8>>, destination_jid: str, recipient_pad: u64, own_pad: u64) -> DmPlaintexts {
+    DmPlaintexts {
+        recipient: pad_with_context_from_encoded(content.clone(), mci_inner.clone(), recipient_pad),
+        own_devices: own_device_plaintext_from_encoded(content, mci_inner, destination_jid, own_pad),
+    }
+}
+
+pub fn dm_plaintexts_live(content: Vec<u8>, mci_inner: Option<Vec<u8>>, destination_jid: str) -> DmPlaintexts needs { std.sys.Random } fails { std.os.Errno } {
+    let drawn = std.sys.Random.bytes(2)?
+    dm_plaintexts_from_encoded(
+        content, mci_inner, destination_jid,
+        pad_len_from_random(drawn[0]), pad_len_from_random(drawn[1]))
+}
+
+pub fn unpadded_message_len(data: Vec<u8>, version: u8) -> u64 fails { PaddingError } {
+    if version == 3 {
+        return data.len()
+    }
+    if data.is_empty() {
+        fail PaddingError.Empty
+    }
+    let pad = data[data.len() - 1].to_u64()
+    if pad == 0 || pad > data.len() {
+        fail PaddingError.InvalidLength(pad)
+    }
+    let start = data.len() - pad
+    for i in 0..pad {
+        if data[start + i].to_u64() != pad {
+            fail PaddingError.InvalidBytes
+        }
+    }
+    start
+}
+
+pub fn unpad_message(data: Vec<u8>, version: u8) -> Vec<u8> fails { PaddingError } {
+    let n = unpadded_message_len(data.clone(), version)?
+    data.slice(0, n)
+}

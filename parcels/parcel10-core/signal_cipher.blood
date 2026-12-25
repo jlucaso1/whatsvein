@@ -1,0 +1,656 @@
+namespace parcel10_core
+
+// Libsignal cipher operations from
+// wacore/libsignal/src/protocol/operations.rs, plus the send
+// encrypt-one classification. The engine cryptography (ratchet,
+// X3DH/PQXDH, sender-key chains) stays in parcels 3 and 6 behind
+// the SignalCipher service effect; this file models the protocol
+// adapter operations around it over explicit state and outcomes:
+// admission, reservation, dispatch, selection, consumed-prekey
+// reporting, and group chain decisions.
+
+pub struct SerializedCiphertext {
+    pub kind: CiphertextMessageType,
+    pub bytes: Vec<u8>,
+}
+
+pub fn validate_ciphertext_version(bytes: Vec<u8>, group: bool, trailer: u64) -> bool fails { SignalProtocolError } {
+    if bytes.is_empty() {
+        fail SignalProtocolError.CiphertextMessageTooShort(0)
+    }
+    let version = (bytes[0] >> 4).to_u64()
+    if version < 3 {
+        fail SignalProtocolError.LegacyCiphertextVersion(version)
+    }
+    let max_version: u64 = if group { 3 } else { 4 }
+    if version > max_version {
+        if group {
+            fail SignalProtocolError.UnrecognizedMessageVersion(version)
+        } else {
+            fail SignalProtocolError.UnrecognizedCiphertextVersion(version)
+        }
+    }
+    if bytes.len() <= trailer {
+        fail SignalProtocolError.CiphertextMessageTooShort(bytes.len())
+    }
+    true
+}
+
+// The decode outcome is explicit: the wire view decode stays with
+// the engine parcel, its error maps through signal_message_error.
+pub fn serialized_ciphertext_from_sender_key(bytes: Vec<u8>, decode_error: Option<EngineErrorKind>) -> SerializedCiphertext fails { SignalProtocolError } {
+    let _valid = validate_ciphertext_version(bytes.clone(), true, 64)?
+    match decode_error {
+        Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.SenderKey, 0, 0),
+        Option.None => {},
+    }
+    SerializedCiphertext { kind: CiphertextMessageType.SenderKey, bytes: bytes.clone() }
+}
+
+pub fn serialized_ciphertext_from_pairwise(bytes: Vec<u8>, prekey: bool, inner_start: u64, outer_decode_error: Option<EngineErrorKind>, inner_decode_error: Option<EngineErrorKind>) -> SerializedCiphertext fails { SignalProtocolError } {
+    let inner = bytes.clone()
+    if prekey {
+        let _valid = validate_ciphertext_version(bytes.clone(), false, 0)?
+        match outer_decode_error {
+            Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.PreKey, 0, 0),
+            Option.None => {},
+        }
+        inner = if inner_start <= bytes.len() {
+            bytes.slice(inner_start, bytes.len())
+        } else {
+            []
+        }
+    }
+    let _valid = validate_ciphertext_version(inner, false, 8)?
+    match inner_decode_error {
+        Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.Whisper, 0, 0),
+        Option.None => {},
+    }
+    SerializedCiphertext {
+        kind: if prekey { CiphertextMessageType.PreKey } else { CiphertextMessageType.Whisper },
+        bytes: bytes.clone(),
+    }
+}
+
+// Send encrypt-one classification: whisper and prekey ciphertexts
+// become participant enc nodes, anything else is skipped.
+pub fn encrypt_one_classify(serialized: SerializedCiphertext, pq_session: bool) -> Option<EncryptOneResult> {
+    match serialized.kind {
+        CiphertextMessageType.Whisper => Option.Some(EncryptOneResult {
+            enc_type: ENC_TYPE_MSG, is_prekey: false, pq_session,
+            ciphertext: serialized.bytes.clone(),
+        }),
+        CiphertextMessageType.PreKey => Option.Some(EncryptOneResult {
+            enc_type: ENC_TYPE_PKMSG, is_prekey: true, pq_session,
+            ciphertext: serialized.bytes.clone(),
+        }),
+        _ => Option.None,
+    }
+}
+
+pub struct ProcessBundleInput {
+    pub pq: UsePQRatchet,
+    pub trusted: bool,
+    pub signature_len: u64,
+    pub has_kyber: bool,
+    pub pq_identity_tracker: bool,
+    pub engine_error: Option<EngineErrorKind>,
+    pub save_change: IdentityChange,
+}
+
+pub struct ProcessBundlePlan {
+    pub session_version: u64,
+    pub pq_identity_publication: bool,
+    pub identity_change: IdentityChange,
+}
+
+pub fn process_prekey_bundle_plan(address: str, input: ProcessBundleInput) -> ProcessBundlePlan fails { SignalProtocolError } {
+    match input.pq {
+        UsePQRatchet.Yes => fail SignalProtocolError.InvalidArgument("post-quantum ratchet unsupported"),
+        UsePQRatchet.No => {},
+    }
+    if !input.trusted {
+        fail SignalProtocolError.UntrustedIdentity(address.clone())
+    }
+    if input.signature_len != 64 {
+        fail SignalProtocolError.SignatureValidationFailed
+    }
+    match input.engine_error {
+        Option.Some(EngineErrorKind.Authentication) => fail SignalProtocolError.SignatureValidationFailed,
+        Option.Some(e) => fail SignalProtocolError.Engine(e.clone()),
+        Option.None => {},
+    }
+    if input.has_kyber && !input.pq_identity_tracker {
+        fail SignalProtocolError.InvalidState(
+            "PQ identity publication",
+            "identity store requires PQ change recovery")
+    }
+    ProcessBundlePlan {
+        session_version: if input.has_kyber { 4 } else { 3 },
+        pq_identity_publication: input.has_kyber,
+        identity_change: input.save_change.clone(),
+    }
+}
+
+pub struct PairwiseEncryptInput {
+    pub has_session: bool,
+    pub has_remote_identity: bool,
+    pub trusted: bool,
+    pub guard_error: Option<SignalProtocolError>,
+    pub sender_index: u64,
+    pub reserved_index: u64,
+    pub pending_pre_key: bool,
+    pub engine_error: Option<EngineErrorKind>,
+}
+
+pub struct PairwiseEncryptPlan {
+    pub prekey: bool,
+    pub reserved_index: u64,
+    pub reservation_committed: bool,
+    pub identity_saved: bool,
+}
+
+// Admission order mirrors the oracle: session and remote identity,
+// trust, identity save, guard, reservation, then the engine. An
+// engine failure restores the previous reservation in the oracle;
+// here it fails before any plan is handed back.
+pub fn message_encrypt_plan(address: str, input: PairwiseEncryptInput) -> PairwiseEncryptPlan fails { SignalProtocolError } {
+    if !input.has_session || !input.has_remote_identity {
+        fail SignalProtocolError.SessionNotFound(address.clone())
+    }
+    if !input.trusted {
+        fail SignalProtocolError.UntrustedIdentity(address.clone())
+    }
+    match input.guard_error {
+        Option.Some(e) => fail e.clone(),
+        Option.None => {},
+    }
+    let reserved = if input.sender_index >= input.reserved_index {
+        input.sender_index
+    } else {
+        input.reserved_index
+    }
+    match input.engine_error {
+        Option.Some(e) => fail SignalProtocolError.Engine(e.clone()),
+        Option.None => {},
+    }
+    PairwiseEncryptPlan {
+        prekey: input.pending_pre_key,
+        reserved_index: reserved,
+        reservation_committed: true,
+        identity_saved: true,
+    }
+}
+
+pub fn message_decrypt_dispatch(kind: CiphertextMessageType, pq: UsePQRatchet) -> str fails { SignalProtocolError } {
+    match pq {
+        UsePQRatchet.Yes => fail SignalProtocolError.InvalidArgument("post-quantum ratchet unsupported"),
+        UsePQRatchet.No => {},
+    }
+    match kind {
+        CiphertextMessageType.Whisper => "signal",
+        CiphertextMessageType.PreKey => "prekey",
+        CiphertextMessageType.SenderKey => fail SignalProtocolError.InvalidArgument("sender-key message requires group decrypt"),
+        CiphertextMessageType.Plaintext => "plaintext",
+    }
+}
+
+pub struct OwnedCiphertext {
+    pub kind: Option<CiphertextMessageType>,
+    pub bytes: Vec<u8>,
+}
+
+pub fn owned_ciphertext_new(kind: CiphertextMessageType, bytes: Vec<u8>) -> OwnedCiphertext {
+    OwnedCiphertext { kind: Option.Some(kind.clone()), bytes: bytes.clone() }
+}
+
+pub fn owned_decrypt_begin(owned: OwnedCiphertext) -> CiphertextMessageType fails { SignalProtocolError } {
+    match owned.kind {
+        Option.Some(kind) => kind,
+        Option.None => fail SignalProtocolError.InvalidState("decrypt", "ciphertext consumed"),
+    }
+}
+
+// The owned message is consumed only on a successful decrypt.
+pub fn owned_decrypt_finish(owned: OwnedCiphertext, success: bool) -> OwnedCiphertext {
+    if success {
+        OwnedCiphertext { kind: Option.None, bytes: owned.bytes.clone() }
+    } else {
+        owned.clone()
+    }
+}
+
+pub struct DecryptionResult {
+    pub plaintext: Vec<u8>,
+    pub consumed_prekey_id: Option<u64>,
+    pub used_kyber_prekey_id: Option<u64>,
+    pub identity_change: IdentityChange,
+}
+
+pub struct SignalDecryptInput {
+    pub has_session: bool,
+    pub previous_count: u64,
+    pub current_error: Option<EngineErrorKind>,
+    pub archive_error: Option<EngineErrorKind>,
+    pub counter: u64,
+    pub stored_change: IdentityChange,
+    pub pending_change: Option<IdentityChange>,
+    pub pending_identity_matches: bool,
+}
+
+pub struct SignalDecryptPlan {
+    pub source: str,
+    pub identity_change: IdentityChange,
+}
+
+priv fn signal_surface_change(stored: IdentityChange, pending: Option<IdentityChange>, matches: bool) -> IdentityChange {
+    if identity_change_is_changed(stored.clone()) {
+        return IdentityChange.NewOrUnchanged
+    }
+    match pending {
+        Option.Some(change) => if matches { change.clone() } else { IdentityChange.NewOrUnchanged },
+        Option.None => IdentityChange.NewOrUnchanged,
+    }
+}
+
+pub fn message_decrypt_signal_plan(address: str, input: SignalDecryptInput) -> SignalDecryptPlan fails { SignalProtocolError } {
+    if !input.has_session && input.previous_count == 0 {
+        fail SignalProtocolError.SessionNotFound(address.clone())
+    }
+    let source = match input.current_error {
+        Option.None => "current",
+        Option.Some(failure) => {
+            if input.previous_count == 0 {
+                fail signal_message_error(failure, CiphertextMessageType.Whisper, 0, input.counter)
+            }
+            match input.archive_error {
+                Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.Whisper, 0, input.counter),
+                Option.None => "archived",
+            }
+        },
+    }
+    SignalDecryptPlan {
+        source,
+        identity_change: signal_surface_change(
+            input.stored_change.clone(), input.pending_change.clone(),
+            input.pending_identity_matches),
+    }
+}
+
+pub struct PrekeyDecryptInput {
+    pub pq: UsePQRatchet,
+    pub existing: bool,
+    pub pre_key_id: Option<u64>,
+    pub kyber_pre_key_id: Option<u64>,
+    pub kyber_store_present: bool,
+    pub kyber_id_matches: bool,
+    pub kyber_last_resort: bool,
+    pub atomic_kyber_retirement: bool,
+    pub pq_identity_tracker: bool,
+    pub has_current_session: bool,
+    pub current_remote_differs: bool,
+    pub engine_error: Option<EngineErrorKind>,
+    pub counter: u64,
+    pub stored_change: IdentityChange,
+    pub pending_change: Option<IdentityChange>,
+    pub pending_identity_matches: bool,
+}
+
+pub struct PrekeyDecryptPlan {
+    pub existing: bool,
+    pub archive_current: bool,
+    pub consumed_prekey_id: Option<u64>,
+    pub used_kyber_prekey_id: Option<u64>,
+    pub consumed_kyber_id: Option<u64>,
+    pub identity_change: IdentityChange,
+}
+
+pub fn message_decrypt_prekey_plan(address: str, input: PrekeyDecryptInput) -> PrekeyDecryptPlan fails { SignalProtocolError } {
+    match input.pq {
+        UsePQRatchet.Yes => fail SignalProtocolError.InvalidArgument("post-quantum ratchet unsupported"),
+        UsePQRatchet.No => {},
+    }
+    let consumed_kyber: Option<u64> = Option.None
+    let archive_current = false
+    if input.existing {
+        match input.engine_error {
+            Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.PreKey, 0, input.counter),
+            Option.None => {},
+        }
+    } else {
+        if input.kyber_pre_key_id.is_some() && !input.pq_identity_tracker {
+            fail SignalProtocolError.InvalidState(
+                "PQ identity publication",
+                "identity store requires PQ change recovery")
+        }
+        match input.kyber_pre_key_id {
+            Option.Some(kyber_id) => {
+                if !input.kyber_store_present || !input.kyber_id_matches {
+                    fail SignalProtocolError.InvalidKyberPreKeyId
+                }
+                if !input.kyber_last_resort {
+                    if !input.atomic_kyber_retirement {
+                        fail SignalProtocolError.InvalidState(
+                            "Kyber prekey retirement",
+                            "session store requires atomic retirement")
+                    }
+                    consumed_kyber = Option.Some(kyber_id)
+                }
+            },
+            Option.None => {},
+        }
+        archive_current = input.has_current_session && input.current_remote_differs
+        match input.engine_error {
+            Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.PreKey, 0, input.counter),
+            Option.None => {},
+        }
+    }
+    let identity_change = if input.existing {
+        if identity_change_is_changed(input.stored_change.clone()) {
+            IdentityChange.NewOrUnchanged
+        } else {
+            match input.pending_change {
+                Option.Some(change) => if input.pending_identity_matches {
+                    change.clone()
+                } else {
+                    input.stored_change.clone()
+                },
+                Option.None => input.stored_change.clone(),
+            }
+        }
+    } else {
+        input.stored_change.clone()
+    }
+    PrekeyDecryptPlan {
+        existing: input.existing,
+        archive_current,
+        consumed_prekey_id: if input.existing { Option.None } else { input.pre_key_id },
+        used_kyber_prekey_id: if input.existing { Option.None } else { input.kyber_pre_key_id },
+        consumed_kyber_id: consumed_kyber,
+        identity_change,
+    }
+}
+
+pub struct SenderChainIdentity {
+    pub chain_id: u64,
+    pub signing_public: Vec<u8>,
+}
+
+pub fn sender_chain_identity_eq(a: SenderChainIdentity, b: SenderChainIdentity) -> bool {
+    a.chain_id == b.chain_id && a.signing_public == b.signing_public
+}
+
+priv fn sender_expected_matches(record: Option<SenderChainIdentity>, expected: Option<SenderChainIdentity>) -> bool {
+    match expected {
+        Option.None => true,
+        Option.Some(want) => match record {
+            Option.Some(have) => sender_chain_identity_eq(have, want),
+            Option.None => false,
+        },
+    }
+}
+
+pub struct CreateDistributionInput {
+    pub record_identity: Option<SenderChainIdentity>,
+    pub expected: Option<SenderChainIdentity>,
+    pub already_sending: bool,
+    pub wire_gated: bool,
+    pub engine_error: Option<EngineErrorKind>,
+}
+
+pub struct CreateDistributionPlan {
+    pub store_record: bool,
+    pub warm_signer: bool,
+    pub mark_wire_gated: bool,
+}
+
+// Re-exporting an existing sending chain does not change protocol
+// state; fresh or gated records stay on the persistence path.
+pub fn create_sender_key_distribution_plan(name: str, input: CreateDistributionInput) -> CreateDistributionPlan fails { SignalProtocolError } {
+    if !sender_expected_matches(input.record_identity.clone(), input.expected.clone()) {
+        fail SignalProtocolError.NoSenderKeyState(name.clone())
+    }
+    match input.engine_error {
+        Option.Some(e) => fail SignalProtocolError.Engine(e.clone()),
+        Option.None => {},
+    }
+    let store = !input.already_sending || input.wire_gated
+    CreateDistributionPlan {
+        store_record: store,
+        warm_signer: store,
+        mark_wire_gated: !input.already_sending,
+    }
+}
+
+pub fn process_sender_key_distribution_plan(process_error: Option<SignalProtocolError>) -> bool fails { SignalProtocolError } {
+    match process_error {
+        Option.Some(e) => fail e.clone(),
+        Option.None => true,
+    }
+}
+
+pub struct GroupEncryptInput {
+    pub has_record: bool,
+    pub record_identity: Option<SenderChainIdentity>,
+    pub expected: Option<SenderChainIdentity>,
+    pub has_state: bool,
+    pub iteration: u64,
+    pub reservation_waived: bool,
+    pub reservation_ceiling: Option<u64>,
+    pub engine_error: Option<EngineErrorKind>,
+}
+
+pub struct GroupEncryptPlan {
+    pub reservation_ceiling: Option<u64>,
+    pub wire_gated: bool,
+    pub reservation_committed: bool,
+}
+
+pub fn group_encrypt_plan(name: str, input: GroupEncryptInput) -> GroupEncryptPlan fails { SignalProtocolError } {
+    if !input.has_record {
+        fail SignalProtocolError.NoSenderKeyState(name.clone())
+    }
+    if !sender_expected_matches(input.record_identity.clone(), input.expected.clone()) {
+        fail SignalProtocolError.NoSenderKeyState(name.clone())
+    }
+    if !input.has_state {
+        fail SignalProtocolError.InvalidSenderKeySession
+    }
+    let ceiling = input.reservation_ceiling
+    let gated = false
+    if !input.reservation_waived {
+        let needs = match ceiling {
+            Option.None => true,
+            Option.Some(limit) => input.iteration >= limit,
+        }
+        if needs {
+            if input.iteration > 18446744073709551615 - SENDER_CHAIN_RESERVATION_BATCH {
+                fail SignalProtocolError.Engine(EngineErrorKind.CounterExhausted)
+            }
+            ceiling = Option.Some(input.iteration + SENDER_CHAIN_RESERVATION_BATCH)
+            gated = true
+        }
+    }
+    match input.engine_error {
+        Option.Some(e) => fail SignalProtocolError.Engine(e.clone()),
+        Option.None => {},
+    }
+    GroupEncryptPlan {
+        reservation_ceiling: ceiling,
+        wire_gated: gated,
+        reservation_committed: true,
+    }
+}
+
+pub struct GroupDecryptInput {
+    pub has_record: bool,
+    pub chain_ids: Vec<u64>,
+    pub message_chain_id: u64,
+    pub iteration: u64,
+    pub engine_error: Option<EngineErrorKind>,
+}
+
+pub struct GroupDecryptPlan {
+    pub state_index: u64,
+    pub store_record: bool,
+}
+
+pub fn group_decrypt_plan(name: str, input: GroupDecryptInput) -> GroupDecryptPlan fails { SignalProtocolError } {
+    if !input.has_record {
+        fail SignalProtocolError.NoSenderKeyState(name.clone())
+    }
+    let index: Option<u64> = Option.None
+    for i in 0..input.chain_ids.len() {
+        if input.chain_ids[i] == input.message_chain_id && index.is_none() {
+            index = Option.Some(i)
+        }
+    }
+    let state_index = match index {
+        Option.Some(i) => i,
+        Option.None => fail SignalProtocolError.NoSenderKeyState(name.clone()),
+    }
+    match input.engine_error {
+        Option.Some(EngineErrorKind.Authentication) => fail SignalProtocolError.SignatureValidationFailed,
+        Option.Some(EngineErrorKind.MissingKey) => fail SignalProtocolError.NoSenderKeyState(name.clone()),
+        Option.Some(e) => fail signal_message_error(e, CiphertextMessageType.SenderKey, 0, input.iteration),
+        Option.None => {},
+    }
+    GroupDecryptPlan { state_index, store_record: true }
+}
+
+// Host boundary for the engine parcels: a real layer runs parcel 3
+// and 6 cryptography over the store effects; the memory layer
+// replays scripted outcomes and records calls.
+pub service SignalCipher {
+    fn process_prekey_bundle(address: str, bundle: PreKeyBundleRecord) -> IdentityChange fails { SignalProtocolError };
+    fn encrypt_pairwise(address: str, plaintext: Vec<u8>) -> SerializedCiphertext fails { SignalProtocolError };
+    fn decrypt_pairwise(address: str, kind: CiphertextMessageType, bytes: Vec<u8>) -> DecryptionResult fails { SignalProtocolError };
+    fn create_sender_key_distribution(name: str) -> Vec<u8> fails { SignalProtocolError };
+    fn process_sender_key_distribution(name: str, bytes: Vec<u8>) -> bool fails { SignalProtocolError };
+    fn group_encrypt(name: str, plaintext: Vec<u8>) -> SerializedCiphertext fails { SignalProtocolError };
+    fn group_decrypt(name: str, bytes: Vec<u8>) -> Vec<u8> fails { SignalProtocolError };
+}
+
+pub enum SignalCipherScript {
+    Bundle(IdentityChange),
+    Encrypt(SerializedCiphertext),
+    Decrypt(DecryptionResult),
+    Distribution(Vec<u8>),
+    Processed(bool),
+    GroupEncrypt(SerializedCiphertext),
+    GroupDecrypt(Vec<u8>),
+    Fail(SignalProtocolError),
+}
+
+pub struct SignalCipherMemoryState {
+    pub script: Vec<SignalCipherScript>,
+    pub calls: Vec<str>,
+}
+
+pub fn signal_cipher_memory(script: Vec<SignalCipherScript>) -> std.sync.Shared<std.sync.Mutex<SignalCipherMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(SignalCipherMemoryState {
+        script: script.clone(),
+        calls: [],
+    }))
+}
+
+pub fn signal_cipher_memory_calls(cell: std.sync.Shared<std.sync.Mutex<SignalCipherMemoryState>>) -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+priv fn signal_cipher_pop(move cell: std.sync.Shared<std.sync.Mutex<SignalCipherMemoryState>>, call: str) -> Option<SignalCipherScript> {
+    let out = cell.with_mutex { mut state =>
+        state.calls.push(call.clone())
+        if state.script.is_empty() {
+            Option.None
+        } else {
+            let first = state.script[0].clone()
+            state.script = state.script.slice(1, state.script.len())
+            Option.Some(first)
+        }
+    }
+    std.sync.Shared.release_mutex(move cell)
+    out
+}
+
+pub layer SignalCipher.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<SignalCipherMemoryState>>,
+): SignalCipher {
+    fn process_prekey_bundle(address: str, bundle: PreKeyBundleRecord) -> IdentityChange fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "process_prekey_bundle ${address} ${bundle.registration_id}") {
+            Option.Some(SignalCipherScript.Bundle(change)) => change.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn encrypt_pairwise(address: str, plaintext: Vec<u8>) -> SerializedCiphertext fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "encrypt_pairwise ${address} ${plaintext.len()}") {
+            Option.Some(SignalCipherScript.Encrypt(out)) => out.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn decrypt_pairwise(address: str, kind: CiphertextMessageType, bytes: Vec<u8>) -> DecryptionResult fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "decrypt_pairwise ${address} ${CiphertextMessageType.code(kind)} ${bytes.len()}") {
+            Option.Some(SignalCipherScript.Decrypt(out)) => out.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn create_sender_key_distribution(name: str) -> Vec<u8> fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "create_sender_key_distribution ${name}") {
+            Option.Some(SignalCipherScript.Distribution(out)) => out.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn process_sender_key_distribution(name: str, bytes: Vec<u8>) -> bool fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "process_sender_key_distribution ${name} ${bytes.len()}") {
+            Option.Some(SignalCipherScript.Processed(out)) => out,
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn group_encrypt(name: str, plaintext: Vec<u8>) -> SerializedCiphertext fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "group_encrypt ${name} ${plaintext.len()}") {
+            Option.Some(SignalCipherScript.GroupEncrypt(out)) => out.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+    fn group_decrypt(name: str, bytes: Vec<u8>) -> Vec<u8> fails { SignalProtocolError } {
+        match signal_cipher_pop(move cell.share(), "group_decrypt ${name} ${bytes.len()}") {
+            Option.Some(SignalCipherScript.GroupDecrypt(out)) => out.clone(),
+            Option.Some(SignalCipherScript.Fail(e)) => fail e.clone(),
+            _ => fail SignalProtocolError.InvalidState("memory cipher", "scripted outcome mismatch"),
+        }
+    }
+}
+
+pub fn signal_cipher_process_bundle(address: str, bundle: PreKeyBundleRecord) -> IdentityChange needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.process_prekey_bundle(address, bundle)?
+}
+
+pub fn signal_cipher_encrypt_pairwise(address: str, plaintext: Vec<u8>) -> SerializedCiphertext needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.encrypt_pairwise(address, plaintext)?
+}
+
+pub fn signal_cipher_decrypt_pairwise(address: str, kind: CiphertextMessageType, bytes: Vec<u8>) -> DecryptionResult needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.decrypt_pairwise(address, kind, bytes)?
+}
+
+pub fn signal_cipher_create_distribution(name: str) -> Vec<u8> needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.create_sender_key_distribution(name)?
+}
+
+pub fn signal_cipher_process_distribution(name: str, bytes: Vec<u8>) -> bool needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.process_sender_key_distribution(name, bytes)?
+}
+
+pub fn signal_cipher_group_encrypt(name: str, plaintext: Vec<u8>) -> SerializedCiphertext needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.group_encrypt(name, plaintext)?
+}
+
+pub fn signal_cipher_group_decrypt(name: str, bytes: Vec<u8>) -> Vec<u8> needs { SignalCipher } fails { SignalProtocolError } {
+    SignalCipher.group_decrypt(name, bytes)?
+}

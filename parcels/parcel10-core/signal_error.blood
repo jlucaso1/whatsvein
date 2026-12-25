@@ -1,0 +1,260 @@
+namespace parcel10_core
+
+// Libsignal protocol error taxonomy and identity models from
+// wacore/libsignal/src/protocol/error.rs, messages.rs and
+// protocol.rs, with the engine-error mapping.
+
+pub const SENDERKEY_MESSAGE_CURRENT_VERSION: u64 = 3
+pub const CIPHERTEXT_MESSAGE_CURRENT_VERSION: u64 = 3
+pub const SENDER_CHAIN_RESERVATION_BATCH: u64 = 64
+pub const MAX_FORWARD_JUMPS: u64 = 2000
+pub const MAX_RESERVATION_FAST_FORWARD: u64 = 2000
+
+pub enum CiphertextMessageType {
+    Whisper,
+    PreKey,
+    SenderKey,
+    Plaintext,
+}
+
+pub fn CiphertextMessageType.code(kind: CiphertextMessageType) -> str {
+    match kind {
+        CiphertextMessageType.Whisper => "Whisper",
+        CiphertextMessageType.PreKey => "PreKey",
+        CiphertextMessageType.SenderKey => "SenderKey",
+        CiphertextMessageType.Plaintext => "Plaintext",
+    }
+}
+
+pub fn ciphertext_enc_type(kind: CiphertextMessageType) -> Option<str> {
+    match kind {
+        CiphertextMessageType.Whisper => Option.Some(ENC_TYPE_MSG),
+        CiphertextMessageType.PreKey => Option.Some(ENC_TYPE_PKMSG),
+        CiphertextMessageType.SenderKey => Option.Some(ENC_TYPE_SKMSG),
+        CiphertextMessageType.Plaintext => Option.None,
+    }
+}
+
+pub enum Direction {
+    Sending,
+    Receiving,
+}
+
+pub fn Direction.code(direction: Direction) -> str {
+    match direction {
+        Direction.Sending => "Sending",
+        Direction.Receiving => "Receiving",
+    }
+}
+
+pub enum UsePQRatchet {
+    Yes,
+    No,
+}
+
+pub enum IdentityChange {
+    NewOrUnchanged,
+    ReplacedExisting,
+    ReplacedExistingWithKeys(Vec<u8>, Vec<u8>),
+}
+
+pub fn IdentityChange.code(change: IdentityChange) -> str {
+    match change {
+        IdentityChange.NewOrUnchanged => "NewOrUnchanged",
+        IdentityChange.ReplacedExisting => "ReplacedExisting",
+        IdentityChange.ReplacedExistingWithKeys(_, _) => "ReplacedExistingWithKeys",
+    }
+}
+
+pub fn identity_change_from_changed(changed: bool) -> IdentityChange {
+    if changed {
+        IdentityChange.ReplacedExisting
+    } else {
+        IdentityChange.NewOrUnchanged
+    }
+}
+
+pub fn identity_change_is_changed(change: IdentityChange) -> bool {
+    match change {
+        IdentityChange.NewOrUnchanged => false,
+        _ => true,
+    }
+}
+
+pub fn identity_change_keys(change: IdentityChange) -> Option<(Vec<u8>, Vec<u8>)> {
+    match change {
+        IdentityChange.ReplacedExistingWithKeys(previous, current) => Option.Some((previous.clone(), current.clone())),
+        _ => Option.None,
+    }
+}
+
+pub enum EngineErrorKind {
+    Encoding(str),
+    Version,
+    Crypto,
+    Authentication,
+    InvalidCiphertext,
+    Duplicate,
+    ClosedChain,
+    FutureMessage,
+    CounterExhausted,
+    MissingKey,
+    IdentityChanged,
+    ReservationRequired,
+    NonCanonicalBaseKey,
+}
+
+pub fn EngineErrorKind.code(e: EngineErrorKind) -> str {
+    match e {
+        EngineErrorKind.Encoding(_) => "Encoding",
+        EngineErrorKind.Version => "Version",
+        EngineErrorKind.Crypto => "Crypto",
+        EngineErrorKind.Authentication => "Authentication",
+        EngineErrorKind.InvalidCiphertext => "InvalidCiphertext",
+        EngineErrorKind.Duplicate => "Duplicate",
+        EngineErrorKind.ClosedChain => "ClosedChain",
+        EngineErrorKind.FutureMessage => "FutureMessage",
+        EngineErrorKind.CounterExhausted => "CounterExhausted",
+        EngineErrorKind.MissingKey => "MissingKey",
+        EngineErrorKind.IdentityChanged => "IdentityChanged",
+        EngineErrorKind.ReservationRequired => "ReservationRequired",
+        EngineErrorKind.NonCanonicalBaseKey => "NonCanonicalBaseKey",
+    }
+}
+
+pub fn EngineErrorKind.message(e: EngineErrorKind) -> str {
+    match e {
+        EngineErrorKind.Encoding(detail) => "invalid encoding: ${detail}",
+        EngineErrorKind.Version => "unsupported protocol version",
+        EngineErrorKind.Crypto => "cryptographic operation failed",
+        EngineErrorKind.Authentication => "authentication failed",
+        EngineErrorKind.InvalidCiphertext => "invalid ciphertext framing or padding",
+        EngineErrorKind.Duplicate => "message key already consumed or unavailable",
+        EngineErrorKind.ClosedChain => "receiver chain is closed",
+        EngineErrorKind.FutureMessage => "message counter exceeds the permitted future gap",
+        EngineErrorKind.CounterExhausted => "counter exhausted",
+        EngineErrorKind.MissingKey => "required session or key is missing",
+        EngineErrorKind.IdentityChanged => "identity key changed",
+        EngineErrorKind.ReservationRequired => "durable counter reservation is required",
+        EngineErrorKind.NonCanonicalBaseKey => "prekey message base key is not a canonical curve25519 point",
+    }
+}
+
+pub enum SignalProtocolError {
+    InvalidArgument(str),
+    InvalidState(str, str),
+    BackendError(str, str),
+    InvalidProtobufEncoding,
+    InvalidSessionStructure(str),
+    InvalidPreKeyId,
+    InvalidSignedPreKeyId,
+    InvalidKyberPreKeyId,
+    SessionNotFound(str),
+    UntrustedIdentity(str),
+    BadMac(CiphertextMessageType),
+    InvalidMessage(CiphertextMessageType, str),
+    DuplicatedMessage(u64, u64),
+    NoSenderKeyState(str),
+    InvalidSenderKeySession,
+    SignatureValidationFailed,
+    KeyAgreementFailed(str),
+    CiphertextMessageTooShort(u64),
+    LegacyCiphertextVersion(u64),
+    UnrecognizedCiphertextVersion(u64),
+    UnrecognizedMessageVersion(u64),
+    Curve(str),
+    Crypto(str),
+    Engine(EngineErrorKind),
+    FfiBindingError(str),
+    InvalidSealedSenderMessage(str),
+    ApplicationCallbackError(str, str),
+}
+
+pub fn SignalProtocolError.code(e: SignalProtocolError) -> str {
+    match e {
+        SignalProtocolError.InvalidArgument(_) => "InvalidArgument",
+        SignalProtocolError.InvalidState(_, _) => "InvalidState",
+        SignalProtocolError.BackendError(_, _) => "BackendError",
+        SignalProtocolError.InvalidProtobufEncoding => "InvalidProtobufEncoding",
+        SignalProtocolError.InvalidSessionStructure(_) => "InvalidSessionStructure",
+        SignalProtocolError.InvalidPreKeyId => "InvalidPreKeyId",
+        SignalProtocolError.InvalidSignedPreKeyId => "InvalidSignedPreKeyId",
+        SignalProtocolError.InvalidKyberPreKeyId => "InvalidKyberPreKeyId",
+        SignalProtocolError.SessionNotFound(_) => "SessionNotFound",
+        SignalProtocolError.UntrustedIdentity(_) => "UntrustedIdentity",
+        SignalProtocolError.BadMac(_) => "BadMac",
+        SignalProtocolError.InvalidMessage(_, _) => "InvalidMessage",
+        SignalProtocolError.DuplicatedMessage(_, _) => "DuplicatedMessage",
+        SignalProtocolError.NoSenderKeyState(_) => "NoSenderKeyState",
+        SignalProtocolError.InvalidSenderKeySession => "InvalidSenderKeySession",
+        SignalProtocolError.SignatureValidationFailed => "SignatureValidationFailed",
+        SignalProtocolError.KeyAgreementFailed(_) => "KeyAgreementFailed",
+        SignalProtocolError.CiphertextMessageTooShort(_) => "CiphertextMessageTooShort",
+        SignalProtocolError.LegacyCiphertextVersion(_) => "LegacyCiphertextVersion",
+        SignalProtocolError.UnrecognizedCiphertextVersion(_) => "UnrecognizedCiphertextVersion",
+        SignalProtocolError.UnrecognizedMessageVersion(_) => "UnrecognizedMessageVersion",
+        SignalProtocolError.Curve(_) => "Curve",
+        SignalProtocolError.Crypto(_) => "Crypto",
+        SignalProtocolError.Engine(_) => "Engine",
+        SignalProtocolError.FfiBindingError(_) => "FfiBindingError",
+        SignalProtocolError.InvalidSealedSenderMessage(_) => "InvalidSealedSenderMessage",
+        SignalProtocolError.ApplicationCallbackError(_, _) => "ApplicationCallbackError",
+    }
+}
+
+pub fn SignalProtocolError.message(e: SignalProtocolError) -> str {
+    match e {
+        SignalProtocolError.InvalidArgument(_) => "invalid argument",
+        SignalProtocolError.InvalidState(where_, _) => "invalid state in ${where_}",
+        SignalProtocolError.BackendError(where_, _) => "backend error in ${where_}",
+        SignalProtocolError.InvalidProtobufEncoding => "invalid protobuf encoding",
+        SignalProtocolError.InvalidSessionStructure(_) => "invalid persisted session",
+        SignalProtocolError.InvalidPreKeyId => "unknown prekey",
+        SignalProtocolError.InvalidSignedPreKeyId => "unknown signed prekey",
+        SignalProtocolError.InvalidKyberPreKeyId => "unknown kyber prekey",
+        SignalProtocolError.SessionNotFound(address) => "no session for ${address}",
+        SignalProtocolError.UntrustedIdentity(address) => "untrusted identity ${address}",
+        SignalProtocolError.BadMac(kind) => "authentication failed for ${CiphertextMessageType.code(kind)}",
+        SignalProtocolError.InvalidMessage(kind, detail) => "invalid ${CiphertextMessageType.code(kind)}: ${detail}",
+        SignalProtocolError.DuplicatedMessage(chain, counter) => "duplicate message, chain ${chain}, counter ${counter}",
+        SignalProtocolError.NoSenderKeyState(_) => "sender key state missing",
+        SignalProtocolError.InvalidSenderKeySession => "invalid sender key session",
+        SignalProtocolError.SignatureValidationFailed => "invalid signature",
+        SignalProtocolError.KeyAgreementFailed(detail) => "key agreement failed: ${detail}",
+        SignalProtocolError.CiphertextMessageTooShort(len) => "ciphertext too short: ${len}",
+        SignalProtocolError.LegacyCiphertextVersion(version) => "legacy ciphertext version ${version}",
+        SignalProtocolError.UnrecognizedCiphertextVersion(version) => "unrecognized ciphertext version ${version}",
+        SignalProtocolError.UnrecognizedMessageVersion(version) => "unrecognized message version ${version}",
+        SignalProtocolError.Curve(detail) => detail.clone(),
+        SignalProtocolError.Crypto(detail) => detail.clone(),
+        SignalProtocolError.Engine(inner) => EngineErrorKind.message(inner),
+        SignalProtocolError.FfiBindingError(_) => "ffi callback error",
+        SignalProtocolError.InvalidSealedSenderMessage(_) => "invalid sealed sender message",
+        SignalProtocolError.ApplicationCallbackError(name, _) => "callback ${name} failed",
+    }
+}
+
+pub fn signal_error_is_stored_session_corruption(e: SignalProtocolError) -> bool {
+    match e {
+        SignalProtocolError.InvalidSessionStructure(reason) => reason != "receiver chain is closed",
+        _ => false,
+    }
+}
+
+// Engine error to protocol error on a message path, with the chain
+// and counter the caller knows.
+pub fn signal_message_error(e: EngineErrorKind, kind: CiphertextMessageType, chain: u64, counter: u64) -> SignalProtocolError {
+    match e {
+        EngineErrorKind.Authentication => SignalProtocolError.BadMac(kind.clone()),
+        EngineErrorKind.Duplicate => SignalProtocolError.DuplicatedMessage(chain, counter),
+        EngineErrorKind.ClosedChain => SignalProtocolError.InvalidSessionStructure("receiver chain is closed"),
+        EngineErrorKind.FutureMessage => SignalProtocolError.InvalidMessage(kind.clone(), "message counter exceeds future limit"),
+        EngineErrorKind.InvalidCiphertext => SignalProtocolError.InvalidMessage(kind.clone(), "invalid ciphertext padding"),
+        EngineErrorKind.Crypto => SignalProtocolError.Crypto("cryptographic backend failed"),
+        EngineErrorKind.Encoding(_) => SignalProtocolError.InvalidProtobufEncoding,
+        EngineErrorKind.Version => SignalProtocolError.UnrecognizedMessageVersion(3),
+        EngineErrorKind.NonCanonicalBaseKey => SignalProtocolError.InvalidMessage(kind.clone(), "non-canonical base key"),
+        other => SignalProtocolError.Engine(other.clone()),
+    }
+}
+

@@ -688,3 +688,86 @@ encryption, response JSON parsing, typed history-sync decode,
 real HTTP transport, mediaconn refresh, signal-cache checkout and
 eviction, and client orchestration around these engines are later
 slices.
+
+## 2026-12-24 Parcel 10 slice 10h declared: libsignal cipher operations, prekey bundle processing, reporting tokens, plaintext padding
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slice 10a sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10h extends the parcel 10 sealed contract append-only
+after the 1883 checks of slices 10a to 10g and the `parcel10-core`
+package with pure state models and effects; no socket, timer, task,
+or file I/O enters here. The oracle is read, not executed, for this
+slice. Parcel 3 (libsignal engine), parcel 6 (PQXDH/Kyber) and
+parcel 7 (message parse/padding) are reused by boundary, not
+duplicated: the ratchet, X3DH/PQXDH, sender-key chains, curve and
+KEM stay in those parcels, and this slice models the protocol
+adapter operations around them over explicit state and outcomes,
+with a `SignalCipher` service effect and memory layer as the host
+boundary.
+
+In scope, from the oracle pin:
+
+- Cipher operations (`wacore/libsignal/src/protocol/operations.rs`,
+  `messages.rs`, `error.rs`, `protocol.rs` consts, and
+  `wacore/src/send/encrypt.rs` encrypt-one/group entry points):
+  ciphertext types and serialized-ciphertext version/trailer
+  validation, the `SignalProtocolError` taxonomy with messages and
+  the engine-error mapping, identity-change and direction models,
+  process-prekey-bundle admission (PQ-ratchet refusal, trust,
+  signature length, Kyber session version, PQ identity capture),
+  pairwise encrypt admission (session and remote-identity presence,
+  trust, guard, sender-chain reservation and restore on engine
+  failure, prekey pending flag), decrypt dispatch and owned-message
+  consumption, signal decrypt current/archive selection and pending
+  identity-change surfacing, prekey decrypt existing/new session
+  selection with consumed classic/Kyber prekey reporting, Kyber
+  last-resort and atomic-retirement gates, sender-key distribution
+  create/process decisions (expected chain identity, already-sending
+  and wire-gate store decisions), group encrypt reservation ceiling
+  and group decrypt chain selection with error mapping, and the
+  encrypt-one enc-type classification. The engine cryptography
+  itself stays parcel 3/6 behind the service effect.
+- Prekey bundle processing (`wacore/src/prekeys.rs`, bundle record
+  in `wacore/libsignal/src/protocol/records.rs`, Kyber node shape in
+  `wacore/src/iq/prekeys.rs`): bundle record validation (signature,
+  Kyber id/public/signature, account identity, identity snapshot,
+  without-Kyber), SHA-1 key-bundle digest and SHA-256 PQ digest,
+  prekey-record public-key extraction with full framing validation,
+  fetch/upload request node building, and the fetch-response parse
+  over the stanza node model (missing list, rejected devices with
+  narrowed error codes, `:device` JID normalization, primary
+  identity pre-pass from explicit signature-verification outcomes,
+  companion device-identity requirement with explicit ADV validation
+  outcomes and account-identity fallback, Kyber `<pqkey>`/`<pq>`
+  attachment). Parcel 8 already sealed the IQ specs and node shapes;
+  ADV certificate validation itself stays a later slice, so its
+  outcome is an explicit input here, as is the signed-prekey
+  signature verification parcel 3 owns.
+- Reporting tokens (`wacore/src/reporting_token.rs`): error
+  taxonomy, constants, the field whitelist tree, HKDF info and key
+  derivation, varint framing, whitelisted-field extraction from
+  encoded message bytes (stable field order, nested re-framing,
+  recursion limit, malformed wire fails the whole extraction),
+  should-include rule over the proto field-presence model, token
+  calculation, generation from encoded bytes with explicit or live
+  (`std.sys.Random`) message secret, the `<reporting>` node, the
+  message-context-info splice bytes, and message-secret extraction
+  from encoded bytes. Proto message encoding stays parcel 4/7; the
+  encoded bytes are the input.
+- Plaintext padding (`wacore/src/messages.rs`): padding error
+  taxonomy, uniform 1..=16 pad length from an explicit random byte
+  or live `std.sys.Random`, pad/unpad with version-3 bypass,
+  encode-and-pad over pre-encoded content, sender-key distribution
+  wrapper framing, message-context-info splice padding, DM
+  recipient/own-device plaintext pair, and own-device
+  DeviceSentMessage wire framing. Typed proto decode of the
+  unpadded plaintext stays out.
+
+Declared out: the libsignal engine and KEM internals (parcels 3
+and 6), ADV signing and certificate validation, proto message
+encode/decode (parcel 4), device resolution, DH/AEAD exchange,
+envelope encryption, response JSON parsing, typed history-sync
+decode, real HTTP transport, mediaconn refresh, signal-cache
+checkout and eviction, and client orchestration around these
+operations.

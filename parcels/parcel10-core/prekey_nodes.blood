@@ -1,0 +1,270 @@
+namespace parcel10_core
+
+// Key-bundle digests, prekey-record public-key extraction, Kyber
+// node shape, and fetch/upload node building from
+// wacore/src/prekeys.rs and wacore/src/iq/prekeys.rs.
+
+// SHA-1(identity || signed prekey || signature || prekey publics),
+// the WA Web validateLocalKeyBundle hash.
+pub fn compute_key_bundle_digest(identity_pub: Vec<u8>, signed_prekey_pub: Vec<u8>, signed_prekey_signature: Vec<u8>, prekey_pubkeys: Vec<Vec<u8>>) -> Vec<u8> {
+    let data = identity_pub.clone()
+    for byte in signed_prekey_pub {
+        data.push(byte)
+    }
+    for byte in signed_prekey_signature {
+        data.push(byte)
+    }
+    for public in prekey_pubkeys {
+        for byte in public {
+            data.push(byte)
+        }
+    }
+    sha1_digest(data)
+}
+
+// SHA-256 over identity, signed prekey, its signature, the classic
+// prekeys in server order, the Kyber last-resort key and signature,
+// then the one-time Kyber keys in the caller's (sorted) order.
+pub fn compute_pq_key_bundle_digest(identity_pub: Vec<u8>, signed_prekey_pub: Vec<u8>, signed_prekey_signature: Vec<u8>, prekey_pubkeys: Vec<Vec<u8>>, kyber_last_resort: Option<(Vec<u8>, Vec<u8>)>, kyber_pubkeys: Vec<Vec<u8>>) -> [u8; 32] {
+    let data = identity_pub.clone()
+    for byte in signed_prekey_pub {
+        data.push(byte)
+    }
+    for byte in signed_prekey_signature {
+        data.push(byte)
+    }
+    for public in prekey_pubkeys {
+        for byte in public {
+            data.push(byte)
+        }
+    }
+    match kyber_last_resort {
+        Option.Some(pair) => {
+            for byte in pair.0 {
+                data.push(byte)
+            }
+            for byte in pair.1 {
+                data.push(byte)
+            }
+        },
+        Option.None => {},
+    }
+    for public in kyber_pubkeys {
+        for byte in public {
+            data.push(byte)
+        }
+    }
+    std.crypto.sha256(data)
+}
+
+pub fn expected_prekey_wire_type(field_number: u64) -> Option<u64> {
+    if field_number == 1 {
+        Option.Some(0)
+    } else if field_number == 2 || field_number == 3 {
+        Option.Some(2)
+    } else {
+        Option.None
+    }
+}
+
+priv fn prekey_decode_varint(data: Vec<u8>, pos: u64) -> Option<(u64, u64)> {
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < 10 && pos + i < data.len() {
+        let byte = data[pos + i]
+        if i == 9 && (byte & 127) > 1 {
+            return Option.None
+        }
+        value |= (byte & 127).to_u64() << (i * 7)
+        if byte & 128 == 0 {
+            return Option.Some((value, i + 1))
+        }
+        i += 1
+    }
+    Option.None
+}
+
+// Extract the publicKey field (tag 2) from a protobuf-encoded
+// PreKeyRecordStructure, validating the framing end to end: a
+// malformed varint, truncated field, mismatched known wire type,
+// or unsupported wire type yields absent. Last one wins.
+pub fn extract_prekey_public_key(record: Vec<u8>) -> Option<Vec<u8>> {
+    let result: Option<Vec<u8>> = Option.None
+    let pos: u64 = 0
+    while pos < record.len() {
+        let tag_pair = match prekey_decode_varint(record.clone(), pos) {
+            Option.Some(pair) => pair,
+            Option.None => return Option.None,
+        }
+        let tag = tag_pair.0
+        if tag > 4294967295 {
+            return Option.None
+        }
+        let field_number = tag >> 3
+        if field_number == 0 {
+            return Option.None
+        }
+        let wire_type = tag & 7
+        match expected_prekey_wire_type(field_number) {
+            Option.Some(expected) => if expected != wire_type {
+                return Option.None
+            },
+            Option.None => {},
+        }
+        pos += tag_pair.1
+        if wire_type == 0 {
+            match prekey_decode_varint(record.clone(), pos) {
+                Option.Some(pair) => pos += pair.1,
+                Option.None => return Option.None,
+            }
+        } else if wire_type == 2 {
+            let len_pair = match prekey_decode_varint(record.clone(), pos) {
+                Option.Some(pair) => pair,
+                Option.None => return Option.None,
+            }
+            pos += len_pair.1
+            if len_pair.0 > record.len() || pos + len_pair.0 > record.len() {
+                return Option.None
+            }
+            if field_number == 2 {
+                result = Option.Some(record.slice(pos, pos + len_pair.0))
+            }
+            pos += len_pair.0
+        } else if wire_type == 1 {
+            if pos + 8 > record.len() {
+                return Option.None
+            }
+            pos += 8
+        } else if wire_type == 5 {
+            if pos + 4 > record.len() {
+                return Option.None
+            }
+            pos += 4
+        } else {
+            return Option.None
+        }
+    }
+    result
+}
+
+pub fn prekey_id_to_3bytes(id: u64) -> Vec<u8> {
+    [((id >> 16) & 255).to_u8(), ((id >> 8) & 255).to_u8(), (id & 255).to_u8()]
+}
+
+pub fn prekey_id_from_3bytes(bytes: Vec<u8>) -> Option<u64> {
+    if bytes.len() != 3 {
+        return Option.None
+    }
+    Option.Some(bytes[0].to_u64() << 16 | bytes[1].to_u64() << 8 | bytes[2].to_u64())
+}
+
+pub fn prekey_child_node(node: StanzaNode, tag: str) -> Option<StanzaNode> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn prekey_child_bytes(node: StanzaNode, tag: str) -> Option<Vec<u8>> {
+    match prekey_child_node(node, tag) {
+        Option.Some(child) => match child.content {
+            StanzaContent.Bytes(bytes) => Option.Some(bytes.clone()),
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn kyber_prekey_node_to_node(record: KyberPreKeyNodeRecord, tag: str) -> StanzaNode {
+    stanza_node(tag, [], [
+        stanza_bytes_node("id", [], prekey_id_to_3bytes(record.id)),
+        stanza_bytes_node("value", [], record.public.clone()),
+        stanza_bytes_node("signature", [], record.signature.clone()),
+    ])
+}
+
+// A malformed Kyber entry is absent, leaving a classic bundle.
+pub fn kyber_prekey_node_parse(node: StanzaNode) -> Option<KyberPreKeyNodeRecord> {
+    let id = match prekey_child_bytes(node.clone(), "id") {
+        Option.Some(bytes) => match prekey_id_from_3bytes(bytes) {
+            Option.Some(value) => value,
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    if id >= KYBER_PRE_KEY_ID_LIMIT.to_u64() {
+        return Option.None
+    }
+    let public = match prekey_child_bytes(node.clone(), "value") {
+        Option.Some(bytes) => bytes,
+        Option.None => return Option.None,
+    }
+    if public.len() != KYBER_PUBLIC_KEY_SIZE {
+        return Option.None
+    }
+    let signature = match prekey_child_bytes(node, "signature") {
+        Option.Some(bytes) => bytes,
+        Option.None => return Option.None,
+    }
+    if signature.len() != 64 {
+        return Option.None
+    }
+    Option.Some(KyberPreKeyNodeRecord { id, public: public.clone(), signature: signature.clone() })
+}
+
+// The <pqkey> child of a bundle node, else the deprecated <pq>.
+pub fn kyber_from_bundle_node(node: StanzaNode) -> Option<KyberPreKeyNodeRecord> {
+    match prekey_child_node(node.clone(), "pqkey") {
+        Option.Some(child) => kyber_prekey_node_parse(child),
+        Option.None => match prekey_child_node(node, "pq") {
+            Option.Some(child) => kyber_prekey_node_parse(child),
+            Option.None => Option.None,
+        },
+    }
+}
+
+pub fn build_fetch_prekeys_request(jids: Vec<Jid>, reason: Option<str>, pq_support: bool) -> StanzaNode {
+    let users: Vec<StanzaNode> = []
+    for jid in jids {
+        let attrs: Vec<StanzaAttr> = [StanzaAttr { key: "jid", value: jid.render() }]
+        match reason {
+            Option.Some(value) => attrs.push(StanzaAttr { key: "reason", value: value.clone() }),
+            Option.None => {},
+        }
+        users.push(stanza_empty_node("user", attrs))
+    }
+    let attrs: Vec<StanzaAttr> = []
+    if pq_support {
+        attrs.push(StanzaAttr { key: "pqsupport", value: "true" })
+    }
+    stanza_node("key", attrs, users)
+}
+
+pub fn build_upload_prekeys_request(registration_id: u64, identity_key: Vec<u8>, signed_pre_key_id: u64, signed_pre_key_public: Vec<u8>, signed_pre_key_signature: Vec<u8>, pre_keys: Vec<(u64, Vec<u8>)>) -> Vec<StanzaNode> {
+    let key_nodes: Vec<StanzaNode> = []
+    for pair in pre_keys {
+        key_nodes.push(stanza_node("key", [], [
+            stanza_bytes_node("id", [], prekey_id_to_3bytes(pair.0)),
+            stanza_bytes_node("value", [], pair.1.clone()),
+        ]))
+    }
+    [
+        stanza_bytes_node("registration", [], [
+            ((registration_id >> 24) & 255).to_u8(),
+            ((registration_id >> 16) & 255).to_u8(),
+            ((registration_id >> 8) & 255).to_u8(),
+            (registration_id & 255).to_u8(),
+        ]),
+        stanza_bytes_node("type", [], [5]),
+        stanza_bytes_node("identity", [], identity_key.clone()),
+        stanza_node("list", [], key_nodes),
+        stanza_node("skey", [], [
+            stanza_bytes_node("id", [], prekey_id_to_3bytes(signed_pre_key_id)),
+            stanza_bytes_node("value", [], signed_pre_key_public.clone()),
+            stanza_bytes_node("signature", [], signed_pre_key_signature.clone()),
+        ]),
+    ]
+}
+
