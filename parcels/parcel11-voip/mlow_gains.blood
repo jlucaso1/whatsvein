@@ -1,0 +1,77 @@
+namespace parcel11_voip
+
+// MLow gains arithmetic (slice 11f): the pure reconstruction
+// half of smpl_gains.rs. The CDF tables the decoder reads
+// (smpl_cc_tables.rs) stay out; decoded gain symbols are
+// explicit inputs here.
+
+pub fn smpl_gain_recon_2() -> Vec<i64> {
+    [
+        -9672, 9672, -4437, 4437, -907, 907, 3610, -3610,
+        -2857, 2857, 9345, -9345, -2220, 2220, 420, -420,
+        -3565, 3565, -1577, 1577, -184, 184, 2973, -2973,
+        2389, -2389, 1774, -1774, -7315, 7315, 4405, -4405,
+        -5630, 5630, -12927, 12927, -17376, 17376, 1107,
+        -1107, 7058, -7058, 5481, -5481, 0, 0,
+    ]
+}
+
+// Energy step per main-gain index, by gain-table row.
+pub fn smpl_nrg_steps() -> Vec<i64> {
+    [16384, 19843, 16686]
+}
+
+// Two-subframe (low-rate) gain_q reconstruction. The codebook
+// index sf + 2*gain_delta is not bounded to the visible
+// 46-entry table in the oracle (the seed carries adjacent
+// rodata); out-of-table reads are zero here, as the oracle's
+// get() fallback.
+pub fn smpl_gain_q_2(gain_main: i64, gain_delta: i64) -> Vec<i64> {
+    let table = smpl_gain_recon_2()
+    let base = gain_main * 19843 - 1392640
+    let off = 2 * gain_delta
+    let out: Vec<i64> = []
+    for sf in 0..2 {
+        let ix = sf.to_i64() + off
+        let cbv = if ix >= 0 && ix < 46 {
+            table[ix.to_u64()]
+        } else {
+            0
+        }
+        out.push(base + (cbv << 4))
+    }
+    out
+}
+
+// Four-subframe gain_q from explicit codebook values: the
+// oracle reads them from the cc tables, which stay out.
+pub fn smpl_gain_q_4(
+    gain_main: i64, step: i64, cbv: Vec<i64>,
+) -> Vec<i64> {
+    let base = gain_main * step - 1392640
+    let out: Vec<i64> = []
+    for sf in 0..4 {
+        out.push(base + (cbv[sf] << 4))
+    }
+    out
+}
+
+// nrgres CDF bucket from the subframe pulse count.
+pub fn smpl_nrg_bucket(cnt: i64) -> i64 {
+    if cnt >= 30 {
+        3
+    } else {
+        (cnt & 65535) / 10
+    }
+}
+
+// Forward entry shift of the nrgres CDF slice: the negated
+// negative part of the clamped gain-derived shift.
+pub fn smpl_nrg_min_offset(gain_q: i64) -> i64 {
+    let g = (gain_q + 8192) >> 14
+    if g < -85 {
+        g = -85
+    }
+    let neg_part = (g >> 31) & g
+    -neg_part
+}

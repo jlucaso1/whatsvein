@@ -1,0 +1,326 @@
+namespace parcel11_voip
+
+// MLow LPC/LSF fixed-point core (slice 11f): the silk_A2NLSF
+// block of smpl_lpc.rs. Integer arithmetic rides in i64 with
+// i32 wrapping emulated where the oracle wraps, so the Q15
+// NLSF output is bit-exact. The oracle's f32 radians scale
+// and FFT/autocorrelation analysis front end stay out; Blood
+// has f64 but no f32.
+
+pub const SMPL_LPC_ORDER: u64 = 16
+pub const SMPL_LPC_NFFT: u64 = 512
+pub const SMPL_LPC_BUF_LEN: u64 = 448
+pub const SMPL_F_LEN: u64 = 257
+
+priv fn w32(v: i64) -> i64 {
+    let m = v & 4294967295
+    if m >= 2147483648 { m - 4294967296 } else { m }
+}
+
+// silk_RSHIFT_ROUND.
+pub fn silk_rshift_round(a: i64, shift: i64) -> i64 {
+    if shift == 1 {
+        (a >> 1) + (a & 1)
+    } else {
+        ((a >> (shift - 1)) + 1) >> 1
+    }
+}
+
+// silk_SMLAWW, canonical 64-bit form, result wrapped to i32.
+pub fn silk_smlaww(a: i64, b: i64, c: i64) -> i64 {
+    w32(a + ((b * c) >> 16))
+}
+
+// silk_bwexpander_32: chirp Q16 LPC coefficients in place,
+// returned as the next state value.
+pub fn silk_bwexpander_32(ar: Vec<i64>, chirp_q16: i64) -> Vec<i64> {
+    let d = ar.len()
+    let out = ar.clone()
+    let chirp = chirp_q16
+    let chirp_minus_one = chirp_q16 - 65536
+    for i in 0..d - 1 {
+        out[i] = w32((chirp * out[i]) >> 16)
+        let mul = w32(chirp * chirp_minus_one)
+        chirp = w32(chirp + silk_rshift_round(mul, 16))
+    }
+    out[d - 1] = w32((chirp * out[d - 1]) >> 16)
+    out
+}
+
+pub fn silk_lsf_cos_tab() -> Vec<i64> {
+    [
+        8192, 8190, 8182, 8170, 8152, 8130, 8104, 8072,
+        8034, 7994, 7946, 7896, 7840, 7778, 7714, 7644,
+        7568, 7490, 7406, 7318, 7226, 7128, 7026, 6922,
+        6812, 6698, 6580, 6458, 6332, 6204, 6070, 5934,
+        5792, 5648, 5502, 5352, 5198, 5040, 4880, 4718,
+        4552, 4382, 4212, 4038, 3862, 3684, 3502, 3320,
+        3136, 2948, 2760, 2570, 2378, 2186, 1990, 1794,
+        1598, 1400, 1202, 1002, 802, 602, 402, 202,
+        0, -202, -402, -602, -802, -1002, -1202, -1400,
+        -1598, -1794, -1990, -2186, -2378, -2570, -2760,
+        -2948, -3136, -3320, -3502, -3684, -3862, -4038,
+        -4212, -4382, -4552, -4718, -4880, -5040, -5198,
+        -5352, -5502, -5648, -5792, -5934, -6070, -6204,
+        -6332, -6458, -6580, -6698, -6812, -6922, -7026,
+        -7128, -7226, -7318, -7406, -7490, -7568, -7644,
+        -7714, -7778, -7840, -7896, -7946, -7994, -8034,
+        -8072, -8104, -8130, -8152, -8170, -8182, -8190,
+        -8192,
+    ]
+}
+
+priv fn a2nlsf_trans_poly(p: Vec<i64>, dd: u64) -> Vec<i64> {
+    let out = p.clone()
+    for k in 2..dd + 1 {
+        let n = dd
+        while n > k {
+            out[n - 2] = w32(out[n - 2] - out[n])
+            n = n - 1
+        }
+        out[k - 2] = w32(out[k - 2] - w32(out[k] << 1))
+    }
+    out
+}
+
+priv fn a2nlsf_eval_poly(p: Vec<i64>, x: i64, dd: u64) -> i64 {
+    let x_q16 = x << 4
+    let y = p[dd]
+    let n = dd
+    while n > 0 {
+        n = n - 1
+        y = silk_smlaww(p[n], y, x_q16)
+    }
+    y
+}
+
+priv struct A2nlsfPolys {
+    pub p: Vec<i64>,
+    pub q: Vec<i64>,
+}
+
+priv fn a2nlsf_init(a_q16: Vec<i64>, dd: u64) -> A2nlsfPolys {
+    let p: Vec<i64> = []
+    let q: Vec<i64> = []
+    for _i in 0..dd + 1 {
+        p.push(0)
+        q.push(0)
+    }
+    p[dd] = 65536
+    q[dd] = 65536
+    for k in 0..dd {
+        p[k] = w32(-a_q16[dd - k - 1] - a_q16[dd + k])
+        q[k] = w32(-a_q16[dd - k - 1] + a_q16[dd + k])
+    }
+    let k = dd
+    while k > 0 {
+        p[k - 1] = w32(p[k - 1] - p[k])
+        q[k - 1] = w32(q[k - 1] + q[k])
+        k = k - 1
+    }
+    A2nlsfPolys {
+        p: a2nlsf_trans_poly(p, dd),
+        q: a2nlsf_trans_poly(q, dd),
+    }
+}
+
+priv fn i64_abs(v: i64) -> i64 {
+    if v < 0 { -v } else { v }
+}
+
+// silk_A2NLSF: Q16 whitening coefficients (even order) to
+// Q15 NLSF. Bandwidth-expands and retries on non-convergence,
+// exactly as the oracle; the mutated coefficient state is
+// internal, the NLSF vector is the contract.
+pub fn silk_a2nlsf(a_q16_in: Vec<i64>) -> Vec<i64> {
+    let a_q16 = a_q16_in.clone()
+    let d = a_q16.len()
+    let dd = d / 2
+    let cos = silk_lsf_cos_tab()
+    let nlsf: Vec<i64> = []
+    for _i in 0..d {
+        nlsf.push(0)
+    }
+    let polys = a2nlsf_init(a_q16.clone(), dd)
+    let p = polys.p
+    let q = polys.q
+    let use_q = false
+    let xlo = cos[0]
+    let ylo = a2nlsf_eval_poly(p.clone(), xlo, dd)
+    let root_ix: u64 = 0
+    if ylo < 0 {
+        nlsf[0] = 0
+        use_q = true
+        ylo = a2nlsf_eval_poly(q.clone(), xlo, dd)
+        root_ix = 1
+    }
+    let k: u64 = 1
+    let i: i64 = 0
+    let thr: i64 = 0
+    while true {
+        let xhi = cos[k]
+        let cur = if use_q { q.clone() } else { p.clone() }
+        let yhi = a2nlsf_eval_poly(cur.clone(), xhi, dd)
+        if (ylo <= 0 && yhi >= thr) || (ylo >= 0 && yhi <= -thr) {
+            thr = if yhi == 0 { 1 } else { 0 }
+            let xlo_l = xlo
+            let ylo_l = ylo
+            let xhi_l = xhi
+            let ffrac: i64 = -256
+            for m in 0..3 {
+                let xmid = silk_rshift_round(xlo_l + xhi_l, 1)
+                let ymid = a2nlsf_eval_poly(cur.clone(), xmid, dd)
+                if (ylo_l <= 0 && ymid >= 0)
+                    || (ylo_l >= 0 && ymid <= 0) {
+                    xhi_l = xmid
+                    yhi = ymid
+                } else {
+                    xlo_l = xmid
+                    ylo_l = ymid
+                    ffrac = ffrac + (128 >> m.to_i64())
+                }
+            }
+            if i64_abs(ylo_l) < 65536 {
+                let den = ylo_l - yhi
+                let nom = w32((ylo_l << 5) + (den >> 1))
+                if den != 0 {
+                    ffrac = ffrac + nom / den
+                }
+            } else {
+                ffrac = ffrac + ylo_l / ((ylo_l - yhi) >> 5)
+            }
+            let root_val = w32((k.to_i64() << 8) + ffrac)
+            nlsf[root_ix] = if root_val > 32767 {
+                32767
+            } else {
+                root_val
+            }
+            root_ix = root_ix + 1
+            if root_ix >= d {
+                return nlsf
+            }
+            use_q = root_ix & 1 != 0
+            xlo = cos[k - 1]
+            ylo = (1 - (root_ix.to_i64() & 2)) << 12
+        } else {
+            k = k + 1
+            xlo = xhi
+            ylo = yhi
+            thr = 0
+            if k > 128 {
+                i = i + 1
+                if i > 16 {
+                    nlsf[0] = 32768 / (d.to_i64() + 1)
+                    for kk in 1..d {
+                        nlsf[kk] = nlsf[kk - 1] + nlsf[0]
+                    }
+                    return nlsf
+                }
+                a_q16 = silk_bwexpander_32(
+                    a_q16.clone(), 65536 - (1 << i))
+                let retry = a2nlsf_init(a_q16.clone(), dd)
+                p = retry.p
+                q = retry.q
+                use_q = false
+                xlo = cos[0]
+                ylo = a2nlsf_eval_poly(p.clone(), xlo, dd)
+                root_ix = 0
+                if ylo < 0 {
+                    nlsf[0] = 0
+                    use_q = true
+                    ylo = a2nlsf_eval_poly(q.clone(), xlo, dd)
+                    root_ix = 1
+                }
+                k = 1
+            }
+        }
+    }
+    nlsf
+}
+
+// smpl_lpc_is_stable: Schur stability of monic A[0..16]. The
+// oracle runs the recursion in f64 after f32 input; here the
+// input is f64, a declared divergence.
+pub fn smpl_lpc_is_stable(a: Vec<f64>) -> bool {
+    if a[16] * a[16] > 0.9995 {
+        return false
+    }
+    let a0: Vec<f64> = []
+    let a1: Vec<f64> = []
+    for idx in 0..16 {
+        a0.push(a[idx + 1])
+        a1.push(0.0)
+    }
+    let m: u64 = 15
+    while true {
+        let den = 1.0 - a0[m] * a0[m]
+        if den == 0.0 {
+            return false
+        }
+        let inv = 1.0 / den
+        for kk in 0..m {
+            a1[kk] = (a0[kk] - a0[m] * a0[m - kk - 1]) * inv
+        }
+        if a1[m - 1] * a1[m - 1] > 0.9995 {
+            return false
+        }
+        if m == 1 {
+            return true
+        }
+        m = m - 1
+        let den2 = 1.0 - a1[m] * a1[m]
+        if den2 == 0.0 {
+            return false
+        }
+        let inv2 = 1.0 / den2
+        for kk in 0..m {
+            a0[kk] = (a1[kk] - a1[m] * a1[m - kk - 1]) * inv2
+        }
+        if a0[m - 1] * a0[m - 1] > 0.9995 {
+            return false
+        }
+        if m == 1 {
+            return true
+        }
+        m = m - 1
+    }
+    false
+}
+
+// smpl_lsf_interpol_4 rows.
+pub fn smpl_lsf_interpol_weights(idx: u64) -> Vec<f64> {
+    if idx == 0 {
+        [0.55, 0.88, 1.0, 1.0]
+    } else {
+        [0.3, 0.65, 0.95, 1.0]
+    }
+}
+
+// Per-subframe interpolated LSF (the ilsf half of
+// smpl_lpc_interpol_idx; nlsf2a and stabilization stay out).
+// An all-zero or short prev_lsf resets to lsf itself.
+pub fn smpl_interpol_lsf(
+    lsf: Vec<f64>, prev_lsf: Vec<f64>, idx: u64,
+) -> Vec<Vec<f64>> {
+    let weights = smpl_lsf_interpol_weights(
+        if idx > 1 { 1 } else { idx })
+    let base = if prev_lsf.len() == 16 && prev_lsf[15] != 0.0 {
+        prev_lsf.clone()
+    } else {
+        lsf.clone()
+    }
+    let out: Vec<Vec<f64>> = []
+    for j in 0..4 {
+        let w = weights[j]
+        if w == 1.0 {
+            out.push(lsf.clone())
+        } else {
+            let row: Vec<f64> = []
+            for kk in 0..16 {
+                row.push((1.0 - w) * base[kk] + w * lsf[kk])
+            }
+            out.push(row)
+        }
+    }
+    out
+}

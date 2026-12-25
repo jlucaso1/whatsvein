@@ -1,0 +1,49 @@
+namespace parcel11_voip
+
+test "mlow a2nlsf fixed point monotonic" {
+    let zero = silk_a2nlsf(
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    assert zero.len() == 16
+    assert zero[0] == 1922 && zero[15] == 30845
+    for i in 1..16 {
+        assert zero[i] > zero[i - 1]
+    }
+    let strong = silk_a2nlsf(
+        [30000, 15000, -8000, 4000, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0])
+    assert strong[0] == 1567 && strong[15] == 30952
+}
+
+test "mlow lpc stability and interpolation" {
+    let identity: Vec<f64> = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ]
+    assert smpl_lpc_is_stable(identity.clone())
+    identity[16] = 1.0
+    assert !smpl_lpc_is_stable(identity.clone())
+    let lsf: Vec<f64> = [
+        0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
+        0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6,
+    ]
+    let rows = smpl_interpol_lsf(lsf.clone(), [], 0)
+    assert rows.len() == 4 && rows[3][15] == 1.6
+    assert rows[0][0] == 0.1
+}
+
+test "mlow gains arithmetic" {
+    let g = smpl_gain_q_2(10, 3)
+    assert g[0] == -1136450 && g[1] == -1251970
+    assert smpl_nrg_bucket(29) == 2
+    assert smpl_nrg_bucket(30) == 3
+    assert smpl_nrg_min_offset(-2000000) == 85
+    assert smpl_nrg_min_offset(0) == 0
+}
+
+test "mlow params defaults" {
+    let frame = smpl_frame_params_default(80)
+    assert frame.toc == 80 && frame.internal.len() == 3
+    assert frame.internal[0].lsf.stage2.len() == 16
+    assert frame.internal[2].pitch.laginds.len() == 8
+    assert !frame.coded_as_active_voice
+}
