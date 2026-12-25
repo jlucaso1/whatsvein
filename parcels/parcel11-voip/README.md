@@ -222,3 +222,9 @@ VoIP codec body, slice 11s: MLow LSF quantizer. The rest
 of the MLow body stays out; the sealed coverage names it.
 - `mlow_lsf_quant.blood` - VQ shortlist, RD beam,
   conditional and non-conditional quantization.
+
+VoIP codec body, slice 11t: MLow CELP decoder synthesis.
+The rest of the MLow body stays out; the sealed coverage
+names it.
+- `mlow_celpdec.blood` - FCB gains, NLSF-to-LPC, LSF
+  interpolation, ACB/LTP decode, AR(16) frame synthesis.

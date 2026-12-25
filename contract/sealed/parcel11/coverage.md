@@ -641,3 +641,29 @@ and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11s.py` from
   `oracle/models_11s.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11t coverage (appended after P11-3638)
+
+11 checks appended (P11-3639..P11-3649); parcel 11 total
+3649. This continues the MLow body with
+`smpl_celpdec.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| CELP decoder synthesis | C: FCB gain tables, NLSF-to-LPC, repeated-factor LSF interpolation, ACB dequantize/synthesize with high-boost, pitch sharpening, integer and fractional LTP basis, AR(16) synthesis, voiced/unvoiced and low-rate two-subframe frames, and state carry across frames, reusing sealed gen-noise (11g) and HP postfilter (11k). |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation search, pitch
+estimation, perceptual model, analysis front end,
+decoder/encoder orchestration) and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- ACB codebooks are explicit inputs. Float paths ride in
+  f64 where the oracle uses f32, so sealed float checks
+  carry a named 1e-9 tolerance; integer state is exact.
+- Fixtures are computed by `oracle/seal_11t.py` from
+  `oracle/models_11t.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

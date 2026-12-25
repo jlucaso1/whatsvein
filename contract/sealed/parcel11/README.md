@@ -224,3 +224,14 @@ Append-only after P11-3629. MLow LSF quantizer over the
   `oracle/seal_11s.py` from `oracle/models_11s.py`.
 - `checks/run_11s.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11s.
+
+# Sealed contract parcel 11 slice 11t
+
+Append-only after P11-3638. MLow CELP decoder synthesis
+over explicit state and ACB codebooks, reusing sealed
+gen-noise and HP postfilter. The rest of the MLow body
+stays out; see `coverage.md`.
+- `fixtures/voip11t.json` - appended cases computed by
+  `oracle/seal_11t.py` from `oracle/models_11t.py`.
+- `checks/run_11t.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11t.

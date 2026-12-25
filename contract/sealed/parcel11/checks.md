@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t sealed checks
 
-3638 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s).
+3649 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3720,3 +3720,19 @@ Total: 3638 (appended 9 after P11-3629)
 - P11-3636 quant: quant rd zero
 - P11-3637 quant_cond: quant cond voiced
 - P11-3638 quant_cond: quant cond unvoiced lr
+
+## Slice 11t
+
+Total: 3649 (appended 11 after P11-3638)
+
+- P11-3639 constants11t: mlow celp decoder constants and fcb gains
+- P11-3640 nlsf_interpol: nlsf2a and repeated-factor lpc interpolation
+- P11-3641 acb_sharp_filt: acb dequant synthesize pitch sharp ar16
+- P11-3642 ltp_basis: ltp basis integer lags
+- P11-3643 ltp_basis: ltp basis fractional lags
+- P11-3644 synth: synth voiced hr integer lags
+- P11-3645 synth: synth voiced fractional lags
+- P11-3646 synth: synth unvoiced
+- P11-3647 synth: synth low-rate voiced two subframes
+- P11-3648 synth: synth low-rate unvoiced two subframes
+- P11-3649 synth_carry: synth state carry voiced to unvoiced

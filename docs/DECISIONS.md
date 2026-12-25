@@ -2407,3 +2407,14 @@ excitation search, pitch estimation, perceptual model,
 analysis front end, decoder/encoder orchestration) and
 bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11t sealed: 11 checks appended
+
+Slice 11t sealed append-only after P11-3638: 11 checks
+(P11-3639..P11-3649), parcel 11 total 3649, overall sealed
+total 13899. CELP decoder synthesis (`smpl_celpdec.rs`) is
+sealed against the independent model in
+`oracle/models_11t.py` with a named 1e-9 float tolerance;
+integer state is exact. ACB codebooks are explicit inputs.
+The rest of the MLow body and live-call proof stay declared
+out. Parcel 11 remains open.
