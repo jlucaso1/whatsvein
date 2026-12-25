@@ -1001,3 +1001,27 @@ bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11ae.py` from
   `oracle/models_11ae.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11af coverage (appended after P11-3803)
+
+14 checks appended (P11-3804..P11-3817); parcel 11 total
+3817. This completes `analysis.rs` production code.
+
+| Area | Coverage |
+|---|---|
+| Frame | C: normal/quiet/loud/silent/tiny/mid/negative PCM. |
+| Carry | C: second/third frame, decay/grow, silent transitions, alternating sign. |
+
+## Out, declared
+
+Decoder/encoder orchestration beyond analysis, blob
+load, bit-exact real frames.
+
+## Divergences
+
+- Table bundles are explicit inputs. Float paths ride
+  in f64 where the oracle uses f32; sealed checks here
+  are exact indices, counts and symbols.
+- Fixtures are computed by `oracle/seal_11af.py` from
+  `oracle/models_11af.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -311,3 +311,8 @@ Analyze entry points stay out; the sealed coverage
 names it.
 - `mlow_analysis_cand.blood` - unvoiced and voiced
   candidate builders.
+VoIP codec body, slice 11af: MLow analysis entry points
+(completing `analysis.rs`). Orchestration and blob load
+stay out; the sealed coverage names it.
+- `mlow_analysis_entry.blood` - encoder state,
+  analyze_internal, analyze_frame_st.
