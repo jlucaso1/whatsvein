@@ -1045,3 +1045,92 @@ open: real HTTP transport and client orchestration around these
 engines are later slices, with registry storage, the identity
 continuity journal and backend I/O host-side as declared in
 `contract/sealed/parcel10/coverage.md`.
+
+## 2026-12-24 Parcel 10 slice 10k declared: real HTTP transport
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Blood 0.0.22. Every source file stays under 800 lines. Slice 10k
+extends the parcel 10 sealed contract append-only after P10-2911
+and gives the existing `HttpClient` effect a real transport,
+following the oracle contract in `wacore/src/net.rs` and its
+bundled adapter in `http_clients/ureq-client/src/lib.rs`: GET and
+POST only for `execute`, POST only for `execute_upload` with an
+explicit `Content-Length` (never chunked), redirects never
+followed (`max_redirects(0)`; the 3xx response is returned),
+non-2xx statuses returned as responses rather than errors, a
+2 GiB default success-body cap, non-2xx bodies truncated at
+64 KiB best-effort so the status survives a failed or over-cap
+error body, a 10 s connection-establishment budget including
+TLS divided across resolved addresses, no global or read timeout
+by default, and timeout failures mapped to `HttpError.Timeout`
+with everything else in `HttpError.Adapter`.
+
+Transport choice, with evidence: `pkg/http` is the official HTTP
+package but carries 187 files and about 138k lines plus
+`Clock, Fs, Net, Process, Random, Scheduler` caps for a client
+and server surface this parcel does not need, so it is rejected.
+The wire layer is written here over Blood std (`std.sys.Net`,
+`std.sys.Dns`, `std.sys.Poll`, `std.sys.Clock`): URL parsing,
+request encoding, response head parsing, and content-length,
+chunked and close-delimited body framing as pure models, plus a
+live `HttpClient` layer driving them over non-blocking sockets
+with poll deadlines. TLS comes from the official `pkg/tls.io`
+(and its `pkg/tls` dependency, about 32k lines, caps `Fs, Net`),
+pinned by `parcels/parcel10-core/package.lock` at the Blood
+0.0.22 tag commit. A cold package cache needs `blood pkg fetch`
+before `blood check`, so CI and the verifier fetch first when a
+`package.lock` is present; that is a network fetch from the same
+GitHub release source CI already downloads the compiler from.
+Vendoring the TLS packages is rejected: it would copy about 32k
+lines into the tree against the size guard and freeze an
+early, unaudited TLS implementation without its provenance
+receipts. Blood TLS is early pre-alpha and unaudited; that risk
+is declared, and certificate verification uses the system trust
+store with no skip-verify option.
+
+Declared out: connection pooling and reuse (one connection per
+request, `connection: close`), streaming download bodies (the
+effect model has no streaming operation; upload streaming is
+real), gzip or other content decoding (the oracle adapter builds
+ureq without it), proxies, HTTP/2, client orchestration, and
+registry storage. Loopback tests cover the live plain-HTTP path;
+live HTTPS against a public endpoint is not part of CI.
+
+## 2026-12-24 Parcel 10 slice 10k sealed: 2985 checks
+
+Slice 10k is sealed append-only after P10-2911: 74 new checks
+(P10-2912..P10-2985), 2985 total, first 2911 unchanged. The
+reseal order is `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`,
+`oracle/seal_10h.py`, `oracle/seal_10i.py`, `oracle/seal_10j.py`
+and `oracle/seal_10k.py`; expected values are computed in
+`oracle/seal_10k.py` from the oracle contract and HTTP/1.1
+framing, independently of the candidate. Verifier PASS (9/9,
+manifest 42 entries, including the package fetch stage), blood
+check ok, blood test 72 passed (including live loopback HTTP,
+upload and HTTPS against a test CA), `tools/check_sizes.py`
+PASS, 84 Blood files, every new file under 800 lines.
+
+Delivered: `http_wire.blood` (URL parsing, request encoding,
+response head parsing, content-length/chunked/close framing,
+pure exchange state machine with interim 1xx skipping, body caps
+and best-effort non-2xx truncation) and `http_live.blood` (the
+`HttpClient.Live` layer over non-blocking std sockets with poll
+deadlines, DNS with the connect budget divided across addresses,
+HTTPS through the official `pkg/tls.io` pinned in
+`package.lock`, system trust store or configured DER roots,
+ALPN `http/1.1`). CI and the verifier run `blood pkg fetch`
+before check when a `package.lock` is present.
+
+Divergences are recorded in the sealed coverage: no connection
+pooling, no streaming download body, transport-owned reserved
+headers, stricter URL gate with userinfo refused, head caps,
+whole-body upload with declared-length checking, trust roots
+loaded per HTTPS request, and Blood TLS early and unaudited.
+Live HTTPS against a public endpoint was not verified here (the
+local egress requires a proxy, which stays out); the HTTPS path
+is proven against a loopback TLS server with a test CA. Parcel
+10 stays open: client orchestration around these engines is the
+remaining slice, with registry storage, the identity continuity
+journal and backend I/O host-side as declared in
+`contract/sealed/parcel10/coverage.md`.

@@ -1,0 +1,401 @@
+namespace parcel10_core
+
+priv fn http_test_serve_once(
+    move listener: std.os.Fd, response: Vec<u8>,
+) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    defer {
+        std.sys.Net.close(move listener) ?? ()
+    }
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close(move conn) ?? ()
+    }
+    let incoming = std.bytes.Bytes.new()
+    let request = ""
+    while true {
+        let received = std.sys.Net.recv_upto(conn, mut incoming, 65536)?
+        if received == 0 {
+            break
+        }
+        request = try {
+            incoming.to_str()?
+        } catch {
+            _ => ""
+        }
+        if request.contains("\r\n\r\n") {
+            let head_end = (request.find("\r\n\r\n") ?? request.len()) + 4
+            let length: u64 = 0
+            for line in http_ascii_lower(request).split("\r\n") {
+                if line.starts_with("content-length: ") {
+                    length = std.num.parse_u64(line[16..line.len()]) ?? 0
+                }
+            }
+            if request.len() >= head_end + length {
+                break
+            }
+        }
+    }
+    std.sys.Net.send(conn, response)?
+    request
+}
+
+priv fn http_test_serve_channel(
+    response: str, channel: std.sync.Channel<str>,
+) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let seen = http_test_serve_once(move listener, bytes_of_str(response))?
+    let _seen = std.sync.Channel.send(channel, seen.clone())
+    seen
+}
+
+priv fn http_test_client(
+    channel: std.sync.Channel<str>, request: HttpRequest,
+) -> HttpResponse needs { HttpClient } fails {
+    HttpError, std.sync.ChannelClosed,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    http_execute(HttpRequest {
+        url: "http://127.0.0.1:${port}${request.url}",
+        method: request.method.clone(),
+        headers: request.headers.clone(),
+        body: request.body.clone(),
+    })?
+}
+
+priv fn http_test_exchange(
+    response: str, request: HttpRequest,
+) -> (HttpResponse, str) needs {
+    std.sys.Net, std.tasks.Tasks, HttpClient,
+} fails { HttpError, std.sys.IoError, std.sync.ChannelClosed } {
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {
+        all {
+            http_test_serve_channel(response.clone(), channel)?,
+            http_test_client(channel, request)?,
+        }
+    }
+    (outcome.1, outcome.0)
+}
+
+priv fn http_test_upload_client(
+    channel: std.sync.Channel<str>,
+) -> HttpResponse needs { HttpClient } fails {
+    HttpError, std.sync.ChannelClosed,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    http_execute_upload(
+        http_request_post("http://127.0.0.1:${port}/upload"),
+        bytes_of_str("payload"), 7)?
+}
+
+test "http wire encode and url parse" {
+    let url = http_url_parse("https://Example.COM:8443/a/b?x=1#frag")?
+    assert url.tls
+    assert url.host == "example.com"
+    assert url.port == 8443
+    assert url.target == "/a/b?x=1"
+    assert url.host_header == "example.com:8443"
+    let plain = http_url_parse("http://127.0.0.1")?
+    assert !plain.tls && plain.port == 80 && plain.target == "/"
+    let v6 = http_url_parse("http://[::1]:8080/x")?
+    assert v6.host == "::1" && v6.host_header == "[::1]:8080"
+    let request = http_request_with_header(
+        http_request_get("http://example.com/a?b=c"),
+        "Origin", "https://web.whatsapp.com")
+    let wire = http_wire_encode(request, Option.None, 0)?
+    assert std.text.from_utf8_slice(wire)?
+        == "GET /a?b=c HTTP/1.1\r\nhost: example.com\r\nOrigin: https://web.whatsapp.com\r\nconnection: close\r\n\r\n"
+    let bad_method = try {
+        let _w = http_wire_encode(
+            HttpRequest {
+                url: "http://example.com/", method: "PATCH",
+                headers: [], body: Option.None,
+            }, Option.None, 0)?
+        "ok"
+    } catch {
+        e => HttpError.message(e)
+    }
+    assert bad_method == "Unsupported HTTP method: PATCH"
+    let bad_url = try {
+        let _u = http_url_parse("ftp://example.com/")?
+        "ok"
+    } catch {
+        e => HttpError.code(e)
+    }
+    assert bad_url == "Adapter"
+}
+
+test "http exchange framing" {
+    let config = http_transport_config_default()
+    let exchange = http_exchange_new(
+        http_request_get("http://example.com/"), Option.None, 0, config)?
+    http_exchange_feed(mut exchange, bytes_of_str(
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"))?
+    assert exchange.response.is_none()
+    http_exchange_feed(mut exchange, bytes_of_str(
+        "6;ext=1\r\n world\r\n0\r\nX-Trailer: 1\r\n\r\n"))?
+    match exchange.response {
+        Option.Some(response) => {
+            assert response.status_code == 200
+            assert std.text.from_utf8_slice(response.body)? == "hello world"
+        },
+        Option.None => assert false,
+    }
+    let redirect = http_exchange_new(
+        http_request_get("http://example.com/"), Option.None, 0, config)?
+    http_exchange_feed(mut redirect, bytes_of_str(
+        "HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\nContent-Length: 2\r\n\r\ngo"))?
+    match redirect.response {
+        Option.Some(response) => assert response.status_code == 302,
+        Option.None => assert false,
+    }
+    let close = http_exchange_new(
+        http_request_get("http://example.com/"), Option.None, 0, config)?
+    http_exchange_feed(mut close, bytes_of_str(
+        "HTTP/1.0 200 OK\r\n\r\nstreamed"))?
+    http_exchange_eof(mut close)?
+    match close.response {
+        Option.Some(response) => {
+            assert std.text.from_utf8_slice(response.body)? == "streamed"
+        },
+        Option.None => assert false,
+    }
+}
+
+test "http live loopback" {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        HttpClient.Live(http_transport_config_default()),
+    } {
+        assert http_supports_upload_streaming()
+        assert !http_supports_streaming()
+        let (response, seen) = http_test_exchange(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            http_request_get("/media?a=b"))?
+        assert response.status_code == 200
+        assert std.text.from_utf8_slice(response.body)? == "hello"
+        assert seen.starts_with("GET /media?a=b HTTP/1.1\r\n")
+        assert seen.contains("host: 127.0.0.1:")
+        let (missing, _seen) = http_test_exchange(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope",
+            http_request_get("/gone"))?
+        assert missing.status_code == 404
+        assert std.text.from_utf8_slice(missing.body)? == "nope"
+        let (chunked, _seen2) = http_test_exchange(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+            http_request_get("/chunked"))?
+        assert std.text.from_utf8_slice(chunked.body)? == "abc"
+    }
+}
+
+test "http live loopback upload and caps" {
+    let config = http_transport_config_with_max_body(
+        http_transport_config_default(), 4)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        HttpClient.Live(config),
+    } {
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let paired = scope {
+            all {
+                http_test_serve_channel(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                    channel)?,
+                http_test_upload_client(channel)?,
+            }
+        }
+        let outcome = (paired.1, paired.0)
+        assert outcome.0.status_code == 200
+        assert outcome.1.contains("content-length: 7\r\n")
+        assert outcome.1.ends_with("payload")
+        assert !http_ascii_lower(outcome.1).contains("transfer-encoding")
+        let capped = try {
+            let _r = http_test_exchange(
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+                http_request_get("/big"))?
+            "ok"
+        } catch {
+            std.sys.IoError { .. } => "io",
+            std.sync.ChannelClosed { .. } => "closed",
+            e => HttpError.code(e),
+        }
+        assert capped == "Adapter"
+        let (error_body, _seen) = http_test_exchange(
+            "HTTP/1.1 500 Broken\r\nContent-Length: 10\r\n\r\n0123456789",
+            http_request_get("/err"))?
+        assert error_body.status_code == 500
+        assert error_body.body.len() == 4
+    }
+}
+
+// Test-only TLS identity for example.test, from the Blood tls.io
+// package tests; never used outside this file.
+priv const HTTP_TEST_LEAF: str = "308201443081f7a00302010202146445f627b57a94948f3c64131e6e214494fef625300506032b6570301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74301e170d3236313231303034353330325a170d3336313230373034353330325a30173115301306035504030c0c6578616d706c652e74657374302a300506032b65700321009da9a7e9e477a5c0f9dda42ba089c15e3c37b6d9fda81bf09f1aa0c904a2c073a34e304c30170603551d110410300e820c6578616d706c652e74657374300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b06010505070301300506032b6570034100d0ca78eaf02afe051646863b2688b30a07a7f6f2eca414957ada67647d2260bea69e1ebbe157661ca9ee736e763d033e3cb9b9db3e589c14c8e47c54714b530a"
+priv const HTTP_TEST_ROOT: str = "3082013f3081f2a003020102021462cd07d49c852b7668efda18059855616aa4603d300506032b6570301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74301e170d3236313231303034353330325a170d3336313230373034353330325a301e311c301a06035504030c13426c6f6f6420544c53205465737420526f6f74302a300506032b657003210058c62fda4dfd055e3c2e597f4d5c9c6358c2eb6662cd0d73780363301e285f9aa3423040301d0603551d0e04160414076157fd2fba4741d3bb0cc313d07d5c6c430b4b300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106300506032b65700341009bdf2f5288f5744bd3286f127905bed991649367463a4c28f7fb678aedd9bcfc786a69fbcffe4c786514a66b0145b191b19e6642e3830e57f5be43ab44421a0c"
+priv const HTTP_TEST_KEY: str = "fe342124635834258ddf04d2975d9b352672b8546cfa440f384eedfa1ea9c19a"
+
+priv fn http_test_tls_serve(
+    channel: std.sync.Channel<str>,
+) -> str needs {
+    std.sys.Net, std.sys.Clock,
+} fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    try {
+        std.sys.Net.set_nonblocking(conn, true)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move conn)
+            fail e
+        }
+    }
+    let raw_key = std.text.from_hex(HTTP_TEST_KEY) ?? []
+    let key = tls.ServerKey.ed25519(tls.array32(raw_key.view_of()))
+    let server = try {
+        tls.TlsServer.from_config(tls.ServerConfig {
+        identities: [tls.ServerIdentity {
+            chain: [std.text.from_hex(HTTP_TEST_LEAF) ?? []],
+            key,
+            names: ["example.test"],
+        }],
+        fallback: Option.Some(0),
+        alpn: ["http/1.1"],
+        })?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move conn)
+            fail e
+        }
+    }
+    let seed: [u8; 32] = [7; 32]
+    let handshake = tls.io.Handshake.server_manual(
+        server, move conn, seed)
+    server.close()
+    let stream = http_test_tls_drive(move handshake)?
+    let incoming = std.bytes.Bytes.new()
+    let request = ""
+    while !request.contains("\r\n\r\n") {
+        let (next, flow) = tls.io.Stream.read(move stream, mut incoming)
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { .. } => {
+                request = incoming.to_str() ?? ""
+            },
+            tls.io.Flow.Blocked => {
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+            _ => break,
+        }
+    }
+    let response = bytes_of_str(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+    let sent: u64 = 0
+    while sent < response.len() {
+        let (next, flow) = tls.io.Stream.write(
+            move stream, response.slice(sent, response.len()))
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { n } => sent += n,
+            tls.io.Flow.Blocked => {
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+            _ => break,
+        }
+    }
+    match tls.io.Stream.shutdown_write(move stream) {
+        tls.io.Shutdown.Done => {},
+        tls.io.Shutdown.Pending { closing } => {
+            tls.io.Closing.close(move closing)
+        },
+        tls.io.Shutdown.Failed { .. } => {},
+    }
+    let _seen = std.sync.Channel.send(channel, request.clone())
+    request
+}
+
+priv fn http_test_tls_drive(
+    move handshake: tls.io.Handshake,
+) -> tls.io.Stream needs {
+    std.sys.Net, std.sys.Clock,
+} fails { tls.Error } {
+    let drive = tls.io.Handshake.advance(move handshake)?
+    match drive {
+        tls.io.Drive.Open { stream } => stream,
+        tls.io.Drive.Waiting { hs } => {
+            std.sys.Clock.sleep(std.time.millis(1))
+            http_test_tls_drive(move hs)?
+        },
+    }
+}
+
+priv fn http_test_tls_client(
+    channel: std.sync.Channel<str>,
+) -> HttpResponse needs { HttpClient } fails {
+    HttpError, std.sync.ChannelClosed,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    http_execute(http_request_get(
+        "https://example.test:${port}/secure"))?
+}
+
+test "http live loopback https" {
+    let config = http_transport_config_default()
+    config.io_timeout_ms = 10000
+    config.trust_roots_der = [std.text.from_hex(HTTP_TEST_ROOT) ?? []]
+    provide {
+        std.sys.Net.Live,
+        std.sys.Dns.Memory,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.tasks.PoolTasks,
+        HttpClient.Live(config),
+    } {
+        std.sys.DnsTable.set("example.test", ["127.0.0.1"])
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = scope {
+            all {
+                http_test_tls_serve(channel)?,
+                http_test_tls_client(channel)?,
+            }
+        }
+        assert outcome.1.status_code == 200
+        assert std.text.from_utf8_slice(outcome.1.body)? == "hello"
+        assert outcome.0.starts_with("GET /secure HTTP/1.1\r\n")
+        assert outcome.0.contains("host: example.test:")
+    }
+}

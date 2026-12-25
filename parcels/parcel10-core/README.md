@@ -6,7 +6,7 @@ history-sync and media pure models, encryption and stanza
 preparation, AB props and client-payload assembly, mobile token,
 primary and registration-wire, history extraction, media HTTP and
 crypto, and the signal-flush, session and sync engines, slices 10a
-through 10j of the core parcel:
+through 10k of the core parcel:
 Signal address and scoped session names over the JID model, LID-PN
 learning sources, presence and receipt types, generated wire enums,
 the validated message secret, store error taxonomy with busy-chain
@@ -171,3 +171,13 @@ decode with stream split and remainder), `mediaconn_refresh.blood`
 restores, eviction candidates, `SessionCheckoutBackend` service
 effect with memory layer). Real HTTP transport and client
 orchestration stay out.
+
+Slice 10k adds the real HTTP transport: `http_wire.blood` (URL
+parsing, request encoding, response head parsing, content-length,
+chunked and close-delimited body framing, and the pure exchange
+state machine) and `http_live.blood` (the `HttpClient.Live` layer
+over non-blocking std sockets with poll deadlines, HTTPS through
+the official `pkg/tls.io` pinned in `package.lock`). Redirects
+are never followed, non-2xx statuses return as responses, and
+pooling, streaming download bodies and client orchestration stay
+out.

@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k sealed checks
 
-2911 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+2985 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -2913,3 +2913,77 @@
 - P10-2909 10j.signal_compact 5: user index compaction admission
 - P10-2910 10j.signal_effect None: session checkout backend effect
 - P10-2911 invariant.10j.checkout_restore None: checkout restore roundtrip invariant
+- P10-2912 10k.constants None: http transport constants and config
+- P10-2913 10k.url 0: http url parse
+- P10-2914 10k.url 1: http url parse
+- P10-2915 10k.url 2: http url parse
+- P10-2916 10k.url 3: http url parse
+- P10-2917 10k.url 4: http url parse
+- P10-2918 10k.url 5: http url parse
+- P10-2919 10k.url 6: http url parse
+- P10-2920 10k.url 7: http url parse
+- P10-2921 10k.url_error 0: http url parse error
+- P10-2922 10k.url_error 1: http url parse error
+- P10-2923 10k.url_error 2: http url parse error
+- P10-2924 10k.url_error 3: http url parse error
+- P10-2925 10k.url_error 4: http url parse error
+- P10-2926 10k.url_error 5: http url parse error
+- P10-2927 10k.url_error 6: http url parse error
+- P10-2928 10k.url_error 7: http url parse error
+- P10-2929 10k.url_error 8: http url parse error
+- P10-2930 10k.encode 0: http wire request encode
+- P10-2931 10k.encode 1: http wire request encode
+- P10-2932 10k.encode 2: http wire request encode
+- P10-2933 10k.encode 3: http wire request encode
+- P10-2934 10k.encode 4: http wire request encode
+- P10-2935 10k.encode 5: http wire request encode
+- P10-2936 10k.encode 6: http wire request encode
+- P10-2937 10k.encode 7: http wire request encode
+- P10-2938 10k.encode 8: http wire request encode
+- P10-2939 10k.encode 9: http wire request encode
+- P10-2940 10k.head 0: http response head parse
+- P10-2941 10k.head 1: http response head parse
+- P10-2942 10k.head 2: http response head parse
+- P10-2943 10k.head 3: http response head parse
+- P10-2944 10k.head_need_more 0: http response head incomplete
+- P10-2945 10k.head_need_more 1: http response head incomplete
+- P10-2946 10k.head_need_more 2: http response head incomplete
+- P10-2947 10k.head_error 0: http response head error
+- P10-2948 10k.head_error 1: http response head error
+- P10-2949 10k.head_error 2: http response head error
+- P10-2950 10k.head_error 3: http response head error
+- P10-2951 10k.head_error 4: http response head error
+- P10-2952 10k.framing 0: http body framing decision
+- P10-2953 10k.framing 1: http body framing decision
+- P10-2954 10k.framing 2: http body framing decision
+- P10-2955 10k.framing 3: http body framing decision
+- P10-2956 10k.framing 4: http body framing decision
+- P10-2957 10k.framing 5: http body framing decision
+- P10-2958 10k.framing 6: http body framing decision
+- P10-2959 10k.framing 7: http body framing decision
+- P10-2960 10k.framing 8: http body framing decision
+- P10-2961 10k.framing 9: http body framing decision
+- P10-2962 10k.framing 10: http body framing decision
+- P10-2963 10k.framing 11: http body framing decision
+- P10-2964 10k.framing 12: http body framing decision
+- P10-2965 10k.exchange 0: http exchange state machine
+- P10-2966 10k.exchange 1: http exchange state machine
+- P10-2967 10k.exchange 2: http exchange state machine
+- P10-2968 10k.exchange 3: http exchange state machine
+- P10-2969 10k.exchange 4: http exchange state machine
+- P10-2970 10k.exchange 5: http exchange state machine
+- P10-2971 10k.exchange 6: http exchange state machine
+- P10-2972 10k.exchange 7: http exchange state machine
+- P10-2973 10k.exchange 8: http exchange state machine
+- P10-2974 10k.exchange 9: http exchange state machine
+- P10-2975 10k.exchange 10: http exchange state machine
+- P10-2976 10k.exchange 11: http exchange state machine
+- P10-2977 10k.exchange 12: http exchange state machine
+- P10-2978 10k.exchange 13: http exchange state machine
+- P10-2979 10k.exchange 14: http exchange state machine
+- P10-2980 10k.exchange 15: http exchange state machine
+- P10-2981 10k.exchange 16: http exchange state machine
+- P10-2982 invariant.10k.chunked_bytewise None: chunked exchange fed one byte at a time
+- P10-2983 10k.error_taxonomy None: http error timeout taxonomy
+- P10-2984 10k.live_loopback None: live http transport loopback
+- P10-2985 10k.live_upload None: live http upload loopback

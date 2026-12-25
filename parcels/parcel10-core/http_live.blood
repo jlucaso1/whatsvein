@@ -1,0 +1,486 @@
+namespace parcel10_core
+
+// Live HTTP transport: the HttpClient effect over non-blocking
+// std sockets with poll deadlines, plain HTTP from the wire layer
+// and HTTPS through the official tls.io package (system trust
+// store, ALPN http/1.1, no skip-verify). One connection per
+// request; pooling stays host-side.
+
+priv fn http_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn http_io_kind_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        std.sys.IoKind.NotFound => "NotFound",
+        std.sys.IoKind.Denied => "Denied",
+        std.sys.IoKind.Exists => "Exists",
+        std.sys.IoKind.NotDir => "NotDir",
+        std.sys.IoKind.IsDir => "IsDir",
+        std.sys.IoKind.Invalid => "Invalid",
+        std.sys.IoKind.Other { code } => "Other(${code})",
+        std.sys.IoKind.NotEmpty => "NotEmpty",
+        std.sys.IoKind.TimedOut => "TimedOut",
+        std.sys.IoKind.BrokenPipe => "BrokenPipe",
+        std.sys.IoKind.UnexpectedEof => "UnexpectedEof",
+        std.sys.IoKind.WouldBlock => "WouldBlock",
+    }
+}
+
+priv fn http_io_error(what: str, error: std.sys.IoError) -> HttpError {
+    let detail = "${what}: ${http_io_kind_name(error.kind)} ${error.path}"
+    match error.kind {
+        std.sys.IoKind.TimedOut => HttpError.Timeout(detail),
+        _ => HttpError.Adapter(detail),
+    }
+}
+
+// Wait until `fd` is readable (or writable) or the deadline
+// passes. A zero deadline waits without a budget.
+priv fn http_wait_ready(
+    fd: std.os.BorrowedFd, writable: bool, deadline_ms: u64, what: str,
+) needs { std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let poller = try {
+        std.sys.Poll.open()?
+    } catch {
+        e => fail http_io_error(what, e)
+    }
+    defer {
+        std.sys.Poll.close(mut poller) ?? ()
+    }
+    let interest = if writable {
+        std.sys.Interest.of(std.sys.InterestFlag.Writable)
+    } else {
+        std.sys.Interest.of(std.sys.InterestFlag.Readable)
+    }
+    try {
+        std.sys.Poll.register_fd(
+            mut poller, fd, std.sys.Token { raw: 1 }, interest)?
+    } catch {
+        e => fail http_io_error(what, e)
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        let timeout_ns: Option<u64> = if deadline_ms == 0 {
+            Option.None
+        } else {
+            let now = http_now_ms()
+            if now >= deadline_ms {
+                fail HttpError.Timeout("${what}: timed out")
+            }
+            Option.Some((deadline_ms - now) * 1000000)
+        }
+        let ready = try {
+            std.sys.Poll.wait(mut poller, mut events, timeout_ns)?
+        } catch {
+            e => fail http_io_error(what, e)
+        }
+        if ready > 0 {
+            return
+        }
+        if deadline_ms != 0 && http_now_ms() >= deadline_ms {
+            fail HttpError.Timeout("${what}: timed out")
+        }
+    }
+}
+
+priv fn http_deadline_after(
+    budget_ms: u64,
+) -> u64 needs { std.sys.Clock } {
+    if budget_ms == 0 {
+        0
+    } else {
+        http_now_ms() + budget_ms
+    }
+}
+
+// Resolve and connect within the connection budget, divided
+// across the resolved addresses like the oracle adapter. The
+// returned socket is non-blocking.
+priv fn http_connect(
+    url: HttpUrl, config: HttpTransportConfig,
+) -> std.os.Fd needs {
+    std.sys.Net, std.sys.Dns, std.sys.Clock,
+} fails { HttpError } {
+    let addresses = try {
+        std.sys.Dns.resolve(url.host)?
+    } catch {
+        e => fail HttpError.Adapter("DNS resolution failed for ${url.host}: ${e}")
+    }
+    if addresses.is_empty() {
+        fail HttpError.Adapter("DNS resolution returned no addresses for ${url.host}")
+    }
+    let deadline = http_deadline_after(config.connect_timeout_ms)
+    let last_error = HttpError.Adapter("connect failed for ${url.host}")
+    for index in 0..addresses.len() {
+        let remaining_ms = if deadline == 0 {
+            0
+        } else {
+            let now = http_now_ms()
+            if now >= deadline {
+                fail HttpError.Timeout("connect to ${url.host}: timed out")
+            }
+            (deadline - now) / (addresses.len() - index)
+        }
+        let port: u16 = url.port.to_u16()
+        let addr = try {
+            std.sys.SocketAddr.parse_ip(addresses[index], port)?
+        } catch {
+            _ => continue
+        }
+        let timeout: Option<std.os.Timespec> = if remaining_ms == 0 {
+            Option.None
+        } else {
+            Option.Some(std.os.Timespec {
+                sec: (remaining_ms / 1000).to_i64(),
+                nsec: ((remaining_ms % 1000) * 1000000).to_i64(),
+            })
+        }
+        let connected: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Net.connect(addr, timeout)?)
+        } catch {
+            e => {
+                last_error = http_io_error("connect to ${url.host}", e)
+                Option.None
+            }
+        }
+        match connected {
+            Option.Some(fd) => {
+                try {
+                    std.sys.Net.set_nonblocking(fd, true)?
+                } catch {
+                    e => {
+                        std.sys.Net.close_quiet(move fd)
+                        fail http_io_error("connect to ${url.host}", e)
+                    }
+                }
+                return fd
+            },
+            Option.None => {},
+        }
+    }
+    fail last_error
+}
+
+priv fn http_plain_exchange(
+    move fd: std.os.Fd, mut exchange: HttpExchange, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HttpError } {
+    defer {
+        std.sys.Net.close(move fd) ?? ()
+    }
+    let outgoing = std.bytes.Bytes.new()
+    outgoing.push_bytes(exchange.outgoing)
+    let sent: u64 = 0
+    while sent < outgoing.len() {
+        let moved = try {
+            std.sys.Net.send_from(fd, outgoing, sent)?
+        } catch {
+            e => {
+                if http_io_kind_name(e.kind) == "WouldBlock" {
+                    http_wait_ready(
+                        std.os.Fd.borrow(fd), true, deadline_ms, "write")?
+                    continue
+                }
+                fail http_io_error("write", e)
+            }
+        }
+        if moved == 0 {
+            http_wait_ready(
+                std.os.Fd.borrow(fd), true, deadline_ms, "write")?
+        } else {
+            sent += moved
+        }
+    }
+    let incoming = std.bytes.Bytes.new()
+    while exchange.response.is_none() {
+        incoming.clear()
+        let received = try {
+            std.sys.Net.recv_upto(fd, mut incoming, 65536)?
+        } catch {
+            e => {
+                if http_io_kind_name(e.kind) == "WouldBlock" {
+                    http_wait_ready(
+                        std.os.Fd.borrow(fd), false, deadline_ms, "read")?
+                    continue
+                }
+                match http_exchange_partial(exchange) {
+                    Option.Some(response) => {
+                        exchange.response = Option.Some(response)
+                        return
+                    },
+                    Option.None => fail http_io_error("read", e),
+                }
+            }
+        }
+        if received == 0 {
+            http_exchange_eof(mut exchange)?
+            return
+        }
+        http_exchange_feed(mut exchange, incoming.view_of())?
+    }
+}
+
+priv fn http_tls_error(what: str, error: tls.Error) -> HttpError {
+    match error {
+        tls.Error.Io { fault } => http_io_error(what, fault),
+        tls.Error.Truncated { .. } => HttpError.Adapter(
+            "${what}: TLS stream truncated without close_notify: ${error}"),
+        tls.Error.Cert { .. } => HttpError.Adapter(
+            "${what}: TLS certificate rejected: ${error}"),
+        tls.Error.Alert { code, .. } => HttpError.Adapter(
+            "${what}: TLS alert ${code}"),
+        tls.Error.Protocol { .. } => HttpError.Adapter(
+            "${what}: TLS protocol error: ${error}"),
+    }
+}
+
+priv fn http_tls_connect(
+    move fd: std.os.Fd, url: HttpUrl, deadline_ms: u64,
+    trust_roots_der: Vec<Vec<u8>>,
+) -> tls.io.Stream needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+    std.sys.TlsRoots,
+} fails { HttpError } {
+    let roots = if trust_roots_der.is_empty() {
+        try {
+            tls.TrustStore.system()?
+        } catch {
+            e => {
+                std.sys.Net.close_quiet(move fd)
+                fail http_tls_error("TLS trust store", e)
+            }
+        }
+    } else {
+        let store = tls.TrustStore.new()
+        for der in trust_roots_der {
+            try {
+                store.insert_der(der)?
+            } catch {
+                e => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail HttpError.Adapter("TLS trust root rejected: ${e}")
+                }
+            }
+        }
+        store
+    }
+    let server_name = try {
+        tls.ServerName.parse(url.host)?
+    } catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail HttpError.Adapter("invalid TLS server name: ${url.host}")
+        }
+    }
+    let seed_bytes = try {
+        std.sys.Random.bytes(32)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail HttpError.Adapter("TLS seed failed: ${e}")
+        }
+    }
+    let seed: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..32 {
+        seed[i] = seed_bytes[i]
+    }
+    let config = tls.ClientConfig {
+        server_name,
+        roots,
+        alpn: ["http/1.1"],
+    }
+    let handshake = tls.io.Handshake.client_manual(
+        move config, move fd, seed, std.sys.Clock.wall())
+    http_tls_drive(move handshake, url, deadline_ms)?
+}
+
+priv fn http_tls_drive(
+    move handshake: tls.io.Handshake, url: HttpUrl, deadline_ms: u64,
+) -> tls.io.Stream needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HttpError } {
+    if deadline_ms != 0 && http_now_ms() >= deadline_ms {
+        tls.io.Handshake.close(move handshake)
+        fail HttpError.Timeout("TLS handshake with ${url.host}: timed out")
+    }
+    let drive = try {
+        tls.io.Handshake.advance(move handshake)?
+    } catch {
+        e => fail http_tls_error("TLS handshake with ${url.host}", e)
+    }
+    match drive {
+        tls.io.Drive.Open { stream } => stream,
+        tls.io.Drive.Waiting { hs } => {
+            try {
+                http_wait_ready(
+                    tls.io.Handshake.borrow_fd(hs),
+                    tls.io.Handshake.wants_write(hs),
+                    deadline_ms, "TLS handshake")?
+            } catch {
+                e => {
+                    tls.io.Handshake.close(move hs)
+                    fail e
+                }
+            }
+            http_tls_drive(move hs, url, deadline_ms)?
+        },
+    }
+}
+
+priv fn http_tls_exchange(
+    move stream: tls.io.Stream, mut exchange: HttpExchange, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HttpError } {
+    let sent: u64 = 0
+    while sent < exchange.outgoing.len() {
+        let (next, flow) = tls.io.Stream.write(
+            move stream, exchange.outgoing.slice(sent, exchange.outgoing.len()))
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { n } => sent += n,
+            tls.io.Flow.Blocked => {
+                try {
+                    http_wait_ready(
+                        tls.io.Stream.borrow_fd(stream), true,
+                        deadline_ms, "write")?
+                } catch {
+                    e => {
+                        tls.io.Stream.close(move stream)
+                        fail e
+                    }
+                }
+            },
+            tls.io.Flow.Ended => {
+                match http_exchange_partial(exchange) {
+                    Option.Some(response) => {
+                        exchange.response = Option.Some(response)
+                        tls.io.Stream.close(move stream)
+                        return
+                    },
+                    Option.None => {
+                        tls.io.Stream.close(move stream)
+                        fail HttpError.Adapter(
+                            "TLS stream ended during write")
+                    },
+                }
+            },
+            tls.io.Flow.Failed { error } => {
+                let mapped = http_tls_error("write", error)
+                tls.io.Stream.close(move stream)
+                fail mapped
+            },
+        }
+    }
+    let incoming = std.bytes.Bytes.new()
+    while exchange.response.is_none() {
+        incoming.clear()
+        let (next, flow) = tls.io.Stream.read(move stream, mut incoming)
+        stream = next
+        match flow {
+            tls.io.Flow.Moved { .. } => {
+                try {
+                    http_exchange_feed(mut exchange, incoming.view_of())?
+                } catch {
+                    e => {
+                        tls.io.Stream.close(move stream)
+                        fail e
+                    }
+                }
+            },
+            tls.io.Flow.Blocked => {
+                try {
+                    http_wait_ready(
+                        tls.io.Stream.borrow_fd(stream),
+                        tls.io.Stream.wants_write(stream),
+                        deadline_ms, "read")?
+                } catch {
+                    e => {
+                        tls.io.Stream.close(move stream)
+                        fail e
+                    }
+                }
+            },
+            tls.io.Flow.Ended => {
+                tls.io.Stream.close(move stream)
+                http_exchange_eof(mut exchange)?
+                return
+            },
+            tls.io.Flow.Failed { error } => {
+                match http_exchange_partial(exchange) {
+                    Option.Some(response) => {
+                        exchange.response = Option.Some(response)
+                        tls.io.Stream.close(move stream)
+                        return
+                    },
+                    Option.None => {
+                        let mapped = http_tls_error("read", error)
+                        tls.io.Stream.close(move stream)
+                        fail mapped
+                    },
+                }
+            },
+        }
+    }
+    match tls.io.Stream.shutdown_write(move stream) {
+        tls.io.Shutdown.Done => {},
+        tls.io.Shutdown.Pending { closing } => {
+            tls.io.Closing.close(move closing)
+        },
+        tls.io.Shutdown.Failed { .. } => {},
+    }
+}
+
+priv fn http_live_execute(
+    config: HttpTransportConfig, request: HttpRequest,
+    upload: Option<Vec<u8>>, upload_length: u64,
+) -> HttpResponse needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { HttpError } {
+    let url = http_url_parse(request.url)?
+    let exchange = http_exchange_new(
+        request, upload, upload_length, config)?
+    let connect_deadline = http_deadline_after(config.connect_timeout_ms)
+    let fd = http_connect(url, config)?
+    let io_deadline = http_deadline_after(config.io_timeout_ms)
+    if url.tls {
+        let stream = http_tls_connect(move fd, url, connect_deadline, config.trust_roots_der.clone())?
+        http_tls_exchange(move stream, mut exchange, io_deadline)?
+    } else {
+        http_plain_exchange(move fd, mut exchange, io_deadline)?
+    }
+    match exchange.response {
+        Option.Some(response) => response.clone(),
+        Option.None => fail HttpError.Adapter("no HTTP response received"),
+    }
+}
+
+pub layer HttpClient.Live(
+    move config: HttpTransportConfig,
+): HttpClient needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} {
+    fn execute(request: HttpRequest) -> HttpResponse fails { HttpError } {
+        http_live_execute(config, request, Option.None, 0)?
+    }
+    fn supports_streaming() -> bool {
+        false
+    }
+    fn supports_async_streaming() -> bool {
+        false
+    }
+    fn supports_upload_streaming() -> bool {
+        true
+    }
+    fn execute_upload(
+        request: HttpRequest, body: Vec<u8>, content_length: u64,
+    ) -> HttpResponse fails { HttpError } {
+        http_live_execute(
+            config, request, Option.Some(body.clone()), content_length)?
+    }
+}
