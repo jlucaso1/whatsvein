@@ -323,7 +323,7 @@ and analyze entry points stay out; see `coverage.md`.
   11ac.
 # Sealed contract parcel 11 slice 11ad
 
-Append-only after P11-3775. MLow analysis frame context
+Append-only after P11-3789. MLow analysis frame context
 (analysis.rs tier 2). Candidates and analyze entry
 points stay out; see `coverage.md`.
 - `fixtures/voip11ad.json` - appended cases computed by
@@ -351,3 +351,13 @@ stay out; see `coverage.md`.
 - `checks/run_11af.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11af.
+# Sealed contract parcel 11 slice 11tb
+
+Append-only after P11-3789. MLow tables blob load
+(zlib inflate plus tables.proto decoders). Embedded
+payloads and orchestration stay out; see `coverage.md`.
+- `fixtures/voip11tb.json` - appended cases computed by
+  `oracle/seal_11tb.py` from `oracle/models_11tb.py`.
+- `checks/run_11tb.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ad plus 11tb.

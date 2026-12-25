@@ -949,10 +949,10 @@ load, bit-exact real frames.
   `oracle/models_11ac.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
-## Slice 11ad coverage (appended after P11-3775)
+## Slice 11ad coverage (appended after P11-3789)
 
-14 checks appended (P11-3776..P11-3789); parcel 11 total
-3789. Analysis tier 2: frame context.
+14 checks appended (P11-3790..P11-3803); parcel 11 total
+3803. Analysis tier 2: frame context.
 
 | Area | Coverage |
 |---|---|
@@ -975,6 +975,36 @@ orchestration, blob load, bit-exact real frames.
   (1e-9); indices, counts and symbols are exact.
 - Fixtures are computed by `oracle/seal_11ad.py` from
   `oracle/models_11ad.py` independently of the candidate;
+## Slice 11tb coverage (appended after P11-3789)
+
+14 checks appended (P11-3790..P11-3803); parcel 11 total
+3803. Tables blob load: zlib inflate under the 4 MiB cap
+plus the tables.proto wire decoders.
+
+| Area | Coverage |
+|---|---|
+| LSF seed | C: bytes fields, packed/single uint32, packed/single float incl. subnormal and max f32. |
+| Pitch/CC seed | C: bytes fields, gain_recon_base, packed/single sint32 zigzag extremes. |
+| Heap window | C: regions with base/data, four table-base pointers, empty region. |
+| Wire rules | C: unknown-field skip (wire 0/1/2/5), repeated bytes last-wins, packed append, empty defaults. |
+| Rejection | C: truncated varint/length/64-bit, field 0, group wire, wrong wire, packed float remainder, varint overflow. |
+| Zlib | C: level-9 blob load roundtrip; corrupt, truncated, trailing garbage and over-cap rejection. |
+
+## Out, declared
+
+The embedded `.bin` payloads (callers pass compressed
+bytes), the JSON-dump generator, `analysis.rs` frame
+context onward, decoder/encoder orchestration, and
+bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- Load failures are a typed `SmplBlobError` fails effect
+  instead of the oracle `expect` panic; the cap, wire
+  acceptance and last-wins/append rules mirror the
+  generated decoder. Packed f32 widens to f64 exactly.
+- Fixtures are computed by `oracle/seal_11tb.py` from
+  `oracle/models_11tb.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
 
 ## Slice 11ae coverage (appended after P11-3789)

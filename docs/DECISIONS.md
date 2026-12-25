@@ -2736,8 +2736,8 @@ orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11ac declared: MLow analysis shapes and leaf helpers
 
-Slice 11ac appends to parcel 11 after the 11ac seal (3775
-checks, P11-0001..P11-3775), against oracle pin
+Slice 11ac appends to parcel 11 after the 11ad seal (3789
+checks, P11-0001..P11-3789), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the first tier of
@@ -2776,8 +2776,8 @@ load and live-call proof stay declared out. Parcel 11
 remains open.
 ## 2026-12-25 Parcel 11 slice 11ad declared: MLow analysis frame context
 
-Slice 11ad appends to parcel 11 after the 11ac seal (3775
-checks, P11-0001..P11-3775), against oracle pin
+Slice 11ad appends to parcel 11 after the 11ad seal (3789
+checks, P11-0001..P11-3789), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the second tier of
@@ -2880,8 +2880,8 @@ are exact. Orchestration, blob load and live-call proof
 stay declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11tb declared: MLow tables blob load
 
-Slice 11tb appends to parcel 11 after the 11ac seal (3775
-checks, P11-0001..P11-3775), against oracle pin
+Slice 11tb appends to parcel 11 after the 11ad seal (3789
+checks, P11-0001..P11-3789), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. The label is non-sequential so this

@@ -316,3 +316,9 @@ VoIP codec body, slice 11af: MLow analysis entry points
 stay out; the sealed coverage names it.
 - `mlow_analysis_entry.blood` - encoder state,
   analyze_internal, analyze_frame_st.
+VoIP codec body, slice 11tb: MLow tables blob load.
+Embedded .bin payloads and orchestration stay out; the
+sealed coverage names it.
+- `mlow_tables_blob.blood` - zlib inflate under the
+  4 MiB cap, protobuf wire reader, LsfSeed/PitchSeed/
+  CcSeed/HeapWindow decoders and load entry points.
