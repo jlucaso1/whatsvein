@@ -228,3 +228,10 @@ The rest of the MLow body stays out; the sealed coverage
 names it.
 - `mlow_celpdec.blood` - FCB gains, NLSF-to-LPC, LSF
   interpolation, ACB/LTP decode, AR(16) frame synthesis.
+VoIP codec body, slice 11u: MLow pitch encoder. Blob load
+and the rest of the MLow body stay out; the sealed
+coverage names it.
+- `mlow_pitch_enc.blood` - HP filter, downsample, E1/C/E2,
+  upsampling, lag bit cost and wire encode, predictor.
+- `mlow_pitch_enc_search.blood` - block-track survivor
+  search, fine search, final utility search, estimator.

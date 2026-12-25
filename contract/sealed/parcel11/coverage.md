@@ -666,4 +666,35 @@ encode/decode of real frames.
   carry a named 1e-9 tolerance; integer state is exact.
 - Fixtures are computed by `oracle/seal_11t.py` from
   `oracle/models_11t.py` independently of the candidate;
+## Slice 11u coverage (appended after P11-3649)
+
+14 checks appended (P11-3650..P11-3663); parcel 11 total 3663.
+This closes the pitch estimation declared out in earlier
+slices with `smpl_pitch_enc.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| DSP helpers | C: HP filter, 2x downsample, argmax/top-K, cache slot, sumdeltas, symbol bit cost. |
+| Energies | C: stage-1 E1 extended row, C/E2, E and C upsampling fast and core. |
+| Lag coding | C: encode-lags bit cost and wire bytes, predictor-after, prev-lag bias, spectral harmonicity cache; synthetic tables and the real contour. |
+| Estimator | C: unvoiced defaults, voiced search, prev-state threading, low-complexity/low-rate search, capture search weights; synthetic tables and the real pitch seed tables. |
+
+## Out, declared
+
+Blob inflate/protobuf load, test-only JSON parsers and
+fixtures, the rest of the MLow body (CELP
+excitation/synthesis, perceptual model, analysis front
+end) and bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- Pitch tables are explicit inputs instead of an embedded
+  blob load. Float paths ride in f64 where the oracle uses
+  f32, so float checks carry the named tolerance
+  PITCH_ENC_TOL (1e-9); lag indices and wire bytes are
+  exact. Tables must satisfy the ROM invariants the oracle
+  indexing relies on (seglens summing to 8, block steps in
+  -1..2); malformed tables are not saturated.
+- Fixtures are computed by `oracle/seal_11u.py` from
+  `oracle/models_11u.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.

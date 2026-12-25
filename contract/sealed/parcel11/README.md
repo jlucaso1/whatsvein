@@ -235,3 +235,12 @@ stays out; see `coverage.md`.
   `oracle/seal_11t.py` from `oracle/models_11t.py`.
 - `checks/run_11t.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11t.
+# Sealed contract parcel 11 slice 11u
+
+Append-only after P11-3649. MLow pitch encoder with explicit pitch
+tables. Blob load and the rest of the MLow body stay out;
+see `coverage.md`.
+- `fixtures/voip11u.json` - appended cases computed by
+  `oracle/seal_11u.py` from `oracle/models_11u.py`
+- `checks/run_11u.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11u.
