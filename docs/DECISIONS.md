@@ -2035,3 +2035,27 @@ total 13713. The complete HP postfilter
 model in `oracle/models_11k.py` with a named 1e-9 float
 tolerance. The rest of the MLow body and live-call proof
 stay declared out. Parcel 11 remains open.
+
+## 2026-12-25 Parcel 11 slice 11l declared: MLow harmonic postfilter
+
+Slice 11l appends to parcel 11 after the 11k seal (3489
+checks, P11-0001..P11-3489), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with one complete oracle file:
+- Harmonic postfilter (`smpl_harm_postfilter.rs`, complete):
+  the lag-dependent LP filter bank, the 17-tap symmetric MA,
+  the per-40-block pitch comb core with strength estimate,
+  high-lag reduction, shipped tuning, zero-input response
+  after filtering stops, and the per-packet driver with
+  StateComb history, prev-lag carry and 48-sample group
+  delay over explicit state. Float paths ride in f64 where
+  the oracle uses f32, so sealed float checks carry a named
+  tolerance.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end) and bit-exact MLow encode/decode of real frames. This
+slice does not close parcel 11.
