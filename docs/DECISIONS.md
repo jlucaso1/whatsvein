@@ -2607,3 +2607,13 @@ Declared out, honestly: ACB/FCB gain quantization
 decoder/encoder orchestration, and bit-exact MLow
 encode/decode of real frames. This slice does not close
 parcel 11.
+## 2026-12-25 Parcel 11 slice 11y sealed: 14 checks appended
+
+Slice 11y sealed append-only after P11-3705: 14 checks
+(P11-3706..P11-3719), parcel 11 total 3719, overall sealed
+total 13969. Delayed-decision FCB search is sealed against
+the independent model in `oracle/models_11y.py` with the
+named tolerance CELP_TOL (1e-9); pulse positions, signs,
+counts and signatures are exact. Gain quantization,
+`encode_subframe`, analysis front end, orchestration and
+live-call proof stay declared out. Parcel 11 remains open.
