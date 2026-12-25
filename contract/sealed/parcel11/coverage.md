@@ -472,3 +472,30 @@ MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11m.py` from
   `oracle/models_11m.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11n coverage (appended after P11-3558)
+
+26 checks appended (P11-3559..P11-3584); parcel 11 total
+3584. This continues the MLow body with `smpl_decode.rs`
+and `smpl_pulse.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| LSF decode | C: pulse-count byte table edges, advance-state mirror with predictor resets, and LSF decode sequences across internal frames, configs and active/inactive gating, with final predictor state and decoder error flag. |
+| Pulse decode | C: NB triangular prior and WB count CDF, split levels, run-length magnitudes, batched signs, two-subframe form, sparse pulse vectors, and split_3537 including the corrupt -1 branch. CDF tables are explicit inputs. |
+
+## Out, declared
+
+CDF table generation/seeding, the rest of the MLow body
+(CELP excitation/synthesis, pitch estimation, perceptual
+model, LSF quantization, analysis front end) and bit-exact
+MLow encode/decode of real frames.
+
+## Divergences
+
+- State is an explicit value; CDF tables are explicit
+  inputs, as with fcbgains in 11g. All checks are exact
+  integer comparisons over the sealed range decoder.
+- Fixtures are computed by `oracle/seal_11n.py` from
+  `oracle/models_11n.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

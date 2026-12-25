@@ -2134,3 +2134,13 @@ rest of the MLow body (CELP excitation/synthesis, pitch
 estimation, perceptual model, LSF quantization, analysis
 front end) and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11n sealed: 26 checks appended
+
+Slice 11n sealed append-only after P11-3558: 26 checks
+(P11-3559..P11-3584), parcel 11 total 3584, overall sealed
+total 13808. LSF and pulse decode (`smpl_decode.rs`,
+`smpl_pulse.rs`) are sealed exact against the independent
+model in `oracle/models_11n.py`; CDF tables are explicit
+inputs. Table generation, the rest of the MLow body and
+live-call proof stay declared out. Parcel 11 remains open.

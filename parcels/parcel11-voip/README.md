@@ -185,3 +185,9 @@ generation and the rest of the MLow body stay out; the
 sealed coverage names it.
 - `mlow_synth.blood` - NLSF reconstruction/stabilize,
   NLSF2A, LPC synthesis, gain, fractional LTP, frame synth.
+
+VoIP codec body, slice 11n: MLow LSF and pulse decode.
+Table generation and the rest of the MLow body stay out;
+the sealed coverage names it.
+- `mlow_decode.blood` - LSF indices, predictor state,
+  pulse count/split/magnitude/sign decode.

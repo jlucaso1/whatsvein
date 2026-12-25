@@ -162,3 +162,13 @@ out; see `coverage.md`.
   `oracle/seal_11m.py` from `oracle/models_11m.py`.
 - `checks/run_11m.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11m.
+
+# Sealed contract parcel 11 slice 11n
+
+Append-only after P11-3558. MLow LSF and pulse decode with
+explicit CDF tables. Table generation and the rest of the
+MLow body stay out; see `coverage.md`.
+- `fixtures/voip11n.json` - appended cases computed by
+  `oracle/seal_11n.py` from `oracle/models_11n.py`.
+- `checks/run_11n.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11n.

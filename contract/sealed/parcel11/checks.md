@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n sealed checks
 
-3558 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m).
+3584 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 45 in 11m, 26 in 11n).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3610,3 +3610,34 @@ Total: 3558 (appended 45 after P11-3513)
 - P11-3556 synth_frames: synth unvoiced then voiced
 - P11-3557 synth_frames: synth voiced steady
 - P11-3558 synth_frames: synth silence
+
+## Slice 11n
+
+Total: 3584 (appended 26 after P11-3558)
+
+- P11-3559 constants11n: mlow decode constants
+- P11-3560 mem8_static: mem8 static 0
+- P11-3561 mem8_static: mem8 static 952719
+- P11-3562 mem8_static: mem8 static 952720
+- P11-3563 mem8_static: mem8 static 952721
+- P11-3564 mem8_static: mem8 static 952727
+- P11-3565 mem8_static: mem8 static 952728
+- P11-3566 mem8_static: mem8 static 4294967295
+- P11-3567 advance_lsf: advance lsf [(0, 1), (1, 1), (2, 0), (0, 0)]
+- P11-3568 advance_lsf: advance lsf [(0, 0), (1, 0), (2, 1)]
+- P11-3569 lsf_decode: lsf active packet config0
+- P11-3570 lsf_decode: lsf active packet config1
+- P11-3571 lsf_decode: lsf inactive frames
+- P11-3572 lsf_decode: lsf seed sweep
+- P11-3573 pulse_decode: pulses nb voiced
+- P11-3574 pulse_decode: pulses nb unvoiced
+- P11-3575 pulse_decode: pulses wb voiced
+- P11-3576 pulse_decode: pulses wb s1
+- P11-3577 pulse_decode: pulses two subframes
+- P11-3578 pulse_decode: pulses seed sweep
+- P11-3579 split_3537: split 10 1
+- P11-3580 split_3537: split 0 5
+- P11-3581 split_3537: split 5 5
+- P11-3582 split_3537: split 20 16
+- P11-3583 split_3537: split 40 20
+- P11-3584 split_3537: split 3 80
