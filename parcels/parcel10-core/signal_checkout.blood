@@ -1,0 +1,730 @@
+namespace parcel10_core
+
+// Signal-cache checkout and eviction pure model: session entry
+// states, checkout tokens, restore/cancel validation, the
+// pending-restore queue and the eviction candidate algorithm.
+// Backend I/O stays behind the checkout backend effect; identity
+// continuity and durability chaos stay out.
+
+pub enum SessionEntryModel {
+    Present(Vec<u8>),
+    Absent,
+    CheckedOut(bool, u64, Option<Vec<u8>>),
+}
+
+pub fn SessionEntryModel.code(entry: SessionEntryModel) -> str {
+    match entry {
+        SessionEntryModel.Present(_) => "Present",
+        SessionEntryModel.Absent => "Absent",
+        SessionEntryModel.CheckedOut(_, _, _) => "CheckedOut",
+    }
+}
+
+pub fn session_entry_exists(entry: SessionEntryModel) -> bool {
+    match entry {
+        SessionEntryModel.Present(_) => true,
+        SessionEntryModel.Absent => false,
+        SessionEntryModel.CheckedOut(had_session, _, _) => had_session,
+    }
+}
+
+// The record a flush may persist for this entry: a checked-out
+// entry only through its retained wire snapshot.
+pub fn session_entry_flushable_record(
+    entry: SessionEntryModel) -> Option<Vec<u8>> {
+    match entry {
+        SessionEntryModel.Present(record) => Option.Some(record.clone()),
+        SessionEntryModel.Absent => Option.None,
+        SessionEntryModel.CheckedOut(_, _, snapshot) => snapshot.clone(),
+    }
+}
+
+pub struct SessionCheckoutKeyModel {
+    pub generation: u64,
+    pub token: u64,
+}
+
+pub struct PendingSessionRestoreModel {
+    pub address: str,
+    pub record: Option<Vec<u8>>,
+    pub checkout: SessionCheckoutKeyModel,
+    pub had_session: bool,
+    pub consumed_prekey: Option<u64>,
+    pub consumed_kyber: Option<u64>,
+    pub has_completion: bool,
+}
+
+pub struct SessionCacheState {
+    pub entries: Vec<(str, SessionEntryModel)>,
+    pub dirty: Vec<str>,
+    pub deleted: Vec<str>,
+    pub reservation_pending: Vec<str>,
+    pub removed_prekeys: Vec<(str, str)>,
+    pub pending_restores: Vec<PendingSessionRestoreModel>,
+    pub checkout_generation: u64,
+    pub recovery_generation: u64,
+    pub next_checkout_token: u64,
+    pub incarnation: u64,
+    pub max_entries: u64,
+    pub users: Vec<str>,
+    pub removal_seq: u64,
+}
+
+pub fn session_cache_state_new(max_entries: u64) -> SessionCacheState {
+    SessionCacheState {
+        entries: [], dirty: [], deleted: [], reservation_pending: [],
+        removed_prekeys: [], pending_restores: [],
+        checkout_generation: 0, recovery_generation: 0,
+        next_checkout_token: 1, incarnation: 0, max_entries,
+        users: [], removal_seq: 0,
+    }
+}
+
+priv fn session_entry_index(state: SessionCacheState,
+                            address: str) -> Option<u64> {
+    for i in 0..state.entries.len() {
+        if state.entries[i].0 == address {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn session_set_entry(state: SessionCacheState, address: str,
+                          entry: SessionEntryModel) -> SessionCacheState {
+    let out = state.clone()
+    match session_entry_index(out.clone(), address.clone()) {
+        Option.Some(index) => out.entries[index] = (address.clone(), entry.clone()),
+        Option.None => {
+            out.entries.push((address.clone(), entry.clone()))
+            let user = user_of_protocol_address(address.clone())
+            if !out.users.contains(user.clone()) {
+                out.users.push(user)
+            }
+        },
+    }
+    out
+}
+
+priv fn session_remove_entry(state: SessionCacheState,
+                             address: str) -> SessionCacheState {
+    let out = state.clone()
+    let kept: Vec<(str, SessionEntryModel)> = []
+    for i in 0..out.entries.len() {
+        if out.entries[i].0 != address {
+            kept.push(out.entries[i].clone())
+        } else {
+            out.removal_seq += 1
+        }
+    }
+    out.entries = kept
+    out
+}
+
+priv fn str_list_insert(list: Vec<str>, value: str) -> Vec<str> {
+    let out = list.clone()
+    if !out.contains(value.clone()) {
+        out.push(value.clone())
+    }
+    out
+}
+
+priv fn str_list_remove(list: Vec<str>, value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in list {
+        if item != value {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+pub fn session_cache_entry(state: SessionCacheState,
+                           address: str) -> Option<SessionEntryModel> {
+    match session_entry_index(state.clone(), address) {
+        Option.Some(index) => Option.Some(state.entries[index].1.clone()),
+        Option.None => Option.None,
+    }
+}
+
+// Non-destructive read: present records only; absent and
+// checked-out entries read as no record, a missing entry is
+// unknown and needs the backend.
+pub fn session_cache_peek(state: SessionCacheState,
+                          address: str) -> Option<Option<Vec<u8>>> {
+    match session_cache_entry(state, address) {
+        Option.Some(SessionEntryModel.Present(record)) => Option.Some(
+            Option.Some(record.clone())),
+        Option.Some(_) => Option.Some(Option.None),
+        Option.None => Option.None,
+    }
+}
+
+pub fn session_cache_try_has_session(state: SessionCacheState,
+                                     address: str) -> Option<bool> {
+    match session_cache_entry(state, address) {
+        Option.Some(entry) => Option.Some(session_entry_exists(entry)),
+        Option.None => Option.None,
+    }
+}
+
+pub enum SessionCheckoutOutcome {
+    Missing(SessionCheckoutKeyModel),
+    Absent(SessionCheckoutKeyModel),
+    Busy,
+    Present(Vec<u8>, SessionCheckoutKeyModel),
+}
+
+pub fn SessionCheckoutOutcome.code(
+    outcome: SessionCheckoutOutcome) -> str {
+    match outcome {
+        SessionCheckoutOutcome.Missing(_) => "Missing",
+        SessionCheckoutOutcome.Absent(_) => "Absent",
+        SessionCheckoutOutcome.Busy => "Busy",
+        SessionCheckoutOutcome.Present(_, _) => "Present",
+    }
+}
+
+// Every checkout attempt allocates a token, busy and missing
+// included; the counter wraps and never issues zero.
+pub fn session_cache_checkout(state: SessionCacheState, address: str)
+    -> (SessionCacheState, SessionCheckoutOutcome) {
+    let out = state.clone()
+    let token = if out.next_checkout_token == 0 {
+        1
+    } else {
+        out.next_checkout_token
+    }
+    out.next_checkout_token = token.wrapping_add(1)
+    if out.next_checkout_token == 0 {
+        out.next_checkout_token = 1
+    }
+    let key = SessionCheckoutKeyModel {
+        generation: out.checkout_generation, token,
+    }
+    match session_cache_entry(out.clone(), address.clone()) {
+        Option.None => (out, SessionCheckoutOutcome.Missing(key)),
+        Option.Some(SessionEntryModel.Present(record)) => {
+            let snapshot: Option<Vec<u8>> = if out.reservation_pending
+                .contains(address.clone()) {
+                Option.Some(record.clone())
+            } else {
+                Option.None
+            }
+            out = session_set_entry(
+                out, address,
+                SessionEntryModel.CheckedOut(true, token, snapshot))
+            (out, SessionCheckoutOutcome.Present(record.clone(), key))
+        },
+        Option.Some(SessionEntryModel.Absent) => {
+            out = session_set_entry(
+                out, address,
+                SessionEntryModel.CheckedOut(false, token, Option.None))
+            (out, SessionCheckoutOutcome.Absent(key))
+        },
+        Option.Some(SessionEntryModel.CheckedOut(_, _, _)) => (out, SessionCheckoutOutcome.Busy),
+    }
+}
+
+// --- Eviction ---
+
+pub struct EvictionEntryModel {
+    pub key: str,
+    pub negative: bool,
+    pub dirty: bool,
+    pub deleted: bool,
+    pub checked_out: bool,
+}
+
+// The candidate algorithm: negatives collect in a prefix, a late
+// negative replaces the first positive once the limit is full,
+// and the scan stops as soon as the limit is all negatives.
+// Entry order is the caller's iteration order.
+pub fn eviction_candidates(entries: Vec<EvictionEntryModel>,
+                           max_entries: u64,
+                           session_kind: bool) -> Vec<str> {
+    let pinned: u64 = 0
+    for entry in entries.clone() {
+        if entry.dirty || entry.deleted {
+            pinned += 1
+        }
+    }
+    if entries.len() <= signal_cache_high_watermark(max_entries)
+        || pinned >= entries.len() {
+        return []
+    }
+    let overflow = if entries.len() > max_entries {
+        entries.len() - max_entries
+    } else {
+        0
+    }
+    let available = entries.len() - pinned
+    let limit = if overflow < available { overflow } else { available }
+    let keys: Vec<str> = []
+    let negatives: u64 = 0
+    for entry in entries {
+        if entry.dirty || entry.deleted {
+            continue
+        }
+        if session_kind && entry.checked_out {
+            continue
+        }
+        if negatives == limit {
+            break
+        }
+        if keys.len() == limit {
+            if !entry.negative {
+                continue
+            }
+            keys[negatives] = entry.key.clone()
+        } else {
+            keys.push(entry.key.clone())
+            if entry.negative {
+                let last = keys.len() - 1
+                let held = keys[negatives].clone()
+                keys[negatives] = keys[last].clone()
+                keys[last] = held
+            }
+        }
+        if entry.negative {
+            negatives += 1
+        }
+        if negatives == limit {
+            break
+        }
+    }
+    keys
+}
+
+// Rebuild the user superset only once it drifted a whole
+// watermark past the entries backing it.
+pub fn signal_cache_compact_users_needed(users_len: u64, entries_len: u64,
+                                         max_entries: u64) -> bool {
+    users_len > signal_cache_high_watermark(max_entries)
+        && users_len > entries_len
+}
+
+priv fn session_compact_users(state: SessionCacheState)
+    -> SessionCacheState {
+    let out = state.clone()
+    out.users = []
+    for i in 0..out.entries.len() {
+        let user = user_of_protocol_address(out.entries[i].0.clone())
+        if !out.users.contains(user.clone()) {
+            out.users.push(user)
+        }
+    }
+    out
+}
+
+pub fn session_cache_evict(state: SessionCacheState) -> SessionCacheState {
+    let out = state.clone()
+    if signal_cache_compact_users_needed(
+        out.users.len(), out.entries.len(), out.max_entries) {
+        out = session_compact_users(out)
+    }
+    let models: Vec<EvictionEntryModel> = []
+    for i in 0..out.entries.len() {
+        let address = out.entries[i].0.clone()
+        let entry = out.entries[i].1.clone()
+        models.push(EvictionEntryModel {
+            key: address.clone(),
+            negative: match entry {
+                SessionEntryModel.Absent => true,
+                _ => false,
+            },
+            dirty: out.dirty.contains(address.clone()),
+            deleted: out.deleted.contains(address.clone()),
+            checked_out: match entry {
+                SessionEntryModel.CheckedOut(_, _, _) => true,
+                _ => false,
+            },
+        })
+    }
+    for key in eviction_candidates(models, out.max_entries, true) {
+        out = session_remove_entry(out, key)
+    }
+    out
+}
+
+// Identity and sender-key caches share the byte-store eviction:
+// negative entries first, dirty (and deleted, for identities)
+// pinned.
+pub fn byte_cache_evict_model(entries: Vec<(str, Option<Vec<u8>>)>,
+                              dirty: Vec<str>, deleted: Vec<str>,
+                              max_entries: u64)
+    -> Vec<(str, Option<Vec<u8>>)> {
+    let models: Vec<EvictionEntryModel> = []
+    for i in 0..entries.len() {
+        models.push(EvictionEntryModel {
+            key: entries[i].0.clone(),
+            negative: entries[i].1.is_none(),
+            dirty: dirty.contains(entries[i].0.clone()),
+            deleted: deleted.contains(entries[i].0.clone()),
+            checked_out: false,
+        })
+    }
+    let evicted = eviction_candidates(models, max_entries, false)
+    let kept: Vec<(str, Option<Vec<u8>>)> = []
+    for i in 0..entries.len() {
+        if !evicted.contains(entries[i].0.clone()) {
+            kept.push(entries[i].clone())
+        }
+    }
+    kept
+}
+
+// --- Writes ---
+
+priv fn session_put_inner(state: SessionCacheState, address: str,
+                          record: Vec<u8>,
+                          pending_reservation: bool) -> SessionCacheState {
+    let out = state.clone()
+    if pending_reservation {
+        out.reservation_pending = str_list_insert(
+            out.reservation_pending.clone(), address.clone())
+    }
+    out = session_set_entry(
+        out, address.clone(), SessionEntryModel.Present(record.clone()))
+    out.deleted = str_list_remove(out.deleted.clone(), address.clone())
+    out.dirty = str_list_insert(out.dirty.clone(), address)
+    out
+}
+
+pub fn session_cache_put(state: SessionCacheState, address: str,
+                         record: Vec<u8>,
+                         pending_reservation: bool) -> SessionCacheState {
+    session_cache_evict(session_put_inner(
+        state, address, record, pending_reservation))
+}
+
+pub fn session_cache_delete(state: SessionCacheState,
+                            address: str) -> SessionCacheState {
+    let out = session_set_entry(state, address.clone(),
+                                SessionEntryModel.Absent)
+    out.deleted = str_list_insert(out.deleted.clone(), address.clone())
+    out.dirty = str_list_remove(out.dirty.clone(), address)
+    out
+}
+
+pub fn session_cache_clear(state: SessionCacheState) -> SessionCacheState {
+    let out = state.clone()
+    out.entries = []
+    out.users = []
+    out.dirty = []
+    out.deleted = []
+    out.reservation_pending = []
+    out
+}
+
+// Teardown keeps only checked-out markers and settles the user
+// superset at once.
+pub fn session_cache_clear_clean(state: SessionCacheState)
+    -> SessionCacheState {
+    let out = state.clone()
+    let kept: Vec<(str, SessionEntryModel)> = []
+    for i in 0..out.entries.len() {
+        match out.entries[i].1.clone() {
+            SessionEntryModel.CheckedOut(_, _, _) => kept.push(
+                out.entries[i].clone()),
+            _ => {},
+        }
+    }
+    out.entries = kept
+    session_compact_users(out)
+}
+
+// A discarded volatile session keeps its durable prekey usable:
+// consumed-prekey intents clear with the cache.
+pub fn session_cache_discard(state: SessionCacheState, incarnation: u64,
+                             generation: u64) -> SessionCacheState {
+    let out = session_cache_clear(state)
+    out.removed_prekeys = []
+    out.incarnation = incarnation
+    out.checkout_generation = generation
+    out.recovery_generation = generation
+    out
+}
+
+// Cold-load install for a checkout: the address stays checked
+// out by the fetching caller.
+pub fn session_cache_checkout_loaded(state: SessionCacheState,
+                                     address: str,
+                                     record: Option<Vec<u8>>,
+                                     key: SessionCheckoutKeyModel)
+    -> SessionCacheState {
+    let out = session_set_entry(
+        state, address,
+        SessionEntryModel.CheckedOut(
+            record.is_some(), key.token, Option.None))
+    session_cache_evict(out)
+}
+
+// Cold-load install for a peek: cached positively or negatively.
+pub fn session_cache_install_loaded(state: SessionCacheState,
+                                    address: str,
+                                    record: Option<Vec<u8>>)
+    -> SessionCacheState {
+    let entry = match record {
+        Option.Some(bytes) => SessionEntryModel.Present(bytes.clone()),
+        Option.None => SessionEntryModel.Absent,
+    }
+    session_cache_evict(session_set_entry(state, address, entry))
+}
+
+// --- Restore and cancel ---
+
+pub enum SessionRestoreOutcome {
+    Stored,
+    Rejected,
+    Pending,
+}
+
+pub fn SessionRestoreOutcome.code(outcome: SessionRestoreOutcome) -> str {
+    match outcome {
+        SessionRestoreOutcome.Stored => "Stored",
+        SessionRestoreOutcome.Rejected => "Rejected",
+        SessionRestoreOutcome.Pending => "Pending",
+    }
+}
+
+priv fn session_restore_key_valid(state: SessionCacheState, address: str,
+                                  key: SessionCheckoutKeyModel,
+                                  had_session: bool) -> bool {
+    if key.generation != state.checkout_generation {
+        return false
+    }
+    match session_cache_entry(state, address) {
+        Option.Some(SessionEntryModel.CheckedOut(was_present, token, _)) => was_present == had_session && token == key.token,
+        _ => false,
+    }
+}
+
+priv fn session_note_consumed(state: SessionCacheState, address: str,
+                              classic: Option<u64>,
+                              kyber: Option<u64>) -> SessionCacheState {
+    let out = state.clone()
+    match classic {
+        Option.Some(id) => out.removed_prekeys.push(
+            ("classic:${id}", address.clone())),
+        Option.None => {},
+    }
+    match kyber {
+        Option.Some(id) => out.removed_prekeys.push(
+            ("kyber:${id}", address.clone())),
+        Option.None => {},
+    }
+    out
+}
+
+// With the lock free the restore validates and stores at once;
+// under contention it queues for the next cache access. A stale
+// generation is rejected before either path.
+pub fn session_cache_restore(state: SessionCacheState, address: str,
+                             record: Vec<u8>,
+                             key: SessionCheckoutKeyModel,
+                             had_session: bool,
+                             consumed_prekey: Option<u64>,
+                             consumed_kyber: Option<u64>,
+                             lock_available: bool,
+                             pending_reservation: bool)
+    -> (SessionCacheState, SessionRestoreOutcome) {
+    if key.generation != state.recovery_generation {
+        return (state.clone(), SessionRestoreOutcome.Rejected)
+    }
+    if lock_available {
+        if !session_restore_key_valid(
+            state.clone(), address.clone(), key.clone(), had_session) {
+            return (state.clone(), SessionRestoreOutcome.Rejected)
+        }
+        let out = session_note_consumed(
+            state, address.clone(), consumed_prekey, consumed_kyber)
+        let out = session_put_inner(
+            out, address, record, pending_reservation)
+        return (session_cache_evict(out), SessionRestoreOutcome.Stored)
+    }
+    let out = state.clone()
+    out.pending_restores.push(PendingSessionRestoreModel {
+        address: address.clone(), record: Option.Some(record.clone()),
+        checkout: key.clone(), had_session,
+        consumed_prekey, consumed_kyber, has_completion: true,
+    })
+    (out, SessionRestoreOutcome.Pending)
+}
+
+// An empty checkout releases its pinned slot even when dropped;
+// only a had-session=false marker with the matching token moves.
+pub fn session_cache_cancel(state: SessionCacheState, address: str,
+                            key: SessionCheckoutKeyModel,
+                            lock_available: bool) -> SessionCacheState {
+    if key.generation != state.recovery_generation {
+        return state.clone()
+    }
+    if !lock_available {
+        let out = state.clone()
+        out.pending_restores.push(PendingSessionRestoreModel {
+            address: address.clone(), record: Option.None,
+            checkout: key.clone(), had_session: false,
+            consumed_prekey: Option.None, consumed_kyber: Option.None,
+            has_completion: false,
+        })
+        return out
+    }
+    if session_restore_key_valid(
+        state.clone(), address.clone(), key.clone(), false) {
+        let out = session_set_entry(
+            state, address, SessionEntryModel.Absent)
+        return session_cache_evict(out)
+    }
+    state.clone()
+}
+
+// Drain queued restores at the next cache access; each reports
+// whether its marker still matched.
+pub fn session_cache_drain_restores(state: SessionCacheState)
+    -> (SessionCacheState, Vec<bool>) {
+    let out = state.clone()
+    let pending = out.pending_restores.clone()
+    out.pending_restores = []
+    let completions: Vec<bool> = []
+    for restore in pending {
+        let valid = session_restore_key_valid(
+            out.clone(), restore.address.clone(),
+            restore.checkout.clone(), restore.had_session)
+        if valid {
+            match restore.record.clone() {
+                Option.Some(record) => {
+                    out = session_note_consumed(
+                        out, restore.address.clone(),
+                        restore.consumed_prekey, restore.consumed_kyber)
+                    out = session_put_inner(
+                        out, restore.address.clone(), record, false)
+                },
+                Option.None => {
+                    out = session_set_entry(
+                        out, restore.address.clone(),
+                        SessionEntryModel.Absent)
+                },
+            }
+        }
+        if restore.has_completion {
+            completions.push(valid)
+        }
+    }
+    (session_cache_evict(out), completions)
+}
+
+// --- Cold checkout decision ---
+
+pub enum ColdCheckoutDecision {
+    Install,
+    RetryUnlocked,
+    LockedRead,
+}
+
+pub fn ColdCheckoutDecision.code(
+    decision: ColdCheckoutDecision) -> str {
+    match decision {
+        ColdCheckoutDecision.Install => "Install",
+        ColdCheckoutDecision.RetryUnlocked => "RetryUnlocked",
+        ColdCheckoutDecision.LockedRead => "LockedRead",
+    }
+}
+
+// A removal or incarnation change inside the unlocked read
+// window retries, bounded by the attempt budget; after that the
+// read happens under the lock.
+pub fn cold_checkout_decision(attempt: u64, incarnation_same: bool,
+                              removed_since: bool)
+    -> ColdCheckoutDecision {
+    if incarnation_same && !removed_since {
+        return ColdCheckoutDecision.Install
+    }
+    if attempt + 1 < SIGNAL_CACHE_UNLOCKED_COLD_READ_ATTEMPTS {
+        ColdCheckoutDecision.RetryUnlocked
+    } else {
+        ColdCheckoutDecision.LockedRead
+    }
+}
+
+// --- Backend effect ---
+
+pub service SessionCheckoutBackend {
+    fn load(address: str) -> Option<Vec<u8>>
+        fails { SessionCheckoutError };
+}
+
+pub struct SessionCheckoutBackendScript {
+    pub rows: Vec<(str, Vec<u8>)>,
+    pub failure: Option<str>,
+    pub calls: Vec<str>,
+}
+
+pub fn session_checkout_backend_memory(
+    rows: Vec<(str, Vec<u8>)>, failure: Option<str>)
+    -> std.sync.Shared<std.sync.Mutex<SessionCheckoutBackendScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(SessionCheckoutBackendScript {
+        rows: rows.clone(), failure: failure.clone(), calls: [],
+    }))
+}
+
+pub fn session_checkout_backend_calls(
+    cell: std.sync.Shared<std.sync.Mutex<SessionCheckoutBackendScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub layer SessionCheckoutBackend.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<SessionCheckoutBackendScript>>,
+): SessionCheckoutBackend {
+    fn load(address: str) -> Option<Vec<u8>>
+        fails { SessionCheckoutError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push(address.clone())
+            let found: Option<Vec<u8>> = Option.None
+            for i in 0..script.rows.len() {
+                if script.rows[i].0 == address {
+                    found = Option.Some(script.rows[i].1.clone())
+                }
+            }
+            (found, script.failure.clone())
+        }
+        match outcome.1 {
+            Option.Some(message) => fail SessionCheckoutError.Store(
+                StoreError.Database(message.clone())),
+            Option.None => outcome.0.clone(),
+        }
+    }
+}
+
+pub struct SessionCheckoutRun {
+    pub state: SessionCacheState,
+    pub record: Option<Vec<u8>>,
+    pub key: SessionCheckoutKeyModel,
+}
+
+// Warm checkout first; a missing entry loads through the backend
+// effect and stays checked out by this caller. Busy fails.
+pub fn session_checkout_run(state: SessionCacheState, address: str)
+    -> SessionCheckoutRun needs { SessionCheckoutBackend }
+    fails { SessionCheckoutError } {
+    let attempted = session_cache_checkout(state, address.clone())
+    match attempted.1.clone() {
+        SessionCheckoutOutcome.Present(record, key) => SessionCheckoutRun {
+            state: attempted.0, record: Option.Some(record.clone()),
+            key: key.clone(),
+        },
+        SessionCheckoutOutcome.Absent(key) => SessionCheckoutRun {
+            state: attempted.0, record: Option.None, key: key.clone(),
+        },
+        SessionCheckoutOutcome.Busy => fail SessionCheckoutError.AlreadyCheckedOut,
+        SessionCheckoutOutcome.Missing(key) => {
+            let loaded = SessionCheckoutBackend.load(address.clone())?
+            let installed = session_cache_checkout_loaded(
+                attempted.0, address, loaded.clone(), key.clone())
+            SessionCheckoutRun {
+                state: installed, record: loaded.clone(), key: key.clone(),
+            }
+        },
+    }
+}

@@ -1,0 +1,517 @@
+namespace parcel10_core
+
+// Registration and upload response extraction over the JSON
+// value model in json_value.blood.
+
+// --- Registration response extraction ---
+
+pub struct ParsedRegistrationResponse {
+    pub model: RegistrationResponseModel,
+    pub challenge_image: Option<Vec<u8>>,
+    pub challenge_audio: Option<Vec<u8>>,
+    pub unknown: Vec<(str, JsonValue)>,
+}
+
+priv fn reg_take(entries: Vec<(str, JsonValue)>,
+                 key: str) -> (Vec<(str, JsonValue)>, Option<JsonValue>) {
+    let kept: Vec<(str, JsonValue)> = []
+    let found: Option<JsonValue> = Option.None
+    for i in 0..entries.len() {
+        if entries[i].0 == key {
+            found = Option.Some(entries[i].1.clone())
+        } else {
+            kept.push(entries[i].clone())
+        }
+    }
+    (kept, found)
+}
+
+priv fn reg_string(entries: Vec<(str, JsonValue)>, key: str)
+    -> (Vec<(str, JsonValue)>, Option<str>)
+    fails { RegistrationWireError } {
+    let taken = reg_take(entries, key.clone())
+    match taken.1 {
+        Option.None => (taken.0, Option.None),
+        Option.Some(JsonValue.Null) => (taken.0, Option.None),
+        Option.Some(JsonValue.String(text)) => (taken.0, Option.Some(text.clone())),
+        Option.Some(_) => fail RegistrationWireError.InvalidResponseField(key.clone()),
+    }
+}
+
+// Signed decimal text or an integer number; negative sentinels are
+// retained, never clamped to zero.
+priv fn reg_wait_value(value: JsonValue) -> Option<i64>
+    fails { RegistrationWireError } {
+    match value {
+        JsonValue.Null => Option.None,
+        JsonValue.Number(_) => match json_number_as_i64(value.clone()) {
+            Option.Some(seconds) => Option.Some(seconds),
+            Option.None => fail RegistrationWireError.InvalidResponseField(
+                "wait hint"),
+        },
+        JsonValue.String(text) => {
+            let negative = text.starts_with("-")
+            let digits = if negative {
+                text[1..text.len()].clone()
+            } else {
+                text.clone()
+            }
+            if digits.is_empty() {
+                fail RegistrationWireError.InvalidResponseField("wait hint")
+            }
+            for i in 0..digits.len() {
+                let c = digits.byte(i)
+                if c < 48 || c > 57 {
+                    fail RegistrationWireError.InvalidResponseField(
+                        "wait hint")
+                }
+            }
+            match json_number_as_i64(JsonValue.Number(text.clone())) {
+                Option.Some(seconds) => Option.Some(seconds),
+                Option.None => fail RegistrationWireError.InvalidResponseField(
+                    "wait hint"),
+            }
+        },
+        _ => fail RegistrationWireError.InvalidResponseField("wait hint"),
+    }
+}
+
+priv fn reg_delivery_hints(entries: Vec<(str, JsonValue)>)
+    -> (Vec<(str, JsonValue)>, Option<RegistrationDeliveryHints>)
+    fails { RegistrationWireError } {
+    let rest = entries.clone()
+    let taken = reg_take(rest, "length")
+    rest = taken.0
+    let code_length: Option<u64> = Option.None
+    match taken.1 {
+        Option.Some(value) => match reg_wait_value(value)? {
+            Option.Some(seconds) => if seconds > 0 {
+                if seconds > 255 {
+                    fail RegistrationWireError.InvalidResponseField(
+                        "delivery hint")
+                }
+                code_length = Option.Some(seconds.to_u64())
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    let taken = reg_take(rest, "flash_timeout")
+    rest = taken.0
+    let timeout: Option<u64> = Option.None
+    match taken.1 {
+        Option.Some(value) => match reg_wait_value(value)? {
+            Option.Some(seconds) => if seconds > 0 {
+                if seconds > 4294967295 {
+                    fail RegistrationWireError.InvalidResponseField(
+                        "delivery hint")
+                }
+                timeout = Option.Some(seconds.to_u64())
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    let filter = reg_string(rest, "cli_filter")?
+    rest = filter.0
+    let prefix = reg_string(rest, "cli_prefix")?
+    rest = prefix.0
+    let country = reg_string(rest, "cli_cc")?
+    rest = country.0
+    let filter: Option<str> = match filter.1 {
+        Option.Some(text) => if text.is_empty() {
+            Option.None
+        } else {
+            Option.Some(text.clone())
+        },
+        Option.None => Option.None,
+    }
+    let prefix: Option<str> = match prefix.1 {
+        Option.Some(text) => if text.is_empty() {
+            Option.None
+        } else {
+            Option.Some(text.clone())
+        },
+        Option.None => Option.None,
+    }
+    let country: Option<str> = match country.1 {
+        Option.Some(text) => if text.is_empty() {
+            Option.None
+        } else {
+            Option.Some(text.clone())
+        },
+        Option.None => Option.None,
+    }
+    if code_length.is_none() && timeout.is_none() && filter.is_none()
+        && prefix.is_none() && country.is_none() {
+        return (rest, Option.None)
+    }
+    let hints = registration_delivery_hints_new(
+        code_length, filter, prefix, country, timeout)?
+    (rest, Option.Some(hints))
+}
+
+// The oracle rejects duplicate top-level keys before extracting
+// anything; nested duplicates keep the last value.
+priv fn reg_unique_object(bytes: Vec<u8>) -> Vec<(str, JsonValue)>
+    fails { RegistrationWireError } {
+    let text = try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        _ => fail RegistrationWireError.InvalidJson
+    }
+    let at = json_skip_ws(text.clone(), 0)
+    if at >= text.len() || text.byte(at) != 123 {
+        fail RegistrationWireError.InvalidJson
+    }
+    let entries: Vec<(str, JsonValue)> = []
+    let cursor = json_skip_ws(text.clone(), at + 1)
+    if cursor < text.len() && text.byte(cursor) == 125 {
+        if json_skip_ws(text.clone(), cursor + 1) != text.len() {
+            fail RegistrationWireError.InvalidJson
+        }
+        return entries
+    }
+    while true {
+        let key_at = json_skip_ws(text.clone(), cursor)
+        if key_at >= text.len() || text.byte(key_at) != 34 {
+            fail RegistrationWireError.InvalidJson
+        }
+        let key = match json_parse_string(text.clone(), key_at) {
+            Option.Some(pair) => pair,
+            Option.None => fail RegistrationWireError.InvalidJson,
+        }
+        for i in 0..entries.len() {
+            if entries[i].0 == key.0 {
+                fail RegistrationWireError.InvalidJson
+            }
+        }
+        let colon = json_skip_ws(text.clone(), key.1)
+        if colon >= text.len() || text.byte(colon) != 58 {
+            fail RegistrationWireError.InvalidJson
+        }
+        let value = match json_parse_value(text.clone(), colon + 1, 1) {
+            Option.Some(pair) => pair,
+            Option.None => fail RegistrationWireError.InvalidJson,
+        }
+        entries = json_object_insert(entries, key.0, value.0)
+        let next = json_skip_ws(text.clone(), value.1)
+        if next < text.len() && text.byte(next) == 44 {
+            cursor = next + 1
+            continue
+        }
+        if next < text.len() && text.byte(next) == 125 {
+            if json_skip_ws(text.clone(), next + 1) != text.len() {
+                fail RegistrationWireError.InvalidJson
+            }
+            return entries
+        }
+        fail RegistrationWireError.InvalidJson
+    }
+    entries
+}
+
+pub fn registration_response_parse(bytes: Vec<u8>)
+    -> ParsedRegistrationResponse fails { RegistrationWireError } {
+    if bytes.is_empty() || bytes.len() > REGISTRATION_RESPONSE_LIMIT {
+        fail RegistrationWireError.SizeLimit
+    }
+    let object = reg_unique_object(bytes)?
+    let taken = reg_string(object, "status")?
+    object = taken.0
+    let status: Option<RegistrationResponseStatus> = match taken.1 {
+        Option.Some(text) => Option.Some(
+            registration_response_status_from(text)),
+        Option.None => Option.None,
+    }
+    let taken = reg_string(object, "reason")?
+    object = taken.0
+    let reason = taken.1
+    let taken = reg_string(object, "pending")?
+    object = taken.0
+    let pending = taken.1
+    let taken = reg_take(object, "login")
+    object = taken.0
+    let login: Option<str> = match taken.1.clone() {
+        Option.None => Option.None,
+        Option.Some(JsonValue.Null) => Option.None,
+        Option.Some(JsonValue.String(text)) => {
+            let digits = !text.is_empty() && text.len() <= 20
+            for i in 0..text.len() {
+                let c = text.byte(i)
+                if c < 48 || c > 57 {
+                    digits = false
+                }
+            }
+            if !digits {
+                fail RegistrationWireError.InvalidResponseField("login")
+            }
+            Option.Some(text.clone())
+        },
+        Option.Some(JsonValue.Number(raw)) => {
+            match json_number_as_u64(JsonValue.Number(raw.clone())) {
+                Option.Some(_) => Option.Some(raw.clone()),
+                Option.None => fail RegistrationWireError.InvalidResponseField(
+                    "login"),
+            }
+        },
+        Option.Some(_) => fail RegistrationWireError.InvalidResponseField(
+            "login"),
+    }
+    let taken = reg_string(object, "image_blob")?
+    object = taken.0
+    let image = registration_challenge_decode(taken.1)?
+    let taken = reg_string(object, "audio_blob")?
+    object = taken.0
+    let audio = registration_challenge_decode(taken.1)?
+    let wait_entries: Vec<(str, i64)> = []
+    let wait_keys: Vec<str> = []
+    for i in 0..object.len() {
+        if object[i].0.ends_with("_wait") {
+            wait_keys.push(object[i].0.clone())
+        }
+    }
+    for key in wait_keys {
+        let taken = reg_take(object, key.clone())
+        object = taken.0
+        match taken.1 {
+            Option.Some(value) => match reg_wait_value(value)? {
+                Option.Some(seconds) => wait_entries.push((key.clone(), seconds)),
+                Option.None => {},
+            },
+            Option.None => fail RegistrationWireError.InvalidJson,
+        }
+    }
+    let taken = reg_take(object, "retry_after")
+    object = taken.0
+    let retry_after: Option<i64> = match taken.1 {
+        Option.Some(value) => reg_wait_value(value)?,
+        Option.None => Option.None,
+    }
+    let hints = reg_delivery_hints(object)?
+    object = hints.0
+    let blocked = match json_object_get(
+        JsonValue.Object(object.clone()), "custom_block_screen") {
+        Option.None => false,
+        Option.Some(JsonValue.Null) => false,
+        Option.Some(JsonValue.Bool(flag)) => flag,
+        Option.Some(JsonValue.Object(_)) => true,
+        Option.Some(_) => fail RegistrationWireError.InvalidResponseField(
+            "custom_block_screen"),
+    }
+    let paa_pending: Option<str> = match json_object_get(
+        JsonValue.Object(object.clone()), "paa_pending") {
+        Option.Some(JsonValue.String(text)) => Option.Some(text.clone()),
+        _ => Option.None,
+    }
+    let model = registration_response_model_new(
+        status, reason, login,
+        image.is_some() || audio.is_some(),
+        registration_wait_hints_new(wait_entries),
+        retry_after, hints.1, pending, blocked, paa_pending,
+        object.len())
+    ParsedRegistrationResponse {
+        model,
+        challenge_image: image,
+        challenge_audio: audio,
+        unknown: object,
+    }
+}
+
+// --- Upload response shapes ---
+
+pub struct RawUploadResponse {
+    pub url: str,
+    pub direct_path: str,
+}
+
+// Serde struct semantics: unknown fields are ignored, a repeated
+// known field or a mistyped value fails the whole parse.
+priv fn upload_fields(bytes: Vec<u8>) -> Vec<(str, JsonValue)>
+    fails { ResponseJsonError } {
+    let value = json_parse(bytes)?
+    match value {
+        JsonValue.Object(entries) => entries,
+        _ => fail ResponseJsonError.InvalidJson,
+    }
+}
+
+pub fn raw_upload_response_parse(bytes: Vec<u8>) -> RawUploadResponse
+    fails { ResponseJsonError } {
+    let entries = upload_fields(bytes)?
+    let url: Option<str> = Option.None
+    let direct_path: Option<str> = Option.None
+    for i in 0..entries.len() {
+        if entries[i].0 == "url" {
+            if url.is_some() {
+                fail ResponseJsonError.DuplicateField("url")
+            }
+            url = match entries[i].1.clone() {
+                JsonValue.String(text) => Option.Some(text.clone()),
+                _ => fail ResponseJsonError.InvalidField("url"),
+            }
+        } else if entries[i].0 == "direct_path" {
+            if direct_path.is_some() {
+                fail ResponseJsonError.DuplicateField("direct_path")
+            }
+            direct_path = match entries[i].1.clone() {
+                JsonValue.String(text) => Option.Some(text.clone()),
+                _ => fail ResponseJsonError.InvalidField("direct_path"),
+            }
+        }
+    }
+    let url = match url {
+        Option.Some(text) => text,
+        Option.None => fail ResponseJsonError.MissingField("url"),
+    }
+    let direct_path = match direct_path {
+        Option.Some(text) => text,
+        Option.None => fail ResponseJsonError.MissingField("direct_path"),
+    }
+    RawUploadResponse { url, direct_path }
+}
+
+// Duplicate keys in the raw body: serde's derive sees each key as
+// it streams, so a repeat fails even though a value map would keep
+// the last. The scan below re-reads the top-level keys in order.
+priv fn upload_top_keys(bytes: Vec<u8>) -> Vec<str> {
+    let text = std.text.from_utf8_slice(bytes) ?? ""
+    let keys: Vec<str> = []
+    let at = json_skip_ws(text.clone(), 0)
+    if at >= text.len() || text.byte(at) != 123 {
+        return keys
+    }
+    let cursor = json_skip_ws(text.clone(), at + 1)
+    if cursor < text.len() && text.byte(cursor) == 125 {
+        return keys
+    }
+    while true {
+        let key_at = json_skip_ws(text.clone(), cursor)
+        if key_at >= text.len() || text.byte(key_at) != 34 {
+            return keys
+        }
+        let key = match json_parse_string(text.clone(), key_at) {
+            Option.Some(pair) => pair,
+            Option.None => return keys,
+        }
+        keys.push(key.0)
+        let colon = json_skip_ws(text.clone(), key.1)
+        if colon >= text.len() || text.byte(colon) != 58 {
+            return keys
+        }
+        let value = match json_parse_value(text.clone(), colon + 1, 1) {
+            Option.Some(pair) => pair,
+            Option.None => return keys,
+        }
+        let next = json_skip_ws(text.clone(), value.1)
+        if next < text.len() && text.byte(next) == 44 {
+            cursor = next + 1
+            continue
+        }
+        return keys
+    }
+    keys
+}
+
+priv fn upload_has_duplicate_known(bytes: Vec<u8>,
+                                   known: Vec<str>) -> Option<str> {
+    let seen: Vec<str> = []
+    for key in upload_top_keys(bytes) {
+        if known.contains(key.clone()) {
+            if seen.contains(key.clone()) {
+                return Option.Some(key.clone())
+            }
+            seen.push(key.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn raw_upload_response_parse_strict(bytes: Vec<u8>)
+    -> RawUploadResponse fails { ResponseJsonError } {
+    match upload_has_duplicate_known(bytes.clone(), ["url", "direct_path"]) {
+        Option.Some(key) => fail ResponseJsonError.DuplicateField(key),
+        Option.None => {},
+    }
+    raw_upload_response_parse(bytes)?
+}
+
+// Full-JSON upload progress: any parse failure is NotFound, as in
+// the oracle; a mistyped known field fails the whole parse.
+pub fn parse_upload_progress_json(status: u64, body: Vec<u8>,
+                                  total_size: u64) -> UploadExistsResult {
+    if status >= 400 {
+        return UploadExistsResult.NotFound
+    }
+    if upload_has_duplicate_known(
+        body.clone(), ["url", "direct_path", "resume"]).is_some() {
+        return UploadExistsResult.NotFound
+    }
+    let entries = try {
+        upload_fields(body)?
+    } catch {
+        _ => return UploadExistsResult.NotFound
+    }
+    let url: Option<str> = Option.None
+    let direct_path: Option<str> = Option.None
+    let resume: Option<str> = Option.None
+    for i in 0..entries.len() {
+        let slot = entries[i].0.clone()
+        if slot == "url" || slot == "direct_path" || slot == "resume" {
+            let value: Option<str> = match entries[i].1.clone() {
+                JsonValue.Null => Option.None,
+                JsonValue.String(text) => Option.Some(text.clone()),
+                _ => return UploadExistsResult.NotFound,
+            }
+            if slot == "url" {
+                url = value
+            } else if slot == "direct_path" {
+                direct_path = value
+            } else {
+                resume = value
+            }
+        }
+    }
+    match resume {
+        Option.Some(text) => {
+            if text == "complete" {
+                return match url {
+                    Option.Some(url_value) => match direct_path {
+                        Option.Some(path_value) => UploadExistsResult.Complete(
+                            url_value, path_value),
+                        Option.None => UploadExistsResult.NotFound,
+                    },
+                    Option.None => UploadExistsResult.NotFound,
+                }
+            }
+            match json_number_as_u64(JsonValue.Number(text.clone())) {
+                Option.Some(offset) => {
+                    // The oracle parses with Rust u64::from_str,
+                    // which also accepts a leading plus.
+                    if offset > 0 && offset < total_size {
+                        UploadExistsResult.Resume(offset)
+                    } else {
+                        UploadExistsResult.NotFound
+                    }
+                },
+                Option.None => {
+                    if text.starts_with("+") {
+                        let rest = text[1..text.len()].clone()
+                        match json_number_as_u64(JsonValue.Number(rest)) {
+                            Option.Some(offset) => if offset > 0
+                                && offset < total_size {
+                                UploadExistsResult.Resume(offset)
+                            } else {
+                                UploadExistsResult.NotFound
+                            },
+                            Option.None => UploadExistsResult.NotFound,
+                        }
+                    } else {
+                        UploadExistsResult.NotFound
+                    }
+                },
+            }
+        },
+        Option.None => UploadExistsResult.NotFound,
+    }
+}
