@@ -890,3 +890,33 @@ MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11aa.py` from
   `oracle/models_11aa.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ab coverage (appended after P11-3747)
+
+14 checks appended (P11-3748..P11-3761); parcel 11 total
+3761. This completes `smpl_lpc.rs` with its analysis
+front end.
+
+| Area | Coverage |
+|---|---|
+| Windows | C: sin/cos generation, long/short trailing taper with zeroed tail. |
+| DCT | C: running-fmod cosine rows, table spots, brute_dct autocorrelation. |
+| Analyze | C: long/short/quiet/loud buffers; post-BWE A, F2 spots, A2NLSF of the result. |
+| Interpol/stabilize | C: idx 0 reset and idx 1 with previous LSF, stabilize unstable and passthrough. |
+
+## Out, declared
+
+`analysis.rs` itself, decoder/encoder orchestration, the
+tables blob load, and bit-exact MLow encode/decode of
+real frames.
+
+## Divergences
+
+- DCT tables build over explicit state instead of the
+  oracle `OnceLock`; FFT scratch is an explicit `mut`
+  input. Float paths ride in f64 where the oracle uses
+  f32, so sealed float checks carry the named tolerance
+  LPC_TOL (1e-9); the Q15 NLSF is exact.
+- Fixtures are computed by `oracle/seal_11ab.py` from
+  `oracle/models_11ab.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

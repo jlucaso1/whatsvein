@@ -286,3 +286,9 @@ sealed coverage names it.
 - `mlow_celp_encode.blood` - encode_subframe: Phi build,
   ZIR path, ACB gain, weighted thresholds, greedy/deldec
   dispatch, per-rate gain quantize, state updates.
+VoIP codec body, slice 11ab: MLow LPC analysis front end
+(completing `smpl_lpc.rs`). `analysis.rs` and
+orchestration stay out; the sealed coverage names it.
+- `mlow_lpc_front.blood` - windows, DCT tables/brute_dct,
+  BWE, analyze_with_f2, stabilize, LPC interpolation,
+  a2nlsf_16.

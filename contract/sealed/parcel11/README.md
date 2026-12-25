@@ -301,3 +301,13 @@ and orchestration stay out; see `coverage.md`.
 - `checks/run_11aa.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11aa.
+# Sealed contract parcel 11 slice 11ab
+
+Append-only after P11-3747. MLow LPC analysis front end
+(completing `smpl_lpc.rs`). `analysis.rs` and
+orchestration stay out; see `coverage.md`.
+- `fixtures/voip11ab.json` - appended cases computed by
+  `oracle/seal_11ab.py` from `oracle/models_11ab.py`.
+- `checks/run_11ab.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ab.
