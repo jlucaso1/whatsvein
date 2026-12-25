@@ -342,7 +342,7 @@ priv fn callback_queue_take_ready(
     queue: CallbackQueue) -> (CallbackQueue, u64) {
     let out = queue.clone()
     let kept: Vec<LifecycleCallbackKind> = []
-    let dropped = 0
+    let dropped: u64 = 0
     for callback in out.pending.clone() {
         if callback == LifecycleCallbackKind.Ready {
             dropped = dropped + 1
@@ -366,7 +366,7 @@ pub fn callback_queue_push(
     if out.pending.len() >= CALLBACK_QUEUE_TARGET_CAPACITY {
         out.overflowed = true
     }
-    let dropped = 0
+    let dropped: u64 = 0
     if out.overflowed
         && callback == LifecycleCallbackKind.Ready {
         let taken = callback_queue_take_ready(out.clone())
@@ -385,7 +385,7 @@ pub fn callback_queue_finish(
     queue: CallbackQueue, no_open_scopes: bool)
     -> (CallbackQueue, bool, u64) {
     let out = queue.clone()
-    let dropped = 0
+    let dropped: u64 = 0
     if out.shutdown == QueueShutdown.Requested
         && out.overflowed {
         out.shutdown = QueueShutdown.Compacted
@@ -485,40 +485,42 @@ pub fn client_lifecycle_calls(
     cell.with_mutex { mut state => state.calls.clone() }
 }
 
-priv fn lifecycle_record(
-    cell: std.sync.Shared<std.sync.Mutex<ClientLifecycleState>>,
-    call: str) -> bool {
-    cell.with_mutex { mut state =>
-        state.calls.push(call.clone())
-        if state.fail_next {
-            state.fail_next = false
-            true
-        } else {
-            false
-        }
-    }
-}
-
 pub layer ClientLifecycle.Memory(
     move cell: std.sync.Shared<
         std.sync.Mutex<ClientLifecycleState>>,
 ): ClientLifecycle {
     fn install() fails { ExtensionLifecycleError } {
-        if lifecycle_record(cell.clone(), "install") {
+        let failed = cell.with_mutex { mut state =>
+            state.calls.push("install")
+            let fail = state.fail_next
+            state.fail_next = false
+            fail
+        }
+        if failed {
             fail ExtensionLifecycleError.Failed("scripted")
         }
     }
 
     fn on_ready(generation: u64) fails { ExtensionLifecycleError } {
-        if lifecycle_record(
-            cell.clone(), "ready:${generation}") {
+        let failed = cell.with_mutex { mut state =>
+            state.calls.push("ready:${generation}")
+            let fail = state.fail_next
+            state.fail_next = false
+            fail
+        }
+        if failed {
             fail ExtensionLifecycleError.Failed("scripted")
         }
     }
 
     fn on_closed(generation: u64) fails { ExtensionLifecycleError } {
-        if lifecycle_record(
-            cell.clone(), "closed:${generation}") {
+        let failed = cell.with_mutex { mut state =>
+            state.calls.push("closed:${generation}")
+            let fail = state.fail_next
+            state.fail_next = false
+            fail
+        }
+        if failed {
             fail ExtensionLifecycleError.Failed("scripted")
         }
     }
@@ -530,7 +532,13 @@ pub layer ClientLifecycle.Memory(
     }
 
     fn shutdown() fails { ExtensionLifecycleError } {
-        if lifecycle_record(cell.clone(), "shutdown") {
+        let failed = cell.with_mutex { mut state =>
+            state.calls.push("shutdown")
+            let fail = state.fail_next
+            state.fail_next = false
+            fail
+        }
+        if failed {
             fail ExtensionLifecycleError.Failed("scripted")
         }
     }
