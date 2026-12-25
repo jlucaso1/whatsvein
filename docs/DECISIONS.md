@@ -1045,3 +1045,34 @@ open: real HTTP transport and client orchestration around these
 engines are later slices, with registry storage, the identity
 continuity journal and backend I/O host-side as declared in
 `contract/sealed/parcel10/coverage.md`.
+
+## 2026-12-24 Parcel 10 slice 10l declared: client orchestration core
+
+Slice 10l ports the pure client-orchestration core of oracle
+`src/client/lifecycle.rs`, `builder.rs`, `session_state.rs`,
+`subsystem.rs`, `connection_scope.rs`, `notification_scope.rs`,
+`interceptor.rs` and `adapters.rs` at pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, on the integrated
+2911-check base. The contract is sealed append-only after P10-2911
+by an independent `oracle/seal_10l.py`.
+
+In scope as pure models plus service effects with memory layers,
+reusing the sealed lifecycle, session-engine and sync-engine
+models: the client state machine (connect checkpoints, pairing and
+login publication, offline/online reachability, pause/resume,
+reconnect and immediate reconnect, recycle, shutdown, logout gate,
+run-loop step decisions), builder defaults, setters and validation
+order, subsystem claims and dispatch order, connection and
+notification scopes, the interceptor registry and claim/ack
+classification, and the signal-maintenance adapter decisions
+(quiescence generations, batch-safe flush routing, pre-wire gate,
+per-session and per-group lock registries).
+
+Declared out: `node_io`, `app_state`, `device_registry`, `lid_pn`,
+`voip` and `messaging` (later slices), real sockets, tasks, timers
+and storage I/O (host-side), plugin and extension-lifecycle
+installation, and durability-probe execution (only its admission
+decision is modeled). Host identity values (runtime, transport,
+socket, hook and handler objects) are explicit presence flags and
+ids; generation, shutdown and clock readings are explicit inputs
+where the oracle reads atomics and clocks.
