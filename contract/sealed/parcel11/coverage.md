@@ -1214,3 +1214,25 @@ cases keep the 30 s budget under parallel load.
 - Fixtures are computed by `oracle/seal_11am.py` from
   `oracle/models_11am.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11an
+
+14 checks appended (P11-3930..P11-3943); parcel 11 total
+3943. PCM quality against the reference decode.
+
+| Area | Coverage |
+|---|---|
+| Quality | C: captured frame corr > 0.55, RMS band. |
+| Metrics | C: RMS/corr identity, negation, lag, zeros. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. The oracle harness
+itself is correlation-based over the full capture; this
+slice seals the first reference segment.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11an.py` from
+  `oracle/models_11an.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
