@@ -1,0 +1,579 @@
+namespace parcel10_core
+
+// Prekey bundle processing from wacore/src/prekeys.rs and the
+// bundle record in wacore/libsignal/src/protocol/records.rs:
+// record validation, key-bundle digests, prekey-record public-key
+// extraction, fetch/upload node building, and the fetch-response
+// parse over the stanza node model. Parcel 8 sealed the IQ specs;
+// ADV certificate validation and signed-prekey signature
+// verification stay with their parcels, so their outcomes are
+// explicit inputs here.
+
+pub const KYBER_PUBLIC_KEY_SIZE: u64 = 1568
+
+pub struct KyberPreKeyNodeRecord {
+    pub id: u64,
+    pub public: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+pub struct PreKeyBundleRecord {
+    pub registration_id: u64,
+    pub device_id: u64,
+    pub pre_key_id: Option<u64>,
+    pub pre_key_public: Option<Vec<u8>>,
+    pub signed_pre_key_id: u64,
+    pub signed_pre_key_public: Vec<u8>,
+    pub signed_pre_key_signature: Vec<u8>,
+    pub identity_key: Vec<u8>,
+    pub kyber_id: Option<u64>,
+    pub kyber_public: Option<Vec<u8>>,
+    pub kyber_signature: Option<Vec<u8>>,
+    pub account_identity: Option<Vec<u8>>,
+    pub identity_snapshot: Option<Option<Vec<u8>>>,
+}
+
+pub fn pre_key_bundle_new(registration_id: u64, device_id: u64, pre_key_id: Option<u64>, pre_key_public: Option<Vec<u8>>, signed_pre_key_id: u64, signed_pre_key_public: Vec<u8>, signed_pre_key_signature: Vec<u8>, identity_key: Vec<u8>) -> PreKeyBundleRecord fails { SignalProtocolError } {
+    if signed_pre_key_signature.len() != 64 {
+        fail SignalProtocolError.InvalidArgument("signature length")
+    }
+    PreKeyBundleRecord {
+        registration_id,
+        device_id,
+        pre_key_id,
+        pre_key_public: pre_key_public.clone(),
+        signed_pre_key_id,
+        signed_pre_key_public: signed_pre_key_public.clone(),
+        signed_pre_key_signature: signed_pre_key_signature.clone(),
+        identity_key: identity_key.clone(),
+        kyber_id: Option.None,
+        kyber_public: Option.None,
+        kyber_signature: Option.None,
+        account_identity: Option.None,
+        identity_snapshot: Option.None,
+    }
+}
+
+// A bundle with a Kyber prekey builds a PQXDH session; the
+// signature is checked when the bundle is processed.
+pub fn pre_key_bundle_with_kyber(bundle: PreKeyBundleRecord, id: u64, public: Vec<u8>, signature: Vec<u8>) -> PreKeyBundleRecord fails { SignalProtocolError } {
+    if id >= KYBER_PRE_KEY_ID_LIMIT.to_u64() {
+        fail SignalProtocolError.InvalidArgument("kyber prekey id")
+    }
+    if public.len() != KYBER_PUBLIC_KEY_SIZE {
+        fail SignalProtocolError.InvalidArgument("kyber public key length")
+    }
+    if signature.len() != 64 {
+        fail SignalProtocolError.InvalidArgument("kyber signature length")
+    }
+    let out = bundle.clone()
+    out.kyber_id = Option.Some(id)
+    out.kyber_public = Option.Some(public.clone())
+    out.kyber_signature = Option.Some(signature.clone())
+    out
+}
+
+pub fn pre_key_bundle_without_kyber(bundle: PreKeyBundleRecord) -> PreKeyBundleRecord {
+    let out = bundle.clone()
+    out.kyber_id = Option.None
+    out.kyber_public = Option.None
+    out.kyber_signature = Option.None
+    out
+}
+
+pub fn pre_key_bundle_has_kyber(bundle: PreKeyBundleRecord) -> bool {
+    bundle.kyber_id.is_some()
+}
+
+pub fn pre_key_bundle_with_account_identity(bundle: PreKeyBundleRecord, identity: Vec<u8>) -> PreKeyBundleRecord {
+    let out = bundle.clone()
+    out.account_identity = Option.Some(identity.clone())
+    out
+}
+
+pub fn pre_key_bundle_set_identity_snapshot(bundle: PreKeyBundleRecord, snapshot: Option<Vec<u8>>) -> PreKeyBundleRecord {
+    let out = bundle.clone()
+    out.identity_snapshot = Option.Some(snapshot.clone())
+    out
+}
+
+pub enum PreKeyBundleError {
+    ExpectedBytes,
+    Server(str),
+    InvalidRegistrationLength,
+    InvalidIdentityLength(u64),
+    MissingSignedPreKey,
+    MissingAccountIdentity,
+    InvalidDeviceIdentity(str),
+    MissingDeviceIdentity,
+    MissingPreKeyValue,
+    InvalidPreKeyLength,
+    MissingSignedPreKeyFields,
+    MissingSignature,
+    InvalidSignatureLength,
+    Signal(SignalProtocolError),
+    Curve(str),
+    Decode(str),
+}
+
+pub fn PreKeyBundleError.code(e: PreKeyBundleError) -> str {
+    match e {
+        PreKeyBundleError.ExpectedBytes => "ExpectedBytes",
+        PreKeyBundleError.Server(_) => "Server",
+        PreKeyBundleError.InvalidRegistrationLength => "InvalidRegistrationLength",
+        PreKeyBundleError.InvalidIdentityLength(_) => "InvalidIdentityLength",
+        PreKeyBundleError.MissingSignedPreKey => "MissingSignedPreKey",
+        PreKeyBundleError.MissingAccountIdentity => "MissingAccountIdentity",
+        PreKeyBundleError.InvalidDeviceIdentity(_) => "InvalidDeviceIdentity",
+        PreKeyBundleError.MissingDeviceIdentity => "MissingDeviceIdentity",
+        PreKeyBundleError.MissingPreKeyValue => "MissingPreKeyValue",
+        PreKeyBundleError.InvalidPreKeyLength => "InvalidPreKeyLength",
+        PreKeyBundleError.MissingSignedPreKeyFields => "MissingSignedPreKeyFields",
+        PreKeyBundleError.MissingSignature => "MissingSignature",
+        PreKeyBundleError.InvalidSignatureLength => "InvalidSignatureLength",
+        PreKeyBundleError.Signal(_) => "Signal",
+        PreKeyBundleError.Curve(_) => "Curve",
+        PreKeyBundleError.Decode(_) => "Decode",
+    }
+}
+
+pub fn PreKeyBundleError.message(e: PreKeyBundleError) -> str {
+    match e {
+        PreKeyBundleError.ExpectedBytes => "Expected bytes in node content",
+        PreKeyBundleError.Server(detail) => "Error getting prekeys: ${detail}",
+        PreKeyBundleError.InvalidRegistrationLength => "Invalid registration ID length",
+        PreKeyBundleError.InvalidIdentityLength(len) => "Invalid identity key length: got ${len}, expected 32",
+        PreKeyBundleError.MissingSignedPreKey => "Missing signed prekey",
+        PreKeyBundleError.MissingAccountIdentity => "companion ADV account identity unavailable",
+        PreKeyBundleError.InvalidDeviceIdentity(jid) => "device-identity ADV validation failed for companion ${jid}",
+        PreKeyBundleError.MissingDeviceIdentity => "companion prekey bundle omits device identity",
+        PreKeyBundleError.MissingPreKeyValue => "Missing pre-key value",
+        PreKeyBundleError.InvalidPreKeyLength => "Invalid pre-key value length",
+        PreKeyBundleError.MissingSignedPreKeyFields => "Signed pre-key is missing ID or value",
+        PreKeyBundleError.MissingSignature => "Missing signed pre-key signature",
+        PreKeyBundleError.InvalidSignatureLength => "Invalid signature length",
+        PreKeyBundleError.Signal(inner) => SignalProtocolError.message(inner),
+        PreKeyBundleError.Curve(detail) => detail.clone(),
+        PreKeyBundleError.Decode(detail) => detail.clone(),
+    }
+}
+
+pub enum PreKeyFetchError {
+    MissingPreKeyList,
+}
+
+pub fn PreKeyFetchError.code(e: PreKeyFetchError) -> str {
+    match e {
+        PreKeyFetchError.MissingPreKeyList => "MissingPreKeyList",
+    }
+}
+
+pub fn PreKeyFetchError.message(e: PreKeyFetchError) -> str {
+    match e {
+        PreKeyFetchError.MissingPreKeyList => "<list> not found in pre-key response",
+    }
+}
+
+pub fn companion_identity_bytes(node: StanzaNode) -> Option<Vec<u8>> {
+    let keys = match prekey_child_node(node.clone(), "keys") {
+        Option.Some(child) => child,
+        Option.None => node.clone(),
+    }
+    match prekey_child_bytes(node, "device-identity") {
+        Option.Some(bytes) => Option.Some(bytes),
+        Option.None => prekey_child_bytes(keys, "device-identity"),
+    }
+}
+
+priv fn prekey_hex_id(bytes: Vec<u8>) -> Option<u64> {
+    // Trim ASCII whitespace, then parse hex as u32; empty or
+    // unparseable is absent.
+    let start: u64 = 0
+    let end = bytes.len()
+    while start < end && (bytes[start] == 32 || bytes[start] == 9 || bytes[start] == 10 || bytes[start] == 13) {
+        start += 1
+    }
+    while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9 || bytes[end - 1] == 10 || bytes[end - 1] == 13) {
+        end -= 1
+    }
+    if start >= end {
+        return Option.None
+    }
+    let value: u64 = 0
+    for i in start..end {
+        let c = bytes[i]
+        let digit: u64 = if c >= 48 && c <= 57 {
+            (c - 48).to_u64()
+        } else if c >= 97 && c <= 102 {
+            (c - 97).to_u64() + 10
+        } else if c >= 65 && c <= 70 {
+            (c - 65).to_u64() + 10
+        } else {
+            return Option.None
+        }
+        value = value * 16 + digit
+        if value > 4294967295 {
+            return Option.None
+        }
+    }
+    Option.Some(value)
+}
+
+// One <key>/<skey> id+value pair: absent id means no prekey, a
+// present id with a missing or wrong-length value is an error.
+priv fn node_to_pre_key(node: StanzaNode) -> Option<(u64, Vec<u8>)> fails { PreKeyBundleError } {
+    let id: Option<u64> = match prekey_child_bytes(node.clone(), "id") {
+        Option.Some(bytes) => if bytes.is_empty() {
+            Option.None
+        } else if bytes.len() == 3 {
+            prekey_id_from_3bytes(bytes)
+        } else {
+            prekey_hex_id(bytes)
+        },
+        Option.None => Option.None,
+    }
+    let key_id = match id {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let value = match prekey_child_bytes(node, "value") {
+        Option.Some(bytes) => bytes,
+        Option.None => fail PreKeyBundleError.MissingPreKeyValue,
+    }
+    if value.len() != 32 {
+        fail PreKeyBundleError.InvalidPreKeyLength
+    }
+    Option.Some((key_id, value.clone()))
+}
+
+priv fn node_to_signed_pre_key(node: StanzaNode) -> (u64, Vec<u8>, Vec<u8>) fails { PreKeyBundleError } {
+    let pair = match node_to_pre_key(node.clone())? {
+        Option.Some(found) => found,
+        Option.None => fail PreKeyBundleError.MissingSignedPreKeyFields,
+    }
+    let signature = match prekey_child_bytes(node, "signature") {
+        Option.Some(bytes) => bytes,
+        Option.None => fail PreKeyBundleError.MissingSignature,
+    }
+    if signature.len() != 64 {
+        fail PreKeyBundleError.InvalidSignatureLength
+    }
+    (pair.0, pair.1.clone(), signature.clone())
+}
+
+// Parse one <user> bundle node. The ADV outcome and the
+// account_signature_key extracted from the device-identity blob
+// are explicit inputs; account_identity is the caller's fallback.
+pub fn node_to_pre_key_bundle(jid: Jid, node: StanzaNode, account_identity: Option<Vec<u8>>, adv: Option<AdvValidation>, adv_account_key: Option<Vec<u8>>) -> PreKeyBundleRecord fails { PreKeyBundleError } {
+    match prekey_child_node(node.clone(), "error") {
+        Option.Some(error_node) => fail PreKeyBundleError.Server(stanza_render(error_node)),
+        Option.None => {},
+    }
+    let registration_bytes = match prekey_child_bytes(node.clone(), "registration") {
+        Option.Some(bytes) => bytes,
+        Option.None => fail PreKeyBundleError.ExpectedBytes,
+    }
+    if registration_bytes.len() != 4 {
+        fail PreKeyBundleError.InvalidRegistrationLength
+    }
+    let registration_id = registration_bytes[0].to_u64() << 24
+        | registration_bytes[1].to_u64() << 16
+        | registration_bytes[2].to_u64() << 8
+        | registration_bytes[3].to_u64()
+    let keys = match prekey_child_node(node.clone(), "keys") {
+        Option.Some(child) => child,
+        Option.None => node.clone(),
+    }
+    let identity = match prekey_child_bytes(keys.clone(), "identity") {
+        Option.Some(bytes) => bytes,
+        Option.None => fail PreKeyBundleError.ExpectedBytes,
+    }
+    if identity.len() != 32 {
+        fail PreKeyBundleError.InvalidIdentityLength(identity.len())
+    }
+    let pre_key_id: Option<u64> = Option.None
+    let pre_key_public: Option<Vec<u8>> = Option.None
+    match prekey_child_node(keys.clone(), "key") {
+        Option.Some(key_node) => match node_to_pre_key(key_node)? {
+            Option.Some(pair) => {
+                pre_key_id = Option.Some(pair.0)
+                pre_key_public = Option.Some(pair.1.clone())
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    let signed_node = match prekey_child_node(keys.clone(), "skey") {
+        Option.Some(child) => child,
+        Option.None => fail PreKeyBundleError.MissingSignedPreKey,
+    }
+    let signed = node_to_signed_pre_key(signed_node)?
+    let bundle = try {
+        pre_key_bundle_new(
+            registration_id, jid.device.to_u64(), pre_key_id, pre_key_public,
+            signed.0, signed.1.clone(), signed.2.clone(), identity.clone())?
+    } catch {
+        e => fail PreKeyBundleError.Signal(e),
+    }
+    let kyber = match kyber_from_bundle_node(keys) {
+        Option.Some(found) => Option.Some(found),
+        Option.None => kyber_from_bundle_node(node.clone()),
+    }
+    match kyber {
+        Option.Some(record) => {
+            bundle = try {
+                pre_key_bundle_with_kyber(bundle, record.id, record.public.clone(), record.signature.clone())?
+            } catch {
+                e => fail PreKeyBundleError.Signal(e),
+            }
+        },
+        Option.None => {},
+    }
+    if jid.device != 0 {
+        match companion_identity_bytes(node) {
+            Option.None => fail PreKeyBundleError.MissingDeviceIdentity,
+            Option.Some(_) => match adv {
+                Option.Some(AdvValidation.Valid) => {
+                    let key: Option<Vec<u8>> = match account_identity {
+                        Option.Some(bytes) => Option.Some(bytes.clone()),
+                        Option.None => match adv_account_key {
+                            Option.Some(bytes) => if bytes.is_empty() {
+                                Option.None
+                            } else {
+                                Option.Some(bytes.clone())
+                            },
+                            Option.None => Option.None,
+                        },
+                    }
+                    match key {
+                        Option.None => fail PreKeyBundleError.MissingAccountIdentity,
+                        Option.Some(bytes) => {
+                            if bytes.len() != 32 {
+                                fail PreKeyBundleError.Curve("invalid Curve25519 key encoding")
+                            }
+                            bundle = pre_key_bundle_with_account_identity(bundle, bytes)
+                        },
+                    }
+                },
+                Option.Some(AdvValidation.Invalid) => fail PreKeyBundleError.InvalidDeviceIdentity(jid.render()),
+                _ => fail PreKeyBundleError.MissingAccountIdentity,
+            },
+        }
+    }
+    bundle
+}
+
+// A device-0 PN/LID jid whose user still carries ":device" splits
+// into user and device; anything else is unchanged.
+pub fn normalize_prekey_jid(jid: Jid) -> Jid {
+    if jid.device != 0 || (jid.server != Server.Pn && jid.server != Server.Lid) {
+        return jid.clone()
+    }
+    let colon: Option<u64> = Option.None
+    for i in 0..jid.user.len() {
+        if jid.user.byte(i) == 58 && colon.is_none() {
+            colon = Option.Some(i)
+        }
+    }
+    match colon {
+        Option.None => jid.clone(),
+        Option.Some(at) => {
+            let device_part = jid.user[at + 1..jid.user.len()]
+            if device_part.is_empty() {
+                return jid.clone()
+            }
+            let device: u64 = 0
+            for i in 0..device_part.len() {
+                let c = device_part.byte(i)
+                if c < 48 || c > 57 {
+                    return jid.clone()
+                }
+                device = device * 10 + (c - 48).to_u64()
+                if device > 65535 {
+                    return jid.clone()
+                }
+            }
+            make_jid(jid.user[0..at].clone(), jid.server, jid.agent, device.to_u16(), jid.integrator)
+        },
+    }
+}
+
+pub struct PreKeyFetchInputs {
+    pub account_identities: Vec<(Jid, Vec<u8>)>,
+    pub verified_primaries: Vec<Jid>,
+    pub adv_outcomes: Vec<(Jid, AdvValidation)>,
+    pub adv_account_keys: Vec<(Jid, Vec<u8>)>,
+}
+
+pub fn prekey_fetch_inputs_empty() -> PreKeyFetchInputs {
+    PreKeyFetchInputs {
+        account_identities: [],
+        verified_primaries: [],
+        adv_outcomes: [],
+        adv_account_keys: [],
+    }
+}
+
+pub struct BundleFetchOutcome {
+    pub bundles: Vec<(Jid, PreKeyBundleRecord)>,
+    pub rejected: Vec<RejectedDevice>,
+}
+
+priv fn prekey_lookup_bytes(entries: Vec<(Jid, Vec<u8>)>, jid: Jid) -> Option<Vec<u8>> {
+    for entry in entries {
+        if jid_eq(entry.0.clone(), jid.clone()) {
+            return Option.Some(entry.1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn prekey_lookup_adv(entries: Vec<(Jid, AdvValidation)>, jid: Jid) -> Option<AdvValidation> {
+    for entry in entries {
+        if jid_eq(entry.0.clone(), jid.clone()) {
+            return Option.Some(entry.1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn prekey_parse_u64(s: str) -> Option<u64> {
+    if s.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        if value > 1844674407370955161 {
+            return Option.None
+        }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    Option.Some(value)
+}
+
+// Parse a prekey-fetch response into bundles and named rejections.
+// Malformed bundles are skipped; a rejected device answers with an
+// <error> in place of key material and its code is narrowed, not
+// truncated, to u16.
+pub fn parse_prekeys_response(response: StanzaNode, inputs: PreKeyFetchInputs) -> BundleFetchOutcome fails { PreKeyFetchError } {
+    let list = match prekey_child_node(response, "list") {
+        Option.Some(child) => child,
+        Option.None => fail PreKeyFetchError.MissingPreKeyList,
+    }
+    let children = stanza_children(list)
+    // Authenticate primaries first so trimmed companion
+    // certificates can use the same first-contact identity.
+    let primary_identities: Vec<(Jid, Vec<u8>)> = []
+    for user in children {
+        let named: Option<Jid> = match stanza_attr(user.clone(), "jid") {
+            Option.Some(value) => try {
+                Option.Some(parse_jid(value)?)
+            } catch {
+                _ => Option.None,
+            },
+            Option.None => Option.None,
+        }
+        let jid = match named {
+            Option.Some(found) => found,
+            Option.None => continue,
+        }
+        if jid.device != 0 {
+            continue
+        }
+        let has_colon = false
+        for i in 0..jid.user.len() {
+            if jid.user.byte(i) == 58 {
+                has_colon = true
+            }
+        }
+        if has_colon {
+            continue
+        }
+        let verified = false
+        for primary in inputs.verified_primaries {
+            if jid_eq(primary.clone(), jid.clone()) {
+                verified = true
+            }
+        }
+        if !verified {
+            continue
+        }
+        let bundle: Option<PreKeyBundleRecord> = try {
+            Option.Some(node_to_pre_key_bundle(
+                jid.clone(), user.clone(), Option.None, Option.None, Option.None)?)
+        } catch {
+            _ => Option.None,
+        }
+        match bundle {
+            Option.Some(found) => primary_identities.push((jid.clone(), found.identity_key.clone())),
+            Option.None => {},
+        }
+    }
+    let bundles: Vec<(Jid, PreKeyBundleRecord)> = []
+    let rejected: Vec<RejectedDevice> = []
+    for user in children {
+        if user.tag != "user" {
+            continue
+        }
+        let named: Option<Jid> = match stanza_attr(user.clone(), "jid") {
+            Option.Some(value) => try {
+                Option.Some(parse_jid(value)?)
+            } catch {
+                _ => Option.None,
+            },
+            Option.None => Option.None,
+        }
+        let raw_jid = match named {
+            Option.Some(found) => found,
+            Option.None => continue,
+        }
+        let jid = normalize_prekey_jid(raw_jid)
+        match prekey_child_node(user.clone(), "error") {
+            Option.Some(error_node) => {
+                match stanza_attr(error_node, "code") {
+                    Option.Some(value) => match prekey_parse_u64(value) {
+                        Option.Some(code) => if code <= 65535 {
+                            rejected.push(RejectedDevice { jid: jid.clone(), code })
+                        },
+                        Option.None => {},
+                    },
+                    Option.None => {},
+                }
+                continue
+            },
+            Option.None => {},
+        }
+        let account_identity = match prekey_lookup_bytes(inputs.account_identities.clone(), jid.clone()) {
+            Option.Some(bytes) => Option.Some(bytes),
+            Option.None => prekey_lookup_bytes(primary_identities.clone(), adv_account_jid(jid.clone())),
+        }
+        let bundle: Option<PreKeyBundleRecord> = try {
+            Option.Some(node_to_pre_key_bundle(
+                jid.clone(), user.clone(), account_identity,
+                prekey_lookup_adv(inputs.adv_outcomes.clone(), jid.clone()),
+                prekey_lookup_bytes(inputs.adv_account_keys.clone(), jid.clone()))?)
+        } catch {
+            _ => Option.None,
+        }
+        match bundle {
+            Option.Some(found) => {
+                let replaced = false
+                for i in 0..bundles.len() {
+                    if jid_eq(bundles[i].0.clone(), jid.clone()) {
+                        bundles[i] = (jid.clone(), found.clone())
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    bundles.push((jid.clone(), found.clone()))
+                }
+            },
+            Option.None => {},
+        }
+    }
+    BundleFetchOutcome { bundles, rejected }
+}

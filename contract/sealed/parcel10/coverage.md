@@ -154,3 +154,87 @@ typestate payloads are opaque `u64`/`Vec<u8>` models; HTTP headers
 are an ordered list where the oracle uses a map (replacement by
 exact name); upload progress JSON extraction reads the three
 string fields only.
+
+## Slice 10h covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/libsignal/src/protocol/operations.rs` | P: process-bundle, pairwise encrypt, decrypt dispatch/owned, signal and prekey decrypt, sender-key distribution, group encrypt/decrypt as admission and selection plans over explicit state and engine outcomes, plus the `SignalCipher` service effect with a scripted memory layer. Engine cryptography stays parcels 3 and 6. |
+| `wacore/libsignal/src/protocol/messages.rs`, `error.rs`, `protocol.rs` | P: ciphertext types, serialized version/trailer validation over explicit decode outcomes, error taxonomy and messages, engine-error mapping, identity change, direction, PQ-ratchet and reservation constants. Wire view decode stays parcel 3. |
+| `wacore/src/send/encrypt.rs` | P: encrypt-one enc-type classification and group entry expectation. Fan-out preparation landed in slice 10e. |
+| `wacore/src/prekeys.rs` | P: bundle digests (SHA-1 and PQ SHA-256), prekey-record public-key extraction, fetch/upload node building, fetch-response parse with rejected devices, `:device` normalization, primary identity pre-pass and companion device-identity requirement. Signed-prekey signature verification and ADV certificate validation are explicit outcomes; the account key extracted from the blob is an explicit input. |
+| `wacore/libsignal/src/protocol/records.rs` bundle | P: bundle record validation, Kyber attach/without, account identity, identity snapshot. |
+| `wacore/src/iq/prekeys.rs` Kyber node | P: Kyber node build/parse and `<pqkey>`/`<pq>` bundle lookup. IQ specs landed in parcel 8. |
+| `wacore/src/reporting_token.rs` | C over encoded message bytes: whitelist tree, HKDF info/key, extraction with stable order and recursion limit, should-include over the proto field-presence model, token calculate/generate, reporting node, context splice, secret extraction. Live secret generation needs `std.sys.Random`; the explicit form takes a fallback secret. |
+| `wacore/src/messages.rs` padding | P: pad/unpad with version-3 bypass, encode-and-pad over pre-encoded content, SKDM wrapper, context splice padding, DM recipient/own-device pair, own-device wire framing. Typed proto encode/decode stays out. |
+
+Slice 10h divergences: engine, signature-verification and ADV
+outcomes are explicit inputs where the oracle calls parcels 3/6 and
+the ADV validator; bundles and rejected devices keep input order
+where the oracle collects a hash map (duplicate bundle JIDs replace
+in place); the memory cipher layer replays scripted outcomes and
+records calls; plaintext dispatch returns a route name where the
+oracle has no plaintext ciphertext variant; reporting secret
+extraction merges repeated context fields over encoded bytes where
+the oracle reads the decoded proto.
+
+## Slice 10i covered
+
+| Oracle file | Status |
+|---|---|
+| `wacore/src/usync.rs`, `src/client/device_registry.rs` pure decisions | P: usync device-list projection over the stanza node model (grouped lists with phash and key-index bytes, flat device JIDs, hosted bit, require-complete error), LID mapping projection, user lookup keys (LID/PN/unknown/PN-only, canonical key, signal namespaces), chunk resolution against explicit LID-PN mappings, device-list containment and identity alias, cleanup merge/union and record equality, signed-timestamp migration preference, successful positions, group device normalization for LID/PN addressing modes, and the send-context resolver as a service effect with a memory layer. Registry storage, memoization, guards, topology and client orchestration stay out. |
+| `wacore/src/messages.rs` plaintext decode, `waproto/src/whatsapp.proto` Message schema | P: padding removal with the oracle error taxonomy, protobuf wire reading (varint, tag, length-delimited, fixed, group skipping, unknown fields, recursion bound, wire-type validation, packed uint32), and Message decode into the slice 10e field-presence model: field names by number, FutureProof/DeviceSent/Comment wrappers decoded recursively, extracted scalars classification reads, and classification integration (stanza/media type, hide rule). Typed decode of every submessage stays parcel 4. |
+| `wacore/src/adv.rs`, `wacore/src/mobile/primary/identity.rs` | C for the pure core: account/device/key-index signature prefixes and messages, ADV protobuf encode/decode, `validate_adv_with_identity_key` (Valid/Invalid/NoAccountKey, hosted prefixes, trusted-key pinning, empty in-blob key), key-index list decode and verification (ordinary, hosted, typed), device filtering by key index, effective account type and account-type change predicates, building signed companion identity and signed key-index list with explicit signing randomness, companion proof verification, and primary self-identity validation under both profiles. XEdDSA sign/verify over the parcel 3 curve model; X25519 and AES-GCM from Blood std. |
+| `wacore/src/mobile/primary/pair_code.rs`, `exchange.rs`, `wacore/src/pair_code.rs` utilities | C for the pure core: pair-code PBKDF2-HMAC-SHA256 derivation, AES-256-CTR ephemeral wrap/unwrap, primary hello preparation (code normalization, companion ephemeral DH with low-order rejection), bundle completion (HKDF bundle key, AES-256-GCM open, identity binding, ADV secret derivation), companion-side bundle sealing, and acknowledged-companion proof exchange decisions (reference/device binding, primary identity pinning, target selection, ambiguity, rejection, malformed and size-budget outcomes over explicit prekey-response records). IQ stanza building stays parcel 8; entropy, salt and IV are explicit inputs. |
+| `wacore/src/mobile/registration_wire/envelope.rs` | C: ephemeral X25519 registration envelope seal with form-limit, invalid server key and all-zero agreement rejection, zero-nonce AES-256-GCM under the raw shared secret, URL-safe padded base64 wire form, plus inverse open/decode helpers for hosts. HTTP transport and body attestation stay out. |
+
+Slice 10i divergences: proto decode lands in the slice 10e
+field-presence model with classification scalars, not full typed
+decode of every submessage (parcel 4 owns the typed schema); device
+resolution is pure decisions over explicit mappings, records and
+response records, with registry storage, memoization, guards and
+orchestration host-side; chunk resolution returns chunk order where
+the oracle collects a hash set; companion proof response parsing
+takes explicit prekey-response records (IQ stanza building stays
+parcel 8 and bundle parsing is not duplicated); signing randomness,
+pair-code salt/IV and envelope secret are explicit inputs, with live
+Random forms only where implemented; registration envelope
+open/decode are inverse host helpers where the oracle surface only
+seals; pair-code unwrap of a wrong-length blob maps to
+`Authentication` instead of exposing the oracle
+`PairCodeError::InvalidWrappedData` taxonomy; the primary hello
+normalized code is recomputed from the input because the existing
+pairing-code model's normalized form is private; the ADV builder
+produces regular E2EE/omitted types while hosted prefixes live in
+validation and message construction; envelope and exchange secrets
+are values, not linear consumed types, so callers must not reuse
+ephemeral material. No real HTTP, socket, timer, task, registry or
+transport behavior is modeled.
+
+Slice 10i out, declared: libsignal cipher operations, prekey bundle
+processing, reporting tokens, plaintext padding generation, response
+JSON parsing, typed history-sync decode, real HTTP transport,
+mediaconn refresh, signal-cache checkout and eviction, and client
+orchestration.
+
+## Slice 10j covered
+
+| Oracle file | Status |
+|---|---|
+| `mobile/registration_wire/response.rs` | C: size limit, unique top-level keys, status/reason/login extraction, challenge decode, wait keys, retry_after, delivery hints, blocked screen, unknown retention, endpoint decision over the parsed model. JSON value parsing is a pure Blood model with serde_json value semantics (sorted object keys, nested duplicates last-wins, surrogate pairs, strict numbers, depth limit). |
+| `src/upload.rs` response parsing | C: raw upload response (serde struct semantics, duplicate known field fails, unknown ignored) and progress JSON (status gate, resume complete/offset with Rust u64 parsing, every failure is NotFound). HTTP transport stays out. |
+| `history_sync.rs` typed decode | P: HistorySync, Conversation (all scalar/string/bytes fields), HistorySyncMsg framing, Pushname, PhoneNumberToLIDMapping, CallLogRecord with participants, enum name tables with unknown values retained numerically, compressed entry over the existing inflate, stream split/drain with lenient per-conversation skip and strict remainder, unread-conversation remainder error. Nested message payloads (WebMessageInfo, protocol messages, ephemeral settings, thread additions, call guest info) stay opaque bytes/counts; visitor sink and message-secret extraction stay out. |
+| `src/mediaconn.rs` refresh | P: cached model with auth-redacting debug, effective TTL and expiry over explicit milliseconds, invalidate fencing, single-flight claim/join, leader recheck, fetch sequence publication guard, finish/drop lease, waiter outcome and takeover, failure classification and shared-attempt rebuild, source service effect with memory layer. IQ fetch, timers and client orchestration stay out. |
+| `wacore/src/store/signal_cache.rs` checkout/eviction | P: session entry states, checkout token allocation (wrapping, never zero, busy allocates), wire snapshot retention, eviction candidate selection and byte-cache eviction, put/delete/clear/discard, loaded install/peek, restore/cancel validation with pending-restore drain, cold checkout decision, backend service effect with memory layer. Identity journal, chaos, flush (slice 10g) and real store I/O stay out. |
+
+Slice 10j divergences: JSON numbers keep raw text and convert only
+integer forms (fraction/exponent and -0 never convert, matching
+serde_json as_i64/as_u64); the JSON depth limit is a declared model
+bound where serde_json recurses; nested history payloads are opaque
+where the oracle decodes typed protos; mediaconn flight identity is
+an explicit id and waiter counts are explicit where the oracle uses
+shared futures; signal entry iteration is input order where the
+oracle iterates hash maps; the mediaconn refresh runner collapses a
+fetch failure to the shared-attempt class without the original
+message; lock availability and timestamps are explicit inputs where
+the oracle reads mutexes and clocks.

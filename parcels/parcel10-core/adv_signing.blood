@@ -1,0 +1,237 @@
+namespace parcel10_core
+
+// Primary-side ADV signing and proof verification; ADV models and
+// validation live in adv_identity.blood.
+
+// Primary-side signing. Randomness is explicit per signature.
+pub struct SignedCompanionIdentity {
+    pub device_identity: Vec<u8>,
+    pub key_index_list: Vec<u8>,
+}
+
+priv fn primary_params_encryption_type(
+    params: PrimaryIdentityParameters)
+    -> Option<AdvEncryptionType> {
+    if params.default_encoding == AdvDefaultEncoding.Explicit {
+        Option.Some(AdvEncryptionType.E2ee)
+    } else {
+        Option.None
+    }
+}
+
+priv fn validate_curve_pair(pair: CurveKeyPair) -> ()
+    fails { PrimaryLinkError } {
+    if !curve_key_pair_matches(pair) {
+        fail PrimaryLinkError.InvalidInput(
+            "identity key-pair mismatch")
+    }
+}
+
+pub fn build_signed_key_index_list(
+    primary: CurveKeyPair, params: PrimaryIdentityParameters,
+    randomness: [u8; 64]) -> Vec<u8> fails { PrimaryLinkError } {
+    primary_identity_parameters_validate(params.clone())?
+    validate_curve_pair(primary)?
+    let details = adv_key_index_list_encode(AdvKeyIndexList {
+        raw_id: Option.Some(params.raw_id),
+        timestamp: Option.Some(params.timestamp_seconds),
+        current_index: Option.Some(params.key_index),
+        valid_indexes: params.valid_indexes.clone(),
+        account_type: primary_params_encryption_type(params.clone()),
+    })
+    let message = adv_key_index_signature_message(details.clone())
+    let signature = xeddsa_sign(primary.secret, message, randomness)
+    adv_signed_key_index_list_encode(AdvSignedKeyIndexList {
+        details: Option.Some(details),
+        account_signature: Option.Some(signature.to_vec()),
+        account_signature_key: Option.None,
+    })
+}
+
+pub fn build_signed_companion_identity(
+    primary: CurveKeyPair, companion_identity: [u8; 32],
+    adv_secret: [u8; 32], params: PrimaryIdentityParameters,
+    randomness: [u8; 64], key_index_randomness: [u8; 64])
+    -> SignedCompanionIdentity fails { PrimaryLinkError } {
+    primary_identity_parameters_validate(params.clone())?
+    validate_curve_pair(primary)?
+    if params.key_index == 0
+        || !params.valid_indexes.contains(params.key_index) {
+        fail PrimaryLinkError.InvalidInput("companion key index")
+    }
+    let agreement = try {
+        curve_agreement(primary.secret, companion_identity)?
+    } catch {
+        _ => fail PrimaryLinkError.Authentication
+    }
+    let _ = agreement
+    let encryption_type = primary_params_encryption_type(params.clone())
+    let details = adv_device_identity_encode(AdvDeviceIdentity {
+        raw_id: Option.Some(params.raw_id),
+        timestamp: Option.Some(params.timestamp_seconds),
+        key_index: Option.Some(params.key_index),
+        account_type: encryption_type,
+        device_type: encryption_type,
+    })
+    let message = adv_account_signature_message(
+        details.clone(), companion_identity, encryption_type)
+    let signature = xeddsa_sign(primary.secret, message, randomness)
+    let encoded = adv_signed_device_identity_encode(
+        AdvSignedDeviceIdentity {
+            details: Option.Some(details),
+            account_signature_key: Option.Some(
+                primary.public.to_vec()),
+            account_signature: Option.Some(signature.to_vec()),
+            device_signature: Option.None,
+        })
+    let wrapped = adv_signed_device_identity_hmac_encode(
+        AdvSignedDeviceIdentityHmac {
+            details: Option.Some(encoded.clone()),
+            hmac: Option.Some(hmac_sha256_two_part(
+                adv_secret, encoded, []).to_vec()),
+            account_type: encryption_type,
+        })
+    SignedCompanionIdentity {
+        device_identity: wrapped,
+        key_index_list: build_signed_key_index_list(
+            primary, params, key_index_randomness)?,
+    }
+}
+
+priv fn primary_protobuf_error(detail: str) -> PrimaryLinkError {
+    PrimaryLinkError.Protobuf(detail.clone())
+}
+
+// Authenticate the exact issued details and both identity
+// signatures before recording link confirmation.
+pub fn verify_companion_proof(
+    issued: SignedCompanionIdentity, proof: Vec<u8>,
+    companion_identity: [u8; 32], own_accounts: Vec<Jid>,
+    companion_jid: Jid) -> () fails { PrimaryLinkError } {
+    if proof.len() > 16384 || companion_jid.device == 0
+        || companion_jid.is_hosted() {
+        fail PrimaryLinkError.InvalidInput("companion proof")
+    }
+    validate_primary_companion(companion_jid.clone(),
+                               own_accounts.clone())?
+    let envelope = try {
+        adv_signed_device_identity_hmac_decode(
+            issued.device_identity.clone())?
+    } catch {
+        e => fail primary_protobuf_error(e.code())
+    }
+    let issued_details = match envelope.details {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    let signed = try {
+        adv_signed_device_identity_decode(issued_details)?
+    } catch {
+        e => fail primary_protobuf_error(e.code())
+    }
+    let candidate = try {
+        adv_signed_device_identity_decode(proof.clone())?
+    } catch {
+        e => fail primary_protobuf_error(e.code())
+    }
+    let expected_details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    let supplied_details = match candidate.details {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    if !curve_ct_eq(expected_details, supplied_details) {
+        fail PrimaryLinkError.Authentication
+    }
+    let account = match signed.account_signature_key {
+        Option.Some(value) => try {
+            curve_bytes32(value.clone())?
+        } catch {
+            _ => fail PrimaryLinkError.Authentication
+        },
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    if validate_adv_with_identity_key(
+        proof, companion_identity, Option.Some(account),
+        companion_jid) != AdvValidation.Valid {
+        fail PrimaryLinkError.Authentication
+    }
+}
+
+pub fn validate_primary_account_identity(
+    bytes: Vec<u8>, primary_identity: [u8; 32], own_account: Jid)
+    -> AdvSignedDeviceIdentity fails { PrimaryLinkError } {
+    validate_primary_account_identity_with_profile(
+        bytes, primary_identity, own_account,
+        PrimarySelfIdentityProfile.RequireDeviceSignature)?
+}
+
+pub fn validate_primary_account_identity_with_profile(
+    bytes: Vec<u8>, primary_identity: [u8; 32], own_account: Jid,
+    profile: PrimarySelfIdentityProfile)
+    -> AdvSignedDeviceIdentity fails { PrimaryLinkError } {
+    validate_primary_accounts([own_account.clone()])?
+    if bytes.is_empty() || bytes.len() > 16384 {
+        fail PrimaryLinkError.Authentication
+    }
+    let signed = try {
+        adv_signed_device_identity_decode(bytes.clone())?
+    } catch {
+        e => fail primary_protobuf_error(e.code())
+    }
+    let details = match signed.details {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    let decoded = try {
+        adv_device_identity_decode(details.clone())?
+    } catch {
+        e => fail primary_protobuf_error(e.code())
+    }
+    let account_type_bad = match decoded.account_type {
+        Option.Some(value) => value != AdvEncryptionType.E2ee,
+        Option.None => false,
+    }
+    let device_type_bad = match decoded.device_type {
+        Option.Some(value) => value != AdvEncryptionType.E2ee,
+        Option.None => false,
+    }
+    let key_matches = match signed.account_signature_key {
+        Option.Some(key) =>
+            curve_ct_eq(key.clone(), primary_identity.to_vec()),
+        Option.None => false,
+    }
+    if decoded.key_index != Option.Some(0) || account_type_bad
+        || device_type_bad || !key_matches {
+        fail PrimaryLinkError.Authentication
+    }
+    let has_device_signature = match signed.device_signature {
+        Option.Some(signature) => !signature.is_empty(),
+        Option.None => false,
+    }
+    if has_device_signature
+        || profile
+            == PrimarySelfIdentityProfile.RequireDeviceSignature {
+        if validate_adv_with_identity_key(
+            bytes, primary_identity, Option.Some(primary_identity),
+            own_account) != AdvValidation.Valid {
+            fail PrimaryLinkError.Authentication
+        }
+        return signed
+    }
+    let signature = match signed.account_signature {
+        Option.Some(value) => value.clone(),
+        Option.None => fail PrimaryLinkError.Authentication,
+    }
+    if signature.len() != 64 {
+        fail PrimaryLinkError.Authentication
+    }
+    let message = adv_account_signature_message(
+        details, primary_identity, decoded.device_type)
+    if !xeddsa_verify(primary_identity, message, signature) {
+        fail PrimaryLinkError.Authentication
+    }
+    signed
+}

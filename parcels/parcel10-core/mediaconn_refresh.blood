@@ -1,0 +1,545 @@
+namespace parcel10_core
+
+// Mediaconn refresh pure model: cache expiry, invalidation
+// fencing, single-flight claim/join, fetch publication guard and
+// failure-class rebuild over explicit monotonic milliseconds.
+// The mediaconn IQ stays parcel 8; transport and client
+// orchestration stay out.
+
+pub struct MediaConnModel {
+    pub auth: str,
+    pub ttl: u64,
+    pub auth_ttl: Option<u64>,
+    pub hosts: Vec<MediaHost>,
+    pub fetched_at_ms: u64,
+}
+
+pub fn media_conn_debug(conn: MediaConnModel) -> str {
+    let hostnames: Vec<str> = []
+    for host in conn.hosts.clone() {
+        hostnames.push(host.hostname.clone())
+    }
+    let auth_ttl = match conn.auth_ttl {
+        Option.Some(value) => "Some(${value})",
+        Option.None => "None",
+    }
+    "MediaConn { auth: \"<redacted>\", ttl: ${conn.ttl}, auth_ttl: ${auth_ttl}, hosts: ${hostnames.len()}, fetched_at_ms: ${conn.fetched_at_ms} }"
+}
+
+pub fn media_conn_effective_ttl(conn: MediaConnModel) -> u64 {
+    match conn.auth_ttl {
+        Option.Some(auth_ttl) => if auth_ttl < conn.ttl {
+            auth_ttl
+        } else {
+            conn.ttl
+        },
+        Option.None => conn.ttl,
+    }
+}
+
+// Expired only strictly past the earlier TTL; a clock reading
+// before the fetch saturates to zero elapsed.
+pub fn media_conn_is_expired_at(conn: MediaConnModel, now_ms: u64) -> bool {
+    let elapsed_ms = if now_ms > conn.fetched_at_ms {
+        now_ms - conn.fetched_at_ms
+    } else {
+        0
+    }
+    elapsed_ms > media_conn_effective_ttl(conn) * 1000
+}
+
+pub enum MediaConnRefreshError {
+    NotConnected,
+    TimedOut,
+    SharedAttempt(str),
+    Refused(u64, str),
+}
+
+pub fn MediaConnRefreshError.code(e: MediaConnRefreshError) -> str {
+    match e {
+        MediaConnRefreshError.NotConnected => "NotConnected",
+        MediaConnRefreshError.TimedOut => "TimedOut",
+        MediaConnRefreshError.SharedAttempt(_) => "SharedAttempt",
+        MediaConnRefreshError.Refused(_, _) => "Refused",
+    }
+}
+
+pub fn MediaConnRefreshError.message(e: MediaConnRefreshError) -> str {
+    match e {
+        MediaConnRefreshError.NotConnected => "not connected",
+        MediaConnRefreshError.TimedOut => "timed out",
+        MediaConnRefreshError.SharedAttempt(detail) => "media_conn refresh failed on a shared attempt: ${detail}",
+        MediaConnRefreshError.Refused(code, text) => "server error ${code}: ${text}",
+    }
+}
+
+pub enum MediaFailureClass {
+    TimedOut,
+    TransportGone,
+    Refused(u64, str, Option<str>, Option<u64>, str),
+    Other(str),
+}
+
+pub fn MediaFailureClass.code(class: MediaFailureClass) -> str {
+    match class {
+        MediaFailureClass.TimedOut => "TimedOut",
+        MediaFailureClass.TransportGone => "TransportGone",
+        MediaFailureClass.Refused(_, _, _, _, _) => "Refused",
+        MediaFailureClass.Other(_) => "Other",
+    }
+}
+
+// Classify a fetch failure the way a waiter rebuilds it: timeout
+// and transport-gone rebuild canonically, a server refusal keeps
+// its fields, everything else keeps only its message.
+pub fn media_failure_class_of(kind: str, code: u64, text: str,
+                              error_type: Option<str>,
+                              backoff: Option<u64>,
+                              response: str) -> MediaFailureClass {
+    if kind == "timeout" {
+        return MediaFailureClass.TimedOut
+    }
+    if kind == "transport" {
+        return MediaFailureClass.TransportGone
+    }
+    if kind == "refused" {
+        return MediaFailureClass.Refused(
+            code, text.clone(), error_type.clone(), backoff,
+            response.clone())
+    }
+    MediaFailureClass.Other(text.clone())
+}
+
+pub fn media_failure_class_error(class: MediaFailureClass)
+    -> MediaConnRefreshError {
+    match class {
+        MediaFailureClass.TimedOut => MediaConnRefreshError.TimedOut,
+        MediaFailureClass.TransportGone => MediaConnRefreshError.NotConnected,
+        MediaFailureClass.Refused(code, text, _, _, _) => MediaConnRefreshError.Refused(code, text.clone()),
+        MediaFailureClass.Other(message) => MediaConnRefreshError.SharedAttempt(message.clone()),
+    }
+}
+
+pub fn media_failure_class_is_timeout(class: MediaFailureClass) -> bool {
+    match class {
+        MediaFailureClass.TimedOut => true,
+        _ => false,
+    }
+}
+
+pub fn media_failure_class_is_transport_gone(
+    class: MediaFailureClass) -> bool {
+    match class {
+        MediaFailureClass.TransportGone => true,
+        _ => false,
+    }
+}
+
+pub enum MediaFlightOutcome {
+    Refreshed(MediaConnModel),
+    Failed(MediaFailureClass),
+}
+
+pub fn MediaFlightOutcome.code(outcome: MediaFlightOutcome) -> str {
+    match outcome {
+        MediaFlightOutcome.Refreshed(_) => "Refreshed",
+        MediaFlightOutcome.Failed(_) => "Failed",
+    }
+}
+
+pub struct MediaConnFlightModel {
+    pub id: u64,
+    pub generation: u64,
+    pub waiters: u64,
+}
+
+pub struct MediaConnRefreshState {
+    pub cached: Option<MediaConnModel>,
+    pub seq: u64,
+    pub flight: Option<MediaConnFlightModel>,
+    pub connection_generation: u64,
+}
+
+pub fn media_conn_refresh_state_new(
+    connection_generation: u64) -> MediaConnRefreshState {
+    MediaConnRefreshState {
+        cached: Option.None, seq: 0, flight: Option.None,
+        connection_generation,
+    }
+}
+
+priv fn mediaconn_check_generation(state: MediaConnRefreshState,
+                                   generation: u64) -> u64
+    fails { MediaConnRefreshError } {
+    if state.connection_generation != generation {
+        fail MediaConnRefreshError.NotConnected
+    }
+    generation
+}
+
+pub fn media_conn_cached(state: MediaConnRefreshState,
+                         now_ms: u64) -> Option<MediaConnModel> {
+    match state.cached.clone() {
+        Option.Some(conn) => if media_conn_is_expired_at(conn.clone(), now_ms) {
+            Option.None
+        } else {
+            Option.Some(conn.clone())
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Copy only the download route from a live cache entry; the
+// generation fence is checked after the read.
+pub fn media_conn_cached_download_route(
+    state: MediaConnRefreshState, generation: u64, now_ms: u64)
+    -> Option<Vec<MediaHost>> fails { MediaConnRefreshError } {
+    let route: Option<Vec<MediaHost>> = match media_conn_cached(state.clone(), now_ms) {
+        Option.Some(conn) => Option.Some(conn.hosts.clone()),
+        Option.None => Option.None,
+    }
+    let _checked = mediaconn_check_generation(state, generation)?
+    route
+}
+
+// A CDN auth rejection fences out the query already in flight,
+// but only when a cache entry was present: an empty cache was
+// already invalidated and further refusals share the replacement.
+pub fn media_conn_invalidate(
+    state: MediaConnRefreshState) -> MediaConnRefreshState {
+    let out = state.clone()
+    if out.cached.is_some() {
+        out.cached = Option.None
+        out.seq = out.seq.wrapping_add(1)
+        out.flight = Option.None
+    }
+    out
+}
+
+pub enum MediaConnClaim {
+    Leader(u64),
+    Joined(u64, u64),
+}
+
+pub fn MediaConnClaim.code(claim: MediaConnClaim) -> str {
+    match claim {
+        MediaConnClaim.Leader(_) => "Leader",
+        MediaConnClaim.Joined(_, _) => "Joined",
+    }
+}
+
+// Claim the in-flight refresh, or become its leader. A flight
+// from another generation is replaced, never joined.
+pub fn media_conn_claim(state: MediaConnRefreshState, generation: u64,
+                        flight_id: u64)
+    -> (MediaConnRefreshState, MediaConnClaim)
+    fails { MediaConnRefreshError } {
+    let _checked = mediaconn_check_generation(state.clone(), generation)?
+    let out = state.clone()
+    match out.flight.clone() {
+        Option.Some(flight) => if flight.generation == generation {
+            flight.waiters += 1
+            out.flight = Option.Some(flight.clone())
+            return (out, MediaConnClaim.Joined(flight.id, flight.waiters))
+        },
+        Option.None => {},
+    }
+    out.flight = Option.Some(MediaConnFlightModel {
+        id: flight_id, generation, waiters: 0,
+    })
+    (out, MediaConnClaim.Leader(flight_id))
+}
+
+pub enum MediaConnRefreshBegin {
+    Cached(MediaConnModel),
+    Leader(u64),
+    Joined(u64, u64),
+}
+
+pub fn MediaConnRefreshBegin.code(begin: MediaConnRefreshBegin) -> str {
+    match begin {
+        MediaConnRefreshBegin.Cached(_) => "Cached",
+        MediaConnRefreshBegin.Leader(_) => "Leader",
+        MediaConnRefreshBegin.Joined(_, _) => "Joined",
+    }
+}
+
+// Force bypasses the cached value but shares a pending
+// replacement; the generation fence applies to cache hits too.
+pub fn media_conn_refresh_begin(state: MediaConnRefreshState,
+                                force: bool, generation: u64,
+                                now_ms: u64, flight_id: u64)
+    -> (MediaConnRefreshState, MediaConnRefreshBegin)
+    fails { MediaConnRefreshError } {
+    if !force {
+        match media_conn_cached(state.clone(), now_ms) {
+            Option.Some(conn) => {
+                let _checked = mediaconn_check_generation(
+                    state.clone(), generation)?
+                return (state.clone(), MediaConnRefreshBegin.Cached(conn))
+            },
+            Option.None => {},
+        }
+    }
+    let claimed = media_conn_claim(state, generation, flight_id)?
+    let begin = match claimed.1 {
+        MediaConnClaim.Leader(id) => MediaConnRefreshBegin.Leader(id),
+        MediaConnClaim.Joined(id, waiters) => MediaConnRefreshBegin.Joined(
+            id, waiters),
+    }
+    (claimed.0, begin)
+}
+
+priv fn mediaconn_retire_flight(state: MediaConnRefreshState,
+                                flight_id: u64) -> MediaConnRefreshState {
+    let out = state.clone()
+    match out.flight.clone() {
+        Option.Some(flight) => if flight.id == flight_id {
+            out.flight = Option.None
+        },
+        Option.None => {},
+    }
+    out
+}
+
+// A flight that finished between the cache miss and the claim
+// already refreshed the cache; the leader rechecks before
+// fetching and drops its lease on a hit.
+pub fn media_conn_leader_recheck(state: MediaConnRefreshState,
+                                 flight_id: u64, force: bool,
+                                 generation: u64, now_ms: u64)
+    -> (MediaConnRefreshState, Option<MediaConnModel>)
+    fails { MediaConnRefreshError } {
+    if force {
+        return (state.clone(), Option.None)
+    }
+    match media_conn_cached(state.clone(), now_ms) {
+        Option.Some(conn) => {
+            let _checked = mediaconn_check_generation(
+                state.clone(), generation)?
+            (mediaconn_retire_flight(state, flight_id), Option.Some(conn))
+        },
+        Option.None => (state.clone(), Option.None),
+    }
+}
+
+// Take the fetch sequence number inside the requesting
+// generation; a later fetch or invalidation moves it on.
+pub fn media_conn_fetch_begin(state: MediaConnRefreshState,
+                              generation: u64)
+    -> (MediaConnRefreshState, u64) fails { MediaConnRefreshError } {
+    let _checked = mediaconn_check_generation(state.clone(), generation)?
+    let out = state.clone()
+    let seq = out.seq
+    out.seq = out.seq.wrapping_add(1)
+    (out, seq)
+}
+
+// Publish only when no fetch or invalidation followed this query;
+// otherwise the result is only good for its original callers.
+pub fn media_conn_fetch_publish(state: MediaConnRefreshState,
+                                generation: u64, seq: u64,
+                                conn: MediaConnModel)
+    -> (MediaConnRefreshState, bool, MediaConnModel)
+    fails { MediaConnRefreshError } {
+    let _checked = mediaconn_check_generation(state.clone(), generation)?
+    let out = state.clone()
+    let published = seq.wrapping_add(1) == out.seq
+    if published {
+        out.cached = Option.Some(conn.clone())
+    }
+    (out, published, conn.clone())
+}
+
+// Close the flight to new joiners and publish the outcome only
+// when someone is waiting; the uncontended flight formats no
+// failure message just to drop it.
+pub fn media_conn_finish(state: MediaConnRefreshState, flight_id: u64,
+                         outcome: MediaFlightOutcome)
+    -> (MediaConnRefreshState, Option<MediaFlightOutcome>) {
+    let waiters = match state.flight.clone() {
+        Option.Some(flight) => if flight.id == flight_id {
+            flight.waiters
+        } else {
+            0
+        },
+        Option.None => 0,
+    }
+    let out = mediaconn_retire_flight(state, flight_id)
+    if waiters > 0 {
+        (out, Option.Some(outcome.clone()))
+    } else {
+        (out, Option.None)
+    }
+}
+
+// Dropping the lease retires the flight without an outcome, so a
+// waiter takes its own turn instead of staying parked.
+pub fn media_conn_drop_lease(state: MediaConnRefreshState,
+                             flight_id: u64) -> MediaConnRefreshState {
+    mediaconn_retire_flight(state, flight_id)
+}
+
+pub enum MediaConnWaiterDecision {
+    Refreshed(MediaConnModel),
+    Failed(MediaFailureClass),
+    TakeOver,
+}
+
+pub fn MediaConnWaiterDecision.code(
+    decision: MediaConnWaiterDecision) -> str {
+    match decision {
+        MediaConnWaiterDecision.Refreshed(_) => "Refreshed",
+        MediaConnWaiterDecision.Failed(_) => "Failed",
+        MediaConnWaiterDecision.TakeOver => "TakeOver",
+    }
+}
+
+pub fn media_conn_waiter_decision(
+    outcome: Option<MediaFlightOutcome>) -> MediaConnWaiterDecision {
+    match outcome {
+        Option.Some(MediaFlightOutcome.Refreshed(conn)) => MediaConnWaiterDecision.Refreshed(conn.clone()),
+        Option.Some(MediaFlightOutcome.Failed(class)) => MediaConnWaiterDecision.Failed(class.clone()),
+        Option.None => MediaConnWaiterDecision.TakeOver,
+    }
+}
+
+// --- Fetch effect ---
+
+pub service MediaConnSource {
+    fn fetch(generation: u64) -> MediaConnModel
+        fails { MediaConnRefreshError };
+}
+
+pub struct MediaConnSourceScript {
+    pub responses: Vec<MediaConnModel>,
+    pub failure: Option<MediaFailureClass>,
+    pub calls: Vec<u64>,
+}
+
+pub fn media_conn_source_memory(
+    responses: Vec<MediaConnModel>,
+    failure: Option<MediaFailureClass>)
+    -> std.sync.Shared<std.sync.Mutex<MediaConnSourceScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(MediaConnSourceScript {
+        responses: responses.clone(), failure: failure.clone(), calls: [],
+    }))
+}
+
+pub fn media_conn_source_calls(
+    cell: std.sync.Shared<std.sync.Mutex<MediaConnSourceScript>>)
+    -> Vec<u64> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub layer MediaConnSource.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<MediaConnSourceScript>>,
+): MediaConnSource {
+    fn fetch(generation: u64) -> MediaConnModel
+        fails { MediaConnRefreshError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push(generation)
+            if script.responses.is_empty() {
+                Option.None
+            } else {
+                let first = script.responses[0].clone()
+                script.responses = script.responses.slice(
+                    1, script.responses.len())
+                Option.Some(first)
+            }
+        }
+        match outcome {
+            Option.Some(conn) => conn,
+            Option.None => {
+                let failure = cell.with_mutex { mut script =>
+                    script.failure.clone()
+                }
+                match failure {
+                    Option.Some(class) => fail media_failure_class_error(
+                        class),
+                    Option.None => fail MediaConnRefreshError.SharedAttempt(
+                        "no queued mediaconn response"),
+                }
+            },
+        }
+    }
+}
+
+pub struct MediaConnRefreshRun {
+    pub state: MediaConnRefreshState,
+    pub begin: MediaConnRefreshBegin,
+    pub published: bool,
+    pub waiter_outcome: Option<MediaFlightOutcome>,
+    pub conn: Option<MediaConnModel>,
+}
+
+// One refresh turn for a caller that may become leader: cache
+// hit, join, or lead the fetch through the source effect and
+// finish the flight with the outcome.
+pub fn media_conn_refresh_run(state: MediaConnRefreshState, force: bool,
+                              generation: u64, now_ms: u64,
+                              flight_id: u64) -> MediaConnRefreshRun
+    needs { MediaConnSource } fails { MediaConnRefreshError } {
+    let begun = media_conn_refresh_begin(
+        state, force, generation, now_ms, flight_id)?
+    match begun.1.clone() {
+        MediaConnRefreshBegin.Cached(conn) => MediaConnRefreshRun {
+            state: begun.0, begin: begun.1, published: false,
+            waiter_outcome: Option.None, conn: Option.Some(conn.clone()),
+        },
+        MediaConnRefreshBegin.Joined(_, _) => MediaConnRefreshRun {
+            state: begun.0, begin: begun.1, published: false,
+            waiter_outcome: Option.None, conn: Option.None,
+        },
+        MediaConnRefreshBegin.Leader(id) => {
+            let rechecked = media_conn_leader_recheck(
+                begun.0, id, force, generation, now_ms)?
+            match rechecked.1.clone() {
+                Option.Some(conn) => MediaConnRefreshRun {
+                    state: rechecked.0, begin: begun.1, published: false,
+                    waiter_outcome: Option.None,
+                    conn: Option.Some(conn.clone()),
+                },
+                Option.None => {
+                    let fetched = media_conn_fetch_begin(
+                        rechecked.0, generation)?
+                    let outcome: Option<MediaConnModel> = try {
+                        let conn = MediaConnSource.fetch(generation)?
+                        Option.Some(conn)
+                    } catch {
+                        _ => Option.None
+                    }
+                    match outcome {
+                        Option.Some(conn) => {
+                            let published = media_conn_fetch_publish(
+                                fetched.0, generation, fetched.1, conn)?
+                            let finished = media_conn_finish(
+                                published.0, id,
+                                MediaFlightOutcome.Refreshed(
+                                    published.2.clone()))
+                            MediaConnRefreshRun {
+                                state: finished.0, begin: begun.1,
+                                published: published.1,
+                                waiter_outcome: finished.1,
+                                conn: Option.Some(published.2.clone()),
+                            }
+                        },
+                        Option.None => {
+                            let class = MediaFailureClass.Other(
+                                "fetch failed")
+                            let finished = media_conn_finish(
+                                fetched.0, id,
+                                MediaFlightOutcome.Failed(class.clone()))
+                            MediaConnRefreshRun {
+                                state: finished.0, begin: begun.1,
+                                published: false,
+                                waiter_outcome: finished.1,
+                                conn: Option.None,
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+}

@@ -1,0 +1,166 @@
+namespace parcel10_core
+
+test "plaintext pad unpad roundtrip and version bypass" {
+    assert pad_len_from_random(0) == 1
+    assert pad_len_from_random(15) == 16
+    assert pad_len_from_random(255) == 16
+    let padded = pad_message_v2_with_pad([8, 1], 4)
+    assert padded == [8, 1, 4, 4, 4, 4]
+    assert unpad_message(padded, 2)? == [8, 1]
+    assert unpad_message([8, 1, 4], 3)? == [8, 1, 4]
+    let outcome = try {
+        let _v = unpad_message([8, 1, 4, 4], 2)?
+        "ok"
+    } catch {
+        e => PaddingError.code(e)
+    }
+    assert outcome == "InvalidBytes"
+}
+
+test "dm plaintexts frame recipient and own device" {
+    let mci = message_context_info_bytes(Option.Some([7, 7]), Option.Some(2))
+    assert mci == [26, 2, 7, 7, 64, 2]
+    let pair = dm_plaintexts_from_encoded(
+        [10, 2, 104, 105], Option.Some(mci), "123@s.whatsapp.net", 1, 2)
+    assert unpad_message(pair.recipient, 2)? == [10, 2, 104, 105, 154, 2, 6, 26, 2, 7, 7, 64, 2]
+    let own = unpad_message(pair.own_devices, 2)?
+    assert own[0] == 250
+    assert own[1] == 1
+    assert own[2] == 26
+}
+
+test "reporting token extraction sorts and filters fields" {
+    // conversation "hi" (field 1), unknown field 99 varint,
+    // extended text (field 6) with text and a dropped field.
+    let encoded: Vec<u8> = [50, 4, 10, 2, 104, 105, 16, 3, 10, 2, 104, 105, 152, 6, 1]
+    let content = extract_reporting_token_content_default(encoded)
+    assert content == Option.Some([10, 2, 104, 105, 50, 4, 10, 2, 104, 105])
+    assert extract_reporting_token_content_default([152, 6, 1]).is_none()
+    assert extract_reporting_token_content_default([10, 5, 1]).is_none()
+    assert reporting_field_count(reporting_fields()) > 100
+}
+
+test "reporting token generation from encoded" {
+    let secret: [u8; 32] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    let sender = parse_jid("5511987650001@s.whatsapp.net")?
+    let remote = parse_jid("5511987650002@s.whatsapp.net")?
+    let result = generate_reporting_token_from_encoded(
+        proto_with_fields(["conversation"]), [10, 2, 104, 105],
+        "3EB0ABCDEF", sender, remote, Option.Some(secret.to_vec()), secret)
+    assert result.is_some()
+    let found = match result {
+        Option.Some(value) => value,
+        Option.None => fail ReportingTokenError.Hmac,
+    }
+    let node = build_reporting_node(found)
+    assert stanza_render(node).starts_with("<reporting><reporting_token v=\"2\">")
+    let excluded = generate_reporting_token_from_encoded(
+        proto_with_fields(["reaction_message"]), [10, 2, 104, 105],
+        "3EB0ABCDEF", sender, remote, Option.None, secret)
+    assert excluded.is_none()
+}
+
+test "prekey bundle record validation and digests" {
+    let identity: Vec<u8> = []
+    for _i in 0..32 {
+        identity.push(3)
+    }
+    let signature: Vec<u8> = []
+    for _i in 0..64 {
+        signature.push(4)
+    }
+    let bundle = pre_key_bundle_new(
+        42, 0, Option.Some(7), Option.Some(identity.clone()),
+        9, identity.clone(), signature.clone(), identity.clone())?
+    assert !pre_key_bundle_has_kyber(bundle.clone())
+    let digest = compute_key_bundle_digest(
+        identity.clone(), identity.clone(), signature.clone(), [identity.clone()])
+    assert digest.len() == 20
+    let record: Vec<u8> = [8, 1, 18, 3, 5, 6, 7, 26, 2, 9, 9]
+    assert extract_prekey_public_key(record) == Option.Some([5, 6, 7])
+    assert extract_prekey_public_key([18, 3, 5, 6]).is_none()
+}
+
+test "prekey fetch response parse with rejection and companion" {
+    let identity: Vec<u8> = []
+    for _i in 0..32 {
+        identity.push(3)
+    }
+    let signature: Vec<u8> = []
+    for _i in 0..64 {
+        signature.push(4)
+    }
+    let bundle_node = stanza_node("user", [StanzaAttr { key: "jid", value: "123@s.whatsapp.net" }], [
+        stanza_bytes_node("registration", [], [0, 0, 0, 42]),
+        stanza_bytes_node("identity", [], identity.clone()),
+        stanza_node("skey", [], [
+            stanza_bytes_node("id", [], [0, 0, 9]),
+            stanza_bytes_node("value", [], identity.clone()),
+            stanza_bytes_node("signature", [], signature.clone()),
+        ]),
+    ])
+    let rejected_node = stanza_node("user", [StanzaAttr { key: "jid", value: "124:2@s.whatsapp.net" }], [
+        stanza_empty_node("error", [StanzaAttr { key: "code", value: "406" }]),
+    ])
+    let response = stanza_node("iq", [], [
+        stanza_node("list", [], [bundle_node, rejected_node]),
+    ])
+    let outcome = parse_prekeys_response(response, prekey_fetch_inputs_empty())?
+    assert outcome.bundles.len() == 1
+    assert outcome.bundles[0].1.registration_id == 42
+    assert outcome.rejected.len() == 1
+    assert outcome.rejected[0].code == 406
+    assert outcome.rejected[0].jid.device == 2
+}
+
+test "cipher operation plans gate on trust and reservation" {
+    let plan = message_encrypt_plan("123.0", PairwiseEncryptInput {
+        has_session: true, has_remote_identity: true, trusted: true,
+        guard_error: Option.None, sender_index: 10, reserved_index: 4,
+        pending_pre_key: true, engine_error: Option.None,
+    })?
+    assert plan.prekey
+    assert plan.reserved_index == 10
+    let outcome = try {
+        let _v = process_prekey_bundle_plan("123.0", ProcessBundleInput {
+            pq: UsePQRatchet.Yes, trusted: true, signature_len: 64,
+            has_kyber: false, pq_identity_tracker: false,
+            engine_error: Option.None,
+            save_change: IdentityChange.NewOrUnchanged,
+        })?
+        "ok"
+    } catch {
+        e => SignalProtocolError.code(e)
+    }
+    assert outcome == "InvalidArgument"
+    let group = group_encrypt_plan("g", GroupEncryptInput {
+        has_record: true, record_identity: Option.None, expected: Option.None,
+        has_state: true, iteration: 5, reservation_waived: false,
+        reservation_ceiling: Option.None, engine_error: Option.None,
+    })?
+    assert group.reservation_ceiling == Option.Some(69)
+    assert group.wire_gated
+}
+
+test "signal cipher memory layer records calls" {
+    let cell = signal_cipher_memory([
+        SignalCipherScript.Encrypt(SerializedCiphertext {
+            kind: CiphertextMessageType.Whisper, bytes: [51, 1, 2],
+        }),
+        SignalCipherScript.Fail(SignalProtocolError.NoSenderKeyState("g")),
+    ])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { SignalCipher.Memory(cell.share()) } {
+        let out = signal_cipher_encrypt_pairwise("123.0", [104, 105])?
+        assert CiphertextMessageType.code(out.kind) == "Whisper"
+        let outcome = try {
+            let _v = signal_cipher_group_decrypt("g", [1])?
+            "ok"
+        } catch {
+            e => SignalProtocolError.code(e)
+        }
+        assert outcome == "NoSenderKeyState"
+    }
+    assert signal_cipher_memory_calls(cell) == [
+        "encrypt_pairwise 123.0 2", "group_decrypt g 1"]
+}

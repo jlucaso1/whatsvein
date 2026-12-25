@@ -1471,3 +1471,236 @@ collections and record counts over a positive allowance.
 Pagination yields pages 1 to 500. Recovery is eligible only
 for snapshot MAC mismatch or missing outside critical block,
 and a rollout value of `0` or case-insensitive `false` refuses.
+
+## Slice 10h: cipher operations, prekey bundles, reporting tokens, padding
+
+Cipher operations model the libsignal protocol adapter over
+explicit state and engine outcomes; the engine stays parcels 3
+and 6 behind a `SignalCipher` service effect with a scripted
+memory layer. Serialized ciphertexts validate the version nibble
+(legacy below 3, pairwise above 4 and group above 3 refused) and
+the trailer length. Process-bundle refuses the PQ ratchet,
+untrusted identities and short signatures, maps engine
+authentication to signature failure, requires PQ identity
+recovery for Kyber bundles, and yields session version 4 with
+Kyber, else 3. Pairwise encrypt requires session and remote
+identity, trust, and the guard, reserves the sender index when
+it reaches the reserved index, and reports the pending-prekey
+flag. Decrypt dispatch routes whisper and prekey, refuses
+sender-key and the PQ ratchet; owned messages are consumed only
+on success. Signal decrypt falls back to archived sessions and
+surfaces pending identity changes only when the stored change
+is unchanged and the identity matches. Prekey decrypt reports
+consumed classic and used Kyber ids only for new sessions,
+retires non-last-resort Kyber keys only with atomic retirement,
+and archives a differing current session. Sender-key
+distribution re-export of an already-sending, ungated chain
+does not store; group encrypt reserves a 64-counter ceiling
+when the iteration reaches it, unless waived; group decrypt
+selects the chain by id and maps authentication to signature
+failure and a missing key to missing state.
+
+Prekey bundles validate the 64-byte signature and Kyber id,
+public-key and signature lengths. Digests are SHA-1 over
+identity, signed prekey, signature and classic publics, and
+SHA-256 with the Kyber last-resort pair and one-time publics
+appended. Record public-key extraction validates the whole
+protobuf framing and takes the last publicKey field. Fetch and
+upload requests build the oracle node shapes with 3-byte ids.
+The fetch-response parse requires `<list>`, skips malformed
+bundles and unnamed users, narrows rejected-device error codes
+to u16, normalizes `:device` PN/LID users, authenticates
+primaries first from explicit signature outcomes, and requires
+companion device identity with an explicit ADV outcome and
+account-identity fallback. A malformed Kyber entry leaves a
+classic bundle.
+
+Reporting tokens derive the key by HKDF-SHA256 over
+stanza, sender, remote and `Report Token`, extract whitelisted
+protobuf fields in ascending field order with nested re-framing
+and a recursion limit of 100, fail the whole extraction on
+malformed wire, exclude reaction, encrypted-reaction,
+poll-update and keep-in-chat messages, and truncate
+HMAC-SHA256 to 16 bytes. Generation uses a valid existing
+secret or the fallback, builds the `<reporting>` node at
+version 2, and splices the context info carrying secret and
+version.
+
+Plaintext padding is uniform 1..=16 from the low nibble of a
+random byte; unpadding bypasses version 3 and otherwise
+validates the pad length and bytes. Sender-key distribution
+wrappers, context splices, the DM recipient/own-device pair
+and own-device DeviceSentMessage framing are byte-exact over
+pre-encoded content.
+
+## Slice 10i: device resolution, proto decode, ADV signing, DH/AEAD exchange, envelope encryption
+
+### Curve keys and XEdDSA
+
+Raw Curve25519 scalars are stored as given; clamping happens inside
+public derivation, agreement and signing, never at parse time.
+Public keys parse as raw 32-byte DJB form or serialized form (type
+byte 5 plus raw key); empty serialized input fails
+`NoKeyTypeIdentifier`, other malformed encodings fail `InvalidKey`.
+Agreement rejects an all-zero shared secret (low-order peer) with
+`Crypto`. Generation clamps the injected fill before storing, so
+clamp bits are observable in the stored secret; live forms need
+`std.sys.Random`. XEdDSA signing takes explicit 64-byte randomness;
+verification rejects short/long signatures, non-canonical and
+small-order public keys, and tampered message, signature or key.
+AES-256-GCM seal/open, AES-256-CTR with big-endian counter,
+HKDF-SHA256 and HMAC-SHA256 helpers are shared by the ADV, exchange
+and envelope models.
+
+### Proto decode
+
+Padding version 3 is unpadded; earlier versions carry a repeated
+pad-length tail, with `Empty`, `InvalidLength` and `InvalidBytes`
+errors. Wire reading covers varint, tag, length-delimited, fixed32,
+fixed64 and group fields, skips unknown fields, bounds recursion at
+100, caps field numbers at 536870911, and fails typed
+`ProtoDecodeError` values. A Message decodes into the field-presence
+model: known fields must be wire type 2, presence is recorded once,
+the last singular scalar wins, FutureProof/DeviceSent/Comment
+wrappers decode recursively with replacement on repeats, and the
+scalars classification reads are extracted (protocol and secret-enc
+types, matched and reaction text, member label, protocol and keep
+keys, poll vote, view-once, gif, ptt and live flags, chat theme).
+Typed decode of every submessage stays parcel 4.
+
+### ADV signing
+
+Account, device and key-index signature prefixes are `[6,0]`,
+`[6,1]` and `[6,2]`, with hosted forms `[6,5]` and `[6,6]`; the
+account prefix follows the signed device type and the device prefix
+follows the device JID hosting. ADV protobuf models encode present
+fields in number order with packed valid indexes; unknown enum
+numbers decode as absent. Validation returns `Valid`, `Invalid` or
+`NoAccountKey`: an empty in-blob account key counts as absent, a
+trusted fallback must match the in-blob key, and both account and
+device signatures must verify. Ordinary key-index lists ignore the
+envelope key and authenticate against the trusted supplied key;
+hosted lists authenticate against the envelope key and return it.
+Missing raw id or timestamp fails verification; a missing current
+index defaults to 0. A key index is valid when listed or greater
+than the current index; filtering always retains the primary device.
+Building a signed companion identity validates parameters and key
+pair, rejects key index 0 or unlisted indexes, checks DH agreement
+with the companion identity, writes explicit E2EE types or omits
+defaults, and HMACs the signed identity under the ADV secret.
+Companion proof verification bounds the proof at 16384 bytes,
+requires a nonzero non-hosted companion device, exact issued
+details, and full ADV validation. Primary self-identity validation
+requires key index exactly 0, E2EE types when present, and the
+registered primary identity pinned as account signature key, under
+both device-signature-required and account-signature-only profiles.
+
+### DH/AEAD exchange
+
+Pair-code keys derive with PBKDF2-HMAC-SHA256, 131072 iterations,
+32-byte salt. A wrapped ephemeral is salt (32) || IV (16) ||
+AES-256-CTR ciphertext (32). Primary hello preparation parses and
+normalizes the pairing code, validates the ephemeral key pair,
+unwraps the companion ephemeral, rejects low-order DH, and wraps
+the primary ephemeral under explicit salt and IV. Bundle completion
+requires exactly 156 bytes, derives the bundle key with HKDF-SHA256
+(info `link_code_pairing_key_bundle_encryption_key`, salt from the
+bundle), opens AES-256-GCM with empty AAD, binds companion and
+primary identities in the 96-byte plaintext, rejects low-order
+identity DH, and derives the ADV secret with HKDF-SHA256 (info
+`adv_secret`, no salt) over shared ephemeral, shared identity and
+secret material. Acknowledged companion verification binds reference
+and device before proof verification. Proof spec creation pins the
+primary identity from the issued envelope; response parsing selects
+the target by device and account validity and reports missing list,
+duplicate target, oversized proof, malformed list, rejection code,
+missing bundle or proof, and identity mismatch as typed outcomes.
+
+### Envelope encryption
+
+The registration envelope seals one form plaintext (limit 131072
+bytes) to the server public key: the raw X25519 shared secret keys
+AES-256-GCM directly with a zero 12-byte nonce and empty AAD, the
+wire form is ephemeral public key || ciphertext || tag, and the
+encoded form is URL-safe base64 with padding. Low-order server keys
+and all-zero agreement fail `InvalidServerKey`; oversized plaintext
+fails `SizeLimit`. Inverse open and wire-decode helpers are provided
+for hosts; fresh ephemeral material per request is mandatory.
+
+### Device resolution
+
+Usync responses project into grouped device lists with phash and
+key-index bytes, or flat device JIDs with the hosted bit applied.
+Companions without signed key-index bytes are dropped, keeping the
+primary and clearing the phash; a user left with no primary is
+skipped, and require-complete turns that case into a projection
+error. Lookup keys are LID-with-PN, PN-with-LID, unknown or PN-only,
+with LID-first key order, LID canonical key when known, and signal
+namespaces per family. Chunk resolution matches direct user/family
+hits first, then the learned mapping in the exact namespace
+direction, returning chunk order. Cleanup merging keeps backend
+devices on shared IDs; signed-bound phash marking strips repeated
+markers and adds exactly one; migration preference compares signed
+bounds before timestamps, signed beats unsigned, and canonical wins
+ties. Group normalization converts PN-family devices to LID or
+LID-family devices to PN over explicit reciprocal mappings, dropping
+unmapped and mismatched devices. The send-context resolver is a
+service effect with a scripted memory layer; registry storage,
+memoization, guards and orchestration stay host-side.
+
+## Slice 10j: response JSON, typed history decode, mediaconn refresh, signal-cache checkout
+
+### Response JSON parsing
+
+A pure JSON value model carries serde_json value semantics: sorted
+object keys, nested duplicate keys last-wins, string escapes
+including surrogate pairs, strict numbers kept as raw text with
+integer-only conversion (fraction, exponent and -0 never convert),
+and a declared 128-deep recursion limit. The registration response
+parse enforces the size limit and unique top-level keys, then
+extracts status, reason, pending, login, challenge blobs, wait
+hints, retry-after, delivery hints and the blocked screen in oracle
+order, retaining unknown fields. Upload progress parsing fails the
+whole parse on duplicate or mistyped fields and ignores unknown
+fields; the raw upload response requires `url` and `direct_path`.
+HTTP transport stays out.
+
+### Typed history-sync decode
+
+HistorySync, Conversation, HistorySyncMsg, CallLogRecord, Pushname
+and PhoneNumberToLIDMapping decode strictly from protobuf wire
+bytes: scalar, string and bytes fields, call-log participants,
+enum values retained numerically with name tables, unknown fields
+skipped, singular fields last-wins, and wrong wire type, invalid
+UTF-8 or truncated framing as decode errors. The stream model
+splits conversations from the remainder, skips and counts
+undecodable conversations, and refuses an early remainder with
+unread conversations. Nested message payloads stay opaque raw
+bytes.
+
+### Mediaconn refresh
+
+The cached mediaconn expires at the earlier of route and auth TTL
+over explicit monotonic milliseconds, strict. Cached route reads
+carry the generation fence; invalidation bumps the sequence and
+retires the flight only when a cache entry was present.
+Single-flight claim/join, leader cache recheck, the fetch sequence
+publication guard, finish/drop lease semantics with waiter
+outcomes, and the failure-class rebuild (timeout, transport gone,
+refused, other) are pure decisions. A `MediaConnSource` service
+effect with a memory layer carries the fetch; the mediaconn IQ,
+timers and client orchestration stay out.
+
+### Signal-cache checkout and eviction
+
+Session entries are present, absent, or checked out with a token
+and wire snapshot. Checkout tokens allocate with wraparound, never
+zero, and a busy checkout still allocates. Cold-load install, peek,
+put/delete/clear/discard, restore and cancel with
+generation/token/had-session validation, the pending-restore queue
+and drain, and the eviction candidate algorithm (high watermark,
+dirty/deleted and checked-out entries pinned, negative entries
+first) cover the session, identity and sender-key caches, plus
+user-index compaction admission. A `SessionCheckoutBackend` service
+effect with a memory layer carries cold loads; identity journal,
+durability and backend I/O stay out.

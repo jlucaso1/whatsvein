@@ -57,3 +57,43 @@ models, signal-cache flush engine, session and sync engine state
 models), transcribed from the same pin; run it last, after
 `seal.py`, `seal10b.py`, `seal_10e.py` and `seal_10f.py`. It
 appends the 10g checks and reseals the manifest.
+
+Slice 10h: `seal_10h.py` appends the libsignal cipher operations,
+prekey bundle processing, reporting token and plaintext padding
+fixtures and checks after slice 10g and reseals the manifest. Run
+`seal.py`, then `seal10b.py`, then `seal_10e.py`, then
+`seal_10f.py`, then `seal_10g.py`, then `seal_10h.py`. Tables and
+rules transcribed from `wacore/libsignal/src/protocol/`,
+`wacore/src/prekeys.rs`, `wacore/src/reporting_token.rs` and
+`wacore/src/messages.rs` padding at the same pin; the oracle was
+read, not executed. Expected values are computed in Python
+independently of the candidate.
+
+Slice 10i: `seal_10i.py` appends the device resolution, proto
+decode, ADV signing, DH/AEAD exchange and envelope encryption
+fixtures and checks after slice 10g and reseals the manifest. Run
+`seal.py`, then `seal10b.py`, then `seal_10e.py`, then
+`seal_10f.py`, then `seal_10g.py`, then `seal_10i.py`. Tables and
+rules transcribed from `wacore/src/adv.rs`,
+`mobile/primary/{identity,pair_code,exchange}.rs`,
+`mobile/registration_wire/envelope.rs`, `pair_code.rs` utilities,
+`messages.rs` plaintext decode, `usync.rs`, the client context
+resolver, `src/client/device_registry.rs` pure decisions, and the
+Message and ADV schemas in `waproto/src/whatsapp.proto` at the same
+pin; the oracle was read, not executed. X25519 and XEdDSA expected
+values are computed in Python from RFC 7748 and the XEdDSA
+specification, AES reuses the slice 10g fixture implementation, and
+GCM/HKDF/PBKDF2 are computed from hashlib primitives, independently
+of the candidate.
+
+Slice 10j: `seal_10j.py` (with `seal_10j_history.py` and
+`seal_10j_state.py`) appends the response JSON parsing, typed
+history-sync decode, mediaconn refresh and signal-cache
+checkout/eviction fixtures and checks after slice 10i and reseals
+the manifest. Run `seal.py`, then `seal10b.py`, then
+`seal_10e.py`, then `seal_10f.py`, then `seal_10g.py`, then
+`seal_10h.py`, then `seal_10i.py`, then `seal_10j.py`. Tables and
+rules transcribed from `mobile/registration_wire/response.rs`,
+`src/upload.rs` response parsing, `history_sync.rs`,
+`src/mediaconn.rs` and `wacore/src/store/signal_cache.rs` at the
+same pin; the oracle was read, not executed.

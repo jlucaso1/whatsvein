@@ -688,3 +688,360 @@ encryption, response JSON parsing, typed history-sync decode,
 real HTTP transport, mediaconn refresh, signal-cache checkout and
 eviction, and client orchestration around these engines are later
 slices.
+
+## 2026-12-24 Parcel 10 slice 10h declared: libsignal cipher operations, prekey bundle processing, reporting tokens, plaintext padding
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slice 10a sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10h extends the parcel 10 sealed contract append-only
+after the 1883 checks of slices 10a to 10g and the `parcel10-core`
+package with pure state models and effects; no socket, timer, task,
+or file I/O enters here. The oracle is read, not executed, for this
+slice. Parcel 3 (libsignal engine), parcel 6 (PQXDH/Kyber) and
+parcel 7 (message parse/padding) are reused by boundary, not
+duplicated: the ratchet, X3DH/PQXDH, sender-key chains, curve and
+KEM stay in those parcels, and this slice models the protocol
+adapter operations around them over explicit state and outcomes,
+with a `SignalCipher` service effect and memory layer as the host
+boundary.
+
+In scope, from the oracle pin:
+
+- Cipher operations (`wacore/libsignal/src/protocol/operations.rs`,
+  `messages.rs`, `error.rs`, `protocol.rs` consts, and
+  `wacore/src/send/encrypt.rs` encrypt-one/group entry points):
+  ciphertext types and serialized-ciphertext version/trailer
+  validation, the `SignalProtocolError` taxonomy with messages and
+  the engine-error mapping, identity-change and direction models,
+  process-prekey-bundle admission (PQ-ratchet refusal, trust,
+  signature length, Kyber session version, PQ identity capture),
+  pairwise encrypt admission (session and remote-identity presence,
+  trust, guard, sender-chain reservation and restore on engine
+  failure, prekey pending flag), decrypt dispatch and owned-message
+  consumption, signal decrypt current/archive selection and pending
+  identity-change surfacing, prekey decrypt existing/new session
+  selection with consumed classic/Kyber prekey reporting, Kyber
+  last-resort and atomic-retirement gates, sender-key distribution
+  create/process decisions (expected chain identity, already-sending
+  and wire-gate store decisions), group encrypt reservation ceiling
+  and group decrypt chain selection with error mapping, and the
+  encrypt-one enc-type classification. The engine cryptography
+  itself stays parcel 3/6 behind the service effect.
+- Prekey bundle processing (`wacore/src/prekeys.rs`, bundle record
+  in `wacore/libsignal/src/protocol/records.rs`, Kyber node shape in
+  `wacore/src/iq/prekeys.rs`): bundle record validation (signature,
+  Kyber id/public/signature, account identity, identity snapshot,
+  without-Kyber), SHA-1 key-bundle digest and SHA-256 PQ digest,
+  prekey-record public-key extraction with full framing validation,
+  fetch/upload request node building, and the fetch-response parse
+  over the stanza node model (missing list, rejected devices with
+  narrowed error codes, `:device` JID normalization, primary
+  identity pre-pass from explicit signature-verification outcomes,
+  companion device-identity requirement with explicit ADV validation
+  outcomes and account-identity fallback, Kyber `<pqkey>`/`<pq>`
+  attachment). Parcel 8 already sealed the IQ specs and node shapes;
+  ADV certificate validation itself stays a later slice, so its
+  outcome is an explicit input here, as is the signed-prekey
+  signature verification parcel 3 owns.
+- Reporting tokens (`wacore/src/reporting_token.rs`): error
+  taxonomy, constants, the field whitelist tree, HKDF info and key
+  derivation, varint framing, whitelisted-field extraction from
+  encoded message bytes (stable field order, nested re-framing,
+  recursion limit, malformed wire fails the whole extraction),
+  should-include rule over the proto field-presence model, token
+  calculation, generation from encoded bytes with explicit or live
+  (`std.sys.Random`) message secret, the `<reporting>` node, the
+  message-context-info splice bytes, and message-secret extraction
+  from encoded bytes. Proto message encoding stays parcel 4/7; the
+  encoded bytes are the input.
+- Plaintext padding (`wacore/src/messages.rs`): padding error
+  taxonomy, uniform 1..=16 pad length from an explicit random byte
+  or live `std.sys.Random`, pad/unpad with version-3 bypass,
+  encode-and-pad over pre-encoded content, sender-key distribution
+  wrapper framing, message-context-info splice padding, DM
+  recipient/own-device plaintext pair, and own-device
+  DeviceSentMessage wire framing. Typed proto decode of the
+  unpadded plaintext stays out.
+
+Declared out: the libsignal engine and KEM internals (parcels 3
+and 6), ADV signing and certificate validation, proto message
+encode/decode (parcel 4), device resolution, DH/AEAD exchange,
+envelope encryption, response JSON parsing, typed history-sync
+decode, real HTTP transport, mediaconn refresh, signal-cache
+checkout and eviction, and client orchestration around these
+operations.
+
+Slice 10h is sealed at 363 new checks (2246 parcel 10 checks total
+with slices 10a to 10g, append-only after P10-1883; the first 1883
+checks are unchanged) and the verifier passes: candidate
+`blood check` and `blood test` (50 tests) plus 2246 of 2246 sealed
+checks, 63 Blood files, 25046 lines, every file under 800 lines.
+Fixtures were computed independently in `oracle/seal_10h.py`; the
+Rust oracle was read, not executed, for this slice. A few
+hand-transcribed expectations were corrected during sealing
+(ciphertext trailer boundary lengths); the candidate follows the
+oracle in each case. Declared divergences are in
+`contract/sealed/parcel10/coverage.md`: engine, signature and ADV
+outcomes are explicit inputs, bundle order is input order,
+plaintext dispatch returns a route name, and reporting secret
+extraction merges repeated context fields over encoded bytes.
+Parcel 10 stays open: device resolution, proto decode, ADV
+signing, DH/AEAD exchange, envelope encryption, response JSON
+parsing, typed history-sync decode, real HTTP transport,
+mediaconn refresh, signal-cache checkout and eviction, and
+client orchestration around these operations are later slices.
+Integration reseals in order `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`,
+then `oracle/seal_10h.py`.
+
+## 2026-12-24 Parcel 10 slice 10i declared: device resolution, proto decode, ADV signing, DH/AEAD exchange, envelope encryption
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10g sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10i extends the parcel 10 sealed contract append-only
+(the 1883 checks of slices 10a to 10g stay byte-identical, new
+checks append after them as P10-1884 onward) and the
+`parcel10-core` package with pure models and effects only. The
+oracle is read, not executed, for this slice. Curve field and
+Edwards arithmetic reuse the parcel 3 libsignal model, X25519 and
+AES-GCM come from Blood std, AES block reuse is slice 10g media
+crypto, and the stanza node and proto field-presence models are
+slices 10e; nothing is duplicated where a sealed model exists.
+
+In scope, from the oracle pin:
+
+- Device resolution (`wacore/src/usync.rs`, the pure decisions of
+  `src/client/device_registry.rs`): usync device-list projection
+  over the stanza node model (grouped lists with phash and
+  key-index bytes, flat device JIDs, hosted bit), user lookup keys
+  (LID/PN/unknown/PN-only, canonical key, signal namespaces),
+  chunk resolution against explicit LID-PN mappings, device-list
+  containment and identity alias, cleanup merge/union and record
+  equality, signed-timestamp migration preference, successful
+  positions, and group device normalization for LID/PN addressing
+  modes over explicit reciprocal mappings. Registry storage,
+  memoization, guards and client orchestration stay out.
+- Proto decode (`wacore/src/messages.rs` plaintext decode,
+  `waproto/src/whatsapp.proto` Message schema): padding removal
+  with the oracle error taxonomy, protobuf wire reading (varint,
+  tag, length-delimited, fixed, group skipping, unknown fields,
+  recursion bound, wire-type validation), and decoding a Message
+  into the slice 10e field-presence model: field names by number,
+  FutureProof/DeviceSent wrappers decoded recursively, and the
+  extracted scalars classification reads (protocol and secret-enc
+  types, matched and reaction text, member label, protocol and
+  keep keys, poll vote, view-once, gif, ptt and live flags, chat
+  theme). Typed decode of every submessage stays parcel 4; this
+  slice decodes what the core classification consumes.
+- ADV signing (`wacore/src/adv.rs`,
+  `wacore/src/mobile/primary/identity.rs`): account/device/key-index
+  signature prefixes and messages, ADV protobuf encode/decode,
+  `validate_adv_with_identity_key` (Valid/Invalid/NoAccountKey,
+  hosted prefixes, trusted-key pinning), key-index list decode and
+  verification (ordinary, hosted, typed), device filtering by key
+  index, effective account type and account-type change predicates,
+  building signed companion identity and signed key-index list with
+  explicit signing randomness, companion proof verification, and
+  primary self-identity validation under both profiles. XEdDSA
+  signing and verification follow the libsignal key model.
+- DH/AEAD exchange (`wacore/src/mobile/primary/pair_code.rs`,
+  `exchange.rs`, `wacore/src/pair_code.rs` utilities): pair-code
+  PBKDF2-HMAC-SHA256 key derivation, AES-256-CTR ephemeral wrapping
+  and unwrapping, primary hello preparation (companion ephemeral
+  DH with low-order rejection), bundle completion (HKDF bundle key,
+  AES-256-GCM open, identity binding, ADV secret derivation), and
+  the acknowledged-companion proof exchange decisions (reference
+  and device binding, primary identity pinning, target selection,
+  ambiguity, rejection and size-budget outcomes over explicit
+  prekey-response records). IQ stanza building stays parcel 8;
+  entropy, salt and IV are explicit inputs with live Random forms
+  where the oracle generates them.
+- Envelope encryption
+  (`wacore/src/mobile/registration_wire/envelope.rs`): ephemeral
+  X25519 registration envelope seal with form-limit, invalid server
+  key and all-zero agreement rejection, zero-nonce AES-256-GCM
+  under the raw shared secret, and URL-safe padded base64 wire
+  form. HTTP transport and body attestation stay out.
+
+Declared out: libsignal cipher operations and prekey bundle
+processing, reporting tokens, plaintext padding generation,
+response JSON parsing, typed history-sync decode, real HTTP
+transport, mediaconn refresh, signal-cache checkout and eviction,
+registry storage and client orchestration.
+
+## 2026-12-24 Parcel 10 slice 10i closed: device resolution, proto decode, ADV signing, DH/AEAD exchange, envelope encryption
+
+Slice 10i lands the declared scope: device resolution (usync
+device-list projection, lookup keys, chunk resolution, cleanup
+merging, signed-bound migration, group normalization, resolver
+service effect), proto decode (padding removal, protobuf wire
+reading, Message decode into the field-presence model with
+classification scalars), ADV signing (prefixes and messages, ADV
+protobuf models, validation, key-index verification and filtering,
+signed companion identity building, companion proof and primary
+self-identity validation, XEdDSA over the parcel 3 curve model),
+DH/AEAD exchange (pair-code PBKDF2-HMAC-SHA256 and AES-256-CTR
+wrapping, primary hello preparation and bundle completion with ADV
+secret derivation, acknowledged companion proof decisions), and
+envelope encryption (ephemeral X25519 registration envelope seal
+with inverse open/decode helpers). The sealed contract is resealed
+by running `oracle/seal.py`, `oracle/seal10b.py`,
+`oracle/seal_10e.py`, `oracle/seal_10f.py`, `oracle/seal_10g.py`
+and `oracle/seal_10i.py` in that order: 2244 sealed checks in total
+(the 1883 checks of slices 10a to 10g unchanged and byte-identical,
+then 361 from 10i as P10-1884 to P10-2244). Expected values are
+computed in `oracle/seal_10i.py` independently of the candidate:
+X25519 and XEdDSA from RFC 7748 and the XEdDSA specification, AES
+from the slice 10g fixture implementation, GCM/HKDF/PBKDF2 from
+hashlib primitives; the oracle was read, not executed. The verifier
+passes: candidate `blood check` and `blood test` (50 tests) plus
+2244 of 2244 sealed checks, 66 Blood files, 26376 lines, every file
+under 800 lines; `tools/check_sizes.py` passes. Declared
+divergences are in `contract/sealed/parcel10/coverage.md`: proto
+decode lands in the field-presence model rather than full typed
+decode (parcel 4), device resolution is pure decisions over
+explicit mappings and records with registry storage and
+orchestration host-side, chunk resolution returns chunk order where
+the oracle collects a hash set, companion proof parsing takes
+explicit prekey-response records, signing randomness, pair-code
+salt/IV and envelope secret are explicit inputs, envelope
+open/decode are inverse host helpers, pair-code unwrap length
+errors map to `Authentication`, the normalized pairing code is
+recomputed from the input, the ADV builder produces regular
+E2EE/omitted types while hosted prefixes live in validation, and
+ephemeral secrets are values the caller must not reuse. Parcel 10
+stays open: libsignal cipher operations, prekey bundle processing,
+reporting tokens, plaintext padding generation, response JSON
+parsing, typed history-sync decode, real HTTP transport, mediaconn
+refresh, signal-cache checkout and eviction, and client
+orchestration are later slices.
+
+## 2026-12-24 Parcel 10 slice 10j declared: response JSON parsing, typed history-sync decode, mediaconn refresh, signal-cache checkout and eviction
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+the same pin slices 10a to 10g sealed against. Blood 0.0.22. Zero
+dependencies beyond Blood std. Every source file stays under 800
+lines. Slice 10j extends the parcel 10 sealed contract append-only
+(the 1883 checks of slices 10a to 10g stay byte-identical, new
+checks append after them as P10-1884 onward) and the
+`parcel10-core` package with pure models and effects only; no
+socket, timer, task, or file I/O enters here. The oracle is read,
+not executed, for this slice.
+
+In scope, from the oracle pin:
+
+- Response JSON parsing (`mobile/registration_wire/response.rs`,
+  `src/upload.rs`): a bounded JSON value parser with serde_json
+  value semantics (unique top-level registration keys, nested
+  duplicate keys last-wins, sorted object keys, integer number
+  classification, string escapes including surrogate pairs, the
+  128-deep recursion limit), the full `RegistrationResponse::parse`
+  extraction into the slice 10f model (status, reason, pending,
+  login, challenge blobs, wait hints, retry-after, delivery hints,
+  blocked screen, unknown fields retained), upload progress
+  parsing over real JSON (duplicate or mistyped fields fail the
+  whole parse, unknown fields ignored), and the raw upload
+  response (`url`/`direct_path` required). HTTP transport stays
+  out.
+- Typed history-sync decode (`history_sync.rs` stream and
+  remainder, `waproto` HistorySync, Conversation, HistorySyncMsg,
+  CallLogRecord, Pushname and PhoneNumberToLIDMapping shapes):
+  strict typed decode of the top-level fields, conversation
+  scalar/string/bytes fields, call-log records with participants,
+  pushnames and LID mappings; enum values retained numerically
+  with name tables; unknown fields skipped; wrong wire type,
+  invalid UTF-8 and truncated framing are decode errors; singular
+  fields last-wins. The stream model splits conversations from
+  the remainder, skips and counts undecodable conversations, and
+  refuses an early remainder with unread conversations. Nested
+  message payloads (WebMessageInfo and friends) stay opaque raw
+  bytes; streaming inflate windows and message-secret extraction
+  stay out.
+- Mediaconn refresh pure model (`src/mediaconn.rs`): connection
+  expiry over explicit monotonic milliseconds (earlier of route
+  and auth TTL, strict), cached route reads with the generation
+  fence, invalidation fencing (sequence bump and flight retire
+  only when a cache entry was present), single-flight claim/join,
+  leader cache recheck, fetch sequence publication guard,
+  finish/drop lease semantics with waiter outcomes, and the
+  failure-class rebuild (timeout, transport gone, refused, other).
+  The mediaconn IQ itself stays parcel 8; client orchestration
+  and real transport stay out. A `MediaConnSource` service effect
+  with a memory layer carries the fetch.
+- Signal-cache checkout and eviction
+  (`wacore/src/store/signal_cache.rs`): session entry states
+  (present, absent, checked out with token and wire snapshot),
+  checkout token allocation with wraparound, busy/missing/absent/
+  present outcomes, cold-load install, peek, put/delete/clear/
+  discard, restore and cancel with generation/token/had-session
+  validation, the pending-restore queue and drain, and the
+  eviction candidate algorithm (high watermark, dirty/deleted and
+  checked-out entries pinned, negative entries first) for session,
+  identity and sender-key caches, plus user-index compaction
+  admission. Identity continuity journal, durability chaos and
+  backend I/O stay out; a `SessionCheckoutBackend` service effect
+  with a memory layer carries cold loads.
+
+Declared out: real HTTP transport, client orchestration around
+these models, libsignal cipher operations, prekey bundle
+processing, reporting tokens, plaintext padding, device
+resolution, proto decode beyond the history shapes above, ADV
+signing and envelope encryption.
+
+## 2026-12-24 Parcel 10 slice 10j sealed: 2187 checks
+
+Slice 10j is sealed append-only after P10-1883: 304 new checks
+(P10-1884..P10-2187), 2187 total, first 1883 byte-identical.
+Verifier PASS (8/8, manifest 33 entries), blood check ok, blood
+test 51 passed, check_sizes PASS. Eight new Blood files, all under
+800 lines, zero dependencies, effects needs/fails for the mediaconn
+source and signal checkout backend.
+
+Delivered: pure JSON value model with serde_json semantics,
+registration response parsing in oracle order, raw upload and
+progress JSON parsing, typed history-sync decode with stream
+split/drain/remainder, mediaconn refresh single-flight model, and
+signal-cache checkout/restore/eviction model.
+
+Divergences are recorded in the sealed coverage: raw-text JSON
+numbers with integer-only conversion, a declared JSON depth bound,
+opaque nested history payloads, explicit flight ids and waiter
+counts, input-order entry iteration, collapsed fetch-failure detail
+in the refresh runner, and explicit lock/timestamp inputs.
+
+Remaining parcel 10 gaps: libsignal cipher operations, prekey
+bundle processing, reporting tokens, plaintext padding, device
+resolution, ADV signing, DH/AEAD exchange, envelope encryption,
+real HTTP transport, and client orchestration.
+
+## 2026-12-24 Parcel 10 slices 10h, 10i and 10j integrated
+
+Slices 10h (libsignal cipher operations, prekey bundle processing,
+reporting tokens, plaintext padding), 10i (device resolution, proto
+decode, ADV signing, DH/AEAD exchange, envelope encryption) and 10j
+(response JSON parsing, typed history-sync decode, mediaconn
+refresh, signal-cache checkout and eviction) were developed in
+parallel on the slices 10e-10g integrated base and are integrated
+here. The sealed contract is resealed by running
+`oracle/seal.py`, `oracle/seal10b.py`, `oracle/seal_10e.py`,
+`oracle/seal_10f.py`, `oracle/seal_10g.py`, `oracle/seal_10h.py`,
+`oracle/seal_10i.py` and `oracle/seal_10j.py` in that order: 2911
+sealed checks in total (1883 from slices 10a to 10g, unchanged and
+byte-identical, then 363 from 10h as P10-1884 to P10-2246, 361 from
+10i as P10-2247 to P10-2607, and 304 from 10j as P10-2608 to
+P10-2911). Duplicate definitions from slices 10h and 10i are merged
+into one each: `AdvValidation` lives in `adv_identity.blood` (the
+prekey fetch parse now takes the real validator outcome type),
+`PaddingError`, `unpadded_message_len` and `unpad_message` live in
+`plaintext_padding.blood`, and `PlaintextDecodeError` keeps the
+`Wire` variant with a typed `Decode(ProtoDecodeError)` payload. The
+verifier passes: candidate `blood check` and `blood test` (67
+tests) plus 2911 of 2911 sealed checks, 81 Blood files, 32486
+lines, every file under 800 lines; `tools/check_sizes.py` passes.
+Sealed checks across parcels 0 to 10 total 8713. Parcel 10 stays
+open: real HTTP transport and client orchestration around these
+engines are later slices, with registry storage, the identity
+continuity journal and backend I/O host-side as declared in
+`contract/sealed/parcel10/coverage.md`.

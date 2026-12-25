@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j sealed checks
 
-1883 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+2911 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -1885,3 +1885,1031 @@
 - P10-1881 10g.rollout 7: recovery rollout gate
 - P10-1882 10g.rollout 8: recovery rollout gate
 - P10-1883 10g.pagination None: sync pagination bound
+- P10-1884 10h.constants None: cipher reporting padding constants
+- P10-1885 10h.pad_len 0: pad length from random byte
+- P10-1886 10h.pad_len 1: pad length from random byte
+- P10-1887 10h.pad_len 2: pad length from random byte
+- P10-1888 10h.pad_len 3: pad length from random byte
+- P10-1889 10h.pad_len 4: pad length from random byte
+- P10-1890 10h.pad_len 5: pad length from random byte
+- P10-1891 10h.pad_len 6: pad length from random byte
+- P10-1892 10h.pad_len 7: pad length from random byte
+- P10-1893 10h.pad_len 8: pad length from random byte
+- P10-1894 10h.pad_len 9: pad length from random byte
+- P10-1895 10h.pad_message 0: pad message v2
+- P10-1896 10h.pad_message 1: pad message v2
+- P10-1897 10h.pad_message 2: pad message v2
+- P10-1898 10h.pad_message 3: pad message v2
+- P10-1899 10h.pad_message 4: pad message v2
+- P10-1900 10h.pad_message 5: pad message v2
+- P10-1901 10h.pad_message 6: pad message v2
+- P10-1902 10h.pad_message 7: pad message v2
+- P10-1903 10h.pad_message 8: pad message v2
+- P10-1904 10h.pad_message 9: pad message v2
+- P10-1905 10h.pad_message 10: pad message v2
+- P10-1906 10h.unpad 0: unpad message versions and errors
+- P10-1907 10h.unpad 1: unpad message versions and errors
+- P10-1908 10h.unpad 2: unpad message versions and errors
+- P10-1909 10h.unpad 3: unpad message versions and errors
+- P10-1910 10h.unpad 4: unpad message versions and errors
+- P10-1911 10h.unpad 5: unpad message versions and errors
+- P10-1912 10h.unpad 6: unpad message versions and errors
+- P10-1913 10h.unpad 7: unpad message versions and errors
+- P10-1914 10h.unpad 8: unpad message versions and errors
+- P10-1915 10h.unpad 9: unpad message versions and errors
+- P10-1916 10h.unpad 10: unpad message versions and errors
+- P10-1917 10h.unpad 11: unpad message versions and errors
+- P10-1918 10h.unpad 12: unpad message versions and errors
+- P10-1919 10h.unpad 13: unpad message versions and errors
+- P10-1920 10h.unpad 14: unpad message versions and errors
+- P10-1921 10h.mci 0: message context info bytes
+- P10-1922 10h.mci 1: message context info bytes
+- P10-1923 10h.mci 2: message context info bytes
+- P10-1924 10h.mci 3: message context info bytes
+- P10-1925 10h.mci 4: message context info bytes
+- P10-1926 10h.mci 5: message context info bytes
+- P10-1927 10h.mci 6: message context info bytes
+- P10-1928 10h.mci 7: message context info bytes
+- P10-1929 10h.splice 0: context splice
+- P10-1930 10h.splice 1: context splice
+- P10-1931 10h.splice 2: context splice
+- P10-1932 10h.splice 3: context splice
+- P10-1933 10h.skdm 0: sender key distribution wrapper
+- P10-1934 10h.skdm 1: sender key distribution wrapper
+- P10-1935 10h.skdm 2: sender key distribution wrapper
+- P10-1936 10h.skdm 3: sender key distribution wrapper
+- P10-1937 10h.dm 0: dm plaintext pair
+- P10-1938 10h.dm 1: dm plaintext pair
+- P10-1939 10h.dm 2: dm plaintext pair
+- P10-1940 10h.dm 3: dm plaintext pair
+- P10-1941 10h.own_wire 0: own device wire bytes
+- P10-1942 10h.own_wire 1: own device wire bytes
+- P10-1943 10h.own_wire 2: own device wire bytes
+- P10-1944 invariant.10h.pad_roundtrip None: pad unpad roundtrip
+- P10-1945 10h.whitelist None: reporting field whitelist
+- P10-1946 10h.reporting_info 0: reporting hkdf info
+- P10-1947 10h.reporting_info 1: reporting hkdf info
+- P10-1948 10h.reporting_info 2: reporting hkdf info
+- P10-1949 10h.reporting_info 3: reporting hkdf info
+- P10-1950 10h.reporting_derive 0: reporting key derive
+- P10-1951 10h.reporting_derive 1: reporting key derive
+- P10-1952 10h.reporting_derive 2: reporting key derive
+- P10-1953 10h.reporting_derive 3: reporting key derive
+- P10-1954 10h.reporting_derive_err 0: reporting secret length
+- P10-1955 10h.reporting_derive_err 1: reporting secret length
+- P10-1956 10h.reporting_derive_err 2: reporting secret length
+- P10-1957 10h.reporting_extract 0: reporting content extraction
+- P10-1958 10h.reporting_extract 1: reporting content extraction
+- P10-1959 10h.reporting_extract 2: reporting content extraction
+- P10-1960 10h.reporting_extract 3: reporting content extraction
+- P10-1961 10h.reporting_extract 4: reporting content extraction
+- P10-1962 10h.reporting_extract 5: reporting content extraction
+- P10-1963 10h.reporting_extract 6: reporting content extraction
+- P10-1964 10h.reporting_extract 7: reporting content extraction
+- P10-1965 10h.reporting_extract 8: reporting content extraction
+- P10-1966 10h.reporting_extract 9: reporting content extraction
+- P10-1967 10h.reporting_extract 10: reporting content extraction
+- P10-1968 10h.reporting_extract 11: reporting content extraction
+- P10-1969 10h.reporting_extract 12: reporting content extraction
+- P10-1970 10h.reporting_extract 13: reporting content extraction
+- P10-1971 10h.reporting_extract 14: reporting content extraction
+- P10-1972 10h.reporting_extract 15: reporting content extraction
+- P10-1973 10h.reporting_extract 16: reporting content extraction
+- P10-1974 10h.reporting_extract 17: reporting content extraction
+- P10-1975 10h.reporting_extract 18: reporting content extraction
+- P10-1976 10h.reporting_extract 19: reporting content extraction
+- P10-1977 10h.reporting_extract 20: reporting content extraction
+- P10-1978 10h.reporting_extract 21: reporting content extraction
+- P10-1979 10h.reporting_extract 22: reporting content extraction
+- P10-1980 10h.reporting_extract 23: reporting content extraction
+- P10-1981 10h.reporting_extract 24: reporting content extraction
+- P10-1982 10h.reporting_extract 25: reporting content extraction
+- P10-1983 10h.reporting_extract 26: reporting content extraction
+- P10-1984 10h.should_include 0: reporting inclusion rule
+- P10-1985 10h.should_include 1: reporting inclusion rule
+- P10-1986 10h.should_include 2: reporting inclusion rule
+- P10-1987 10h.should_include 3: reporting inclusion rule
+- P10-1988 10h.should_include 4: reporting inclusion rule
+- P10-1989 10h.should_include 5: reporting inclusion rule
+- P10-1990 10h.should_include 6: reporting inclusion rule
+- P10-1991 10h.should_include 7: reporting inclusion rule
+- P10-1992 10h.reporting_calculate 0: reporting token calculate
+- P10-1993 10h.reporting_calculate 1: reporting token calculate
+- P10-1994 10h.reporting_calculate 2: reporting token calculate
+- P10-1995 10h.reporting_generate 0: reporting token generate
+- P10-1996 10h.reporting_generate 1: reporting token generate
+- P10-1997 10h.reporting_generate 2: reporting token generate
+- P10-1998 10h.reporting_generate 3: reporting token generate
+- P10-1999 10h.reporting_generate 4: reporting token generate
+- P10-2000 10h.reporting_generate 5: reporting token generate
+- P10-2001 10h.reporting_node 0: reporting node and context
+- P10-2002 10h.reporting_node 1: reporting node and context
+- P10-2003 10h.secret_extract 0: message secret extraction
+- P10-2004 10h.secret_extract 1: message secret extraction
+- P10-2005 10h.secret_extract 2: message secret extraction
+- P10-2006 10h.secret_extract 3: message secret extraction
+- P10-2007 10h.secret_extract 4: message secret extraction
+- P10-2008 10h.secret_extract 5: message secret extraction
+- P10-2009 invariant.10h.reporting_roundtrip None: reporting generate secret roundtrip
+- P10-2010 10h.bundle_new 0: bundle signature length
+- P10-2011 10h.bundle_new 1: bundle signature length
+- P10-2012 10h.bundle_new 2: bundle signature length
+- P10-2013 10h.bundle_new 3: bundle signature length
+- P10-2014 10h.bundle_kyber 0: bundle kyber attach
+- P10-2015 10h.bundle_kyber 1: bundle kyber attach
+- P10-2016 10h.bundle_kyber 2: bundle kyber attach
+- P10-2017 10h.bundle_kyber 3: bundle kyber attach
+- P10-2018 10h.bundle_kyber 4: bundle kyber attach
+- P10-2019 10h.bundle_kyber 5: bundle kyber attach
+- P10-2020 10h.digest 0: key bundle digest
+- P10-2021 10h.digest 1: key bundle digest
+- P10-2022 10h.digest 2: key bundle digest
+- P10-2023 10h.pq_digest 0: pq key bundle digest
+- P10-2024 10h.pq_digest 1: pq key bundle digest
+- P10-2025 10h.pq_digest 2: pq key bundle digest
+- P10-2026 10h.pq_digest 3: pq key bundle digest
+- P10-2027 10h.extract_public 0: prekey record public key extraction
+- P10-2028 10h.extract_public 1: prekey record public key extraction
+- P10-2029 10h.extract_public 2: prekey record public key extraction
+- P10-2030 10h.extract_public 3: prekey record public key extraction
+- P10-2031 10h.extract_public 4: prekey record public key extraction
+- P10-2032 10h.extract_public 5: prekey record public key extraction
+- P10-2033 10h.extract_public 6: prekey record public key extraction
+- P10-2034 10h.extract_public 7: prekey record public key extraction
+- P10-2035 10h.extract_public 8: prekey record public key extraction
+- P10-2036 10h.extract_public 9: prekey record public key extraction
+- P10-2037 10h.extract_public 10: prekey record public key extraction
+- P10-2038 10h.extract_public 11: prekey record public key extraction
+- P10-2039 10h.extract_public 12: prekey record public key extraction
+- P10-2040 10h.extract_public 13: prekey record public key extraction
+- P10-2041 10h.extract_public 14: prekey record public key extraction
+- P10-2042 10h.extract_public 15: prekey record public key extraction
+- P10-2043 10h.extract_public 16: prekey record public key extraction
+- P10-2044 10h.id_3bytes 0: prekey id three bytes
+- P10-2045 10h.id_3bytes 1: prekey id three bytes
+- P10-2046 10h.id_3bytes 2: prekey id three bytes
+- P10-2047 10h.id_3bytes 3: prekey id three bytes
+- P10-2048 10h.id_3bytes 4: prekey id three bytes
+- P10-2049 10h.id_3bytes 5: prekey id three bytes
+- P10-2050 10h.id_3bytes 6: prekey id three bytes
+- P10-2051 10h.kyber_node 0: kyber node parse
+- P10-2052 10h.kyber_node 1: kyber node parse
+- P10-2053 10h.kyber_node 2: kyber node parse
+- P10-2054 10h.kyber_node 3: kyber node parse
+- P10-2055 10h.kyber_node 4: kyber node parse
+- P10-2056 10h.kyber_node 5: kyber node parse
+- P10-2057 10h.kyber_node 6: kyber node parse
+- P10-2058 10h.fetch_build 0: fetch prekeys request
+- P10-2059 10h.fetch_build 1: fetch prekeys request
+- P10-2060 10h.fetch_build 2: fetch prekeys request
+- P10-2061 10h.upload_build 0: upload prekeys request
+- P10-2062 10h.bundle_node 0: bundle node parse
+- P10-2063 10h.bundle_node 1: bundle node parse
+- P10-2064 10h.bundle_node 2: bundle node parse
+- P10-2065 10h.bundle_node 3: bundle node parse
+- P10-2066 10h.bundle_node 4: bundle node parse
+- P10-2067 10h.bundle_node 5: bundle node parse
+- P10-2068 10h.bundle_node 6: bundle node parse
+- P10-2069 10h.bundle_node 7: bundle node parse
+- P10-2070 10h.bundle_node 8: bundle node parse
+- P10-2071 10h.bundle_node 9: bundle node parse
+- P10-2072 10h.bundle_node 10: bundle node parse
+- P10-2073 10h.bundle_node 11: bundle node parse
+- P10-2074 10h.bundle_node 12: bundle node parse
+- P10-2075 10h.bundle_node 13: bundle node parse
+- P10-2076 10h.bundle_node 14: bundle node parse
+- P10-2077 10h.bundle_node 15: bundle node parse
+- P10-2078 10h.bundle_node 16: bundle node parse
+- P10-2079 10h.bundle_node 17: bundle node parse
+- P10-2080 10h.bundle_node 18: bundle node parse
+- P10-2081 10h.bundle_node 19: bundle node parse
+- P10-2082 10h.bundle_node 20: bundle node parse
+- P10-2083 10h.bundle_node 21: bundle node parse
+- P10-2084 10h.normalize 0: prekey jid normalization
+- P10-2085 10h.normalize 1: prekey jid normalization
+- P10-2086 10h.normalize 2: prekey jid normalization
+- P10-2087 10h.normalize 3: prekey jid normalization
+- P10-2088 10h.normalize 4: prekey jid normalization
+- P10-2089 10h.normalize 5: prekey jid normalization
+- P10-2090 10h.normalize 6: prekey jid normalization
+- P10-2091 10h.normalize 7: prekey jid normalization
+- P10-2092 10h.parse_response 0: prekey fetch response parse
+- P10-2093 10h.parse_response 1: prekey fetch response parse
+- P10-2094 10h.parse_response 2: prekey fetch response parse
+- P10-2095 10h.parse_response 3: prekey fetch response parse
+- P10-2096 10h.parse_response 4: prekey fetch response parse
+- P10-2097 10h.parse_response 5: prekey fetch response parse
+- P10-2098 10h.parse_response 6: prekey fetch response parse
+- P10-2099 10h.parse_response 7: prekey fetch response parse
+- P10-2100 10h.parse_response 8: prekey fetch response parse
+- P10-2101 10h.parse_no_list None: prekey response missing list
+- P10-2102 10h.error_message 0: signal protocol error message
+- P10-2103 10h.error_message 1: signal protocol error message
+- P10-2104 10h.error_message 2: signal protocol error message
+- P10-2105 10h.error_message 3: signal protocol error message
+- P10-2106 10h.error_message 4: signal protocol error message
+- P10-2107 10h.error_message 5: signal protocol error message
+- P10-2108 10h.error_message 6: signal protocol error message
+- P10-2109 10h.error_message 7: signal protocol error message
+- P10-2110 10h.error_message 8: signal protocol error message
+- P10-2111 10h.error_message 9: signal protocol error message
+- P10-2112 10h.error_message 10: signal protocol error message
+- P10-2113 10h.error_message 11: signal protocol error message
+- P10-2114 10h.error_message 12: signal protocol error message
+- P10-2115 10h.error_message 13: signal protocol error message
+- P10-2116 10h.error_message 14: signal protocol error message
+- P10-2117 10h.error_message 15: signal protocol error message
+- P10-2118 10h.error_message 16: signal protocol error message
+- P10-2119 10h.error_message 17: signal protocol error message
+- P10-2120 10h.error_message 18: signal protocol error message
+- P10-2121 10h.error_message 19: signal protocol error message
+- P10-2122 10h.error_message 20: signal protocol error message
+- P10-2123 10h.error_message 21: signal protocol error message
+- P10-2124 10h.error_message 22: signal protocol error message
+- P10-2125 10h.error_message 23: signal protocol error message
+- P10-2126 10h.error_message 24: signal protocol error message
+- P10-2127 10h.error_message 25: signal protocol error message
+- P10-2128 10h.corruption 0: stored session corruption
+- P10-2129 10h.corruption 1: stored session corruption
+- P10-2130 10h.engine_message 0: engine error message
+- P10-2131 10h.engine_message 1: engine error message
+- P10-2132 10h.engine_message 2: engine error message
+- P10-2133 10h.engine_message 3: engine error message
+- P10-2134 10h.engine_message 4: engine error message
+- P10-2135 10h.engine_message 5: engine error message
+- P10-2136 10h.engine_message 6: engine error message
+- P10-2137 10h.engine_message 7: engine error message
+- P10-2138 10h.engine_message 8: engine error message
+- P10-2139 10h.engine_message 9: engine error message
+- P10-2140 10h.engine_message 10: engine error message
+- P10-2141 10h.engine_message 11: engine error message
+- P10-2142 10h.engine_message 12: engine error message
+- P10-2143 10h.message_error 0: engine to protocol error mapping
+- P10-2144 10h.message_error 1: engine to protocol error mapping
+- P10-2145 10h.message_error 2: engine to protocol error mapping
+- P10-2146 10h.message_error 3: engine to protocol error mapping
+- P10-2147 10h.message_error 4: engine to protocol error mapping
+- P10-2148 10h.message_error 5: engine to protocol error mapping
+- P10-2149 10h.message_error 6: engine to protocol error mapping
+- P10-2150 10h.message_error 7: engine to protocol error mapping
+- P10-2151 10h.message_error 8: engine to protocol error mapping
+- P10-2152 10h.message_error 9: engine to protocol error mapping
+- P10-2153 10h.message_error 10: engine to protocol error mapping
+- P10-2154 10h.message_error 11: engine to protocol error mapping
+- P10-2155 10h.message_error 12: engine to protocol error mapping
+- P10-2156 10h.validate_version 0: ciphertext version validation
+- P10-2157 10h.validate_version 1: ciphertext version validation
+- P10-2158 10h.validate_version 2: ciphertext version validation
+- P10-2159 10h.validate_version 3: ciphertext version validation
+- P10-2160 10h.validate_version 4: ciphertext version validation
+- P10-2161 10h.validate_version 5: ciphertext version validation
+- P10-2162 10h.validate_version 6: ciphertext version validation
+- P10-2163 10h.validate_version 7: ciphertext version validation
+- P10-2164 10h.validate_version 8: ciphertext version validation
+- P10-2165 10h.validate_version 9: ciphertext version validation
+- P10-2166 10h.serialized_sender 0: serialized sender key ciphertext
+- P10-2167 10h.serialized_sender 1: serialized sender key ciphertext
+- P10-2168 10h.serialized_sender 2: serialized sender key ciphertext
+- P10-2169 10h.serialized_sender 3: serialized sender key ciphertext
+- P10-2170 10h.serialized_pairwise 0: serialized pairwise ciphertext
+- P10-2171 10h.serialized_pairwise 1: serialized pairwise ciphertext
+- P10-2172 10h.serialized_pairwise 2: serialized pairwise ciphertext
+- P10-2173 10h.serialized_pairwise 3: serialized pairwise ciphertext
+- P10-2174 10h.serialized_pairwise 4: serialized pairwise ciphertext
+- P10-2175 10h.serialized_pairwise 5: serialized pairwise ciphertext
+- P10-2176 10h.classify 0: encrypt one classification
+- P10-2177 10h.classify 1: encrypt one classification
+- P10-2178 10h.classify 2: encrypt one classification
+- P10-2179 10h.classify 3: encrypt one classification
+- P10-2180 10h.identity_change None: identity change model
+- P10-2181 10h.process_bundle 0: process prekey bundle plan
+- P10-2182 10h.process_bundle 1: process prekey bundle plan
+- P10-2183 10h.process_bundle 2: process prekey bundle plan
+- P10-2184 10h.process_bundle 3: process prekey bundle plan
+- P10-2185 10h.process_bundle 4: process prekey bundle plan
+- P10-2186 10h.process_bundle 5: process prekey bundle plan
+- P10-2187 10h.process_bundle 6: process prekey bundle plan
+- P10-2188 10h.process_bundle 7: process prekey bundle plan
+- P10-2189 10h.encrypt_plan 0: pairwise encrypt plan
+- P10-2190 10h.encrypt_plan 1: pairwise encrypt plan
+- P10-2191 10h.encrypt_plan 2: pairwise encrypt plan
+- P10-2192 10h.encrypt_plan 3: pairwise encrypt plan
+- P10-2193 10h.encrypt_plan 4: pairwise encrypt plan
+- P10-2194 10h.encrypt_plan 5: pairwise encrypt plan
+- P10-2195 10h.encrypt_plan 6: pairwise encrypt plan
+- P10-2196 10h.encrypt_plan 7: pairwise encrypt plan
+- P10-2197 10h.dispatch 0: decrypt dispatch
+- P10-2198 10h.dispatch 1: decrypt dispatch
+- P10-2199 10h.dispatch 2: decrypt dispatch
+- P10-2200 10h.dispatch 3: decrypt dispatch
+- P10-2201 10h.dispatch 4: decrypt dispatch
+- P10-2202 10h.owned None: owned ciphertext consumption
+- P10-2203 10h.signal_decrypt 0: signal decrypt plan
+- P10-2204 10h.signal_decrypt 1: signal decrypt plan
+- P10-2205 10h.signal_decrypt 2: signal decrypt plan
+- P10-2206 10h.signal_decrypt 3: signal decrypt plan
+- P10-2207 10h.signal_decrypt 4: signal decrypt plan
+- P10-2208 10h.signal_decrypt 5: signal decrypt plan
+- P10-2209 10h.signal_decrypt 6: signal decrypt plan
+- P10-2210 10h.signal_decrypt 7: signal decrypt plan
+- P10-2211 10h.signal_decrypt 8: signal decrypt plan
+- P10-2212 10h.prekey_decrypt 0: prekey decrypt plan
+- P10-2213 10h.prekey_decrypt 1: prekey decrypt plan
+- P10-2214 10h.prekey_decrypt 2: prekey decrypt plan
+- P10-2215 10h.prekey_decrypt 3: prekey decrypt plan
+- P10-2216 10h.prekey_decrypt 4: prekey decrypt plan
+- P10-2217 10h.prekey_decrypt 5: prekey decrypt plan
+- P10-2218 10h.prekey_decrypt 6: prekey decrypt plan
+- P10-2219 10h.prekey_decrypt 7: prekey decrypt plan
+- P10-2220 10h.prekey_decrypt 8: prekey decrypt plan
+- P10-2221 10h.prekey_decrypt 9: prekey decrypt plan
+- P10-2222 10h.prekey_decrypt 10: prekey decrypt plan
+- P10-2223 10h.distribution 0: sender key distribution plan
+- P10-2224 10h.distribution 1: sender key distribution plan
+- P10-2225 10h.distribution 2: sender key distribution plan
+- P10-2226 10h.distribution 3: sender key distribution plan
+- P10-2227 10h.distribution 4: sender key distribution plan
+- P10-2228 10h.distribution 5: sender key distribution plan
+- P10-2229 10h.distribution 6: sender key distribution plan
+- P10-2230 10h.group_encrypt 0: group encrypt plan
+- P10-2231 10h.group_encrypt 1: group encrypt plan
+- P10-2232 10h.group_encrypt 2: group encrypt plan
+- P10-2233 10h.group_encrypt 3: group encrypt plan
+- P10-2234 10h.group_encrypt 4: group encrypt plan
+- P10-2235 10h.group_encrypt 5: group encrypt plan
+- P10-2236 10h.group_encrypt 6: group encrypt plan
+- P10-2237 10h.group_encrypt 7: group encrypt plan
+- P10-2238 10h.group_encrypt 8: group encrypt plan
+- P10-2239 10h.group_decrypt 0: group decrypt plan
+- P10-2240 10h.group_decrypt 1: group decrypt plan
+- P10-2241 10h.group_decrypt 2: group decrypt plan
+- P10-2242 10h.group_decrypt 3: group decrypt plan
+- P10-2243 10h.group_decrypt 4: group decrypt plan
+- P10-2244 10h.group_decrypt 5: group decrypt plan
+- P10-2245 10h.group_decrypt 6: group decrypt plan
+- P10-2246 10h.cipher_effect None: signal cipher memory layer
+- P10-2247 10i.constants None: curve proto exchange envelope constants
+- P10-2248 10i.public_from_secret 0: x25519 public from secret
+- P10-2249 10i.public_from_secret 1: x25519 public from secret
+- P10-2250 10i.public_from_secret 2: x25519 public from secret
+- P10-2251 10i.public_from_secret 3: x25519 public from secret
+- P10-2252 10i.public_from_secret 4: x25519 public from secret
+- P10-2253 10i.public_from_secret 5: x25519 public from secret
+- P10-2254 10i.public_from_secret 6: x25519 public from secret
+- P10-2255 10i.agreement 0: x25519 agreement both directions
+- P10-2256 10i.agreement 1: x25519 agreement both directions
+- P10-2257 10i.agreement 2: x25519 agreement both directions
+- P10-2258 10i.agreement 3: x25519 agreement both directions
+- P10-2259 10i.agreement_low_order 0: agreement rejects low order peer
+- P10-2260 10i.agreement_low_order 1: agreement rejects low order peer
+- P10-2261 10i.agreement_low_order 2: agreement rejects low order peer
+- P10-2262 10i.agreement_low_order 3: agreement rejects low order peer
+- P10-2263 10i.clamp 0: curve scalar clamp
+- P10-2264 10i.clamp 1: curve scalar clamp
+- P10-2265 10i.clamp 2: curve scalar clamp
+- P10-2266 10i.clamp 3: curve scalar clamp
+- P10-2267 10i.parse_public 0: public key parse and serialize
+- P10-2268 10i.parse_public 1: public key parse and serialize
+- P10-2269 10i.parse_public 2: public key parse and serialize
+- P10-2270 10i.parse_public 3: public key parse and serialize
+- P10-2271 10i.parse_public 4: public key parse and serialize
+- P10-2272 10i.parse_public 5: public key parse and serialize
+- P10-2273 10i.sign_exact 0: xeddsa exact signature
+- P10-2274 10i.sign_exact 1: xeddsa exact signature
+- P10-2275 10i.sign_exact 2: xeddsa exact signature
+- P10-2276 10i.sign_exact 3: xeddsa exact signature
+- P10-2277 10i.verify 0: xeddsa verify valid
+- P10-2278 10i.verify 1: xeddsa verify tamper_message
+- P10-2279 10i.verify 2: xeddsa verify tamper_signature
+- P10-2280 10i.verify 3: xeddsa verify wrong_key
+- P10-2281 10i.verify 4: xeddsa verify short_signature
+- P10-2282 10i.verify 5: xeddsa verify long_signature
+- P10-2283 10i.verify 6: xeddsa verify zero_key
+- P10-2284 10i.verify 7: xeddsa verify empty_message
+- P10-2285 10i.curve_errors 0: curve error code and message NoKeyTypeIdentifier
+- P10-2286 10i.curve_errors 1: curve error code and message InvalidKey
+- P10-2287 10i.curve_errors 2: curve error code and message Crypto
+- P10-2288 10i.aes_gcm 0: aes256 gcm seal and open
+- P10-2289 10i.aes_gcm 1: aes256 gcm seal and open
+- P10-2290 10i.aes_gcm 2: aes256 gcm seal and open
+- P10-2291 10i.aes_gcm 3: aes256 gcm seal and open
+- P10-2292 10i.aes_ctr 0: aes256 ctr apply
+- P10-2293 10i.aes_ctr 1: aes256 ctr apply
+- P10-2294 10i.aes_ctr 2: aes256 ctr apply
+- P10-2295 10i.aes_ctr 3: aes256 ctr apply
+- P10-2296 10i.hkdf 0: hkdf sha256
+- P10-2297 10i.hkdf 1: hkdf sha256
+- P10-2298 10i.hkdf 2: hkdf sha256
+- P10-2299 10i.hkdf 3: hkdf sha256
+- P10-2300 10i.hmac 0: hmac sha256 two part
+- P10-2301 10i.hmac 1: hmac sha256 two part
+- P10-2302 10i.hmac 2: hmac sha256 two part
+- P10-2303 10i.adv_prefixes 0: adv signature prefixes
+- P10-2304 10i.adv_prefixes 1: adv signature prefixes
+- P10-2305 10i.adv_prefixes 2: adv signature prefixes
+- P10-2306 10i.adv_prefixes 3: adv signature prefixes
+- P10-2307 10i.adv_types 0: adv encryption type code and wire E2ee
+- P10-2308 10i.adv_types 1: adv encryption type code and wire Hosted
+- P10-2309 10i.adv_types 2: adv encryption type code and wire NonE2ee
+- P10-2310 10i.adv_proto 0: adv protobuf decode encode roundtrip
+- P10-2311 10i.adv_proto 1: adv protobuf decode encode roundtrip
+- P10-2312 10i.adv_proto 2: adv protobuf decode encode roundtrip
+- P10-2313 10i.adv_proto 3: adv protobuf decode encode roundtrip
+- P10-2314 10i.adv_proto 4: adv protobuf decode encode roundtrip
+- P10-2315 10i.adv_proto 5: adv protobuf decode encode roundtrip
+- P10-2316 10i.validate_adv 0: validate adv with identity key valid
+- P10-2317 10i.validate_adv 1: validate adv with identity key valid_no_fallback
+- P10-2318 10i.validate_adv 2: validate adv with identity key fallback_key
+- P10-2319 10i.validate_adv 3: validate adv with identity key no_account_key
+- P10-2320 10i.validate_adv 4: validate adv with identity key empty_key_fallback
+- P10-2321 10i.validate_adv 5: validate adv with identity key empty_key_no_fallback
+- P10-2322 10i.validate_adv 6: validate adv with identity key trusted_mismatch
+- P10-2323 10i.validate_adv 7: validate adv with identity key wrong_fetched
+- P10-2324 10i.validate_adv 8: validate adv with identity key tamper_device_sig
+- P10-2325 10i.validate_adv 9: validate adv with identity key missing_device_sig
+- P10-2326 10i.validate_adv 10: validate adv with identity key malformed
+- P10-2327 10i.validate_adv 11: validate adv with identity key empty
+- P10-2328 10i.validate_adv 12: validate adv with identity key short_account_sig
+- P10-2329 10i.validate_adv 13: validate adv with identity key hosted_device
+- P10-2330 10i.validate_adv 14: validate adv with identity key hosted_proof_regular_jid
+- P10-2331 10i.validate_adv 15: validate adv with identity key hosted_device_type
+- P10-2332 10i.key_index_verify 0: key index list verification ordinary
+- P10-2333 10i.key_index_verify 1: key index list verification foreign_key
+- P10-2334 10i.key_index_verify 2: key index list verification envelope_key_ignored
+- P10-2335 10i.key_index_verify 3: key index list verification envelope_key_not_trusted
+- P10-2336 10i.key_index_verify 4: key index list verification missing_timestamp
+- P10-2337 10i.key_index_verify 5: key index list verification typed_hosted
+- P10-2338 10i.key_index_verify 6: key index list verification malformed
+- P10-2339 10i.key_index_hosted 0: hosted key index list verification hosted_ok
+- P10-2340 10i.key_index_hosted 1: hosted key index list verification hosted_no_key
+- P10-2341 10i.key_index_hosted 2: hosted key index list verification hosted_foreign_envelope
+- P10-2342 10i.key_index_hosted 3: hosted key index list verification hosted_malformed
+- P10-2343 10i.decode_key_index 0: unauthenticated key index decode
+- P10-2344 10i.decode_key_index 1: unauthenticated key index decode
+- P10-2345 10i.decode_key_index 2: unauthenticated key index decode
+- P10-2346 10i.decode_key_index 3: unauthenticated key index decode
+- P10-2347 10i.filter_devices 0: filter devices by key index
+- P10-2348 10i.filter_devices 1: filter devices by key index
+- P10-2349 10i.filter_devices 2: filter devices by key index
+- P10-2350 10i.filter_devices 3: filter devices by key index
+- P10-2351 10i.filter_devices 4: filter devices by key index
+- P10-2352 10i.key_index_valid 0: key index validity
+- P10-2353 10i.key_index_valid 1: key index validity
+- P10-2354 10i.key_index_valid 2: key index validity
+- P10-2355 10i.key_index_valid 3: key index validity
+- P10-2356 10i.key_index_valid 4: key index validity
+- P10-2357 10i.account_type_changed 0: adv account type change predicates
+- P10-2358 10i.account_type_changed 1: adv account type change predicates
+- P10-2359 10i.account_type_changed 2: adv account type change predicates
+- P10-2360 10i.account_type_changed 3: adv account type change predicates
+- P10-2361 10i.account_type_changed 4: adv account type change predicates
+- P10-2362 10i.account_type_changed 5: adv account type change predicates
+- P10-2363 10i.account_type_changed 6: adv account type change predicates
+- P10-2364 10i.account_type_changed 7: adv account type change predicates
+- P10-2365 10i.build_key_index 0: build signed key index list exact
+- P10-2366 10i.build_key_index 1: build signed key index list exact
+- P10-2367 10i.build_companion 0: build signed companion identity exact
+- P10-2368 10i.build_companion 1: build signed companion identity exact
+- P10-2369 10i.build_companion_errors 0: build companion identity errors key_index_zero
+- P10-2370 10i.build_companion_errors 1: build companion identity errors key_index_not_valid
+- P10-2371 10i.build_companion_errors 2: build companion identity errors low_order_companion
+- P10-2372 10i.build_companion_errors 3: build companion identity errors pair_mismatch
+- P10-2373 10i.verify_proof 0: companion proof verification valid
+- P10-2374 10i.verify_proof 1: companion proof verification tampered
+- P10-2375 10i.verify_proof 2: companion proof verification other_details
+- P10-2376 10i.verify_proof 3: companion proof verification wrong_companion
+- P10-2377 10i.verify_proof 4: companion proof verification primary_device
+- P10-2378 10i.verify_proof 5: companion proof verification foreign_device
+- P10-2379 10i.verify_proof 6: companion proof verification oversized
+- P10-2380 10i.verify_proof 7: companion proof verification malformed
+- P10-2381 10i.validate_primary 0: primary self identity validation require_device_ok
+- P10-2382 10i.validate_primary 1: primary self identity validation require_device_missing
+- P10-2383 10i.validate_primary 2: primary self identity validation account_only_ok
+- P10-2384 10i.validate_primary 3: primary self identity validation account_only_with_device
+- P10-2385 10i.validate_primary 4: primary self identity validation companion_cert
+- P10-2386 10i.validate_primary 5: primary self identity validation empty
+- P10-2387 10i.validate_primary 6: primary self identity validation malformed
+- P10-2388 10i.pair_derive 0: pair code pbkdf2 derivation
+- P10-2389 10i.pair_derive 1: pair code pbkdf2 derivation
+- P10-2390 10i.pair_derive 2: pair code pbkdf2 derivation
+- P10-2391 10i.pair_wrap 0: pair code ephemeral wrap unwrap
+- P10-2392 10i.pair_wrap 1: pair code ephemeral wrap unwrap
+- P10-2393 10i.pair_unwrap_errors 0: pair code unwrap length errors
+- P10-2394 10i.pair_unwrap_errors 1: pair code unwrap length errors
+- P10-2395 10i.pair_unwrap_errors 2: pair code unwrap length errors
+- P10-2396 10i.prepare_hello 0: prepare primary hello valid
+- P10-2397 10i.prepare_hello 1: prepare primary hello lowercase_code
+- P10-2398 10i.prepare_hello 2: prepare primary hello bad_code
+- P10-2399 10i.prepare_hello 3: prepare primary hello pair_mismatch
+- P10-2400 10i.prepare_hello 4: prepare primary hello low_order_companion
+- P10-2401 10i.seal_bundle 0: pair code seal bundle exact
+- P10-2402 10i.complete_hello 0: primary hello completion valid
+- P10-2403 10i.complete_hello 1: primary hello completion tampered_tag
+- P10-2404 10i.complete_hello 2: primary hello completion wrong_identity
+- P10-2405 10i.complete_hello 3: primary hello completion short_bundle
+- P10-2406 10i.complete_hello 4: primary hello completion low_order_identity
+- P10-2407 10i.complete_hello 5: primary hello completion foreign_companion_arg
+- P10-2408 10i.proof_spec_new 0: companion proof spec pinning valid
+- P10-2409 10i.proof_spec_new 1: companion proof spec pinning wrong_reference
+- P10-2410 10i.proof_spec_new 2: companion proof spec pinning wrong_primary
+- P10-2411 10i.acknowledged_verify 0: acknowledged companion verify valid
+- P10-2412 10i.acknowledged_verify 1: acknowledged companion verify wrong_reference
+- P10-2413 10i.acknowledged_verify 2: acknowledged companion verify wrong_device
+- P10-2414 10i.acknowledged_verify 3: acknowledged companion verify tampered_proof
+- P10-2415 10i.proof_parse 0: companion proof response parsing valid_pn
+- P10-2416 10i.proof_parse 1: companion proof response parsing valid_lid_alias
+- P10-2417 10i.proof_parse 2: companion proof response parsing missing_list
+- P10-2418 10i.proof_parse 3: companion proof response parsing duplicate_target
+- P10-2419 10i.proof_parse 4: companion proof response parsing foreign_only
+- P10-2420 10i.proof_parse 5: companion proof response parsing rejected
+- P10-2421 10i.proof_parse 6: companion proof response parsing oversized_proof
+- P10-2422 10i.proof_parse 7: companion proof response parsing malformed
+- P10-2423 10i.proof_parse 8: companion proof response parsing identity_mismatch
+- P10-2424 10i.proof_parse 9: companion proof response parsing no_bundle
+- P10-2425 10i.proof_parse 10: companion proof response parsing no_proof
+- P10-2426 10i.proof_parse 11: companion proof response parsing tampered_proof
+- P10-2427 10i.envelope_seal 0: registration envelope seal exact
+- P10-2428 10i.envelope_seal 1: registration envelope seal exact
+- P10-2429 10i.envelope_seal 2: registration envelope seal exact
+- P10-2430 10i.envelope_seal 3: registration envelope seal exact
+- P10-2431 10i.envelope_errors 0: registration envelope errors low_order_server
+- P10-2432 10i.envelope_errors 1: registration envelope errors oversized
+- P10-2433 10i.envelope_errors 2: registration envelope errors at_limit
+- P10-2434 10i.envelope_open 0: registration envelope open
+- P10-2435 10i.envelope_open 1: registration envelope open
+- P10-2436 10i.envelope_open 2: registration envelope open
+- P10-2437 10i.envelope_decode_wire 0: registration envelope wire decode
+- P10-2438 10i.envelope_decode_wire 1: registration envelope wire decode
+- P10-2439 10i.envelope_decode_wire 2: registration envelope wire decode
+- P10-2440 10i.wire_fields 0: protobuf wire field reading
+- P10-2441 10i.wire_fields 1: protobuf wire field reading
+- P10-2442 10i.wire_fields 2: protobuf wire field reading
+- P10-2443 10i.wire_fields 3: protobuf wire field reading
+- P10-2444 10i.wire_fields 4: protobuf wire field reading
+- P10-2445 10i.wire_fields 5: protobuf wire field reading
+- P10-2446 10i.wire_fields 6: protobuf wire field reading
+- P10-2447 10i.wire_fields 7: protobuf wire field reading
+- P10-2448 10i.wire_fields 8: protobuf wire field reading
+- P10-2449 10i.wire_errors 0: protobuf wire decode errors
+- P10-2450 10i.wire_errors 1: protobuf wire decode errors
+- P10-2451 10i.wire_errors 2: protobuf wire decode errors
+- P10-2452 10i.wire_errors 3: protobuf wire decode errors
+- P10-2453 10i.wire_errors 4: protobuf wire decode errors
+- P10-2454 10i.wire_errors 5: protobuf wire decode errors
+- P10-2455 10i.wire_errors 6: protobuf wire decode errors
+- P10-2456 10i.wire_errors 7: protobuf wire decode errors
+- P10-2457 10i.wire_errors 8: protobuf wire decode errors
+- P10-2458 10i.wire_errors 9: protobuf wire decode errors
+- P10-2459 10i.varint_encode 0: protobuf varint encoding
+- P10-2460 10i.varint_encode 1: protobuf varint encoding
+- P10-2461 10i.varint_encode 2: protobuf varint encoding
+- P10-2462 10i.varint_encode 3: protobuf varint encoding
+- P10-2463 10i.varint_encode 4: protobuf varint encoding
+- P10-2464 10i.varint_encode 5: protobuf varint encoding
+- P10-2465 10i.varint_encode 6: protobuf varint encoding
+- P10-2466 10i.varint_encode 7: protobuf varint encoding
+- P10-2467 10i.packed_u32 0: protobuf packed uint32 reading
+- P10-2468 10i.packed_u32 1: protobuf packed uint32 reading
+- P10-2469 10i.packed_u32 2: protobuf packed uint32 reading
+- P10-2470 10i.packed_u32 3: protobuf packed uint32 reading
+- P10-2471 10i.padding 0: plaintext padding removal
+- P10-2472 10i.padding 1: plaintext padding removal
+- P10-2473 10i.padding 2: plaintext padding removal
+- P10-2474 10i.padding 3: plaintext padding removal
+- P10-2475 10i.padding 4: plaintext padding removal
+- P10-2476 10i.padding 5: plaintext padding removal
+- P10-2477 10i.padding 6: plaintext padding removal
+- P10-2478 10i.padding 7: plaintext padding removal
+- P10-2479 10i.padding 8: plaintext padding removal
+- P10-2480 10i.padding 9: plaintext padding removal
+- P10-2481 10i.field_names 0: message field names conversation
+- P10-2482 10i.field_names 1: message field names extended_text_message
+- P10-2483 10i.field_names 2: message field names protocol_message
+- P10-2484 10i.field_names 3: message field names device_sent_message
+- P10-2485 10i.field_names 4: message field names view_once_message
+- P10-2486 10i.field_names 5: message field names view_once_message_v2
+- P10-2487 10i.field_names 6: message field names ptv_message
+- P10-2488 10i.field_names 7: message field names secret_encrypted_message
+- P10-2489 10i.field_names 8: message field names payment_details_message
+- P10-2490 10i.field_names 9: message field names
+- P10-2491 10i.field_names 10: message field names
+- P10-2492 10i.field_names 11: message field names
+- P10-2493 10i.type_names 0: protocol secret peer type names Revoke
+- P10-2494 10i.type_names 1: protocol secret peer type names MessageEdit
+- P10-2495 10i.type_names 2: protocol secret peer type names ChatThemeSetting
+- P10-2496 10i.type_names 3: protocol secret peer type names
+- P10-2497 10i.type_names 4: protocol secret peer type names MessageEdit
+- P10-2498 10i.type_names 5: protocol secret peer type names
+- P10-2499 10i.type_names 6: protocol secret peer type names HistorySyncOnDemand
+- P10-2500 10i.type_names 7: protocol secret peer type names
+- P10-2501 10i.decode_message 0: message proto decode conversation
+- P10-2502 10i.decode_message 1: message proto decode empty
+- P10-2503 10i.decode_message 2: message proto decode unknown_field
+- P10-2504 10i.decode_message 3: message proto decode extended_matched
+- P10-2505 10i.decode_message 4: message proto decode reaction
+- P10-2506 10i.decode_message 5: message proto decode protocol_revoke
+- P10-2507 10i.decode_message 6: message proto decode secret_edit
+- P10-2508 10i.decode_message 7: message proto decode view_once_wrapper
+- P10-2509 10i.decode_message 8: message proto decode device_sent
+- P10-2510 10i.decode_message 9: message proto decode image_view_once
+- P10-2511 10i.decode_message 10: message proto decode peer_request
+- P10-2512 10i.decode_message 11: message proto decode member_label
+- P10-2513 10i.decode_message 12: message proto decode chat_theme
+- P10-2514 10i.decode_message 13: message proto decode repeated_conversation
+- P10-2515 10i.decode_message 14: message proto decode multi_field
+- P10-2516 10i.decode_message_errors 0: message proto decode errors wire_mismatch
+- P10-2517 10i.decode_message_errors 1: message proto decode errors truncated
+- P10-2518 10i.decode_message_errors 2: message proto decode errors invalid_utf8_matched
+- P10-2519 10i.decode_message_errors 3: message proto decode errors bad_wrapper_inner
+- P10-2520 10i.decode_plaintext 0: plaintext decode padded_conversation
+- P10-2521 10i.decode_plaintext 1: plaintext decode version3
+- P10-2522 10i.decode_plaintext 2: plaintext decode bad_padding
+- P10-2523 10i.decode_plaintext 3: plaintext decode bad_proto
+- P10-2524 10i.decode_plaintext 4: plaintext decode empty_v3
+- P10-2525 10i.classify_decoded 0: classification over decoded message conversation_text
+- P10-2526 10i.classify_decoded 1: classification over decoded message reaction
+- P10-2527 10i.classify_decoded 2: classification over decoded message image
+- P10-2528 10i.classify_decoded 3: classification over decoded message extended_url
+- P10-2529 10i.classify_decoded 4: classification over decoded message protocol_revoke
+- P10-2530 10i.classify_decoded 5: classification over decoded message secret_poll_edit
+- P10-2531 10i.classify_decoded 6: classification over decoded message view_once_image
+- P10-2532 10i.classify_decoded 7: classification over decoded message poll_update_vote
+- P10-2533 10i.usync_parse 0: usync device list projection single
+- P10-2534 10i.usync_parse 1: usync device list projection multi
+- P10-2535 10i.usync_parse 2: usync device list projection companion_no_key_bytes
+- P10-2536 10i.usync_parse 3: usync device list projection companion_no_primary_no_key
+- P10-2537 10i.usync_parse 4: usync device list projection missing_devices
+- P10-2538 10i.usync_parse 5: usync device list projection missing_device_list
+- P10-2539 10i.usync_parse 6: usync device list projection empty_key_bytes
+- P10-2540 10i.usync_parse 7: usync device list projection device_jid_subject
+- P10-2541 10i.usync_parse 8: usync device list projection require_complete_unvalidated
+- P10-2542 10i.usync_parse 9: usync device list projection missing_usync
+- P10-2543 10i.usync_flat 0: usync flat device jids
+- P10-2544 10i.usync_flat 1: usync flat device jids
+- P10-2545 10i.lid_mapping 0: lid mapping projection
+- P10-2546 10i.lid_mapping 1: lid mapping projection
+- P10-2547 10i.lid_mapping 2: lid mapping projection
+- P10-2548 10i.lid_mapping 3: lid mapping projection
+- P10-2549 10i.lid_mapping 4: lid mapping projection
+- P10-2550 10i.lookup_keys 0: user lookup keys
+- P10-2551 10i.lookup_keys 1: user lookup keys
+- P10-2552 10i.lookup_keys 2: user lookup keys
+- P10-2553 10i.lookup_keys 3: user lookup keys
+- P10-2554 10i.lookup_keys_for_jid 0: user lookup keys for jid
+- P10-2555 10i.lookup_keys_for_jid 1: user lookup keys for jid
+- P10-2556 10i.lookup_keys_for_jid 2: user lookup keys for jid
+- P10-2557 10i.lookup_keys_for_jid 3: user lookup keys for jid
+- P10-2558 10i.lookup_keys_for_jid 4: user lookup keys for jid
+- P10-2559 10i.chunk_resolved 0: chunk resolved users
+- P10-2560 10i.chunk_resolved 1: chunk resolved users
+- P10-2561 10i.chunk_resolved 2: chunk resolved users
+- P10-2562 10i.chunk_resolved 3: chunk resolved users
+- P10-2563 10i.chunk_resolved 4: chunk resolved users
+- P10-2564 10i.chunk_resolved 5: chunk resolved users
+- P10-2565 10i.chunk_resolved 6: chunk resolved users
+- P10-2566 10i.contains_alias 0: device list contains and alias
+- P10-2567 10i.contains_alias 1: device list contains and alias
+- P10-2568 10i.contains_alias 2: device list contains and alias
+- P10-2569 10i.contains_alias 3: device list contains and alias
+- P10-2570 10i.cleanup_merge 0: cleanup device merge
+- P10-2571 10i.cleanup_merge 1: cleanup device merge
+- P10-2572 10i.cleanup_merge 2: cleanup device merge
+- P10-2573 10i.cleanup_merge 3: cleanup device merge
+- P10-2574 10i.same_record 0: device record equality
+- P10-2575 10i.same_record 1: device record equality
+- P10-2576 10i.same_record 2: device record equality
+- P10-2577 10i.same_record 3: device record equality
+- P10-2578 10i.signed_phash 0: signed bound phash marking
+- P10-2579 10i.signed_phash 1: signed bound phash marking
+- P10-2580 10i.signed_phash 2: signed bound phash marking
+- P10-2581 10i.signed_phash 3: signed bound phash marking
+- P10-2582 10i.signed_phash 4: signed bound phash marking
+- P10-2583 10i.migration_wins 0: migration canonical preference
+- P10-2584 10i.migration_wins 1: migration canonical preference
+- P10-2585 10i.migration_wins 2: migration canonical preference
+- P10-2586 10i.migration_wins 3: migration canonical preference
+- P10-2587 10i.migration_wins 4: migration canonical preference
+- P10-2588 10i.migration_wins 5: migration canonical preference
+- P10-2589 10i.successful_positions 0: successful positions
+- P10-2590 10i.successful_positions 1: successful positions
+- P10-2591 10i.successful_positions 2: successful positions
+- P10-2592 10i.successful_positions 3: successful positions
+- P10-2593 10i.successful_positions 4: successful positions
+- P10-2594 10i.normalize_group 0: group device normalization
+- P10-2595 10i.normalize_group 1: group device normalization
+- P10-2596 10i.normalize_group 2: group device normalization
+- P10-2597 10i.normalize_group 3: group device normalization
+- P10-2598 10i.normalize_group 4: group device normalization
+- P10-2599 10i.normalize_group 5: group device normalization
+- P10-2600 10i.normalize_group 6: group device normalization
+- P10-2601 10i.send_context_errors 0: send context error model
+- P10-2602 10i.send_context_errors 1: send context error model
+- P10-2603 10i.device_resolver_effect None: device resolver memory layer effect
+- P10-2604 invariant.10i.sign_verify_roundtrip None: xeddsa sign verify roundtrip invariant
+- P10-2605 invariant.10i.envelope_roundtrip None: registration envelope seal open invariant
+- P10-2606 invariant.10i.proto_roundtrip None: proto encode decode invariant
+- P10-2607 invariant.10i.adv_filter_primary None: adv filter retains primary invariant
+- P10-2608 10j.constants None: response history mediaconn checkout constants
+- P10-2609 10j.json_render 0: json value parse and render
+- P10-2610 10j.json_render 1: json value parse and render
+- P10-2611 10j.json_render 2: json value parse and render
+- P10-2612 10j.json_render 3: json value parse and render
+- P10-2613 10j.json_render 4: json value parse and render
+- P10-2614 10j.json_render 5: json value parse and render
+- P10-2615 10j.json_render 6: json value parse and render
+- P10-2616 10j.json_render 7: json value parse and render
+- P10-2617 10j.json_render 8: json value parse and render
+- P10-2618 10j.json_render 9: json value parse and render
+- P10-2619 10j.json_render 10: json value parse and render
+- P10-2620 10j.json_render 11: json value parse and render
+- P10-2621 10j.json_render 12: json value parse and render
+- P10-2622 10j.json_render 13: json value parse and render
+- P10-2623 10j.json_render 14: json value parse and render
+- P10-2624 10j.json_render 15: json value parse and render
+- P10-2625 10j.json_render 16: json value parse and render
+- P10-2626 10j.json_render 17: json value parse and render
+- P10-2627 10j.json_render 18: json value parse and render
+- P10-2628 10j.json_render 19: json value parse and render
+- P10-2629 10j.json_render 20: json value parse and render
+- P10-2630 10j.json_render 21: json value parse and render
+- P10-2631 10j.json_render 22: json value parse and render
+- P10-2632 10j.json_render 23: json value parse and render
+- P10-2633 10j.json_render 24: json value parse and render
+- P10-2634 10j.json_render 25: json value parse and render
+- P10-2635 10j.json_render 26: json value parse and render
+- P10-2636 10j.json_render 27: json value parse and render
+- P10-2637 10j.json_render 28: json value parse and render
+- P10-2638 10j.json_render 29: json value parse and render
+- P10-2639 10j.json_render 30: json value parse and render
+- P10-2640 10j.json_invalid 0: json invalid input rejected
+- P10-2641 10j.json_invalid 1: json invalid input rejected
+- P10-2642 10j.json_invalid 2: json invalid input rejected
+- P10-2643 10j.json_invalid 3: json invalid input rejected
+- P10-2644 10j.json_invalid 4: json invalid input rejected
+- P10-2645 10j.json_invalid 5: json invalid input rejected
+- P10-2646 10j.json_invalid 6: json invalid input rejected
+- P10-2647 10j.json_invalid 7: json invalid input rejected
+- P10-2648 10j.json_invalid 8: json invalid input rejected
+- P10-2649 10j.json_invalid 9: json invalid input rejected
+- P10-2650 10j.json_invalid 10: json invalid input rejected
+- P10-2651 10j.json_invalid 11: json invalid input rejected
+- P10-2652 10j.json_invalid 12: json invalid input rejected
+- P10-2653 10j.json_invalid 13: json invalid input rejected
+- P10-2654 10j.json_invalid 14: json invalid input rejected
+- P10-2655 10j.json_invalid 15: json invalid input rejected
+- P10-2656 10j.json_invalid 16: json invalid input rejected
+- P10-2657 10j.json_invalid 17: json invalid input rejected
+- P10-2658 10j.json_invalid 18: json invalid input rejected
+- P10-2659 10j.json_invalid 19: json invalid input rejected
+- P10-2660 10j.json_invalid 20: json invalid input rejected
+- P10-2661 10j.json_invalid 21: json invalid input rejected
+- P10-2662 10j.json_invalid 22: json invalid input rejected
+- P10-2663 10j.json_invalid 23: json invalid input rejected
+- P10-2664 10j.json_invalid 24: json invalid input rejected
+- P10-2665 10j.json_invalid 25: json invalid input rejected
+- P10-2666 10j.json_invalid 26: json invalid input rejected
+- P10-2667 10j.json_invalid 27: json invalid input rejected
+- P10-2668 10j.json_invalid 28: json invalid input rejected
+- P10-2669 10j.json_invalid 29: json invalid input rejected
+- P10-2670 10j.json_invalid 30: json invalid input rejected
+- P10-2671 10j.json_invalid 31: json invalid input rejected
+- P10-2672 10j.json_invalid 32: json invalid input rejected
+- P10-2673 10j.json_invalid 33: json invalid input rejected
+- P10-2674 10j.json_invalid 34: json invalid input rejected
+- P10-2675 10j.json_number 0: json number classification
+- P10-2676 10j.json_number 1: json number classification
+- P10-2677 10j.json_number 2: json number classification
+- P10-2678 10j.json_number 3: json number classification
+- P10-2679 10j.json_number 4: json number classification
+- P10-2680 10j.json_number 5: json number classification
+- P10-2681 10j.json_number 6: json number classification
+- P10-2682 10j.json_number 7: json number classification
+- P10-2683 10j.json_number 8: json number classification
+- P10-2684 10j.json_number 9: json number classification
+- P10-2685 10j.json_number 10: json number classification
+- P10-2686 10j.json_number 11: json number classification
+- P10-2687 10j.json_number 12: json number classification
+- P10-2688 invariant.10j.json_roundtrip None: json render roundtrip
+- P10-2689 10j.reg_parse 0: registration response json extraction
+- P10-2690 10j.reg_parse 1: registration response json extraction
+- P10-2691 10j.reg_parse 2: registration response json extraction
+- P10-2692 10j.reg_parse 3: registration response json extraction
+- P10-2693 10j.reg_parse 4: registration response json extraction
+- P10-2694 10j.reg_parse 5: registration response json extraction
+- P10-2695 10j.reg_parse 6: registration response json extraction
+- P10-2696 10j.reg_parse 7: registration response json extraction
+- P10-2697 10j.reg_parse 8: registration response json extraction
+- P10-2698 10j.reg_parse 9: registration response json extraction
+- P10-2699 10j.reg_parse 10: registration response json extraction
+- P10-2700 10j.reg_parse 11: registration response json extraction
+- P10-2701 10j.reg_parse 12: registration response json extraction
+- P10-2702 10j.reg_parse 13: registration response json extraction
+- P10-2703 10j.reg_parse 14: registration response json extraction
+- P10-2704 10j.reg_parse 15: registration response json extraction
+- P10-2705 10j.reg_parse 16: registration response json extraction
+- P10-2706 10j.reg_parse 17: registration response json extraction
+- P10-2707 10j.reg_parse 18: registration response json extraction
+- P10-2708 10j.reg_parse 19: registration response json extraction
+- P10-2709 10j.reg_parse 20: registration response json extraction
+- P10-2710 10j.reg_parse 21: registration response json extraction
+- P10-2711 10j.reg_parse 22: registration response json extraction
+- P10-2712 10j.reg_parse 23: registration response json extraction
+- P10-2713 10j.reg_parse 24: registration response json extraction
+- P10-2714 10j.reg_parse 25: registration response json extraction
+- P10-2715 10j.reg_parse 26: registration response json extraction
+- P10-2716 10j.reg_parse 27: registration response json extraction
+- P10-2717 10j.reg_parse 28: registration response json extraction
+- P10-2718 10j.reg_parse 29: registration response json extraction
+- P10-2719 10j.reg_parse 30: registration response json extraction
+- P10-2720 10j.reg_parse 31: registration response json extraction
+- P10-2721 10j.reg_parse 32: registration response json extraction
+- P10-2722 10j.reg_parse 33: registration response json extraction
+- P10-2723 10j.reg_parse 34: registration response json extraction
+- P10-2724 10j.reg_parse 35: registration response json extraction
+- P10-2725 10j.reg_parse 36: registration response json extraction
+- P10-2726 10j.reg_parse 37: registration response json extraction
+- P10-2727 10j.reg_parse 38: registration response json extraction
+- P10-2728 10j.reg_parse 39: registration response json extraction
+- P10-2729 10j.reg_parse 40: registration response json extraction
+- P10-2730 10j.reg_parse 41: registration response json extraction
+- P10-2731 10j.reg_parse 42: registration response json extraction
+- P10-2732 10j.reg_parse 43: registration response json extraction
+- P10-2733 10j.reg_error 0: registration response json error
+- P10-2734 10j.reg_error 1: registration response json error
+- P10-2735 10j.reg_error 2: registration response json error
+- P10-2736 10j.reg_error 3: registration response json error
+- P10-2737 10j.reg_error 4: registration response json error
+- P10-2738 10j.reg_error 5: registration response json error
+- P10-2739 10j.reg_error 6: registration response json error
+- P10-2740 10j.reg_error 7: registration response json error
+- P10-2741 10j.reg_error 8: registration response json error
+- P10-2742 10j.reg_error 9: registration response json error
+- P10-2743 10j.reg_error 10: registration response json error
+- P10-2744 10j.reg_error 11: registration response json error
+- P10-2745 10j.reg_error 12: registration response json error
+- P10-2746 10j.reg_error 13: registration response json error
+- P10-2747 10j.reg_error 14: registration response json error
+- P10-2748 10j.reg_error 15: registration response json error
+- P10-2749 10j.reg_error 16: registration response json error
+- P10-2750 10j.reg_error 17: registration response json error
+- P10-2751 10j.reg_error 18: registration response json error
+- P10-2752 10j.reg_error 19: registration response json error
+- P10-2753 10j.reg_error 20: registration response json error
+- P10-2754 10j.reg_error 21: registration response json error
+- P10-2755 10j.reg_error 22: registration response json error
+- P10-2756 10j.upload_raw 0: raw upload response json
+- P10-2757 10j.upload_raw 1: raw upload response json
+- P10-2758 10j.upload_raw 2: raw upload response json
+- P10-2759 10j.upload_raw_error 0: raw upload response json error
+- P10-2760 10j.upload_raw_error 1: raw upload response json error
+- P10-2761 10j.upload_raw_error 2: raw upload response json error
+- P10-2762 10j.upload_raw_error 3: raw upload response json error
+- P10-2763 10j.upload_raw_error 4: raw upload response json error
+- P10-2764 10j.upload_raw_error 5: raw upload response json error
+- P10-2765 10j.upload_raw_error 6: raw upload response json error
+- P10-2766 10j.upload_raw_error 7: raw upload response json error
+- P10-2767 10j.upload_raw_error 8: raw upload response json error
+- P10-2768 10j.upload_progress 0: upload progress json parsing
+- P10-2769 10j.upload_progress 1: upload progress json parsing
+- P10-2770 10j.upload_progress 2: upload progress json parsing
+- P10-2771 10j.upload_progress 3: upload progress json parsing
+- P10-2772 10j.upload_progress 4: upload progress json parsing
+- P10-2773 10j.upload_progress 5: upload progress json parsing
+- P10-2774 10j.upload_progress 6: upload progress json parsing
+- P10-2775 10j.upload_progress 7: upload progress json parsing
+- P10-2776 10j.upload_progress 8: upload progress json parsing
+- P10-2777 10j.upload_progress 9: upload progress json parsing
+- P10-2778 10j.upload_progress 10: upload progress json parsing
+- P10-2779 10j.upload_progress 11: upload progress json parsing
+- P10-2780 10j.upload_progress 12: upload progress json parsing
+- P10-2781 10j.upload_progress 13: upload progress json parsing
+- P10-2782 10j.upload_progress 14: upload progress json parsing
+- P10-2783 10j.upload_progress 15: upload progress json parsing
+- P10-2784 10j.upload_progress 16: upload progress json parsing
+- P10-2785 10j.upload_progress 17: upload progress json parsing
+- P10-2786 10j.upload_progress 18: upload progress json parsing
+- P10-2787 10j.upload_progress 19: upload progress json parsing
+- P10-2788 10j.upload_progress 20: upload progress json parsing
+- P10-2789 10j.upload_progress 21: upload progress json parsing
+- P10-2790 10j.upload_progress 22: upload progress json parsing
+- P10-2791 10j.upload_progress 23: upload progress json parsing
+- P10-2792 10j.upload_progress 24: upload progress json parsing
+- P10-2793 10j.history_conversation 0: typed conversation decode
+- P10-2794 10j.history_conversation 1: typed conversation decode
+- P10-2795 10j.history_conversation 2: typed conversation decode
+- P10-2796 10j.history_conversation 3: typed conversation decode
+- P10-2797 10j.history_conversation 4: typed conversation decode
+- P10-2798 10j.history_call 0: typed call log decode
+- P10-2799 10j.history_call 1: typed call log decode
+- P10-2800 10j.history_call 2: typed call log decode
+- P10-2801 10j.history_call 3: typed call log decode
+- P10-2802 10j.history_call 4: typed call log decode
+- P10-2803 10j.history_typed 0: typed history sync decode
+- P10-2804 10j.history_typed 1: typed history sync decode
+- P10-2805 10j.history_typed 2: typed history sync decode
+- P10-2806 10j.history_typed 3: typed history sync decode
+- P10-2807 10j.history_typed 4: typed history sync decode
+- P10-2808 10j.history_typed 5: typed history sync decode
+- P10-2809 10j.history_error 0: typed history decode error
+- P10-2810 10j.history_error 1: typed history decode error
+- P10-2811 10j.history_error 2: typed history decode error
+- P10-2812 10j.history_error 3: typed history decode error
+- P10-2813 10j.history_error 4: typed history decode error
+- P10-2814 10j.history_error 5: typed history decode error
+- P10-2815 10j.history_error 6: typed history decode error
+- P10-2816 10j.history_error 7: typed history decode error
+- P10-2817 10j.history_error 8: typed history decode error
+- P10-2818 10j.history_stream 0: history stream drain and remainder
+- P10-2819 10j.history_stream 1: history stream drain and remainder
+- P10-2820 10j.history_stream 2: history stream drain and remainder
+- P10-2821 10j.history_stream 3: history stream drain and remainder
+- P10-2822 10j.history_stream 4: history stream drain and remainder
+- P10-2823 10j.history_stream 5: history stream drain and remainder
+- P10-2824 10j.history_sync_name 0: history sync type name
+- P10-2825 10j.history_sync_name 1: history sync type name
+- P10-2826 10j.history_sync_name 2: history sync type name
+- P10-2827 10j.history_sync_name 3: history sync type name
+- P10-2828 10j.history_sync_name 4: history sync type name
+- P10-2829 10j.history_sync_name 5: history sync type name
+- P10-2830 10j.history_sync_name 6: history sync type name
+- P10-2831 10j.history_sync_name 7: history sync type name
+- P10-2832 10j.history_sync_name 8: history sync type name
+- P10-2833 10j.history_sync_name 9: history sync type name
+- P10-2834 10j.mediaconn_expiry 0: mediaconn expiry
+- P10-2835 10j.mediaconn_expiry 1: mediaconn expiry
+- P10-2836 10j.mediaconn_expiry 2: mediaconn expiry
+- P10-2837 10j.mediaconn_expiry 3: mediaconn expiry
+- P10-2838 10j.mediaconn_expiry 4: mediaconn expiry
+- P10-2839 10j.mediaconn_expiry 5: mediaconn expiry
+- P10-2840 10j.mediaconn_expiry 6: mediaconn expiry
+- P10-2841 10j.mediaconn_expiry 7: mediaconn expiry
+- P10-2842 10j.mediaconn_expiry 8: mediaconn expiry
+- P10-2843 10j.mediaconn_expiry 9: mediaconn expiry
+- P10-2844 10j.mediaconn_expiry 10: mediaconn expiry
+- P10-2845 10j.mediaconn_scenario 0: mediaconn refresh scenario
+- P10-2846 10j.mediaconn_scenario 1: mediaconn refresh scenario
+- P10-2847 10j.mediaconn_scenario 2: mediaconn refresh scenario
+- P10-2848 10j.mediaconn_scenario 3: mediaconn refresh scenario
+- P10-2849 10j.mediaconn_scenario 4: mediaconn refresh scenario
+- P10-2850 10j.mediaconn_scenario 5: mediaconn refresh scenario
+- P10-2851 10j.mediaconn_scenario 6: mediaconn refresh scenario
+- P10-2852 10j.mediaconn_scenario 7: mediaconn refresh scenario
+- P10-2853 10j.mediaconn_scenario 8: mediaconn refresh scenario
+- P10-2854 10j.mediaconn_scenario 9: mediaconn refresh scenario
+- P10-2855 10j.mediaconn_scenario 10: mediaconn refresh scenario
+- P10-2856 10j.mediaconn_scenario 11: mediaconn refresh scenario
+- P10-2857 10j.mediaconn_scenario 12: mediaconn refresh scenario
+- P10-2858 10j.mediaconn_scenario 13: mediaconn refresh scenario
+- P10-2859 10j.mediaconn_failure 0: mediaconn failure class
+- P10-2860 10j.mediaconn_failure 1: mediaconn failure class
+- P10-2861 10j.mediaconn_failure 2: mediaconn failure class
+- P10-2862 10j.mediaconn_failure 3: mediaconn failure class
+- P10-2863 10j.mediaconn_effect None: mediaconn source effect run
+- P10-2864 10j.signal_scenario 0: signal checkout scenario
+- P10-2865 10j.signal_scenario 1: signal checkout scenario
+- P10-2866 10j.signal_scenario 2: signal checkout scenario
+- P10-2867 10j.signal_scenario 3: signal checkout scenario
+- P10-2868 10j.signal_scenario 4: signal checkout scenario
+- P10-2869 10j.signal_scenario 5: signal checkout scenario
+- P10-2870 10j.signal_scenario 6: signal checkout scenario
+- P10-2871 10j.signal_scenario 7: signal checkout scenario
+- P10-2872 10j.signal_scenario 8: signal checkout scenario
+- P10-2873 10j.signal_scenario 9: signal checkout scenario
+- P10-2874 10j.signal_scenario 10: signal checkout scenario
+- P10-2875 10j.signal_scenario 11: signal checkout scenario
+- P10-2876 10j.signal_scenario 12: signal checkout scenario
+- P10-2877 10j.signal_scenario 13: signal checkout scenario
+- P10-2878 10j.signal_eviction 0: signal eviction candidates
+- P10-2879 10j.signal_eviction 1: signal eviction candidates
+- P10-2880 10j.signal_eviction 2: signal eviction candidates
+- P10-2881 10j.signal_eviction 3: signal eviction candidates
+- P10-2882 10j.signal_eviction 4: signal eviction candidates
+- P10-2883 10j.signal_eviction 5: signal eviction candidates
+- P10-2884 10j.signal_eviction 6: signal eviction candidates
+- P10-2885 10j.signal_eviction 7: signal eviction candidates
+- P10-2886 10j.signal_eviction 8: signal eviction candidates
+- P10-2887 10j.signal_eviction 9: signal eviction candidates
+- P10-2888 10j.signal_byte_evict 0: byte cache eviction model
+- P10-2889 10j.signal_byte_evict 1: byte cache eviction model
+- P10-2890 10j.signal_byte_evict 2: byte cache eviction model
+- P10-2891 10j.signal_byte_evict 3: byte cache eviction model
+- P10-2892 10j.signal_byte_evict 4: byte cache eviction model
+- P10-2893 10j.signal_byte_evict 5: byte cache eviction model
+- P10-2894 10j.signal_byte_evict 6: byte cache eviction model
+- P10-2895 10j.signal_byte_evict 7: byte cache eviction model
+- P10-2896 10j.signal_byte_evict 8: byte cache eviction model
+- P10-2897 10j.signal_byte_evict 9: byte cache eviction model
+- P10-2898 10j.signal_cold 0: cold checkout decision
+- P10-2899 10j.signal_cold 1: cold checkout decision
+- P10-2900 10j.signal_cold 2: cold checkout decision
+- P10-2901 10j.signal_cold 3: cold checkout decision
+- P10-2902 10j.signal_cold 4: cold checkout decision
+- P10-2903 10j.signal_cold 5: cold checkout decision
+- P10-2904 10j.signal_compact 0: user index compaction admission
+- P10-2905 10j.signal_compact 1: user index compaction admission
+- P10-2906 10j.signal_compact 2: user index compaction admission
+- P10-2907 10j.signal_compact 3: user index compaction admission
+- P10-2908 10j.signal_compact 4: user index compaction admission
+- P10-2909 10j.signal_compact 5: user index compaction admission
+- P10-2910 10j.signal_effect None: session checkout backend effect
+- P10-2911 invariant.10j.checkout_restore None: checkout restore roundtrip invariant
