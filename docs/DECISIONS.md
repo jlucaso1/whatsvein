@@ -2334,3 +2334,15 @@ the test-only JSON parser, the rest of the MLow body
 model, LSF quantization, analysis front end) and
 bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11r sealed: 7 checks appended
+
+Slice 11r sealed append-only after P11-3622: 7 checks
+(P11-3623..P11-3629), parcel 11 total 3629, overall sealed
+total 13879. LSF seed build (`smpl_lsf_seed.rs`) is sealed
+against the independent model in `oracle/models_11r.py`
+with a named 1e-9 float tolerance; the real seed fields
+are explicit inputs and the stage-2 walk consumes exactly
+9593 entries. Blob load, the rest of the MLow body and
+live-call proof stay declared out. Parcel 11 remains
+open.

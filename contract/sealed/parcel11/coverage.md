@@ -586,3 +586,32 @@ real frames.
 - Fixtures are computed by `oracle/seal_11q.py` from
   `oracle/models_11q.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11r coverage (appended after P11-3622)
+
+7 checks appended (P11-3623..P11-3629); parcel 11 total
+3629. This closes the LSF table generation declared out
+in 11m with `smpl_lsf_seed.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| LSF seed build | C: stage-1 expansion spots, stage-2 walk consumption and rows, synth/grid16 assembly, decode tables; the real seed (including the oracle golden stage-2 row) plus a synthetic seed. Seed fields are explicit inputs. |
+| Primitives | C: Laroia weights and CMF bit costs. |
+
+## Out, declared
+
+Blob inflate/protobuf load, test-only JSON parser, the
+rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization, analysis
+front end) and bit-exact MLow encode/decode of real
+frames.
+
+## Divergences
+
+- Seed fields are explicit inputs instead of an embedded
+  blob load. Float paths ride in f64 where the oracle
+  uses f32, so sealed float checks carry a named 1e-9
+  tolerance; integer tables are exact.
+- Fixtures are computed by `oracle/seal_11r.py` from
+  `oracle/models_11r.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

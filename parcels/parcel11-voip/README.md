@@ -211,3 +211,9 @@ the rest of the MLow body stay out; the sealed coverage
 names it.
 - `mlow_cc_tables.blood` - SILK primitives, PDF-to-CMF,
   split/run-length generation, seed build, accessors.
+
+VoIP codec body, slice 11r: MLow LSF seed build. Blob
+load and the rest of the MLow body stay out; the sealed
+coverage names it.
+- `mlow_lsf_seed.blood` - ROM reshape, stage-1/stage-2
+  expansion, synth/decode/codebook assembly.

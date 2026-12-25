@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r sealed checks
 
-3622 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q).
+3629 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3694,3 +3694,15 @@ Total: 3622 (appended 10 after P11-3612)
 - P11-3620 synthetic_cc_build: synthetic cc seed 7
 - P11-3621 synthetic_cc_build: synthetic cc seed 99
 - P11-3622 synthetic_cc_build: synthetic cc seed 12345
+
+## Slice 11r
+
+Total: 3629 (appended 7 after P11-3622)
+
+- P11-3623 constants11r: mlow lsf seed constants
+- P11-3624 primitives11r: lsf seed primitives
+- P11-3625 real_lsf_build: real lsf seed build st1
+- P11-3626 real_lsf_build: real lsf seed build st2
+- P11-3627 real_lsf_build: real lsf seed build synth
+- P11-3628 real_lsf_build: real lsf seed build tables
+- P11-3629 synthetic_lsf_build: synthetic lsf seed build
