@@ -3064,3 +3064,20 @@ Parcel 11 slice 11al sealed at 14 appended checks
 frames decode with exact LSF/pitch parameters over the
 embedded tables; tone roundtrip decoded. Sample-exact PCM,
 silence-encode performance and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11am declared: MLow codec shells
+
+Slice 11am appends to parcel 11 after the 11al seal (3915
+checks, P11-0001..P11-3915), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the cached-table codec
+shells mirroring the oracle encoder/decoder constructors:
+- Encoder and decoder shells load the embedded tables once
+  and reuse them across frames, with reset.
+- Digital silence settles to the inactive TOC and speech
+  after silence decodes without desync through the shells.
+
+Declared out, honestly: sample-exact PCM against the
+reference decode and live-call proof. This slice does not
+close parcel 11.
