@@ -253,3 +253,13 @@ controller. The rest of the MLow body stays out; see
   `oracle/seal_11v.py` from `oracle/models_11v.py`.
 - `checks/run_11v.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11v.
+# Sealed contract parcel 11 slice 11w
+
+Append-only after P11-3677. MLow CELP tables and leaf
+helpers (tiers 0-2 of `smpl_celp.rs`). The FCB pulse
+search, `CelpEncoder` and the rest of the MLow body stay
+out; see `coverage.md`.
+- `fixtures/voip11w.json` - appended cases computed by
+  `oracle/seal_11w.py` from `oracle/models_11w.py`.
+- `checks/run_11w.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11w.

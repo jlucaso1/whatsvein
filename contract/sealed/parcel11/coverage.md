@@ -727,3 +727,35 @@ bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11v.py` from
   `oracle/models_11v.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11w coverage (appended after P11-3677)
+
+14 checks appended (P11-3678..P11-3691); parcel 11 total
+3691. This continues the MLow body with tiers 0-2 of
+`smpl_celp.rs`.
+
+| Area | Coverage |
+|---|---|
+| Raw tables | C: ACB gain codebooks LR/HR Q14, ACB gain DCMFs, FCB voiced gain and delta DCMFs, LTP interpolation kernel, exact. |
+| Leaf helpers | C: dot, energy, reverse, vector ops, q quotient, symmetric Toeplitz multiply, AR16, MA both branches, MA9, integer DCMF-to-CMF, CMF-to-bits, argmax and top-K with ties, NaN scan and index-zero repeat. |
+| Entropy tables | C: ACB gain CMFs and inv-probabilities LR/HR, FCB voiced gain and delta CMFs and inv-probabilities, voiced/unvoiced gain magnitudes. |
+
+## Out, declared
+
+The FCB pulse search and `CelpEncoder` subframe analysis
+(tiers 4+ of `smpl_celp.rs`), the analysis front end,
+decoder/encoder orchestration, and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- Tables build over explicit state instead of the oracle
+  `OnceLock`. The identical LTP basis, pitch sharpening
+  and ACB dequantize/synthesize sealed in 11t are reused
+  instead of duplicated. Float paths ride in f64 where
+  the oracle uses f32, so sealed float checks carry the
+  named tolerance CELP_TOL (1e-9); integer CMFs, tables
+  and indices are exact.
+- Fixtures are computed by `oracle/seal_11w.py` from
+  `oracle/models_11w.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -244,3 +244,12 @@ names it.
   masking smooth, perceptual model, perc ac2a.
 - `mlow_perc_rate.blood` - bitrate controller, pulse
   budget and subframe importance.
+VoIP codec body, slice 11w: MLow CELP tables and leaf
+helpers (tiers 0-2 of `smpl_celp.rs`). The FCB pulse
+search, `CelpEncoder` and the rest of the MLow body stay
+out; the sealed coverage names it.
+- `mlow_celp_tables.blood` - constants, raw ACB/FCB gain
+  tables, interpolation kernel, leaf vector/filter/top-K
+  helpers.
+- `mlow_celp_entropy.blood` - entropy/gain table builder
+  over explicit state.
