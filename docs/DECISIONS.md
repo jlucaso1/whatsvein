@@ -2579,3 +2579,31 @@ sealed against the independent model in
 exact. The delayed-decision beam, gain quantization,
 `encode_subframe`, analysis front end, orchestration and
 live-call proof stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11y declared: MLow CELP delayed-decision FCB search
+
+Slice 11y appends to parcel 11 after the 11x seal (3705
+checks, P11-0001..P11-3705), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is tier 4 of `smpl_celp.rs`
+(the CELP excitation encoder):
+- `add_pulse`: beam candidate expansion over the pooled
+  search scratch, plain and pitch-sharpened cross/self
+  terms, dd_den accumulation, q quotient, top-survivor
+  selection with unique-signature dedup.
+- `smpl_fcb_search_deldec`: pitch-sharpened target
+  build, first-state num/den initialization (plain and
+  sharpened), survivor seeding, per-pulse beam rounds,
+  the last-pulse main-only round, and per-rate signed
+  pulse packing with gain/wnrg latch.
+- `check_if_better_deldec` and its candidate variant:
+  threshold latch with best-state copy.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; pulse
+positions, signs, counts and signatures are exact.
+
+Declared out, honestly: ACB/FCB gain quantization
+(tier 5), `encode_subframe`, the analysis front end,
+decoder/encoder orchestration, and bit-exact MLow
+encode/decode of real frames. This slice does not close
+parcel 11.
