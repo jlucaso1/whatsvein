@@ -357,7 +357,7 @@ pub struct SmplFrontEndQuantizeOutcome {
 // decoder-reconstructed envelope and predcoef.
 pub fn smpl_front_end_quantize(
     cb: SmplLsfCbBuilt,
-    synth: SmplSynthTables,
+    synth: SmplLsfSynthBuilt,
     fe: SmplFrontEndLsf,
     voiced: u64,
     prev_nlsf: Vec<f64>,
@@ -380,8 +380,9 @@ pub fn smpl_front_end_quantize(
         stage2.push(res.qi[1 + k])
     }
     let committed = smpl_reconstruct_nlsf(
-        synth, res.qi[0].to_u64(), stage2.clone(),
-        prev_nlsf)
+        smpl_synth_select(
+            synth, voiced, 0, res.qi[0].to_u64()),
+        res.qi[0].to_u64(), stage2.clone(), prev_nlsf)
     let predcoef = smpl_nlsf2a(committed.clone())
     predcoef[0] = 1.0
     SmplFrontEndQuantizeOutcome {
@@ -395,7 +396,7 @@ pub fn smpl_front_end_quantize(
 // Commit a candidate to the shadow synth; returns the
 // committed NLSF for the next frame's prev envelope.
 pub fn smpl_commit_candidate(
-    synth: SmplSynthTables,
+    synth: SmplLsfSynthBuilt,
     move st: SmplFrameSynth,
     cand: SmplCandidate,
     prev_nlsf: Vec<f64>,
@@ -406,14 +407,20 @@ pub fn smpl_commit_candidate(
             zeros.push(0)
         }
         return smpl_synth_internal_frame(
-            move st, synth,
+            move st,
+            smpl_synth_select(
+                synth, 0, 0, cand.ip.lsf.grid.to_u64()),
             cand.ip.lsf.grid.to_u64(),
             cand.ip.lsf.stage2.clone(), prev_nlsf,
             zeros, cand.gain_q.clone(), false,
             [0.0, 0.0, 0.0, 0.0], 0.0)
     }
     smpl_synth_internal_frame(
-        move st, synth, cand.grid.to_u64(),
+        move st,
+        smpl_synth_select(
+            synth, cand.stage1.to_u64(), 0,
+            cand.grid.to_u64()),
+        cand.grid.to_u64(),
         cand.qsym.clone(), prev_nlsf,
         cand.pulse_vec.clone(), cand.gain_q.clone(),
         cand.pitch.voiced, cand.pitch.lag_subfr.clone(),

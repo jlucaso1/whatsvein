@@ -446,7 +446,7 @@ def gen(case) -> str:
         lines.append(
             f"    let fe = {fe}\n"
             f"    let q = {P}.smpl_front_end_quantize("
-            f"cb(), synth(), fe, {voiced}, lsf())\n"
+            f"cb(), {P}.smpl_synth_full_from_selected(synth()), fe, {voiced}, lsf())\n"
             f"    assert q.grid == {case['grid']}\n")
         lines += exact_all("q.stage2", case["stage2"])
         lines += close_all("q.committed",
@@ -460,7 +460,7 @@ def gen(case) -> str:
             f"    let cand = {P}.smpl_silent_internal("
             "lens, cc())\n"
             f"    let out = {P}.smpl_commit_candidate("
-            f"synth(), move {P}.smpl_frame_synth_default(),"
+            f"{P}.smpl_synth_full_from_selected(synth()), move {P}.smpl_frame_synth_default(),"
             " cand, lsf())\n")
         lines += close_all("out.nlsf", case["nlsf"])
     elif kind == "commit_voiced":
@@ -485,7 +485,7 @@ def gen(case) -> str:
             "        silent: false,\n"
             "    }\n"
             f"    let out = {P}.smpl_commit_candidate("
-            f"synth(), move {P}.smpl_frame_synth_default(),"
+            f"{P}.smpl_synth_full_from_selected(synth()), move {P}.smpl_frame_synth_default(),"
             " cand, lsf())\n")
         lines += close_all("out.nlsf", case["nlsf"])
         lines.append(

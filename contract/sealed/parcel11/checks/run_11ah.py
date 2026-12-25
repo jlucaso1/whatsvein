@@ -365,7 +365,7 @@ priv fn pitch_tables() -> {P}.SmplPitchSeedTables {{
 
 priv fn tables() -> {P}.SmplAnalysisTables {{
     {P}.SmplAnalysisTables {{
-        synth: synth(),
+        synth: {P}.smpl_synth_full_from_selected(synth()),
         cb: cb(),
         cc: cc(),
         celp: {P}.smpl_celp_tables_build(),
@@ -538,7 +538,7 @@ priv fn decode_tables() -> {P}.SmplDecodeTables {{
     }}
     {P}.SmplDecodeTables {{
         lsf: lsf_tables(),
-        synth: synth(),
+        synth: {P}.smpl_synth_full_from_selected(synth()),
         cc: cc_full(),
         pitch: pitch_decode_tables(),
         cc_gain: cc_gain(),

@@ -324,7 +324,7 @@ def gen(case) -> str:
     if kind.startswith("uv"):
         lines.append(
             f"    let cand = {P}.smpl_unvoiced_candidate("
-            "cb(), synth(), cc(), "
+            f"cb(), {P}.smpl_synth_full_from_selected(synth()), cc(), "
             f"{P}.smpl_celp_tables_build(), "
             f"scaled(336, {case['scale']!r}), "
             f"scaled(336, {case['scale']!r}), "
@@ -337,7 +337,7 @@ def gen(case) -> str:
             f"{P}.smpl_voiced_decision_for_lag("
             f"0, {laginds}, mut cs)\n"
             f"    let cand = {P}.smpl_voiced_candidate("
-            "cb(), synth(), "
+            f"cb(), {P}.smpl_synth_full_from_selected(synth()), "
             f"{P}.smpl_celp_tables_build(), "
             f"scaled(336, {case['scale']!r}), "
             "lsf(), fe, mut cs, dec.decision)\n")
