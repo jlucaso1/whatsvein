@@ -66,3 +66,20 @@ Std only. No dependencies.
 - `effects.blood` - transaction-id and media-backend service
   effects with memory layers.
 - `parcel11_tests.blood` - candidate tests.
+
+VoIP facade and group control, slice 11c: call builders and
+start preflight, negotiated audio and capability decisions,
+handle guards, group roster/epoch state, video negotiation,
+pending initial controls, group mailbox, waiting-room and
+screen-share control decisions, and a call-host service effect.
+Transport, codecs, Signal crypto and stanza building stay out.
+- `facade.blood` - CallError, builders, preflight, audio plan,
+  capability blobs, answer plan, epoch claim.
+- `facade_handle.blood` - termination, reject/timeout guards,
+  mute, reaction, invite capacity/target, video stanza shape.
+- `group_roster.blood` - JID helpers, roster models, validation.
+- `group_state.blood` - snapshot admission, rekey, waiting room.
+- `video_negotiation.blood` - video states, epochs, retention.
+- `pending_control.blood` - pending buffer, group mailbox.
+- `group_control.blood` - group control guards, heartbeat,
+  ACK race, CallHost effect with memory layer.

@@ -1455,3 +1455,26 @@ Signal encrypt/decrypt of call keys and epochs (host effect),
 stanza node building and parsing (parcel 8), media engine and
 driver internals (slices 11a and 11b), call ingress dispatch,
 and real timers, tasks and sockets.
+
+## 2026-12-24 Parcel 11 slice 11c sealed: 511 new checks, 1500 total
+
+Slice 11c is sealed append-only after P11-0989: 511 new checks
+(P11-0990..P11-1500), 1500 total, the first 989 checks
+byte-identical. Seven new Blood files (`facade.blood`,
+`facade_handle.blood`, `group_roster.blood`,
+`group_state.blood`, `video_negotiation.blood`,
+`pending_control.blood`, `group_control.blood`) plus tests, all
+under 800 lines, zero dependencies, a `CallHost` service effect
+with memory layer. Candidate `blood test` passes 27 tests; the
+511 slice checks pass against fixtures computed by
+`oracle/seal_11c.py` independently of the candidate.
+Delivered: facade builders/start/accept/reject/end/video/link
+decisions, negotiated audio and capability, group
+roster/epoch/video negotiation/pending-control, waiting-room
+and screen-share control, heartbeat and ACK race.
+Declared gaps stay: transport DTLS/SCTP/ICE and relay sockets,
+codecs, Signal encrypt/decrypt of call keys and epochs (host
+effect), stanza building/parsing (parcel 8), call ingress
+dispatch, SSRC collision derivation in roster validation, and
+real timers, tasks and sockets. Remaining parcel 11 work:
+transport and codecs, plus live call proof.
