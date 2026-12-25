@@ -1281,3 +1281,66 @@ integrated here in that order. Sealed checks renumber append-only:
 node_io, app_state, lid_pn, messaging and extension lifecycle
 orchestration, SQLite-backed storage, HTTP pooling and streaming
 download are later slices; VoIP is the next parcel.
+
+## 2026-12-24 Parcel 11 slice 11b declared: VoIP engine, driver and state pure core
+Slice 11b opens parcel 11 (`parcels/parcel11-voip/`, sealed contract
+`contract/sealed/parcel11/`) on the integrated parcel 10 base
+(3686 sealed checks), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not executed.
+Blood 0.0.22, zero dependencies, std only. Pure models and service
+effects with memory layers only; no socket, timer, task, or file
+I/O enters here.
+- Session and lifecycle (`src/voip/{state,session}.rs` re-exports
+  over `wacore/src/voip_control/signaling.rs` and
+  `wacore/src/types/call.rs`): call direction and phase with the
+  validated forward-only transition table (skips allowed, `Ended`
+  sink, `Idle` leaves only to outgoing `Calling` or `Ended`),
+  session constructors and retained fields, ring devices and the
+  set-once answering device, the call-action wire taxonomy,
+  reject and terminate reason classification, video-state wire
+  values and predicates, and the stale-offer ring decision
+  (queued 30 s or more, or already ended, never rings; missed
+  versus ended-elsewhere outcomes). The oracle has no ring timer:
+  an unanswered ringing offer terminated by the peer is the
+  missed-call decision, and a duplicate terminate is ended.
+- Events (`src/voip/events.rs` over
+  `wacore/src/voip_control/events.rs`): the call-event taxonomy,
+  heap-byte accounting over explicit payload sizes, the bounded
+  single-reader queue (try-send, force-send preserving a keyframe
+  request, per-event byte budget, empty versus closed, drain
+  after close), close reasons, and the media-connected and
+  keyframe-request retry decisions.
+- Registry (`src/voip/registry.rs` over
+  `wacore/src/voip_control/registry.rs`): generations from one
+  counter starting at 0, insert and supersession, ringing-offer
+  admission bounds (256 calls, 64 KiB of call ids) with tokens,
+  terminal-pending settle, accept and reject of the exact ringing
+  generation, dismiss and terminate targets, media-connected
+  commit, phase and snapshot reads, removal and abort-all close
+  reasons, and the subsystem state collections and cleanup
+  decision from `src/voip/state.rs`. Group roster, epoch, video
+  negotiation and pending-control internals stay with their
+  slices; group and call-link identity flags are retained.
+- Engine (`wacore/src/voip/engine.rs`): timing constants,
+  sequential transaction ids, auth-token selection, setup and
+  engine error taxonomies with validation order, relay setup
+  defaults, input and output taxonomies, and the sans-IO control
+  core: start, allocate pending and deadline, keepalive, RTCP
+  and playout ticks, poll timeout and output, terminal allocate
+  timeout, peer-answer and rekey readiness for the one
+  media-connected event, relay reconnect, peer keyframe
+  throttling, video-plane gating and keyframe announcement, and
+  playout bounds, ceiling and drain decisions over sample counts.
+- Driver (`wacore/src/voip/driver.rs`, `src/voip/driver.rs`):
+  send-batch kinds, the bounded send queue with shed victim
+  order, keyframe gate, purge and congestion decisions, packet
+  pop priority, the video pacer, event publication forcing,
+  fatal group-update classification, and in-flight cancel
+  decisions. The async loop itself stays host-side.
+- Effects: transaction-id source and media backend as service
+  effects with memory layers recording reserve, publish and
+  close; host objects become presence flags, ids and explicit
+  monotonic millisecond inputs.
+Declared out: media crypto and FEC (slice 11a), transport
+DTLS/SCTP/ICE, the facade client (slice 11c), group media and
+roster internals, codecs, and real sockets, timers and tasks.
