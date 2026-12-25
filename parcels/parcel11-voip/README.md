@@ -279,3 +279,10 @@ names it.
 - `mlow_celp_gain.blood` - wnrg2/wnrg3, unvoiced gain
   quantize, FCB synthesize, ACB gain search, joint
   voiced ACB/FCB gain search, survivor distribution.
+VoIP codec body, slice 11aa: MLow CELP encode_subframe
+(tier 6 of `smpl_celp.rs`, completing that file). The
+analysis front end and orchestration stay out; the
+sealed coverage names it.
+- `mlow_celp_encode.blood` - encode_subframe: Phi build,
+  ZIR path, ACB gain, weighted thresholds, greedy/deldec
+  dispatch, per-rate gain quantize, state updates.

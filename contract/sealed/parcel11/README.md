@@ -291,3 +291,13 @@ MLow body stay out; see `coverage.md`.
   `oracle/seal_11z.py` from `oracle/models_11z.py`.
 - `checks/run_11z.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11z.
+# Sealed contract parcel 11 slice 11aa
+
+Append-only after P11-3733. MLow CELP encode_subframe
+(tier 6, completing `smpl_celp.rs`). Analysis front end
+and orchestration stay out; see `coverage.md`.
+- `fixtures/voip11aa.json` - appended cases computed by
+  `oracle/seal_11aa.py` from `oracle/models_11aa.py`.
+- `checks/run_11aa.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11aa.

@@ -856,3 +856,37 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11z.py` from
   `oracle/models_11z.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11aa coverage (appended after P11-3733)
+
+14 checks appended (P11-3734..P11-3747); parcel 11 total
+3747. This completes `smpl_celp.rs` with tier 6,
+`encode_subframe`.
+
+| Area | Coverage |
+|---|---|
+| Voiced path | C: seeded ACB/ZIR state, deldec and greedy dispatch, low-rate pitch sharpening, fractional and short lags. |
+| Unvoiced path | C: HR/LR unvoiced gain quantize, previous indices cleared. |
+| State paths | C: ignore-zir branch, second call with carried state, packet-boundary previous-index reset, ACB/ZIR state spots after the call. |
+| Budgets | C: zero budget, FEC zero, subframe 40/perc 10, low importance threshold. |
+
+## Out, declared
+
+The analysis front end (`analysis.rs`), decoder/encoder
+orchestration (`decoder.rs`, `encode.rs`,
+`smpl_decode.rs`), the tables blob load, and bit-exact
+MLow encode/decode of real frames.
+
+## Divergences
+
+- Tables are explicit inputs instead of the oracle
+  `OnceLock`; the encoder state mutates through the
+  explicit `mut` parameter and pooled scratch buffers
+  are returned to the state as in the oracle. Float
+  paths ride in f64 where the oracle uses f32, so sealed
+  float checks carry the named tolerance CELP_TOL
+  (1e-9); pulse positions, signs, counts and indices
+  are exact.
+- Fixtures are computed by `oracle/seal_11aa.py` from
+  `oracle/models_11aa.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
