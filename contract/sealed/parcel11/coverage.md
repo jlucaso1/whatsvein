@@ -1144,3 +1144,25 @@ Embedded table payloads, bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11aj.py` from
   `oracle/models_11aj.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ak
+
+14 checks appended (P11-3888..P11-3901); parcel 11 total
+3901. Embedded seed payloads and real-table assembly.
+
+| Area | Coverage |
+|---|---|
+| Blobs | C: lsf/pitch/cc length and FNV-1a digest. |
+| Assembly | C: LSF/CC/pitch/mem dims, encode/decode bundles. |
+
+## Out, declared
+
+Bit-exact real frames, live-call proof.
+
+## Divergences
+
+- Payloads are embedded verbatim; loaders build fresh
+  tables per call instead of the oracle OnceLock cache.
+- Fixtures are computed by `oracle/seal_11ak.py` from
+  `oracle/models_11ak.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

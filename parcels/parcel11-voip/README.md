@@ -343,3 +343,9 @@ Embedded payloads and bit-exact real frames stay out; the
 sealed coverage names it.
 - `mlow_synth.blood` - full-build selector with oracle
   stage1/config/grid indexing, fixture wrap.
+VoIP codec body, slice 11ak: MLow embedded tables.
+Bit-exact real frames stay out; the sealed coverage
+names it.
+- `mlow_lsf_seed_blob.blood`, `mlow_pitch_seed_blob.blood`,
+  `mlow_cc_seed_blob.blood` - embedded seed payloads.
+- `mlow_tables_real.blood` - real encode/decode bundles.

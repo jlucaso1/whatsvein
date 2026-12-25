@@ -400,3 +400,13 @@ real frames stay out; see `coverage.md`.
 - `checks/run_11aj.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11ai and 11aj.
+# Sealed contract parcel 11 slice 11ak
+
+Append-only after P11-3887. MLow embedded table payloads
+and real-table assembly. Bit-exact real frames stay out;
+see `coverage.md`.
+- `fixtures/voip11ak.json` - appended cases computed by
+  `oracle/seal_11ak.py` from `oracle/models_11ak.py`.
+- `checks/run_11ak.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11aj and 11ak.
