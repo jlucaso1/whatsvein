@@ -3081,3 +3081,9 @@ shells mirroring the oracle encoder/decoder constructors:
 Declared out, honestly: sample-exact PCM against the
 reference decode and live-call proof. This slice does not
 close parcel 11.
+
+Parcel 11 slice 11am sealed at 14 appended checks
+(P11-3916..P11-3929; parcel 11 total 3929). Cached-table
+encoder/decoder shells; silence settles inactive and
+speech after silence decodes in candidate tests.
+Sample-exact PCM and live proof stay out.

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am sealed checks
 
-3915 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al).
+3929 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4097,3 +4097,22 @@ Total: 3915 (appended 14 after P11-3901)
 - P11-3913 roundtrip_quiet: real encode quiet roundtrip
 - P11-3914 decode_twice: real frame decode twice
 - P11-3915 params_repeat: real frame 0 params repeat
+
+## Slice 11am
+
+Total: 3929 (appended 14 after P11-3915)
+
+- P11-3916 constants11am: mlow codec shells constants
+- P11-3917 enc_shell: encoder shell constructs
+- P11-3918 dec_shell: decoder shell constructs
+- P11-3919 enc_tone: encoder shell tone
+- P11-3920 enc_quiet_repeat: encoder shell quiet repeat
+- P11-3921 enc_quiet: encoder shell quiet
+- P11-3922 dec_captured: decoder shell captured
+- P11-3923 roundtrip: shell roundtrip tone
+- P11-3924 enc_reset: encoder shell reset state
+- P11-3925 dec_reset: decoder shell reset state
+- P11-3926 enc_tone_repeat: encoder shell tone repeat
+- P11-3927 dec_captured_repeat: decoder shell captured repeat
+- P11-3928 enc_shell_repeat: encoder shell constructs repeat
+- P11-3929 dec_shell_repeat: decoder shell constructs repeat
