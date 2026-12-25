@@ -196,3 +196,24 @@ device-list batches, account types, flush ordering,
 `backend_chaos.blood` (chaos action table, failure selection,
 gate release). Real SQLite, client orchestration and real HTTP
 transport stay out.
+
+Slice 10n closes the orchestration residues declared out
+by 10l and 10m: `node_io_model.blood` (stanza
+classification, dispatch routing, ack/nack gates, decrypt
+desync, permit pools, stream-error table),
+`app_state_client.blood` (collection set, failure
+classification, key-request schedule, dispatch outcome,
+log redaction), `lid_pn_client.blood` (write policy,
+record outcomes, migration sweep, resolution, mapping
+store effect), `messaging_model.blood` (payload gate,
+burst planning, waiter registry, receipts tri-state, edit
+routing, stanza-send effect), `extension_lifecycle.blood`
+(scope state machine, construction, callback queue
+pressure, lifecycle effect), `http_pool.blood` (pool
+bounds and decisions, dispatchable latch, resource
+report, streaming reader and effect), and
+`sqlite_backend.blood` (real `BackendIo.Sqlite` layer over
+the official `pkg/bsqlite`, oracle-shaped tables,
+transactional batches). Sockets, tasks, timers, handler
+bodies, the full SQLite store and socket reuse stay
+host-side.
