@@ -1,0 +1,328 @@
+namespace parcel11_voip
+
+// MLow analysis entry points (slice 11af): completes
+// analysis.rs production code. Encoder state over
+// explicit persistent fields, analyze_internal (perc
+// corrs, ltp buf, pitch estimator, signal-mode
+// classifier, candidate choice, commit, replay) and
+// analyze_frame_st (VAD, encoder HP, window/history
+// assembly, LPC front end, TOC bits, carry). Table
+// bundles are explicit inputs. Float paths ride in f64
+// where the oracle uses f32; indices exact.
+
+pub struct SmplAnalysisTables {
+    pub synth: SmplSynthTables,
+    pub cb: SmplLsfCbBuilt,
+    pub cc: SmplCcTables,
+    pub celp: SmplCelpTables,
+    pub pitch: SmplPitchSeedTables,
+}
+
+pub struct SmplEncoderState {
+    pub hist: Vec<f64>,
+    pub hp_coefs: SmplHpCoefs,
+    pub hp_state: Vec<f64>,
+    pub celp: SmplCelpEncoder,
+    pub perc: SmplPercModelState,
+    pub perc_prev: Vec<f64>,
+    pub bitrate: SmplBitrateController,
+    pub lpc_hist: Vec<f64>,
+    pub prev_lsfq: Vec<f64>,
+    pub prev_voiced: bool,
+    pub vad: SmplVadState,
+    pub vuv: SmplVuvMode,
+    pub hp_pitch_hist: Vec<f64>,
+    pub ltp_buf: Vec<f64>,
+    pub pitch_est: SmplPitchEstState,
+    pub lpc_fft: SmplFftScratch,
+}
+
+pub fn smpl_encoder_state_new() -> SmplEncoderState {
+    SmplEncoderState {
+        hist: [],
+        hp_coefs: smpl_get_hp_coefs(35.0),
+        hp_state: [0.0, 0.0, 0.0, 0.0],
+        celp: smpl_celp_encoder_new(false, 32, 80, 12),
+        perc: smpl_perc_model_state_new(),
+        perc_prev: [],
+        bitrate: smpl_bitrate_controller_new(),
+        lpc_hist: [],
+        prev_lsfq: [],
+        prev_voiced: false,
+        vad: smpl_vad_new(),
+        vuv: smpl_vuv_mode_default(),
+        hp_pitch_hist: [],
+        ltp_buf: [],
+        pitch_est: smpl_pitch_est_state_default(),
+        lpc_fft: smpl_fft_scratch_new(512),
+    }
+}
+
+pub struct SmplAnalyzeInternalOutcome {
+    pub ip: SmplInternalParams,
+    pub committed_nlsf: Vec<f64>,
+    pub voiced: bool,
+    pub synth_state: SmplFrameSynth,
+    pub lstate: SmplLsfState,
+}
+
+pub fn smpl_analyze_internal(
+    tbl: SmplAnalysisTables,
+    move st: SmplFrameSynth,
+    move lstate: SmplLsfState,
+    intf: u64,
+    win: Vec<f64>,
+    win_n: Vec<f64>,
+    prev_nlsf: Vec<f64>,
+    fe: SmplFrontEndLsf,
+    mut cs: SmplCelpFrameCtx,
+) -> SmplAnalyzeInternalOutcome {
+    cs.perc_corrs = smpl_compute_perc_corrs(mut cs)
+    smpl_build_ltp_buf(mut cs, cs.perc_corrs.clone())
+    let pr = smpl_pitch(
+        tbl.pitch.clone(), mut cs.pitch_est,
+        cs.ltp_buf.clone(), cs.f2.clone(),
+        cs.coded_as_active_voice)
+    let lag_samples = pr.lags[0]
+    let mode = smpl_get_signal_mode(
+        pr.pitchcorr, pr.lags.clone(), pr.avg_lag,
+        pr.harm_strength, cs.f2.clone(),
+        cs.sp_act_prob, move cs.vuv)
+    cs.vuv = mode.vuv
+    cs.voicing_strength = mode.voicing_strength
+    let is_voiced = mode.voicing_strength > 0.0
+        && cs.coded_as_active_voice
+    if is_voiced {
+        lstate.prev_lag_samples = lag_samples
+    } else {
+        lstate.prev_lag_samples = 0.0
+        smpl_pitch_est_reset_cond(mut cs.pitch_est)
+    }
+    let voiced_lstate = smpl_advance_lsf_state(
+        move lstate.clone(), intf, 1)
+    let chosen = smpl_silent_internal(
+        [8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8],
+        tbl.cc.clone())
+    if is_voiced {
+        let dec = smpl_voiced_decision_for_lag(
+            pr.blockseg_idx, pr.laginds.clone(), mut cs)
+        chosen = smpl_voiced_candidate(
+            tbl.cb.clone(), tbl.synth.clone(),
+            tbl.celp.clone(), win_n.clone(),
+            prev_nlsf.clone(), fe.clone(), mut cs,
+            dec.decision)
+    } else {
+        chosen = smpl_unvoiced_candidate(
+            tbl.cb.clone(), tbl.synth.clone(),
+            tbl.cc.clone(), tbl.celp.clone(), win.clone(),
+            win_n.clone(), prev_nlsf.clone(), fe.clone(),
+            mut cs)
+    }
+    let commit = smpl_commit_candidate(
+        tbl.synth.clone(), move st, chosen.clone(),
+        prev_nlsf.clone())
+    if chosen.stage1 == 1 {
+        lstate = voiced_lstate
+        smpl_replay_pitch_state(
+            mut lstate, tbl.pitch.clone(), 4,
+            chosen.ip.pulses.subfr.clone(),
+            chosen.ip.pitch.clone())
+    } else {
+        lstate = smpl_advance_lsf_state(
+            move lstate, intf, chosen.stage1)
+    }
+    SmplAnalyzeInternalOutcome {
+        ip: chosen.ip.clone(),
+        committed_nlsf: commit.nlsf.clone(),
+        voiced: is_voiced,
+        synth_state: commit.state,
+        lstate: lstate,
+    }
+}
+
+priv fn ana_zeros(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    out
+}
+
+priv fn ana_round_half_away(x: f64) -> i64 {
+    if x >= 0.0 {
+        std.f64.floor(x + 0.5).to_i64()
+    } else {
+        std.f64.ceil(x - 0.5).to_i64()
+    }
+}
+
+// One 60 ms PCM frame (960 samples) to frame params,
+// advancing the encoder state.
+pub fn smpl_analyze_frame_st(
+    tbl: SmplAnalysisTables,
+    mut es: SmplEncoderState,
+    pcm_in: Vec<f64>) -> SmplFrameParams {
+    let need: u64 = 960
+    let pcm = ana_zeros(need)
+    let n_in = pcm_in.len()
+    if n_in > need {
+        n_in = need
+    }
+    for i in 0..n_in {
+        pcm[i] = pcm_in[i]
+    }
+    let vad_pcm: Vec<i64> = []
+    for i in 0..need {
+        let v = ana_round_half_away(pcm[i] * 32768.0)
+        if v < -32768 {
+            v = -32768
+        }
+        if v > 32767 {
+            v = 32767
+        }
+        vad_pcm.push(v)
+    }
+    let vad = smpl_vad_process_packet(
+        move es.vad, vad_pcm, SMPL_ANALYSIS_INTF_LEN)
+    es.vad = vad.state
+    let coded = vad.coded_as_active_voice
+    let speech = vad.speech_detected
+    let hp_out = smpl_filt_arma2(
+        pcm.clone(), need, es.hp_coefs.coef_ma.clone(),
+        es.hp_coefs.coef_ar.clone(), es.hp_state.clone())
+    let hp = hp_out.out
+    es.hp_state = hp_out.state
+    let x = ana_zeros(16 + need)
+    if es.hist.len() >= 16 {
+        for i in 0..16 {
+            x[i] = es.hist[es.hist.len() - 16 + i]
+        }
+    }
+    for i in 0..need {
+        x[16 + i] = hp[i] * 32768.0
+    }
+    let shadow = smpl_frame_synth_default()
+    let prev_nlsf: Vec<f64> = []
+    let lstate = smpl_lsf_state_default()
+    if es.perc_prev.len() != 33 {
+        es.perc_prev = ana_zeros(33)
+    }
+    let res_lead: u64 = 48
+    let xn = ana_zeros(res_lead + need)
+    if es.hist.len() >= res_lead {
+        for i in 0..res_lead {
+            xn[i] = es.hist[es.hist.len() - res_lead + i]
+                / 32768.0
+        }
+    }
+    for i in 0..need {
+        xn[res_lead + i] = hp[i]
+    }
+    let hp_full = ana_zeros(144 + need + 32)
+    if es.lpc_hist.len() == 144 {
+        for i in 0..144 {
+            hp_full[i] = es.lpc_hist[i]
+        }
+    }
+    for i in 0..need {
+        hp_full[144 + i] = hp[i]
+    }
+    let hp_pitch_hist = ana_zeros(320)
+    if es.hp_pitch_hist.len() == 320 {
+        for i in 0..320 {
+            hp_pitch_hist[i] = es.hp_pitch_hist[i]
+        }
+    }
+    if es.ltp_buf.len() != 659 {
+        es.ltp_buf = ana_zeros(659)
+    }
+    let prev_lsfq = es.prev_lsfq.clone()
+    let prev_voiced = es.prev_voiced
+    let internal: Vec<SmplInternalParams> = []
+    for f in 0..3 {
+        let base = 16 + f * 320
+        let win: Vec<f64> = []
+        for i in 0..336 {
+            win.push(x[base - 16 + i])
+        }
+        let nbase = res_lead + f * 320
+        let win_n: Vec<f64> = []
+        for i in 0..368 {
+            win_n.push(xn[nbase - res_lead + i])
+        }
+        let lpc_start = 48 + f * 320
+        let lpcbuf: Vec<f64> = []
+        for i in 0..448 {
+            lpcbuf.push(hp_full[lpc_start + i])
+        }
+        let windowed = smpl_window_lpc20(lpcbuf, f < 2)
+        let analyzed = smpl_lpc_analyze_with_f2(
+            windowed, mut es.lpc_fft)
+        let nlsf = smpl_a2nlsf_16(analyzed.a.clone())
+        let cs = smpl_celp_frame_ctx_new(hp.clone(), f)
+        cs.celp = es.celp.clone()
+        cs.perc = es.perc.clone()
+        cs.bitrate = es.bitrate.clone()
+        cs.perc_prev = es.perc_prev.clone()
+        cs.sp_act_prob = vad.vad_results[f]
+        cs.coded_as_active_voice = coded
+        cs.f2 = analyzed.f2.clone()
+        cs.vuv = es.vuv.clone()
+        cs.hp_pitch_hist = hp_pitch_hist.clone()
+        cs.ltp_buf = es.ltp_buf.clone()
+        cs.pitch_est = es.pitch_est.clone()
+        let fe = SmplFrontEndLsf {
+            a: analyzed.a.clone(),
+            nlsf: nlsf,
+            prev_lsfq: prev_lsfq.clone(),
+            prev_voiced: prev_voiced,
+            intf: f,
+        }
+        let out = smpl_analyze_internal(
+            tbl.clone(), move shadow, move lstate, f,
+            win, win_n, prev_nlsf.clone(), fe, mut cs)
+        shadow = out.synth_state
+        lstate = out.lstate
+        es.celp = cs.celp.clone()
+        es.perc = cs.perc.clone()
+        es.bitrate = cs.bitrate.clone()
+        es.perc_prev = cs.perc_prev.clone()
+        es.vuv = cs.vuv.clone()
+        es.ltp_buf = cs.ltp_buf.clone()
+        es.pitch_est = cs.pitch_est.clone()
+        prev_nlsf = out.committed_nlsf.clone()
+        prev_lsfq = out.committed_nlsf.clone()
+        prev_voiced = out.voiced
+        internal.push(out.ip)
+        if f == 2 {
+            smpl_pitch_est_reset_cond(
+                mut es.pitch_est)
+        }
+    }
+    es.hist = []
+    for i in 0..48 {
+        es.hist.push(x[x.len() - 48 + i])
+    }
+    es.lpc_hist = []
+    for i in 0..144 {
+        es.lpc_hist.push(hp[need - 144 + i])
+    }
+    es.hp_pitch_hist = []
+    for i in 0..320 {
+        es.hp_pitch_hist.push(hp[need - 320 + i])
+    }
+    es.prev_lsfq = prev_lsfq
+    es.prev_voiced = prev_voiced
+    let toc: u8 = 16
+    if speech {
+        toc = 80
+    } else if coded {
+        toc = 18
+    }
+    SmplFrameParams {
+        toc: toc,
+        config: 0,
+        coded_as_active_voice: coded,
+        internal: internal,
+    }
+}
