@@ -1,0 +1,84 @@
+namespace parcel11_voip
+
+priv fn celp11y_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn celp11y_encoder(
+    perc: u64, sub: u64) -> SmplCelpEncoder {
+    let enc = smpl_celp_encoder_new(false, perc, sub, 4)
+    for i in 0..160 {
+        enc.phi[i] = std.f64.pow(0.9, i.to_f64())
+    }
+    for i in 0..320 {
+        let k = i.to_i64() - 160
+        if k < 0 {
+            k = -k
+        }
+        enc.phi_flip[i] = std.f64.pow(0.9, k.to_f64())
+    }
+    enc
+}
+
+priv fn celp11y_surv(n: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _i in 0..16 {
+        out.push(n)
+    }
+    out
+}
+
+test "mlow celp deldec plain search" {
+    let enc = celp11y_encoder(32, 80)
+    let out = smpl_celp_fcb_search_deldec(
+        mut enc, celp11y_signal(80), 0.0, 40,
+        [0.001, 0.001], [4, 12], celp11y_surv(4))
+    assert out.n_pulses[0] == 4
+    assert out.n_pulses[1] == 12
+    assert out.wnrg[1] > out.wnrg[0]
+    assert out.pulses[40] == 31
+    assert out.pulses[41] == -34
+}
+
+test "mlow celp deldec pitch sharpened" {
+    let enc = celp11y_encoder(32, 80)
+    let out = smpl_celp_fcb_search_deldec(
+        mut enc, celp11y_signal(80), 0.5, 40,
+        [0.001, 0.001], [4, 12], celp11y_surv(4))
+    assert out.n_pulses[1] == 12
+    assert out.wnrg[1] > 0.0
+    assert out.pulses[40] != 0
+}
+
+test "mlow celp deldec zero target" {
+    let enc = celp11y_encoder(32, 80)
+    let zeros: Vec<f64> = []
+    for _i in 0..80 {
+        zeros.push(0.0)
+    }
+    let out = smpl_celp_fcb_search_deldec(
+        mut enc, zeros, 0.0, 40, [0.001, 0.001],
+        [4, 12], celp11y_surv(4))
+    assert out.n_pulses[0] == 0
+    assert out.n_pulses[1] == 0
+    assert out.wnrg[1] == 0.0
+    // The best-candidate slot is written even with no
+    // pulses, as in the oracle.
+    assert out.pulses[0] == -1
+    assert out.pulses[40] == -1
+}
+
+test "mlow celp deldec single pulse budget" {
+    let enc = celp11y_encoder(32, 80)
+    let out = smpl_celp_fcb_search_deldec(
+        mut enc, celp11y_signal(80), 0.0, 40,
+        [0.001, 0.001], [1, 1], celp11y_surv(4))
+    assert out.n_pulses[0] == 1
+    assert out.n_pulses[1] == 1
+    assert out.pulses[40] == -1
+}
