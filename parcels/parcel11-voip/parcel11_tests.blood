@@ -1,0 +1,269 @@
+namespace parcel11_voip
+
+test "demux classifies stun rtcp rtp other" {
+    assert classify_relay_packet([0, 1]) == RelayPacketKind.Stun
+    assert classify_relay_packet([128, 200, 0, 1, 0, 0, 0, 1])
+        == RelayPacketKind.Rtcp
+    assert classify_relay_packet(
+        [144, 120, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 3, 4])
+        == RelayPacketKind.Rtp
+    assert classify_relay_packet([255, 255]) == RelayPacketKind.Other
+    assert classify_relay_packet([0]) == RelayPacketKind.Other
+}
+
+test "group forwarding envelopes unwrap and malformed fails" {
+    let packet = unwrap_group_forwarding_packet(
+        [9, 2, 51, 110, 1, 0, 1, 136, 144, 225, 0, 19, 0, 18, 12, 150,
+         119, 46, 106, 169])?
+    assert packet.group_forwarded && packet.forwarding_header_len == 8
+    assert packet.payload.len() == 12 && packet.payload[0] == 144
+    let plain = unwrap_group_forwarding_packet(
+        [144, 225, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2])?
+    assert !plain.group_forwarded && plain.forwarding_header_len == 0
+    let bad = try {
+        unwrap_group_forwarding_packet([9, 255])?.payload.len().to_i64()
+    } catch {
+        e => if e.code() == "MalformedEnvelope" { -1 } else { -2 }
+    }
+    assert bad == -1
+}
+
+test "audio formats sibling and validity" {
+    let mlow = audio_format_mlow_16khz_60ms()
+    let sibling = audio_format_sibling_for(mlow, AudioCodec.Opus)
+    assert match sibling {
+        Option.Some(f) => audio_format_eq(f, audio_format_opus_16khz_60ms()),
+        Option.None => false,
+    }
+    let resignalled = mlow
+    resignalled.signaling_rate = 8000
+    assert audio_format_sibling_for(resignalled, AudioCodec.Opus).is_none()
+    assert audio_format_is_valid(mlow)
+    assert audio_format_accepts_rtp_payload_type(mlow, 121)
+    assert audio_format_accepts_rtp_payload_type(mlow, 122)
+    assert !audio_format_accepts_rtp_payload_type(mlow, 111)
+}
+
+test "opus shape and mlow escape decisions" {
+    let payload: Vec<u8> = [88]
+    for i in 0..80 {
+        payload.push((i % 251).to_u8())
+    }
+    let shape = match opus_packet_shape(payload) {
+        Option.Some(s) => s,
+        Option.None => OpusPacketShape {
+            mode: OpusMode.Celt, bandwidth: OpusBandwidth.Narrow,
+            stereo: false, frames: 0, frame_duration_us: 0,
+        },
+    }
+    assert shape.mode == OpusMode.Silk
+        && shape.bandwidth == OpusBandwidth.Wide
+        && shape.frame_duration_us == 60000
+    assert opus_shape_total_samples(shape, 16000) == Option.Some(960)
+    let mlow = audio_format_mlow_16khz_60ms()
+    assert audio_format_inbound_codec(mlow, 120, [192, 1, 2])
+        == AudioCodec.Opus
+    assert audio_format_inbound_codec(mlow, 121, [192, 1, 2])
+        == AudioCodec.Mlow
+    assert audio_format_payload_is_mlow_escape(mlow, [195, 1, 2, 3])
+}
+
+test "opus mlow packetize roundtrip and dtx" {
+    let packet: Vec<u8> = [195, 10, 20, 30, 40, 50]
+    let escaped = packetize_opus_for_mlow(packet)?
+    assert escaped[0] & 192 == 192
+    let restored = depacketize_opus_from_mlow(escaped)?
+    assert restored.len() == packet.len() && restored[0] == packet[0]
+    let dtx = packetize_opus_for_mlow([144, 1])?
+    assert dtx.len() == 1 && dtx[0] == 144
+    let bad = try {
+        packetize_opus_for_mlow([88, 1, 2, 3])?.len().to_i64()
+    } catch {
+        e => if e.code() == "NotCelt" { -1 } else { -2 }
+    }
+    assert bad == -1
+}
+
+test "codec probe promotes once after three agreeing" {
+    let payload: Vec<u8> = [88]
+    for i in 0..80 {
+        payload.push((i % 251).to_u8())
+    }
+    let probe = inbound_codec_probe_new()
+    let step = inbound_codec_probe_observe(
+        probe, payload, AudioCodec.Mlow, Option.Some(960), 16000, 960)
+    assert step.1.is_none()
+    let step = inbound_codec_probe_observe(
+        step.0, payload, AudioCodec.Mlow, Option.None, 16000, 960)
+    assert inbound_codec_probe_agreeing(step.0) == 1
+    let step = inbound_codec_probe_observe(
+        step.0, payload, AudioCodec.Mlow, Option.Some(960), 16000, 960)
+    let step = inbound_codec_probe_observe(
+        step.0, payload, AudioCodec.Mlow, Option.Some(960), 16000, 960)
+    assert step.1 == Option.Some(AudioCodec.Opus)
+    let again = inbound_codec_probe_observe(
+        step.0, payload, AudioCodec.Mlow, Option.Some(960), 16000, 960)
+    assert again.1.is_none() && inbound_codec_probe_decided(again.0)
+}
+
+test "srtp derive crypt srtcp and warp tag" {
+    let key: Vec<u8> = []
+    for i in 0..32 {
+        key.push(i.to_u8())
+    }
+    let keys = match derive_e2e_keys(key, "123:0@lid") {
+        Option.Some(k) => k,
+        Option.None => E2eSrtpKeys { cipher_key: [], salt: [],
+                                     auth_key: [] },
+    }
+    assert keys.cipher_key.len() == 16 && keys.salt.len() == 14
+        && keys.auth_key.len() == 20
+    assert e2e_srtp_keys_debug(keys) == "E2eSrtpKeys([redacted])"
+    assert derive_e2e_keys([1, 2, 3], "123:0@lid").is_none()
+    let ct = crypt_payload(keys, 305419896, 7, 0, [1, 2, 3, 4, 5])
+    let pt = crypt_payload(keys, 305419896, 7, 0, ct)
+    assert pt[0] == 1 && pt[4] == 5
+    let rtcp: Vec<u8> = [128, 200, 0, 6, 1, 2, 3, 4, 9, 9, 9, 9]
+    let prot = protect_srtcp(keys, 16909060, 3, rtcp)
+    assert prot.len() == 26
+    assert match unprotect_srtcp(keys, 16909060, prot) {
+        Option.Some(v) => v.1 == 3 && v.0[8] == 9,
+        Option.None => false,
+    }
+    let tagged = append_warp_mi_tag([128, 120, 0, 1], keys.auth_key, 0, 4)
+    assert tagged.len() == 8
+    assert verify_warp_mi_tag(keys.auth_key, [128, 120, 0, 1], 0, 4,
+                              [tagged[4], tagged[5], tagged[6], tagged[7]])
+}
+
+test "roc trackers wrap and estimate" {
+    let tracker = roc_tracker_new()
+    let step = roc_tracker_advance(tracker, 65535)
+    assert step.1 == 0
+    let step = roc_tracker_advance(step.0, 0)
+    assert step.1 == 1
+    assert roc_tracker_roc_of(step.0, 65535) == 0
+    let recv = recv_roc_tracker_new()
+    let recv = recv_roc_tracker_commit(recv, 0, 65530)
+    assert recv_roc_tracker_estimate(recv, 2) == 1
+    assert recv_roc_tracker_estimate(recv, 65535) == 0
+}
+
+priv fn test_video_packet(sequence: u64, timestamp: u64, marker: bool,
+                          payload_len: u64) -> Vec<u8> {
+    let packet: Vec<u8> = [144, (if marker { 128 } else { 0 }) | 97]
+    packet.push(((sequence >> 8) & 255).to_u8())
+    packet.push((sequence & 255).to_u8())
+    packet.push(((timestamp >> 24) & 255).to_u8())
+    packet.push(((timestamp >> 16) & 255).to_u8())
+    packet.push(((timestamp >> 8) & 255).to_u8())
+    packet.push((timestamp & 255).to_u8())
+    packet.push(45)
+    packet.push(160)
+    packet.push(77)
+    packet.push(214)
+    packet.push(222)
+    packet.push(190)
+    packet.push(0)
+    packet.push(3)
+    let ext: Vec<u8> = [48, 3, 81, 46, 42, 97, 0, 43, 145, 15, 245, 0]
+    for i in 0..ext.len() {
+        packet.push(ext[i])
+    }
+    for i in 0..payload_len {
+        packet.push(((i * 31 + sequence) & 255).to_u8())
+    }
+    packet
+}
+
+test "fec encode recover and iphone header bytes" {
+    let packets: Vec<Vec<u8>> = []
+    let specs: Vec<(u64, u64, bool, u64)> = [
+        (1, 469350, false, 861), (2, 469350, true, 860),
+        (3, 474570, false, 543), (4, 474570, true, 543),
+        (5, 480510, true, 979), (6, 486900, false, 515),
+        (7, 486900, true, 514),
+    ]
+    for i in 0..specs.len() {
+        packets.push(test_video_packet(specs[i].0, specs[i].1,
+                                       specs[i].2, specs[i].3))
+    }
+    let payload = match encode_fec_payload(packets.clone()) {
+        Option.Some(v) => v,
+        Option.None => [],
+    }
+    assert payload.len() == 1015
+    assert payload[0] == 16 && payload[1] == 97
+        && payload[2] == 3 && payload[3] == 227
+    assert payload[18] == 255 && payload[19] == 0
+    let received: Vec<Vec<u8>> = []
+    for i in 0..packets.len() {
+        if i != 3 {
+            received.push(packets[i].clone())
+        }
+    }
+    let rebuilt = match recover_packet(payload, received) {
+        Option.Some(v) => v,
+        Option.None => [],
+    }
+    assert rebuilt.len() == packets[3].len()
+    assert rebuilt[2] == packets[3][2] && rebuilt[3] == packets[3][3]
+}
+
+test "fec sender grouping and receive hold" {
+    let config = video_fec_config_default()
+    config.clean_interleave = 1
+    config.lossy_interleave = 1
+    let sender = video_fec_sender_new(config)
+    assert video_fec_sender_group_size(sender) == 8
+    let sender = video_fec_sender_begin_access_unit(sender, 2)
+    assert video_fec_sender_plan(sender).len() == 0
+    let state = inbound_fec_new()
+    let first = test_video_packet(10, 9000, false, 20)
+    let step = inbound_fec_arrive(state, 0, 10, first)
+    assert step.1.len() == 1
+    let third = test_video_packet(12, 9000, true, 20)
+    let step = inbound_fec_arrive(step.0, 10, 12, third)
+    assert step.1.len() == 0
+    assert inbound_fec_deadline(step.0) == Option.Some(110)
+    let polled = inbound_fec_poll(step.0, 110)
+    assert polled.1.len() == 1
+    let taken = inbound_fec_take_stats(polled.0)
+    assert taken.1.gaps_skipped == 1 && taken.1.packets_skipped == 1
+}
+
+test "group mixer prefill saturation and framer" {
+    let mixer = participant_audio_mixer_new()
+    let frame: Vec<i64> = []
+    for i in 0..960 {
+        frame.push(1234)
+    }
+    let step = participant_audio_mixer_push(mixer, "alice", frame.clone())
+    assert step.1
+    let mixed = participant_audio_mixer_mix_chunk(step.0)
+    assert mixed.1.is_none()
+    let step = participant_audio_mixer_push(mixed.0, "alice", frame)
+    let mixed = participant_audio_mixer_mix_chunk(step.0)
+    assert match mixed.1 {
+        Option.Some(chunk) => chunk.len() == 160 && chunk[0] == 1234,
+        Option.None => false,
+    }
+    let framer = participant_audio_framer_new()
+    let chunk: Vec<i64> = []
+    for i in 0..160 {
+        chunk.push(7)
+    }
+    let state = framer
+    let i = 0u64
+    while i < 5 {
+        let step = participant_audio_framer_push(state, chunk.clone())
+        assert step.1.is_none()
+        state = step.0
+        i += 1
+    }
+    let step = participant_audio_framer_push(state, chunk)
+    assert match step.1 {
+        Option.Some(frame) => frame.len() == 960,
+        Option.None => false,
+    }
+}

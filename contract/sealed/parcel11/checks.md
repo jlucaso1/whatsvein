@@ -1,0 +1,449 @@
+# Parcel 11 slice 11a sealed checks
+
+445 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+
+- P11-001 constants None: voip media constants
+- P11-002 classify 0: relay packet classification
+- P11-003 classify 1: relay packet classification
+- P11-004 classify 2: relay packet classification
+- P11-005 classify 3: relay packet classification
+- P11-006 classify 4: relay packet classification
+- P11-007 classify 5: relay packet classification
+- P11-008 classify 6: relay packet classification
+- P11-009 classify 7: relay packet classification
+- P11-010 classify 8: relay packet classification
+- P11-011 classify 9: relay packet classification
+- P11-012 classify 10: relay packet classification
+- P11-013 classify 11: relay packet classification
+- P11-014 classify 12: relay packet classification
+- P11-015 classify 13: relay packet classification
+- P11-016 classify 14: relay packet classification
+- P11-017 classify 15: relay packet classification
+- P11-018 unwrap 0: group forwarding unwrap
+- P11-019 unwrap 1: group forwarding unwrap
+- P11-020 unwrap 2: group forwarding unwrap
+- P11-021 unwrap 3: group forwarding unwrap
+- P11-022 unwrap 4: group forwarding unwrap
+- P11-023 unwrap 5: group forwarding unwrap
+- P11-024 unwrap 6: group forwarding unwrap
+- P11-025 unwrap 7: group forwarding unwrap
+- P11-026 unwrap 8: group forwarding unwrap
+- P11-027 unwrap 9: group forwarding unwrap
+- P11-028 rtp_header_len 0: rtp header byte length
+- P11-029 rtp_header_len 1: rtp header byte length
+- P11-030 rtp_header_len 2: rtp header byte length
+- P11-031 rtp_header_len 3: rtp header byte length
+- P11-032 rtp_header_len 4: rtp header byte length
+- P11-033 rtp_header_len 5: rtp header byte length
+- P11-034 rtp_header_len 6: rtp header byte length
+- P11-035 rtp_header_len 7: rtp header byte length
+- P11-036 rtp_header_len 8: rtp header byte length
+- P11-037 formats 0: audio format table
+- P11-038 formats 1: audio format table
+- P11-039 formats 2: audio format table
+- P11-040 formats 3: audio format table
+- P11-041 formats 4: audio format table
+- P11-042 sibling 0: audio format sibling
+- P11-043 sibling 1: audio format sibling
+- P11-044 sibling 2: audio format sibling
+- P11-045 sibling 3: audio format sibling
+- P11-046 sibling 4: audio format sibling
+- P11-047 sibling 5: audio format sibling
+- P11-048 sibling 6: audio format sibling
+- P11-049 sibling 7: audio format sibling
+- P11-050 sibling 8: audio format sibling
+- P11-051 sibling 9: audio format sibling
+- P11-052 sibling 10: audio format sibling
+- P11-053 accepts_pt 0: audio format payload type acceptance
+- P11-054 accepts_pt 1: audio format payload type acceptance
+- P11-055 accepts_pt 2: audio format payload type acceptance
+- P11-056 accepts_pt 3: audio format payload type acceptance
+- P11-057 accepts_pt 4: audio format payload type acceptance
+- P11-058 accepts_pt 5: audio format payload type acceptance
+- P11-059 accepts_pt 6: audio format payload type acceptance
+- P11-060 accepts_pt 7: audio format payload type acceptance
+- P11-061 accepts_pt 8: audio format payload type acceptance
+- P11-062 accepts_pt 9: audio format payload type acceptance
+- P11-063 accepts_pt 10: audio format payload type acceptance
+- P11-064 accepts_pt 11: audio format payload type acceptance
+- P11-065 accepts_pt 12: audio format payload type acceptance
+- P11-066 accepts_pt 13: audio format payload type acceptance
+- P11-067 accepts_pt 14: audio format payload type acceptance
+- P11-068 accepts_pt 15: audio format payload type acceptance
+- P11-069 accepts_pt 16: audio format payload type acceptance
+- P11-070 accepts_pt 17: audio format payload type acceptance
+- P11-071 accepts_pt 18: audio format payload type acceptance
+- P11-072 accepts_pt 19: audio format payload type acceptance
+- P11-073 accepts_pt 20: audio format payload type acceptance
+- P11-074 accepts_pt 21: audio format payload type acceptance
+- P11-075 accepts_pt 22: audio format payload type acceptance
+- P11-076 accepts_pt 23: audio format payload type acceptance
+- P11-077 accepts_pt 24: audio format payload type acceptance
+- P11-078 valid 0: audio format validity
+- P11-079 valid 1: audio format validity
+- P11-080 valid 2: audio format validity
+- P11-081 valid 3: audio format validity
+- P11-082 valid 4: audio format validity
+- P11-083 valid 5: audio format validity
+- P11-084 valid 6: audio format validity
+- P11-085 valid 7: audio format validity
+- P11-086 valid 8: audio format validity
+- P11-087 valid 9: audio format validity
+- P11-088 valid 10: audio format validity
+- P11-089 valid 11: audio format validity
+- P11-090 inbound 0: inbound codec decision
+- P11-091 inbound 1: inbound codec decision
+- P11-092 inbound 2: inbound codec decision
+- P11-093 inbound 3: inbound codec decision
+- P11-094 inbound 4: inbound codec decision
+- P11-095 inbound 5: inbound codec decision
+- P11-096 inbound 6: inbound codec decision
+- P11-097 inbound 7: inbound codec decision
+- P11-098 inbound 8: inbound codec decision
+- P11-099 inbound 9: inbound codec decision
+- P11-100 inbound 10: inbound codec decision
+- P11-101 inbound 11: inbound codec decision
+- P11-102 inbound 12: inbound codec decision
+- P11-103 inbound 13: inbound codec decision
+- P11-104 inbound 14: inbound codec decision
+- P11-105 inbound 15: inbound codec decision
+- P11-106 inbound 16: inbound codec decision
+- P11-107 inbound 17: inbound codec decision
+- P11-108 inbound 18: inbound codec decision
+- P11-109 inbound 19: inbound codec decision
+- P11-110 inbound 20: inbound codec decision
+- P11-111 inbound 21: inbound codec decision
+- P11-112 inbound 22: inbound codec decision
+- P11-113 inbound 23: inbound codec decision
+- P11-114 inbound 24: inbound codec decision
+- P11-115 inbound 25: inbound codec decision
+- P11-116 inbound 26: inbound codec decision
+- P11-117 inbound 27: inbound codec decision
+- P11-118 inbound 28: inbound codec decision
+- P11-119 inbound 29: inbound codec decision
+- P11-120 inbound 30: inbound codec decision
+- P11-121 inbound 31: inbound codec decision
+- P11-122 inbound 32: inbound codec decision
+- P11-123 inbound 33: inbound codec decision
+- P11-124 inbound 34: inbound codec decision
+- P11-125 inbound 35: inbound codec decision
+- P11-126 inbound 36: inbound codec decision
+- P11-127 inbound 37: inbound codec decision
+- P11-128 inbound 38: inbound codec decision
+- P11-129 inbound 39: inbound codec decision
+- P11-130 inbound 40: inbound codec decision
+- P11-131 inbound 41: inbound codec decision
+- P11-132 inbound 42: inbound codec decision
+- P11-133 inbound 43: inbound codec decision
+- P11-134 inbound 44: inbound codec decision
+- P11-135 inbound 45: inbound codec decision
+- P11-136 inbound 46: inbound codec decision
+- P11-137 inbound 47: inbound codec decision
+- P11-138 inbound 48: inbound codec decision
+- P11-139 inbound 49: inbound codec decision
+- P11-140 inbound 50: inbound codec decision
+- P11-141 inbound 51: inbound codec decision
+- P11-142 inbound 52: inbound codec decision
+- P11-143 inbound 53: inbound codec decision
+- P11-144 inbound 54: inbound codec decision
+- P11-145 inbound 55: inbound codec decision
+- P11-146 inbound 56: inbound codec decision
+- P11-147 inbound 57: inbound codec decision
+- P11-148 inbound 58: inbound codec decision
+- P11-149 inbound 59: inbound codec decision
+- P11-150 inbound 60: inbound codec decision
+- P11-151 inbound 61: inbound codec decision
+- P11-152 inbound 62: inbound codec decision
+- P11-153 escape 0: mlow escape decision
+- P11-154 escape 1: mlow escape decision
+- P11-155 escape 2: mlow escape decision
+- P11-156 escape 3: mlow escape decision
+- P11-157 escape 4: mlow escape decision
+- P11-158 escape 5: mlow escape decision
+- P11-159 escape 6: mlow escape decision
+- P11-160 escape 7: mlow escape decision
+- P11-161 escape 8: mlow escape decision
+- P11-162 escape 9: mlow escape decision
+- P11-163 escape 10: mlow escape decision
+- P11-164 escape 11: mlow escape decision
+- P11-165 escape 12: mlow escape decision
+- P11-166 escape 13: mlow escape decision
+- P11-167 accepts_encoded 0: encoded payload acceptance
+- P11-168 accepts_encoded 1: encoded payload acceptance
+- P11-169 accepts_encoded 2: encoded payload acceptance
+- P11-170 accepts_encoded 3: encoded payload acceptance
+- P11-171 accepts_encoded 4: encoded payload acceptance
+- P11-172 accepts_encoded 5: encoded payload acceptance
+- P11-173 accepts_encoded 6: encoded payload acceptance
+- P11-174 accepts_encoded 7: encoded payload acceptance
+- P11-175 accepts_encoded 8: encoded payload acceptance
+- P11-176 accepts_encoded 9: encoded payload acceptance
+- P11-177 accepts_encoded 10: encoded payload acceptance
+- P11-178 accepts_encoded 11: encoded payload acceptance
+- P11-179 accepts_encoded 12: encoded payload acceptance
+- P11-180 accepts_encoded 13: encoded payload acceptance
+- P11-181 accepts_encoded 14: encoded payload acceptance
+- P11-182 accepts_encoded 15: encoded payload acceptance
+- P11-183 accepts_encoded 16: encoded payload acceptance
+- P11-184 accepts_encoded 17: encoded payload acceptance
+- P11-185 accepts_encoded 18: encoded payload acceptance
+- P11-186 accepts_encoded 19: encoded payload acceptance
+- P11-187 accepts_encoded 20: encoded payload acceptance
+- P11-188 accepts_encoded 21: encoded payload acceptance
+- P11-189 accepts_encoded 22: encoded payload acceptance
+- P11-190 accepts_encoded 23: encoded payload acceptance
+- P11-191 accepts_encoded 24: encoded payload acceptance
+- P11-192 accepts_encoded 25: encoded payload acceptance
+- P11-193 accepts_encoded 26: encoded payload acceptance
+- P11-194 accepts_encoded 27: encoded payload acceptance
+- P11-195 accepts_encoded 28: encoded payload acceptance
+- P11-196 accepts_encoded 29: encoded payload acceptance
+- P11-197 accepts_encoded 30: encoded payload acceptance
+- P11-198 accepts_encoded 31: encoded payload acceptance
+- P11-199 accepts_encoded 32: encoded payload acceptance
+- P11-200 accepts_encoded 33: encoded payload acceptance
+- P11-201 accepts_encoded 34: encoded payload acceptance
+- P11-202 packetize 0: opus to mlow packetize
+- P11-203 packetize 1: opus to mlow packetize
+- P11-204 packetize 2: opus to mlow packetize
+- P11-205 packetize 3: opus to mlow packetize
+- P11-206 packetize 4: opus to mlow packetize
+- P11-207 packetize 5: opus to mlow packetize
+- P11-208 packetize 6: opus to mlow packetize
+- P11-209 packetize 7: opus to mlow packetize
+- P11-210 packetize 8: opus to mlow packetize
+- P11-211 packetize 9: opus to mlow packetize
+- P11-212 packetize 10: opus to mlow packetize
+- P11-213 packetize 11: opus to mlow packetize
+- P11-214 packetize 12: opus to mlow packetize
+- P11-215 packetize 13: opus to mlow packetize
+- P11-216 packetize 14: opus to mlow packetize
+- P11-217 packetize 15: opus to mlow packetize
+- P11-218 packetize 16: opus to mlow packetize
+- P11-219 packetize 17: opus to mlow packetize
+- P11-220 packetize 18: opus to mlow packetize
+- P11-221 packetize 19: opus to mlow packetize
+- P11-222 depacketize 0: mlow escape depacketize
+- P11-223 depacketize 1: mlow escape depacketize
+- P11-224 depacketize 2: mlow escape depacketize
+- P11-225 depacketize 3: mlow escape depacketize
+- P11-226 depacketize 4: mlow escape depacketize
+- P11-227 depacketize 5: mlow escape depacketize
+- P11-228 depacketize 6: mlow escape depacketize
+- P11-229 depacketize 7: mlow escape depacketize
+- P11-230 depacketize 8: mlow escape depacketize
+- P11-231 opus_shape 0: opus packet shape
+- P11-232 opus_shape 1: opus packet shape
+- P11-233 opus_shape 2: opus packet shape
+- P11-234 opus_shape 3: opus packet shape
+- P11-235 opus_shape 4: opus packet shape
+- P11-236 opus_shape 5: opus packet shape
+- P11-237 opus_shape 6: opus packet shape
+- P11-238 opus_shape 7: opus packet shape
+- P11-239 opus_shape 8: opus packet shape
+- P11-240 opus_shape 9: opus packet shape
+- P11-241 opus_shape 10: opus packet shape
+- P11-242 opus_shape 11: opus packet shape
+- P11-243 opus_shape 12: opus packet shape
+- P11-244 opus_shape 13: opus packet shape
+- P11-245 opus_shape 14: opus packet shape
+- P11-246 opus_shape 15: opus packet shape
+- P11-247 opus_shape 16: opus packet shape
+- P11-248 opus_shape 17: opus packet shape
+- P11-249 opus_shape 18: opus packet shape
+- P11-250 opus_shape 19: opus packet shape
+- P11-251 opus_shape 20: opus packet shape
+- P11-252 opus_shape 21: opus packet shape
+- P11-253 opus_shape 22: opus packet shape
+- P11-254 opus_shape 23: opus packet shape
+- P11-255 opus_shape 24: opus packet shape
+- P11-256 opus_shape 25: opus packet shape
+- P11-257 opus_shape 26: opus packet shape
+- P11-258 opus_shape 27: opus packet shape
+- P11-259 opus_shape 28: opus packet shape
+- P11-260 opus_shape 29: opus packet shape
+- P11-261 opus_shape 30: opus packet shape
+- P11-262 opus_shape 31: opus packet shape
+- P11-263 opus_shape 32: opus packet shape
+- P11-264 opus_shape 33: opus packet shape
+- P11-265 opus_shape 34: opus packet shape
+- P11-266 opus_shape 35: opus packet shape
+- P11-267 opus_shape 36: opus packet shape
+- P11-268 opus_shape 37: opus packet shape
+- P11-269 opus_shape 38: opus packet shape
+- P11-270 opus_shape 39: opus packet shape
+- P11-271 opus_shape 40: opus packet shape
+- P11-272 opus_shape 41: opus packet shape
+- P11-273 opus_shape 42: opus packet shape
+- P11-274 opus_shape 43: opus packet shape
+- P11-275 opus_shape 44: opus packet shape
+- P11-276 opus_shape 45: opus packet shape
+- P11-277 opus_shape 46: opus packet shape
+- P11-278 opus_shape 47: opus packet shape
+- P11-279 opus_shape 48: opus packet shape
+- P11-280 opus_shape 49: opus packet shape
+- P11-281 opus_shape 50: opus packet shape
+- P11-282 opus_shape 51: opus packet shape
+- P11-283 probe 0: codec probe scenario
+- P11-284 probe 1: codec probe scenario
+- P11-285 probe 2: codec probe scenario
+- P11-286 probe 3: codec probe scenario
+- P11-287 probe 4: codec probe scenario
+- P11-288 probe 5: codec probe scenario
+- P11-289 probe 6: codec probe scenario
+- P11-290 probe 7: codec probe scenario
+- P11-291 sha1 0: sha1 digest
+- P11-292 sha1 1: sha1 digest
+- P11-293 sha1 2: sha1 digest
+- P11-294 sha1 3: sha1 digest
+- P11-295 sha1 4: sha1 digest
+- P11-296 sha1 5: sha1 digest
+- P11-297 hmac_sha1 0: hmac sha1
+- P11-298 hmac_sha1 1: hmac sha1
+- P11-299 hmac_sha1 2: hmac sha1
+- P11-300 hmac_sha1 3: hmac sha1
+- P11-301 hmac_sha1 4: hmac sha1
+- P11-302 derive 0: srtp key derivation
+- P11-303 derive 1: srtp key derivation
+- P11-304 derive 2: srtp key derivation
+- P11-305 derive 3: srtp key derivation
+- P11-306 derive 4: srtp key derivation
+- P11-307 derive 5: srtp key derivation
+- P11-308 derive 6: srtp key derivation
+- P11-309 derive 7: srtp key derivation
+- P11-310 derive 8: srtp key derivation
+- P11-311 derive 9: srtp key derivation
+- P11-312 derive 10: srtp key derivation
+- P11-313 derive 11: srtp key derivation
+- P11-314 iv 0: e2e rtp iv
+- P11-315 iv 1: e2e rtp iv
+- P11-316 iv 2: e2e rtp iv
+- P11-317 iv 3: e2e rtp iv
+- P11-318 iv 4: e2e rtp iv
+- P11-319 crypt 0: srtp payload crypt
+- P11-320 crypt 1: srtp payload crypt
+- P11-321 crypt 2: srtp payload crypt
+- P11-322 crypt 3: srtp payload crypt
+- P11-323 crypt 4: srtp payload crypt
+- P11-324 srtcp_protect 0: srtcp protect
+- P11-325 srtcp_protect 1: srtcp protect
+- P11-326 srtcp_protect 2: srtcp protect
+- P11-327 srtcp_protect 3: srtcp protect
+- P11-328 srtcp_protect 4: srtcp protect
+- P11-329 srtcp_unprotect 0: srtcp unprotect
+- P11-330 srtcp_unprotect 1: srtcp unprotect
+- P11-331 srtcp_unprotect 2: srtcp unprotect
+- P11-332 srtcp_unprotect 3: srtcp unprotect
+- P11-333 srtcp_unprotect 4: srtcp unprotect
+- P11-334 srtcp_unprotect 5: srtcp unprotect
+- P11-335 warp 0: warp mi tag
+- P11-336 warp 1: warp mi tag
+- P11-337 warp 2: warp mi tag
+- P11-338 warp 3: warp mi tag
+- P11-339 warp 4: warp mi tag
+- P11-340 warp 5: warp mi tag
+- P11-341 roc_send 0: send roc tracker
+- P11-342 roc_send 1: send roc tracker
+- P11-343 roc_send 2: send roc tracker
+- P11-344 roc_send 3: send roc tracker
+- P11-345 roc_send 4: send roc tracker
+- P11-346 roc_send 5: send roc tracker
+- P11-347 roc_recv 0: recv roc tracker
+- P11-348 roc_recv 1: recv roc tracker
+- P11-349 roc_recv 2: recv roc tracker
+- P11-350 roc_recv 3: recv roc tracker
+- P11-351 fec_header 0: fec header encode
+- P11-352 fec_header 1: fec header encode
+- P11-353 fec_header 2: fec header encode
+- P11-354 fec_header 3: fec header encode
+- P11-355 fec_header 4: fec header encode
+- P11-356 fec_header 5: fec header encode
+- P11-357 fec_header 6: fec header encode
+- P11-358 fec_header 7: fec header encode
+- P11-359 fec_header 8: fec header encode
+- P11-360 fec_header 9: fec header encode
+- P11-361 fec_header 10: fec header encode
+- P11-362 fec_parse 0: fec header parse
+- P11-363 fec_parse 1: fec header parse
+- P11-364 fec_parse 2: fec header parse
+- P11-365 fec_parse 3: fec header parse
+- P11-366 fec_parse 4: fec header parse
+- P11-367 fec_parse 5: fec header parse
+- P11-368 fec_parse 6: fec header parse
+- P11-369 fec_parse 7: fec header parse
+- P11-370 fec_parse 8: fec header parse
+- P11-371 fec_parse 9: fec header parse
+- P11-372 fec_parse 10: fec header parse
+- P11-373 fec_encode 0: fec parity encode
+- P11-374 fec_encode 1: fec parity encode
+- P11-375 fec_encode 2: fec parity encode
+- P11-376 fec_encode 3: fec parity encode
+- P11-377 fec_encode 4: fec parity encode
+- P11-378 fec_encode 5: fec parity encode
+- P11-379 fec_encode 6: fec parity encode
+- P11-380 fec_encode 7: fec parity encode
+- P11-381 fec_recover 0: fec one packet recovery
+- P11-382 fec_recover 1: fec one packet recovery
+- P11-383 fec_recover 2: fec one packet recovery
+- P11-384 fec_recover 3: fec one packet recovery
+- P11-385 fec_recover 4: fec one packet recovery
+- P11-386 fec_recover 5: fec one packet recovery
+- P11-387 fec_recover 6: fec one packet recovery
+- P11-388 fec_recover 7: fec one packet recovery
+- P11-389 fec_recover 8: fec one packet recovery
+- P11-390 fec_recover 9: fec one packet recovery
+- P11-391 fec_recover 10: fec one packet recovery
+- P11-392 fec_recover 11: fec one packet recovery
+- P11-393 fec_sender 0: fec sender grouping
+- P11-394 fec_sender 1: fec sender grouping
+- P11-395 fec_sender 2: fec sender grouping
+- P11-396 fec_sender 3: fec sender grouping
+- P11-397 fec_sender 4: fec sender grouping
+- P11-398 fec_sender 5: fec sender grouping
+- P11-399 fec_sender 6: fec sender grouping
+- P11-400 fec_sender 7: fec sender grouping
+- P11-401 fec_sender 8: fec sender grouping
+- P11-402 fec_sender 9: fec sender grouping
+- P11-403 fec_receive 0: inbound fec hold and repair
+- P11-404 fec_receive 1: inbound fec hold and repair
+- P11-405 fec_receive 2: inbound fec hold and repair
+- P11-406 fec_receive 3: inbound fec hold and repair
+- P11-407 fec_receive 4: inbound fec hold and repair
+- P11-408 fec_receive 5: inbound fec hold and repair
+- P11-409 fec_receive 6: inbound fec hold and repair
+- P11-410 fec_receive 7: inbound fec hold and repair
+- P11-411 fec_receive 8: inbound fec hold and repair
+- P11-412 fec_receive 9: inbound fec hold and repair
+- P11-413 fec_receive 10: inbound fec hold and repair
+- P11-414 fec_receive 11: inbound fec hold and repair
+- P11-415 fec_receive 12: inbound fec hold and repair
+- P11-416 group_mixer 0: group audio mixer
+- P11-417 group_mixer 1: group audio mixer
+- P11-418 group_mixer 2: group audio mixer
+- P11-419 group_mixer 3: group audio mixer
+- P11-420 group_mixer 4: group audio mixer
+- P11-421 group_mixer 5: group audio mixer
+- P11-422 group_mixer 6: group audio mixer
+- P11-423 group_framer 0: group audio framer
+- P11-424 group_framer 1: group audio framer
+- P11-425 group_framer 2: group audio framer
+- P11-426 group_framer 3: group audio framer
+- P11-427 group_framer 4: group audio framer
+- P11-428 audio_config 0: audio config model
+- P11-429 audio_config 1: audio config model
+- P11-430 audio_config 2: audio config model
+- P11-431 audio_config 3: audio config model
+- P11-432 audio_config 4: audio config model
+- P11-433 audio_config 5: audio config model
+- P11-434 audio_config 6: audio config model
+- P11-435 error_taxonomy 0: error taxonomy
+- P11-436 error_taxonomy 1: error taxonomy
+- P11-437 error_taxonomy 2: error taxonomy
+- P11-438 derive_raw 0: raw epoch key derivation
+- P11-439 derive_raw 1: raw epoch key derivation
+- P11-440 derive_raw 2: raw epoch key derivation
+- P11-441 derive_raw 3: raw epoch key derivation
+- P11-442 probe_restart None: codec probe stream restart
+- P11-443 invariant.srtp_roundtrip None: srtp crypt roundtrip invariant
+- P11-444 invariant.fec_roundtrip None: fec recover invariant
+- P11-445 invariant.probe_once None: codec probe promote once invariant

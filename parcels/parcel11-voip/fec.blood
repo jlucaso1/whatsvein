@@ -1,0 +1,717 @@
+namespace parcel11_voip
+
+// Video forward error correction (FlexFEC draft-03, WhatsApp
+// multistream layout, one protected stream): repair header codec,
+// XOR parity encode, one-packet recovery, and the interleaving
+// sender grouping decisions. The mask is two u64 words (Blood has
+// no u128): mask_lo holds bits 0-63, mask_hi bits 64-108.
+
+pub const RTP_PAYLOAD_TYPE_VIDEO_FEC: u64 = 103
+pub const FEC_MAX_GROUP: u64 = 15
+pub const FEC_HEADER_LEN: u64 = 20
+
+@derive(Copy)
+pub struct VideoFecConfig {
+    pub enabled: bool,
+    pub clean_group: u64,
+    pub lossy_group: u64,
+    pub loss_threshold: u64,
+    pub clean_interleave: u64,
+    pub lossy_interleave: u64,
+}
+
+pub fn video_fec_config_default() -> VideoFecConfig {
+    VideoFecConfig {
+        enabled: true,
+        clean_group: 8,
+        lossy_group: 4,
+        loss_threshold: 5,
+        clean_interleave: 2,
+        lossy_interleave: 3,
+    }
+}
+
+pub fn video_fec_config_disabled() -> VideoFecConfig {
+    let config = video_fec_config_default()
+    config.enabled = false
+    config
+}
+
+@derive(Copy)
+pub struct FecHeader {
+    pub padding: bool,
+    pub extension: bool,
+    pub csrc_count: u64,
+    pub marker: bool,
+    pub payload_type: u64,
+    pub length: u64,
+    pub timestamp: u64,
+    pub protected_ssrc: u64,
+    pub sequence_base: u64,
+    pub mask_lo: u64,
+    pub mask_hi: u64,
+}
+
+pub fn fec_mask_bit(header: FecHeader, bit: u64) -> bool {
+    if bit < 64 {
+        return (header.mask_lo >> bit) & 1 == 1
+    }
+    if bit < 128 {
+        return (header.mask_hi >> (bit - 64)) & 1 == 1
+    }
+    false
+}
+
+priv fn fec_mask_highest(header: FecHeader) -> Option<u64> {
+    let bit = 128u64
+    while bit > 0 {
+        bit -= 1
+        if fec_mask_bit(header, bit) {
+            return Option.Some(bit)
+        }
+    }
+    Option.None
+}
+
+priv fn fec_mask_blocks(header: FecHeader) -> Option<u64> {
+    let highest = match fec_mask_highest(header) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    if highest < 15 {
+        return Option.Some(1)
+    }
+    if highest < 46 {
+        return Option.Some(2)
+    }
+    if highest < 109 {
+        return Option.Some(3)
+    }
+    Option.None
+}
+
+pub fn fec_header_byte_len(header: FecHeader) -> Option<u64> {
+    let blocks = match fec_mask_blocks(header) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let lens: Vec<u64> = [2, 6, 14]
+    Option.Some(18 + lens[blocks - 1])
+}
+
+priv fn fec_push_be16(move out: Vec<u8>, value: u64) -> Vec<u8> {
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+priv fn fec_push_be32(move out: Vec<u8>, value: u64) -> Vec<u8> {
+    out.push(((value >> 24) & 255).to_u8())
+    out.push(((value >> 16) & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+    out.push((value & 255).to_u8())
+    out
+}
+
+// Encoded header, or none when the mask cannot be encoded.
+pub fn fec_header_encode(header: FecHeader) -> Option<Vec<u8>> {
+    let blocks = match fec_mask_blocks(header) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let out: Vec<u8> = []
+    let first: u64 = (if header.padding { 32 } else { 0 })
+        | (if header.extension { 16 } else { 0 })
+        | (header.csrc_count & 15)
+    out.push(first.to_u8())
+    let second: u64 = (if header.marker { 128 } else { 0 })
+        | (header.payload_type & 127)
+    out.push(second.to_u8())
+    out = fec_push_be16(move out, header.length & 65535)
+    out = fec_push_be32(move out, header.timestamp & 4294967295)
+    out.push(1)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out = fec_push_be32(move out, header.protected_ssrc & 4294967295)
+    out = fec_push_be16(move out, header.sequence_base & 65535)
+    let widths: Vec<u64> = [15, 31, 63]
+    let bits: Vec<u64> = []
+    let index = 0u64
+    let block = 0u64
+    while block < blocks {
+        bits.push(if block + 1 == blocks { 1 } else { 0 })
+        let i = 0u64
+        while i < widths[block] {
+            bits.push(if fec_mask_bit(header, index) { 1 } else { 0 })
+            index += 1
+            i += 1
+        }
+        block += 1
+    }
+    let byte_at = 0u64
+    while byte_at * 8 < bits.len() {
+        let value = 0u64
+        let i = 0u64
+        while i < 8 {
+            value = (value << 1) | bits[byte_at * 8 + i]
+            i += 1
+        }
+        out.push(value.to_u8())
+        byte_at += 1
+    }
+    Option.Some(out)
+}
+
+priv fn fec_be16(data: [u8], offset: u64) -> u64 {
+    (data[offset].to_u64() << 8) | data[offset + 1].to_u64()
+}
+
+priv fn fec_be32(data: [u8], offset: u64) -> u64 {
+    (data[offset].to_u64() << 24) | (data[offset + 1].to_u64() << 16)
+        | (data[offset + 2].to_u64() << 8) | data[offset + 3].to_u64()
+}
+
+// None for retransmission/fixed-offset flags, a stream count other
+// than one, a missing final k bit, or an empty mask.
+pub fn fec_header_parse(data: [u8]) -> Option<(FecHeader, u64)> {
+    if data.len() < 18 || data[0] & 192 != 0 || data[8] != 1 {
+        return Option.None
+    }
+    let lens: Vec<u64> = [2, 6, 14]
+    let widths: Vec<u64> = [15, 31, 63]
+    let blocks = 0u64
+    let bits: Vec<u64> = []
+    while true {
+        if blocks >= 3 {
+            return Option.None
+        }
+        let start: u64 = if blocks == 0 { 0 } else { lens[blocks - 1] }
+        let end = lens[blocks]
+        if data.len() < 18 + end {
+            return Option.None
+        }
+        let i = start
+        while i < end {
+            let byte = data[18 + i].to_u64()
+            let shift = 8u64
+            while shift > 0 {
+                shift -= 1
+                bits.push((byte >> shift) & 1)
+            }
+            i += 1
+        }
+        let last = bits[bits.len() - (end - start) * 8] == 1
+        blocks += 1
+        if last {
+            break
+        }
+    }
+    let mask_lo = 0u64
+    let mask_hi = 0u64
+    let position = 0u64
+    let index = 0u64
+    let block = 0u64
+    while block < blocks {
+        position += 1
+        let i = 0u64
+        while i < widths[block] {
+            if bits[position] == 1 {
+                if index < 64 {
+                    mask_lo |= 1 << index
+                } else {
+                    mask_hi |= 1 << (index - 64)
+                }
+            }
+            position += 1
+            index += 1
+            i += 1
+        }
+        block += 1
+    }
+    if mask_lo == 0 && mask_hi == 0 {
+        return Option.None
+    }
+    Option.Some((FecHeader {
+        padding: data[0] & 32 != 0,
+        extension: data[0] & 16 != 0,
+        csrc_count: (data[0] & 15).to_u64(),
+        marker: data[1] & 128 != 0,
+        payload_type: (data[1] & 127).to_u64(),
+        length: fec_be16(data, 2),
+        timestamp: fec_be32(data, 4),
+        protected_ssrc: fec_be32(data, 12),
+        sequence_base: fec_be16(data, 16),
+        mask_lo,
+        mask_hi,
+    }, 18 + lens[blocks - 1]))
+}
+
+pub fn fec_header_protected(header: FecHeader) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for bit in 0..128 {
+        if fec_mask_bit(header, bit) {
+            out.push((header.sequence_base + bit) & 65535)
+        }
+    }
+    out
+}
+
+priv fn fec_rtp_identity(packet: [u8]) -> Option<(u64, u64)> {
+    if packet.len() < 12 {
+        return Option.None
+    }
+    Option.Some((fec_be16(packet, 2), fec_be32(packet, 8)))
+}
+
+pub struct FecParity {
+    priv head: Vec<u8>,
+    priv length: u64,
+    priv body: Vec<u8>,
+    priv count: u64,
+    priv sequence_base: u64,
+    priv ssrc: u64,
+    priv mask_lo: u64,
+    priv mask_hi: u64,
+}
+
+priv fn fec_parity_new() -> FecParity {
+    FecParity {
+        head: [0, 0, 0, 0, 0, 0, 0, 0],
+        length: 0,
+        body: [],
+        count: 0,
+        sequence_base: 0,
+        ssrc: 0,
+        mask_lo: 0,
+        mask_hi: 0,
+    }
+}
+
+priv fn fec_parity_reset(parity: FecParity) -> FecParity {
+    let out = parity.clone()
+    out.head = [0, 0, 0, 0, 0, 0, 0, 0]
+    out.length = 0
+    out.body = []
+    out.count = 0
+    out.mask_lo = 0
+    out.mask_hi = 0
+    out
+}
+
+// Fold one packet in; false (and unchanged) when it is too short,
+// too long for the 16-bit length, or past the longest mask.
+priv fn fec_parity_add(parity: FecParity, packet: [u8])
+    -> (FecParity, bool) {
+    let identity = match fec_rtp_identity(packet) {
+        Option.Some(v) => v,
+        Option.None => return (parity.clone(), false),
+    }
+    let body_len = packet.len() - 12
+    if body_len > 65535 {
+        return (parity.clone(), false)
+    }
+    let out = parity.clone()
+    if out.count == 0 {
+        out.sequence_base = identity.0
+        out.ssrc = identity.1
+    }
+    let bit = (identity.0 + 65536 - out.sequence_base) & 65535
+    if bit >= 109 {
+        return (parity.clone(), false)
+    }
+    for i in 0..8 {
+        out.head[i] ^= packet[i]
+    }
+    out.length ^= body_len
+    while out.body.len() < body_len {
+        out.body.push(0)
+    }
+    for i in 0..body_len {
+        out.body[i] ^= packet[12 + i]
+    }
+    if bit < 64 {
+        out.mask_lo |= 1 << bit
+    } else {
+        out.mask_hi |= 1 << (bit - 64)
+    }
+    out.count += 1
+    (out, true)
+}
+
+priv fn fec_parity_take(parity: FecParity) -> (FecParity, Option<Vec<u8>>) {
+    if parity.count == 0 {
+        return (parity.clone(), Option.None)
+    }
+    let header = FecHeader {
+        padding: parity.head[0] & 32 != 0,
+        extension: parity.head[0] & 16 != 0,
+        csrc_count: (parity.head[0] & 15).to_u64(),
+        marker: parity.head[1] & 128 != 0,
+        payload_type: (parity.head[1] & 127).to_u64(),
+        length: parity.length,
+        timestamp: fec_be32(parity.head, 4),
+        protected_ssrc: parity.ssrc,
+        sequence_base: parity.sequence_base,
+        mask_lo: parity.mask_lo,
+        mask_hi: parity.mask_hi,
+    }
+    let encoded = match fec_header_encode(header) {
+        Option.Some(v) => v,
+        Option.None => return (fec_parity_reset(parity), Option.None),
+    }
+    let out = encoded
+    for i in 0..parity.body.len() {
+        out.push(parity.body[i])
+    }
+    (fec_parity_reset(parity), Option.Some(out))
+}
+
+// Repair payload protecting consecutive packets of one stream,
+// lowest first; none for an empty group, a gap, or a non-RTP packet.
+pub fn encode_fec_payload(packets: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+    let parity = fec_parity_new()
+    for i in 0..packets.len() {
+        let identity = match fec_rtp_identity(packets[i]) {
+            Option.Some(v) => v,
+            Option.None => return Option.None,
+        }
+        if parity.count != 0
+            && (identity.1 != parity.ssrc
+                || identity.0 != (parity.sequence_base + parity.count)
+                    & 65535) {
+            return Option.None
+        }
+        let added = fec_parity_add(parity, packets[i])
+        if !added.1 {
+            return Option.None
+        }
+        parity = added.0
+    }
+    fec_parity_take(parity).1
+}
+
+// Rebuild the one missing packet; none unless exactly one protected
+// packet is missing from received (duplicates and foreign packets
+// are ignored).
+pub fn recover_packet(fec_payload: [u8],
+                      received: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+    let parsed = match fec_header_parse(fec_payload) {
+        Option.Some(v) => v,
+        Option.None => return Option.None,
+    }
+    let header = parsed.0
+    let header_len = parsed.1
+    let protected = fec_header_protected(header)
+    let lost: u64 = 0
+    let missing = 0u64
+    for i in 0..protected.len() {
+        let found = false
+        for j in 0..received.len() {
+            let identity = fec_rtp_identity(received[j])
+            match identity {
+                Option.Some(v) => {
+                    if v.1 == header.protected_ssrc && v.0 == protected[i] {
+                        found = true
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        if !found {
+            lost = protected[i]
+            missing += 1
+        }
+    }
+    if missing != 1 {
+        return Option.None
+    }
+    let head: Vec<u8> = [fec_payload[0] & 63, fec_payload[1], 0, 0,
+                         fec_payload[4], fec_payload[5], fec_payload[6],
+                         fec_payload[7]]
+    let length = header.length
+    let body: Vec<u8> = []
+    for i in header_len..fec_payload.len() {
+        body.push(fec_payload[i])
+    }
+    let seen_lo = 0u64
+    let seen_hi = 0u64
+    for j in 0..received.len() {
+        let packet = received[j]
+        let identity = match fec_rtp_identity(packet) {
+            Option.Some(v) => v,
+            Option.None => continue,
+        }
+        if identity.1 != header.protected_ssrc {
+            continue
+        }
+        let bit = (identity.0 + 65536 - header.sequence_base) & 65535
+        if bit >= 109 || !fec_mask_bit(header, bit) {
+            continue
+        }
+        if bit < 64 {
+            if (seen_lo >> bit) & 1 == 1 {
+                continue
+            }
+            seen_lo |= 1 << bit
+        } else {
+            if (seen_hi >> (bit - 64)) & 1 == 1 {
+                continue
+            }
+            seen_hi |= 1 << (bit - 64)
+        }
+        for i in 0..8 {
+            head[i] ^= packet[i]
+        }
+        let tail_len = packet.len() - 12
+        if tail_len > 65535 {
+            return Option.None
+        }
+        length ^= tail_len
+        if body.len() < tail_len {
+            return Option.None
+        }
+        for i in 0..tail_len {
+            body[i] ^= packet[12 + i]
+        }
+    }
+    if length > body.len() {
+        return Option.None
+    }
+    let out: Vec<u8> = [128 | (head[0] & 63), head[1]]
+    out = fec_push_be16(move out, lost)
+    for i in 4..8 {
+        out.push(head[i])
+    }
+    out = fec_push_be32(move out, header.protected_ssrc)
+    for i in 0..length {
+        out.push(body[i])
+    }
+    Option.Some(out)
+}
+
+priv fn fec_max_span(depth: u64) -> u64 {
+    depth * ((FEC_MAX_GROUP - 1) / depth + 1)
+}
+
+priv fn fec_clamp(value: u64, low: u64, high: u64) -> u64 {
+    if value < low {
+        return low
+    }
+    if value > high {
+        return high
+    }
+    value
+}
+
+pub struct VideoFecSender {
+    priv config: VideoFecConfig,
+    priv fraction_lost: u64,
+    priv groups: Vec<FecParity>,
+    priv span_count: u64,
+    priv span_base: u64,
+    priv span_ssrc: u64,
+    priv plan: Vec<u64>,
+}
+
+pub fn video_fec_sender_new(config: VideoFecConfig) -> VideoFecSender {
+    VideoFecSender {
+        config,
+        fraction_lost: 0,
+        groups: [],
+        span_count: 0,
+        span_base: 0,
+        span_ssrc: 0,
+        plan: [],
+    }
+}
+
+pub fn video_fec_sender_enabled(sender: VideoFecSender) -> bool {
+    sender.config.enabled
+}
+
+priv fn fec_sender_reset_span(sender: VideoFecSender) -> VideoFecSender {
+    let out = sender.clone()
+    let i = 0u64
+    while i < out.groups.len() {
+        out.groups[i] = fec_parity_reset(out.groups[i].clone())
+        i += 1
+    }
+    out.span_count = 0
+    out
+}
+
+pub fn video_fec_sender_reset(sender: VideoFecSender) -> VideoFecSender {
+    let out = fec_sender_reset_span(sender)
+    out.plan = []
+    out
+}
+
+pub fn video_fec_sender_set_config(sender: VideoFecSender,
+                                   config: VideoFecConfig)
+    -> VideoFecSender {
+    let out = sender.clone()
+    out.config = config
+    if !config.enabled {
+        return video_fec_sender_reset(out)
+    }
+    out
+}
+
+pub fn video_fec_sender_observe_loss(sender: VideoFecSender,
+                                     fraction_lost: u64) -> VideoFecSender {
+    let out = sender.clone()
+    out.fraction_lost = fraction_lost & 255
+    out
+}
+
+priv fn fec_sender_lossy(sender: VideoFecSender) -> bool {
+    sender.fraction_lost > sender.config.loss_threshold
+}
+
+pub fn video_fec_sender_depth(sender: VideoFecSender) -> u64 {
+    let wanted: u64 = if fec_sender_lossy(sender) {
+        sender.config.lossy_interleave
+    } else {
+        sender.config.clean_interleave
+    }
+    fec_clamp(wanted, 1, 8)
+}
+
+pub fn video_fec_sender_span_size(sender: VideoFecSender) -> u64 {
+    let wanted: u64 = if fec_sender_lossy(sender) {
+        sender.config.lossy_group
+    } else {
+        sender.config.clean_group
+    }
+    let group = fec_clamp(wanted, 2, 8)
+    let depth = video_fec_sender_depth(sender)
+    let span = depth * group
+    let max = fec_max_span(depth)
+    if span < max { span } else { max }
+}
+
+pub fn video_fec_sender_group_size(sender: VideoFecSender) -> u64 {
+    video_fec_sender_span_size(sender) / video_fec_sender_depth(sender)
+}
+
+pub fn video_fec_sender_span_count(sender: VideoFecSender) -> u64 {
+    sender.span_count
+}
+
+pub fn video_fec_sender_plan(sender: VideoFecSender) -> Vec<u64> {
+    sender.plan.clone()
+}
+
+// Plan the spans for an access unit of packets packets, counting
+// packets carried over from a small previous access unit.
+pub fn video_fec_sender_begin_access_unit(sender: VideoFecSender,
+                                          packets: u64) -> VideoFecSender {
+    let out = sender.clone()
+    out.plan = []
+    if !out.config.enabled {
+        return out
+    }
+    let span = video_fec_sender_span_size(out)
+    let depth = video_fec_sender_depth(out)
+    if out.span_count >= span
+        || (out.span_count != 0 && out.groups.len() != depth) {
+        out = fec_sender_reset_span(out)
+    }
+    let carried = out.span_count
+    let total = carried + packets
+    if total < span {
+        return out
+    }
+    let max = fec_max_span(depth)
+    let spans = total / span
+    if (total + spans - 1) / spans <= max {
+        let each = total / spans
+        let extra = total % spans
+        let i = 0u64
+        while i < spans {
+            out.plan.push(each + if i < extra { 1 } else { 0 })
+            i += 1
+        }
+    } else {
+        let i = 0u64
+        while i < spans {
+            out.plan.push(span)
+            i += 1
+        }
+    }
+    out
+}
+
+// Add one packet of the planned access unit; when it closes a span,
+// the span's repair payloads in wire order, otherwise none.
+pub fn video_fec_sender_push(sender: VideoFecSender, packet: [u8])
+    -> (VideoFecSender, Vec<Vec<u8>>) {
+    let empty: Vec<Vec<u8>> = []
+    if !sender.config.enabled {
+        return (sender.clone(), empty)
+    }
+    let out = sender.clone()
+    let continues = out.span_count == 0
+        || match fec_rtp_identity(packet) {
+            Option.Some(v) => v.1 == out.span_ssrc
+                && v.0 == (out.span_base + out.span_count) & 65535,
+            Option.None => false,
+        }
+    if !continues {
+        out = video_fec_sender_reset(out)
+    }
+    if out.span_count == 0 {
+        let identity = match fec_rtp_identity(packet) {
+            Option.Some(v) => v,
+            Option.None => return (video_fec_sender_reset(out), empty),
+        }
+        out.span_base = identity.0
+        out.span_ssrc = identity.1
+        let depth = video_fec_sender_depth(out)
+        while out.groups.len() < depth {
+            out.groups.push(fec_parity_new())
+        }
+        if out.groups.len() > depth {
+            let kept: Vec<FecParity> = []
+            for i in 0..depth {
+                kept.push(out.groups[i].clone())
+            }
+            out.groups = kept
+        }
+    }
+    let depth = out.groups.len()
+    let at = out.span_count % depth
+    let added = fec_parity_add(out.groups[at].clone(), packet)
+    if !added.1 {
+        return (video_fec_sender_reset(out), empty)
+    }
+    out.groups[at] = added.0
+    out.span_count += 1
+    if out.plan.len() == 0
+        && out.span_count >= video_fec_sender_span_size(out) {
+        return (fec_sender_reset_span(out), empty)
+    }
+    if out.plan.len() > 0 && out.plan[0] == out.span_count {
+        let rest: Vec<u64> = []
+        for i in 1..out.plan.len() {
+            rest.push(out.plan[i])
+        }
+        out.plan = rest
+        let first = out.span_count % depth
+        out.span_count = 0
+        let repairs: Vec<Vec<u8>> = []
+        let i = 0u64
+        while i < depth {
+            let taken = fec_parity_take(out.groups[(first + i) % depth].clone())
+            out.groups[(first + i) % depth] = taken.0
+            match taken.1 {
+                Option.Some(payload) => repairs.push(payload),
+                Option.None => {}
+            }
+            i += 1
+        }
+        return (out, repairs)
+    }
+    (out, empty)
+}

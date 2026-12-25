@@ -1,0 +1,137 @@
+namespace parcel11_voip
+
+// Relay-channel demux: STUN vs RTP vs RTCP classification and the
+// group relay forwarding envelope. Pure byte decisions only; sockets
+// and the driver stay out (slice 11b).
+
+@derive(Copy, Eq)
+pub enum RelayPacketKind {
+    Stun,
+    Rtcp,
+    Rtp,
+    Other,
+}
+
+pub fn relay_packet_kind_code(kind: RelayPacketKind) -> str {
+    match kind {
+        RelayPacketKind.Stun => "Stun",
+        RelayPacketKind.Rtcp => "Rtcp",
+        RelayPacketKind.Rtp => "Rtp",
+        RelayPacketKind.Other => "Other",
+    }
+}
+
+pub struct RelayPacket {
+    pub payload: Vec<u8>,
+    pub group_forwarded: bool,
+    pub forwarding_header_len: u64,
+}
+
+@derive(Copy, Eq)
+pub enum GroupForwardingError {
+    MalformedEnvelope,
+}
+
+pub fn GroupForwardingError.code(e: GroupForwardingError) -> str {
+    match e {
+        GroupForwardingError.MalformedEnvelope => "MalformedEnvelope",
+    }
+}
+
+pub fn GroupForwardingError.message(e: GroupForwardingError) -> str {
+    match e {
+        GroupForwardingError.MalformedEnvelope =>
+            "malformed group relay forwarding envelope",
+    }
+}
+
+// RTCP mux range (RFC 5761): version 2 and payload type 192..=223 in
+// a packet of at least the 8-byte RTCP header.
+pub fn is_rtcp_packet(data: [u8]) -> bool {
+    data.len() >= 8 && (data[0] >> 6) & 3 == 2 && data[1] >= 192
+        && data[1] <= 223
+}
+
+pub fn is_rtp_version2(data: [u8]) -> bool {
+    data.len() >= 12 && (data[0] >> 6) & 3 == 2
+}
+
+// Fixed header plus CSRCs plus the extension block when X is set.
+pub fn rtp_header_byte_length(data: [u8]) -> Option<u64> {
+    if data.len() < 12 || (data[0] >> 6) & 3 != 2 {
+        return Option.None
+    }
+    let cc = (data[0] & 15).to_u64()
+    let header_len = 12 + cc * 4
+    if data.len() < header_len {
+        return Option.None
+    }
+    if (data[0] >> 4) & 1 == 1 {
+        if data.len() < header_len + 4 {
+            return Option.None
+        }
+        let ext_words = (data[header_len + 2].to_u64() << 8)
+            | data[header_len + 3].to_u64()
+        header_len += 4 + ext_words * 4
+        if data.len() < header_len {
+            return Option.None
+        }
+    }
+    Option.Some(header_len)
+}
+
+priv fn voip_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+// Ordinary packets pass through unchanged. A 0x09 packet is never
+// passed through on parse failure: its metadata must not reach the
+// RTP/SRTP parsers as media.
+pub fn unwrap_group_forwarding_packet(data: [u8]) -> RelayPacket
+    fails { GroupForwardingError } {
+    if data.len() == 0 || data[0] != 9 {
+        return RelayPacket {
+            payload: data.to_vec(),
+            group_forwarded: false,
+            forwarding_header_len: 0,
+        }
+    }
+    let header_len: u64 = 0
+    if data.len() >= 2 && data[1] == 2 {
+        header_len = 8
+    } else if data.len() >= 2 && data[1] == 4 {
+        header_len = 12
+    } else if data.len() >= 2 && data[1] == 7 {
+        header_len = 18
+    } else {
+        fail GroupForwardingError.MalformedEnvelope
+    }
+    if data.len() < header_len + 12 || data[header_len] >> 6 != 2 {
+        fail GroupForwardingError.MalformedEnvelope
+    }
+    RelayPacket {
+        payload: voip_sub(data, header_len, data.len()),
+        group_forwarded: true,
+        forwarding_header_len: header_len,
+    }
+}
+
+pub fn classify_relay_packet(data: [u8]) -> RelayPacketKind {
+    if data.len() < 2 {
+        return RelayPacketKind.Other
+    }
+    if data[0] & 192 == 0 {
+        return RelayPacketKind.Stun
+    }
+    if is_rtcp_packet(data) {
+        return RelayPacketKind.Rtcp
+    }
+    if is_rtp_version2(data) {
+        return RelayPacketKind.Rtp
+    }
+    RelayPacketKind.Other
+}

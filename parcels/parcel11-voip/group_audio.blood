@@ -1,0 +1,272 @@
+namespace parcel11_voip
+
+// Bounded participant-aware PCM mixer for group-call playout and
+// the 10 ms to 60 ms reframer. Samples are i64 values in i16 range;
+// mixing saturates to that range.
+
+pub const GROUP_MIX_CHUNK_SAMPLES: u64 = 160
+pub const GROUP_MIX_PREFILL_SAMPLES: u64 = 1920
+pub const GROUP_MIX_QUEUE_CAPACITY: u64 = 3840
+pub const GROUP_MIX_OUTPUT_SAMPLES: u64 = 960
+
+pub struct ParticipantQueue {
+    priv participant: str,
+    priv samples: Vec<i64>,
+    priv primed: bool,
+    priv priming_chunks: u64,
+    priv packet_samples: u64,
+}
+
+priv fn group_queue_prefill(queue: ParticipantQueue) -> u64 {
+    let scaled = queue.packet_samples * 2
+    if scaled > GROUP_MIX_PREFILL_SAMPLES {
+        scaled
+    } else {
+        GROUP_MIX_PREFILL_SAMPLES
+    }
+}
+
+priv fn group_queue_capacity(queue: ParticipantQueue) -> u64 {
+    let scaled = queue.packet_samples * 4
+    if scaled > GROUP_MIX_QUEUE_CAPACITY {
+        scaled
+    } else {
+        GROUP_MIX_QUEUE_CAPACITY
+    }
+}
+
+pub struct ParticipantAudioMixer {
+    priv allowed: Option<Vec<str>>,
+    priv queues: Vec<ParticipantQueue>,
+}
+
+pub fn participant_audio_mixer_new() -> ParticipantAudioMixer {
+    ParticipantAudioMixer { allowed: Option.None, queues: [] }
+}
+
+pub fn participant_audio_mixer_participants(mixer: ParticipantAudioMixer)
+    -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..mixer.queues.len() {
+        out.push(mixer.queues[i].participant.clone())
+    }
+    out
+}
+
+pub fn participant_audio_mixer_queued(mixer: ParticipantAudioMixer,
+                                      participant: str) -> u64 {
+    for i in 0..mixer.queues.len() {
+        if mixer.queues[i].participant == participant {
+            return mixer.queues[i].samples.len()
+        }
+    }
+    0
+}
+
+pub fn participant_audio_mixer_primed(mixer: ParticipantAudioMixer,
+                                      participant: str) -> bool {
+    for i in 0..mixer.queues.len() {
+        if mixer.queues[i].participant == participant {
+            return mixer.queues[i].primed
+        }
+    }
+    false
+}
+
+// Gate future inserts to the authoritative roster and remove
+// departed participant queues.
+pub fn participant_audio_mixer_retain(mixer: ParticipantAudioMixer,
+                                      participants: Vec<str>)
+    -> ParticipantAudioMixer {
+    let out = mixer.clone()
+    let kept: Vec<ParticipantQueue> = []
+    for i in 0..out.queues.len() {
+        let member = false
+        for j in 0..participants.len() {
+            if participants[j] == out.queues[i].participant {
+                member = true
+            }
+        }
+        if member {
+            kept.push(out.queues[i].clone())
+        }
+    }
+    out.queues = kept
+    out.allowed = Option.Some(participants.clone())
+    out
+}
+
+pub fn participant_audio_mixer_reset(mixer: ParticipantAudioMixer,
+                                     participant: str)
+    -> ParticipantAudioMixer {
+    let out = mixer.clone()
+    let kept: Vec<ParticipantQueue> = []
+    for i in 0..out.queues.len() {
+        if out.queues[i].participant != participant {
+            kept.push(out.queues[i].clone())
+        }
+    }
+    out.queues = kept
+    out
+}
+
+// Queue one decoded packet; false for empty PCM or a participant
+// outside the retained roster. Overflow drops oldest samples.
+pub fn participant_audio_mixer_push(mixer: ParticipantAudioMixer,
+                                    participant: str, pcm: Vec<i64>)
+    -> (ParticipantAudioMixer, bool) {
+    if pcm.len() == 0 {
+        return (mixer.clone(), false)
+    }
+    match mixer.allowed {
+        Option.Some(allowed) => {
+            let member = false
+            for i in 0..allowed.len() {
+                if allowed[i] == participant {
+                    member = true
+                }
+            }
+            if !member {
+                return (mixer.clone(), false)
+            }
+        }
+        Option.None => {}
+    }
+    let out = mixer.clone()
+    let at = out.queues.len()
+    for i in 0..out.queues.len() {
+        if out.queues[i].participant == participant {
+            at = i
+        }
+    }
+    if at == out.queues.len() {
+        out.queues.push(ParticipantQueue {
+            participant: participant.clone(),
+            samples: [],
+            primed: false,
+            priming_chunks: 0,
+            packet_samples: 0,
+        })
+    }
+    let queue = out.queues[at].clone()
+    if pcm.len() > queue.packet_samples {
+        queue.packet_samples = pcm.len()
+    }
+    for i in 0..pcm.len() {
+        queue.samples.push(pcm[i])
+    }
+    let capacity = group_queue_capacity(queue)
+    if queue.samples.len() > capacity {
+        let drop = queue.samples.len() - capacity
+        let kept: Vec<i64> = []
+        for i in drop..queue.samples.len() {
+            kept.push(queue.samples[i])
+        }
+        queue.samples = kept
+    }
+    if queue.samples.len() >= group_queue_prefill(queue) {
+        queue.primed = true
+        queue.priming_chunks = 0
+    }
+    out.queues[at] = queue
+    (out, true)
+}
+
+// Mix one 10 ms chunk; none when no participant is ready. A partial
+// queue primes after 20 chunks so a short burst is not retained.
+pub fn participant_audio_mixer_mix_chunk(mixer: ParticipantAudioMixer)
+    -> (ParticipantAudioMixer, Option<Vec<i64>>) {
+    let out = mixer.clone()
+    for i in 0..out.queues.len() {
+        if !out.queues[i].primed {
+            if out.queues[i].samples.len() == 0 {
+                out.queues[i].priming_chunks = 0
+            } else {
+                out.queues[i].priming_chunks += 1
+                if out.queues[i].priming_chunks >= 20 {
+                    out.queues[i].primed = true
+                    out.queues[i].priming_chunks = 0
+                }
+            }
+        }
+    }
+    let ready = 0u64
+    for i in 0..out.queues.len() {
+        if out.queues[i].primed && out.queues[i].samples.len() > 0 {
+            ready += 1
+        }
+    }
+    if ready == 0 {
+        return (out, Option.None)
+    }
+    let mixed: Vec<i64> = []
+    for i in 0..GROUP_MIX_CHUNK_SAMPLES {
+        mixed.push(0)
+    }
+    for q in 0..out.queues.len() {
+        if out.queues[q].primed && out.queues[q].samples.len() > 0 {
+            let queue = out.queues[q].clone()
+            for i in 0..GROUP_MIX_CHUNK_SAMPLES {
+                let sample: i64 = if i < queue.samples.len() {
+                    queue.samples[i]
+                } else {
+                    0
+                }
+                mixed[i] += sample
+            }
+            if queue.samples.len() <= GROUP_MIX_CHUNK_SAMPLES {
+                queue.samples = []
+                queue.primed = false
+                queue.priming_chunks = 0
+            } else {
+                let kept: Vec<i64> = []
+                for i in GROUP_MIX_CHUNK_SAMPLES..queue.samples.len() {
+                    kept.push(queue.samples[i])
+                }
+                queue.samples = kept
+            }
+            out.queues[q] = queue
+        }
+    }
+    for i in 0..mixed.len() {
+        if mixed[i] > 32767 {
+            mixed[i] = 32767
+        }
+        if mixed[i] < -32768 {
+            mixed[i] = -32768
+        }
+    }
+    (out, Option.Some(mixed))
+}
+
+pub struct ParticipantAudioFramer {
+    priv samples: Vec<i64>,
+}
+
+pub fn participant_audio_framer_new() -> ParticipantAudioFramer {
+    ParticipantAudioFramer { samples: [] }
+}
+
+pub fn participant_audio_framer_len(framer: ParticipantAudioFramer) -> u64 {
+    framer.samples.len()
+}
+
+// Reframe 10 ms chunks into the 60 ms sink contract; a chunk of
+// any other length is refused and the state is unchanged.
+pub fn participant_audio_framer_push(framer: ParticipantAudioFramer,
+                                     chunk: Vec<i64>)
+    -> (ParticipantAudioFramer, Option<Vec<i64>>) {
+    if chunk.len() != GROUP_MIX_CHUNK_SAMPLES {
+        return (framer.clone(), Option.None)
+    }
+    let out = framer.clone()
+    for i in 0..chunk.len() {
+        out.samples.push(chunk[i])
+    }
+    if out.samples.len() < GROUP_MIX_OUTPUT_SAMPLES {
+        return (out, Option.None)
+    }
+    let frame = out.samples.clone()
+    out.samples = []
+    (out, Option.Some(frame))
+}

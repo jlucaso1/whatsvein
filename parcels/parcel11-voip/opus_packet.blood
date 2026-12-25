@@ -1,0 +1,220 @@
+namespace parcel11_voip
+
+// Structural read of a standard Opus packet header (RFC 6716
+// section 3.1), with no decoder. Support for the audio escape and
+// codec-probe decisions; Opus encode/decode stays out.
+
+@derive(Copy, Eq)
+pub enum OpusMode {
+    Silk,
+    Hybrid,
+    Celt,
+}
+
+pub fn opus_mode_code(mode: OpusMode) -> str {
+    match mode {
+        OpusMode.Silk => "Silk",
+        OpusMode.Hybrid => "Hybrid",
+        OpusMode.Celt => "Celt",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum OpusBandwidth {
+    Narrow,
+    Medium,
+    Wide,
+    SuperWide,
+    Full,
+}
+
+pub fn opus_bandwidth_code(bandwidth: OpusBandwidth) -> str {
+    match bandwidth {
+        OpusBandwidth.Narrow => "Narrow",
+        OpusBandwidth.Medium => "Medium",
+        OpusBandwidth.Wide => "Wide",
+        OpusBandwidth.SuperWide => "SuperWide",
+        OpusBandwidth.Full => "Full",
+    }
+}
+
+@derive(Copy)
+pub struct OpusPacketShape {
+    pub mode: OpusMode,
+    pub bandwidth: OpusBandwidth,
+    pub stereo: bool,
+    pub frames: u64,
+    pub frame_duration_us: u64,
+}
+
+// Samples claimed per channel at clock_rate; none when the declared
+// duration is not an exact number of samples at that clock.
+pub fn opus_shape_total_samples(shape: OpusPacketShape,
+                                clock_rate: u64) -> Option<u64> {
+    let total_us = shape.frame_duration_us * shape.frames
+    let numerator = total_us * clock_rate
+    if numerator % 1000000 != 0 {
+        return Option.None
+    }
+    Option.Some(numerator / 1000000)
+}
+
+priv fn opus_decode_config(config: u8) -> (OpusMode, OpusBandwidth, u64) {
+    let silk: Vec<u64> = [10000, 20000, 40000, 60000]
+    let celt: Vec<u64> = [2500, 5000, 10000, 20000]
+    let low = (config & 3).to_u64()
+    if config < 4 {
+        return (OpusMode.Silk, OpusBandwidth.Narrow, silk[low])
+    }
+    if config < 8 {
+        return (OpusMode.Silk, OpusBandwidth.Medium, silk[low])
+    }
+    if config < 12 {
+        return (OpusMode.Silk, OpusBandwidth.Wide, silk[low])
+    }
+    if config < 14 {
+        let dur: u64 = if config & 1 == 0 { 10000 } else { 20000 }
+        return (OpusMode.Hybrid, OpusBandwidth.SuperWide, dur)
+    }
+    if config < 16 {
+        let dur: u64 = if config & 1 == 0 { 10000 } else { 20000 }
+        return (OpusMode.Hybrid, OpusBandwidth.Full, dur)
+    }
+    if config < 20 {
+        return (OpusMode.Celt, OpusBandwidth.Narrow, celt[low])
+    }
+    if config < 24 {
+        return (OpusMode.Celt, OpusBandwidth.Wide, celt[low])
+    }
+    if config < 28 {
+        return (OpusMode.Celt, OpusBandwidth.SuperWide, celt[low])
+    }
+    (OpusMode.Celt, OpusBandwidth.Full, celt[low])
+}
+
+// Frame length field at data[offset..]: (length, field width), or
+// none when truncated.
+priv fn opus_frame_length(data: [u8], offset: u64) -> Option<(u64, u64)> {
+    if offset >= data.len() {
+        return Option.None
+    }
+    let first = data[offset]
+    if first < 252 {
+        return Option.Some((first.to_u64(), 1))
+    }
+    if offset + 1 >= data.len() {
+        return Option.None
+    }
+    Option.Some((first.to_u64() + data[offset + 1].to_u64() * 4, 2))
+}
+
+pub fn opus_packet_shape(payload: [u8]) -> Option<OpusPacketShape> {
+    if payload.len() == 0 {
+        return Option.None
+    }
+    let toc = payload[0]
+    let config = toc >> 3
+    let stereo = toc & 4 != 0
+    let decoded = opus_decode_config(config)
+    let rest_len = payload.len() - 1
+    let frames: u64 = 0
+    let last_frame_len: u64 = 0
+    let code = toc & 3
+    if code == 0 {
+        frames = 1
+        last_frame_len = rest_len
+    } else if code == 1 {
+        if rest_len % 2 != 0 {
+            return Option.None
+        }
+        frames = 2
+        last_frame_len = rest_len / 2
+    } else if code == 2 {
+        let parsed = opus_frame_length(payload, 1)
+        let field = match parsed {
+            Option.Some(v) => v,
+            Option.None => return Option.None,
+        }
+        if rest_len < field.1 || rest_len - field.1 < field.0 {
+            return Option.None
+        }
+        frames = 2
+        last_frame_len = rest_len - field.1 - field.0
+    } else {
+        if payload.len() < 2 {
+            return Option.None
+        }
+        let count_byte = payload[1]
+        frames = (count_byte & 63).to_u64()
+        if frames == 0 || frames > 48 {
+            return Option.None
+        }
+        let offset: u64 = 2
+        let padding: u64 = 0
+        if count_byte & 64 != 0 {
+            while true {
+                if offset >= payload.len() {
+                    return Option.None
+                }
+                let pad = payload[offset]
+                offset += 1
+                if pad == 255 {
+                    padding += 254
+                } else {
+                    padding += pad.to_u64()
+                    break
+                }
+            }
+        }
+        let remaining = payload.len() - offset
+        if remaining < padding {
+            return Option.None
+        }
+        let bodies = remaining - padding
+        if count_byte & 128 == 0 {
+            if bodies % frames != 0 {
+                return Option.None
+            }
+            last_frame_len = bodies / frames
+        } else {
+            let declared: u64 = 0
+            let header: u64 = 0
+            let at = offset
+            let i: u64 = 1
+            while i < frames {
+                if at >= offset + bodies {
+                    return Option.None
+                }
+                let parsed = opus_frame_length(payload, at)
+                let field = match parsed {
+                    Option.Some(v) => v,
+                    Option.None => return Option.None,
+                }
+                if at + field.1 > offset + bodies {
+                    return Option.None
+                }
+                at += field.1
+                declared += field.0
+                header += field.1
+                i += 1
+            }
+            if bodies < header + declared {
+                return Option.None
+            }
+            last_frame_len = bodies - header - declared
+        }
+    }
+    if last_frame_len > 1275 {
+        return Option.None
+    }
+    if decoded.2 * frames > 120000 {
+        return Option.None
+    }
+    Option.Some(OpusPacketShape {
+        mode: decoded.0,
+        bandwidth: decoded.1,
+        stereo,
+        frames,
+        frame_duration_us: decoded.2,
+    })
+}

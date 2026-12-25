@@ -1,0 +1,480 @@
+namespace parcel11_voip
+
+// Inbound video FEC: packets behind a sequence gap are held briefly
+// until the gap is filled by a late packet or a repair rebuild, or
+// the hold runs out. Time is explicit milliseconds; no clock here.
+
+pub const FEC_RECEIVE_HOLD_MS: u64 = 100
+
+@derive(Copy)
+pub struct InboundFecStats {
+    pub repairs_received: u64,
+    pub packets_recovered: u64,
+    pub parity_matched: u64,
+    pub parity_mismatched: u64,
+    pub repairs_insufficient: u64,
+    pub repairs_late: u64,
+    pub recovered_rejected: u64,
+    pub gaps_skipped: u64,
+    pub packets_skipped: u64,
+    pub packets_late: u64,
+}
+
+pub fn inbound_fec_stats_zero() -> InboundFecStats {
+    InboundFecStats {
+        repairs_received: 0,
+        packets_recovered: 0,
+        parity_matched: 0,
+        parity_mismatched: 0,
+        repairs_insufficient: 0,
+        repairs_late: 0,
+        recovered_rejected: 0,
+        gaps_skipped: 0,
+        packets_skipped: 0,
+        packets_late: 0,
+    }
+}
+
+pub struct Released {
+    pub packet: Vec<u8>,
+    pub rebuilt: bool,
+}
+
+pub struct FecHeld {
+    priv sequence: u64,
+    priv packet: Vec<u8>,
+    priv rebuilt: bool,
+    priv since: u64,
+}
+
+pub struct FecRecent {
+    priv sequence: u64,
+    priv packet: Vec<u8>,
+}
+
+pub struct FecPending {
+    priv since: u64,
+    priv payload: Vec<u8>,
+}
+
+pub struct InboundFec {
+    priv expected: Option<u64>,
+    priv held: Vec<FecHeld>,
+    priv recent: Vec<FecRecent>,
+    priv pending: Vec<FecPending>,
+    priv stats: InboundFecStats,
+}
+
+pub fn inbound_fec_new() -> InboundFec {
+    InboundFec {
+        expected: Option.None,
+        held: [],
+        recent: [],
+        pending: [],
+        stats: inbound_fec_stats_zero(),
+    }
+}
+
+// Forget the stream; statistics survive the reset.
+pub fn inbound_fec_reset(state: InboundFec) -> InboundFec {
+    let out = inbound_fec_new()
+    out.stats = state.stats
+    out
+}
+
+pub fn inbound_fec_take_stats(state: InboundFec)
+    -> (InboundFec, InboundFecStats) {
+    let out = state.clone()
+    let stats = out.stats
+    out.stats = inbound_fec_stats_zero()
+    (out, stats)
+}
+
+pub fn inbound_fec_stats(state: InboundFec) -> InboundFecStats {
+    state.stats
+}
+
+pub fn inbound_fec_expected(state: InboundFec) -> Option<u64> {
+    state.expected
+}
+
+pub fn inbound_fec_held_len(state: InboundFec) -> u64 {
+    state.held.len()
+}
+
+pub fn inbound_fec_pending_len(state: InboundFec) -> u64 {
+    state.pending.len()
+}
+
+pub fn inbound_fec_deadline(state: InboundFec) -> Option<u64> {
+    if state.held.len() == 0 {
+        return Option.None
+    }
+    let oldest = state.held[0].since
+    for i in 1..state.held.len() {
+        if state.held[i].since < oldest {
+            oldest = state.held[i].since
+        }
+    }
+    Option.Some(oldest + FEC_RECEIVE_HOLD_MS)
+}
+
+priv fn fec_distance(from: u64, to: u64) -> i64 {
+    let diff = (to + 65536 - from) & 65535
+    if diff >= 32768 {
+        return diff.to_i64() - 65536
+    }
+    diff.to_i64()
+}
+
+priv fn fec_remember(state: InboundFec, sequence: u64,
+                     packet: [u8]) -> InboundFec {
+    let out = state.clone()
+    for i in 0..out.recent.len() {
+        if out.recent[i].sequence == sequence {
+            return out
+        }
+    }
+    if out.recent.len() == 256 {
+        let kept: Vec<FecRecent> = []
+        for i in 1..out.recent.len() {
+            kept.push(out.recent[i].clone())
+        }
+        out.recent = kept
+    }
+    out.recent.push(FecRecent { sequence, packet: packet.to_vec() })
+    out
+}
+
+priv fn fec_drain(state: InboundFec, ready: Vec<Released>)
+    -> (InboundFec, Vec<Released>) {
+    let out = state.clone()
+    let released = ready.clone()
+    while true {
+        let expected = match out.expected {
+            Option.Some(v) => v,
+            Option.None => break,
+        }
+        if out.held.len() == 0 || out.held[0].sequence != expected {
+            break
+        }
+        let held = out.held[0].clone()
+        let kept: Vec<FecHeld> = []
+        for i in 1..out.held.len() {
+            kept.push(out.held[i].clone())
+        }
+        out.held = kept
+        released.push(Released { packet: held.packet.clone(),
+                                 rebuilt: held.rebuilt })
+        out.expected = Option.Some((expected + 1) & 65535)
+    }
+    (out, released)
+}
+
+priv fn fec_place(state: InboundFec, now: u64, sequence: u64,
+                  packet: [u8], rebuilt: bool, ready: Vec<Released>)
+    -> (InboundFec, Vec<Released>) {
+    let out = fec_remember(state, sequence, packet)
+    let released = ready.clone()
+    let expected = match out.expected {
+        Option.Some(v) => v,
+        Option.None => {
+            out.expected = Option.Some((sequence + 1) & 65535)
+            released.push(Released { packet: packet.to_vec(), rebuilt })
+            return (out, released)
+        }
+    }
+    let ahead = fec_distance(expected, sequence)
+    if ahead == 0 {
+        released.push(Released { packet: packet.to_vec(), rebuilt })
+        out.expected = Option.Some((sequence + 1) & 65535)
+        return fec_drain(out, released)
+    }
+    if ahead < 0 {
+        out.stats.packets_late += 1
+        return (out, released)
+    }
+    if ahead >= 1000 {
+        out.stats.gaps_skipped += 1
+        let skipped = ahead.to_u64()
+        if skipped > out.held.len() {
+            out.stats.packets_skipped += skipped - out.held.len()
+        }
+        for i in 0..out.held.len() {
+            released.push(Released {
+                packet: out.held[i].packet.clone(),
+                rebuilt: out.held[i].rebuilt,
+            })
+        }
+        out.held = []
+        released.push(Released { packet: packet.to_vec(), rebuilt })
+        out.expected = Option.Some((sequence + 1) & 65535)
+        return (out, released)
+    }
+    let at = 0u64
+    while at < out.held.len()
+        && fec_distance(expected, out.held[at].sequence) < ahead {
+        at += 1
+    }
+    if at < out.held.len() && out.held[at].sequence == sequence {
+        out.stats.packets_late += 1
+        return (out, released)
+    }
+    let held: Vec<FecHeld> = []
+    for i in 0..at {
+        held.push(out.held[i].clone())
+    }
+    held.push(FecHeld { sequence, packet: packet.to_vec(), rebuilt,
+                        since: now })
+    for i in at..out.held.len() {
+        held.push(out.held[i].clone())
+    }
+    out.held = held
+    (out, released)
+}
+
+priv fn fec_plausible(packet: [u8], sequence: u64, ssrc: u64) -> bool {
+    if packet.len() <= 12 || packet[0] >> 6 != 2
+        || packet[1] & 127 != 97 {
+        return false
+    }
+    let seq = (packet[2].to_u64() << 8) | packet[3].to_u64()
+    let pkt_ssrc = (packet[8].to_u64() << 24)
+        | (packet[9].to_u64() << 16) | (packet[10].to_u64() << 8)
+        | packet[11].to_u64()
+    if seq != sequence || pkt_ssrc != ssrc {
+        return false
+    }
+    match rtp_header_byte_length(packet) {
+        Option.Some(header) => header < packet.len(),
+        Option.None => false,
+    }
+}
+
+// Attempt outcome: 0 done, 1 still short of two or more packets.
+priv fn fec_attempt(state: InboundFec, now: u64, payload: [u8],
+                    first: bool, ready: Vec<Released>)
+    -> (InboundFec, Vec<Released>, u64) {
+    let out = state.clone()
+    let released = ready.clone()
+    let parsed = match fec_header_parse(payload) {
+        Option.Some(v) => v,
+        Option.None => return (out, released, 0),
+    }
+    let header = parsed.0
+    let protected = fec_header_protected(header)
+    let group: Vec<Vec<u8>> = []
+    let missing: Vec<u64> = []
+    for i in 0..protected.len() {
+        let found = false
+        for j in 0..out.recent.len() {
+            if out.recent[j].sequence == protected[i] {
+                group.push(out.recent[j].packet.clone())
+                found = true
+            }
+        }
+        if !found {
+            missing.push(protected[i])
+        }
+    }
+    let expected = out.expected
+    if missing.len() == 0 {
+        if first {
+            let matched = false
+            if group.len() > 0 {
+                let rest: Vec<Vec<u8>> = []
+                for i in 1..group.len() {
+                    rest.push(group[i].clone())
+                }
+                match recover_packet(payload, rest) {
+                    Option.Some(rebuilt) => {
+                        matched = rebuilt.len() == group[0].len()
+                        if matched {
+                            for i in 0..rebuilt.len() {
+                                if rebuilt[i] != group[0][i] {
+                                    matched = false
+                                }
+                            }
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            if matched {
+                out.stats.parity_matched += 1
+            } else {
+                out.stats.parity_mismatched += 1
+            }
+        }
+        return (out, released, 0)
+    }
+    if missing.len() == 1 {
+        let lost = missing[0]
+        let wanted = match expected {
+            Option.Some(e) => fec_distance(e, lost) >= 0,
+            Option.None => false,
+        }
+        if !wanted {
+            out.stats.repairs_late += 1
+            return (out, released, 0)
+        }
+        let rebuilt = recover_packet(payload, group)
+        match rebuilt {
+            Option.Some(packet) => {
+                if fec_plausible(packet, lost, header.protected_ssrc) {
+                    out.stats.packets_recovered += 1
+                    let placed = fec_place(out, now, lost, packet, true,
+                                           released)
+                    return (placed.0, placed.1, 0)
+                }
+                out.stats.recovered_rejected += 1
+            }
+            Option.None => {
+                out.stats.recovered_rejected += 1
+            }
+        }
+        return (out, released, 0)
+    }
+    let any_wanted = false
+    for i in 0..missing.len() {
+        match expected {
+            Option.Some(e) => {
+                if fec_distance(e, missing[i]) >= 0 {
+                    any_wanted = true
+                }
+            }
+            Option.None => {}
+        }
+    }
+    if any_wanted {
+        return (out, released, 1)
+    }
+    out.stats.repairs_late += 1
+    (out, released, 0)
+}
+
+priv fn fec_retry_pending(state: InboundFec, now: u64,
+                          ready: Vec<Released>)
+    -> (InboundFec, Vec<Released>) {
+    let out = state.clone()
+    let released = ready.clone()
+    while true {
+        let recovered_before = out.stats.packets_recovered
+        let index = 0u64
+        while index < out.pending.len() {
+            let payload = out.pending[index].payload.clone()
+            let attempt = fec_attempt(out, now, payload, false, released)
+            out = attempt.0
+            released = attempt.1
+            if attempt.2 == 1 {
+                index += 1
+            } else {
+                let kept: Vec<FecPending> = []
+                for i in 0..out.pending.len() {
+                    if i != index {
+                        kept.push(out.pending[i].clone())
+                    }
+                }
+                out.pending = kept
+            }
+        }
+        if out.stats.packets_recovered == recovered_before {
+            break
+        }
+    }
+    (out, released)
+}
+
+priv fn fec_expire(state: InboundFec, now: u64, ready: Vec<Released>)
+    -> (InboundFec, Vec<Released>) {
+    let out = state.clone()
+    let released = ready.clone()
+    while true {
+        let deadline = match inbound_fec_deadline(out) {
+            Option.Some(v) => v,
+            Option.None => break,
+        }
+        let expected = match out.expected {
+            Option.Some(v) => v,
+            Option.None => break,
+        }
+        if out.held.len() == 0 {
+            break
+        }
+        if now < deadline && out.held.len() <= 128 {
+            break
+        }
+        let first = out.held[0].sequence
+        let skipped = fec_distance(expected, first)
+        out.stats.gaps_skipped += 1
+        if skipped > 0 {
+            out.stats.packets_skipped += skipped.to_u64()
+        }
+        out.expected = Option.Some(first)
+        let drained = fec_drain(out, released)
+        out = drained.0
+        released = drained.1
+    }
+    while out.pending.len() > 0 {
+        let since = out.pending[0].since
+        let waited: u64 = if now >= since { now - since } else { 0 }
+        if waited < FEC_RECEIVE_HOLD_MS {
+            break
+        }
+        let kept: Vec<FecPending> = []
+        for i in 1..out.pending.len() {
+            kept.push(out.pending[i].clone())
+        }
+        out.pending = kept
+        out.stats.repairs_insufficient += 1
+    }
+    (out, released)
+}
+
+pub fn inbound_fec_poll(state: InboundFec, now: u64)
+    -> (InboundFec, Vec<Released>) {
+    fec_expire(state, now, [])
+}
+
+pub fn inbound_fec_arrive(state: InboundFec, now: u64, sequence: u64,
+                          packet: [u8]) -> (InboundFec, Vec<Released>) {
+    let placed = fec_place(state, now, sequence & 65535, packet, false, [])
+    let retried = fec_retry_pending(placed.0, now, placed.1)
+    fec_expire(retried.0, now, retried.1)
+}
+
+pub fn inbound_fec_repair(state: InboundFec, now: u64, ssrc: u64,
+                          payload: [u8]) -> (InboundFec, Vec<Released>) {
+    let out = state.clone()
+    let released: Vec<Released> = []
+    let parsed = fec_header_parse(payload)
+    match parsed {
+        Option.Some(v) => {
+            if v.0.protected_ssrc == ssrc {
+                out.stats.repairs_received += 1
+                let attempt = fec_attempt(out, now, payload, true, released)
+                out = attempt.0
+                released = attempt.1
+                if attempt.2 == 1 {
+                    if out.pending.len() == 32 {
+                        let kept: Vec<FecPending> = []
+                        for i in 1..out.pending.len() {
+                            kept.push(out.pending[i].clone())
+                        }
+                        out.pending = kept
+                        out.stats.repairs_insufficient += 1
+                    }
+                    out.pending.push(FecPending {
+                        since: now,
+                        payload: payload.to_vec(),
+                    })
+                }
+                let retried = fec_retry_pending(out, now, released)
+                out = retried.0
+                released = retried.1
+            }
+        }
+        Option.None => {}
+    }
+    fec_expire(out, now, released)
+}

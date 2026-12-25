@@ -1,0 +1,544 @@
+namespace parcel11_voip
+
+// Audio format model and the MLOW/Opus packet-header translation.
+// Codec encode/decode itself stays out: a foreign codec is supplied
+// by the platform (slice 11b/11c), never implemented here.
+
+@derive(Copy, Eq)
+pub enum AudioCodec {
+    Mlow,
+    Opus,
+}
+
+pub fn audio_codec_code(codec: AudioCodec) -> str {
+    match codec {
+        AudioCodec.Mlow => "Mlow",
+        AudioCodec.Opus => "Opus",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AudioRtpProfile {
+    Mlow,
+    StandardOpus,
+}
+
+pub fn audio_rtp_profile_code(profile: AudioRtpProfile) -> str {
+    match profile {
+        AudioRtpProfile.Mlow => "Mlow",
+        AudioRtpProfile.StandardOpus => "StandardOpus",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AudioIo {
+    Pcm,
+    Encoded,
+}
+
+pub fn audio_io_code(io: AudioIo) -> str {
+    match io {
+        AudioIo.Pcm => "Pcm",
+        AudioIo.Encoded => "Encoded",
+    }
+}
+
+pub const RTP_PAYLOAD_TYPE_OPUS: u64 = 111
+pub const RTP_PAYLOAD_TYPE_WHATSAPP_AUDIO: u64 = 120
+pub const RTP_PAYLOAD_TYPE_MLOW: u64 = 120
+pub const RTP_PAYLOAD_TYPE_MLOW_RED: u64 = 121
+pub const RTP_PAYLOAD_TYPE_MLOW_SEPARATE: u64 = 122
+
+@derive(Copy)
+pub struct AudioFormat {
+    pub codec: AudioCodec,
+    pub rtp_profile: AudioRtpProfile,
+    pub signaling_rate: u64,
+    pub sample_rate: u64,
+    pub channels: u64,
+    pub samples_per_frame: u64,
+    pub rtp_clock_rate: u64,
+    pub rtp_timestamp_step: u64,
+    pub rtp_payload_type: u64,
+}
+
+pub fn audio_format_mlow_16khz_60ms() -> AudioFormat {
+    AudioFormat {
+        codec: AudioCodec.Mlow,
+        rtp_profile: AudioRtpProfile.Mlow,
+        signaling_rate: 16000,
+        sample_rate: 16000,
+        channels: 1,
+        samples_per_frame: 960,
+        rtp_clock_rate: 16000,
+        rtp_timestamp_step: 960,
+        rtp_payload_type: RTP_PAYLOAD_TYPE_MLOW,
+    }
+}
+
+pub fn audio_format_opus_mlow_16khz_60ms() -> AudioFormat {
+    AudioFormat {
+        codec: AudioCodec.Opus,
+        rtp_profile: AudioRtpProfile.Mlow,
+        signaling_rate: 16000,
+        sample_rate: 16000,
+        channels: 1,
+        samples_per_frame: 960,
+        rtp_clock_rate: 16000,
+        rtp_timestamp_step: 960,
+        rtp_payload_type: RTP_PAYLOAD_TYPE_MLOW,
+    }
+}
+
+pub fn audio_format_opus_16khz_60ms() -> AudioFormat {
+    AudioFormat {
+        codec: AudioCodec.Opus,
+        rtp_profile: AudioRtpProfile.StandardOpus,
+        signaling_rate: 16000,
+        sample_rate: 16000,
+        channels: 1,
+        samples_per_frame: 960,
+        rtp_clock_rate: 16000,
+        rtp_timestamp_step: 960,
+        rtp_payload_type: RTP_PAYLOAD_TYPE_WHATSAPP_AUDIO,
+    }
+}
+
+pub fn audio_format_opus_rfc7587_16khz_60ms() -> AudioFormat {
+    AudioFormat {
+        codec: AudioCodec.Opus,
+        rtp_profile: AudioRtpProfile.StandardOpus,
+        signaling_rate: 16000,
+        sample_rate: 16000,
+        channels: 1,
+        samples_per_frame: 960,
+        rtp_clock_rate: 48000,
+        rtp_timestamp_step: 2880,
+        rtp_payload_type: RTP_PAYLOAD_TYPE_OPUS,
+    }
+}
+
+pub fn audio_format_opus_rfc7587_48khz_60ms() -> AudioFormat {
+    AudioFormat {
+        codec: AudioCodec.Opus,
+        rtp_profile: AudioRtpProfile.StandardOpus,
+        signaling_rate: 16000,
+        sample_rate: 48000,
+        channels: 1,
+        samples_per_frame: 2880,
+        rtp_clock_rate: 48000,
+        rtp_timestamp_step: 2880,
+        rtp_payload_type: RTP_PAYLOAD_TYPE_OPUS,
+    }
+}
+
+pub fn audio_format_eq(a: AudioFormat, b: AudioFormat) -> bool {
+    a.codec == b.codec && a.rtp_profile == b.rtp_profile
+        && a.signaling_rate == b.signaling_rate
+        && a.sample_rate == b.sample_rate && a.channels == b.channels
+        && a.samples_per_frame == b.samples_per_frame
+        && a.rtp_clock_rate == b.rtp_clock_rate
+        && a.rtp_timestamp_step == b.rtp_timestamp_step
+        && a.rtp_payload_type == b.rtp_payload_type
+}
+
+pub fn audio_format_accepts_rtp_payload_type(format: AudioFormat,
+                                              payload_type: u64) -> bool {
+    payload_type == format.rtp_payload_type
+        || (format.rtp_profile == AudioRtpProfile.Mlow
+            && (payload_type == RTP_PAYLOAD_TYPE_MLOW_RED
+                || payload_type == RTP_PAYLOAD_TYPE_MLOW_SEPARATE))
+}
+
+// The sibling format carrying codec at this format's exact timing,
+// signaling rate included, if one exists.
+pub fn audio_format_sibling_for(format: AudioFormat,
+                                codec: AudioCodec) -> Option<AudioFormat> {
+    let candidate = match codec {
+        AudioCodec.Mlow => audio_format_mlow_16khz_60ms(),
+        AudioCodec.Opus => audio_format_opus_16khz_60ms(),
+    }
+    let same = candidate.rtp_payload_type == format.rtp_payload_type
+        && candidate.rtp_clock_rate == format.rtp_clock_rate
+        && candidate.rtp_timestamp_step == format.rtp_timestamp_step
+        && candidate.samples_per_frame == format.samples_per_frame
+        && candidate.sample_rate == format.sample_rate
+        && candidate.channels == format.channels
+        && candidate.signaling_rate == format.signaling_rate
+    if same {
+        Option.Some(candidate)
+    } else {
+        Option.None
+    }
+}
+
+pub fn audio_format_is_valid(format: AudioFormat) -> bool {
+    format.signaling_rate != 0 && format.sample_rate != 0
+        && format.channels != 0 && format.samples_per_frame != 0
+        && format.rtp_clock_rate != 0 && format.rtp_timestamp_step != 0
+        && format.rtp_payload_type <= 127
+}
+
+pub fn is_mlow_embedded_opus(payload: [u8]) -> bool {
+    payload.len() > 0 && payload[0] & 192 == 192
+}
+
+pub fn audio_format_inbound_codec(format: AudioFormat,
+                                  payload_type: u64,
+                                  payload: [u8]) -> AudioCodec {
+    if format.rtp_profile == AudioRtpProfile.StandardOpus {
+        return AudioCodec.Opus
+    }
+    if payload_type != RTP_PAYLOAD_TYPE_MLOW_RED
+        && is_mlow_embedded_opus(payload) {
+        return AudioCodec.Opus
+    }
+    AudioCodec.Mlow
+}
+
+// An escape read back as Opus claims at most 40 ms, so it can never
+// claim the negotiated packet duration; native CELT at that duration
+// claims it exactly.
+pub fn audio_format_payload_is_mlow_escape(format: AudioFormat,
+                                           payload: [u8]) -> bool {
+    if format.rtp_profile != AudioRtpProfile.Mlow
+        || !is_mlow_embedded_opus(payload) {
+        return false
+    }
+    let shape = opus_packet_shape(payload)
+    match shape {
+        Option.Some(s) => {
+            let total = opus_shape_total_samples(s, format.rtp_clock_rate)
+            match total {
+                Option.Some(n) => n != format.rtp_timestamp_step,
+                Option.None => true,
+            }
+        }
+        Option.None => true,
+    }
+}
+
+pub fn audio_format_accepts_encoded_payload(format: AudioFormat,
+                                            payload: [u8]) -> bool {
+    if payload.len() == 0 {
+        return false
+    }
+    if format.codec != AudioCodec.Opus
+        || format.rtp_profile != AudioRtpProfile.Mlow {
+        return true
+    }
+    is_mlow_embedded_opus(payload)
+        || (payload.len() == 1 && payload[0] == 144)
+}
+
+@derive(Copy, Eq)
+pub enum ForeignCodecError {
+    InvalidPayload,
+    BadFrameSize,
+}
+
+pub fn foreign_codec_error_code(e: ForeignCodecError) -> str {
+    match e {
+        ForeignCodecError.InvalidPayload => "InvalidPayload",
+        ForeignCodecError.BadFrameSize => "BadFrameSize",
+    }
+}
+
+pub fn foreign_codec_error_message(e: ForeignCodecError) -> str {
+    match e {
+        ForeignCodecError.InvalidPayload =>
+            "the payload is not valid for this codec",
+        ForeignCodecError.BadFrameSize =>
+            "the frame size is not one this codec accepts",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum OpusMlowPacketError {
+    Empty,
+    NotCelt(u64),
+    InvalidFramePacking,
+    NotMlowEscape,
+}
+
+pub fn OpusMlowPacketError.code(e: OpusMlowPacketError) -> str {
+    match e {
+        OpusMlowPacketError.Empty => "Empty",
+        OpusMlowPacketError.NotCelt(_) => "NotCelt",
+        OpusMlowPacketError.InvalidFramePacking => "InvalidFramePacking",
+        OpusMlowPacketError.NotMlowEscape => "NotMlowEscape",
+    }
+}
+
+pub fn OpusMlowPacketError.message(e: OpusMlowPacketError) -> str {
+    match e {
+        OpusMlowPacketError.Empty => "empty Opus packet",
+        OpusMlowPacketError.NotCelt(config) =>
+            "Opus config ${config} is not CELT-only",
+        OpusMlowPacketError.InvalidFramePacking =>
+            "invalid Opus frame packing",
+        OpusMlowPacketError.NotMlowEscape =>
+            "packet is not an MLOW CELT escape",
+    }
+}
+
+priv fn audio_valid_two_frame_vbr_body(body: [u8]) -> bool {
+    if body.len() == 0 {
+        return false
+    }
+    let first = body[0]
+    let size: u64 = 0
+    let field_len: u64 = 0
+    if first < 252 {
+        size = first.to_u64()
+        field_len = 1
+    } else {
+        if body.len() < 2 {
+            return false
+        }
+        size = first.to_u64() + 4 * body[1].to_u64()
+        field_len = 2
+    }
+    size > 0 && body.len() > field_len + size
+}
+
+priv fn audio_frame_is_silence(frame: [u8]) -> bool {
+    frame.len() == 0
+        || (frame.len() == 2 && frame[0] == 255 && frame[1] == 254)
+}
+
+priv fn audio_sub(data: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+// Silence detection over every Opus packing form, mirroring the
+// oracle walk including code-3 padding and VBR length fields.
+priv fn opus_celt_packet_is_silence(packet: [u8]) -> bool {
+    if packet.len() == 0 {
+        return false
+    }
+    let code = packet[0] & 3
+    if code == 0 {
+        return audio_frame_is_silence(audio_sub(packet, 1, packet.len()))
+    }
+    if code == 1 {
+        let body_len = packet.len() - 1
+        if body_len % 2 != 0 {
+            return false
+        }
+        let half = body_len / 2
+        return audio_frame_is_silence(audio_sub(packet, 1, 1 + half))
+            && audio_frame_is_silence(
+                audio_sub(packet, 1 + half, packet.len()))
+    }
+    if code == 2 {
+        let parsed = opus_frame_length(packet, 1)
+        let field = match parsed {
+            Option.Some(v) => v,
+            Option.None => return false,
+        }
+        let split = 1 + field.1 + field.0
+        if split > packet.len() {
+            return false
+        }
+        return audio_frame_is_silence(
+                audio_sub(packet, 1 + field.1, split))
+            && audio_frame_is_silence(audio_sub(packet, split, packet.len()))
+    }
+    if packet.len() < 2 {
+        return false
+    }
+    let descriptor = packet[1]
+    let frame_count = (descriptor & 63).to_u64()
+    if frame_count == 0 || frame_count > 48 {
+        return false
+    }
+    let offset: u64 = 2
+    let padding: u64 = 0
+    if descriptor & 64 != 0 {
+        while true {
+            if offset >= packet.len() {
+                return false
+            }
+            let byte = packet[offset]
+            offset += 1
+            if byte == 255 {
+                padding += 254
+            } else {
+                padding += byte.to_u64()
+                break
+            }
+        }
+    }
+    if packet.len() < padding {
+        return false
+    }
+    let payload_end = packet.len() - padding
+    if offset > payload_end {
+        return false
+    }
+    if descriptor & 128 == 0 {
+        let body_len = payload_end - offset
+        if body_len % frame_count != 0 {
+            return false
+        }
+        let frame_len = body_len / frame_count
+        if frame_len == 0 {
+            return true
+        }
+        let i: u64 = 0
+        while i < frame_count {
+            let start = offset + i * frame_len
+            if !audio_frame_is_silence(
+                    audio_sub(packet, start, start + frame_len)) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+    let lengths: Vec<u64> = []
+    let encoded_len: u64 = 0
+    let i: u64 = 0
+    while i + 1 < frame_count {
+        let parsed = opus_frame_length(packet, offset)
+        let field = match parsed {
+            Option.Some(v) => v,
+            Option.None => return false,
+        }
+        offset += field.1
+        encoded_len += field.0
+        lengths.push(field.0)
+        i += 1
+    }
+    if payload_end < offset || payload_end - offset < encoded_len {
+        return false
+    }
+    lengths.push(payload_end - offset - encoded_len)
+    let at = offset
+    let j: u64 = 0
+    while j < frame_count {
+        let end = at + lengths[j]
+        if end > payload_end
+            || !audio_frame_is_silence(audio_sub(packet, at, end)) {
+            return false
+        }
+        at = end
+        j += 1
+    }
+    at == payload_end
+}
+
+// Rewrite one RFC Opus CELT packet for MLOW's in-profile escape.
+// Codec payload bytes are never transcoded.
+pub fn packetize_opus_for_mlow(packet: [u8]) -> Vec<u8>
+    fails { OpusMlowPacketError } {
+    if packet.len() == 0 {
+        fail OpusMlowPacketError.Empty
+    }
+    if packet.len() <= 2 {
+        return [144]
+    }
+    let toc = packet[0]
+    let config = (toc >> 3).to_u64()
+    if config < 16 {
+        fail OpusMlowPacketError.NotCelt(config)
+    }
+    if opus_celt_packet_is_silence(packet) {
+        return [144]
+    }
+    let packing = toc & 3
+    let out: Vec<u8> = [0]
+    if packing == 1 {
+        let body_len = packet.len() - 1
+        if body_len == 0 || body_len % 2 != 0 {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+        out.push(2)
+    } else if packing == 2 {
+        if !audio_valid_two_frame_vbr_body(
+                audio_sub(packet, 1, packet.len())) {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+        out.push(130)
+    } else if packing == 3 {
+        if packet.len() < 2 {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+        let frame_count = packet[1] & 63
+        if frame_count == 0 || frame_count > 48 {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+    }
+    for i in 1..packet.len() {
+        out.push(packet[i])
+    }
+    let mode = config - 16
+    let stereo = ((toc >> 2) & 1).to_u64()
+    let multiple: u64 = if packing != 0 { 1 } else { 0 }
+    out[0] = (192 | (mode << 2) | (stereo << 1) | multiple).to_u8()
+    out
+}
+
+// Restore the RFC Opus TOC from an escaped MLOW payload.
+pub fn depacketize_opus_from_mlow(packet: [u8]) -> Vec<u8>
+    fails { OpusMlowPacketError } {
+    if packet.len() == 0 {
+        fail OpusMlowPacketError.Empty
+    }
+    let toc = packet[0]
+    if toc & 192 != 192 {
+        fail OpusMlowPacketError.NotMlowEscape
+    }
+    let multiple = toc & 1 != 0
+    if multiple {
+        if packet.len() < 2 {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+        let frame_count = packet[1] & 63
+        if frame_count == 0 || frame_count > 48 {
+            fail OpusMlowPacketError.InvalidFramePacking
+        }
+    }
+    let config = 16 + ((toc >> 2) & 15).to_u64()
+    let stereo = ((toc >> 1) & 1).to_u64()
+    let code: u64 = if multiple { 3 } else { 0 }
+    let out = packet.to_vec()
+    out[0] = ((config << 3) | (stereo << 2) | code).to_u8()
+    out
+}
+
+@derive(Copy)
+pub struct AudioConfig {
+    pub format: AudioFormat,
+    pub io: AudioIo,
+}
+
+pub fn audio_config_mlow_pcm() -> AudioConfig {
+    AudioConfig { format: audio_format_mlow_16khz_60ms(), io: AudioIo.Pcm }
+}
+
+pub fn audio_config_opus_pcm() -> AudioConfig {
+    AudioConfig { format: audio_format_opus_16khz_60ms(), io: AudioIo.Pcm }
+}
+
+pub fn audio_config_encoded(format: AudioFormat) -> AudioConfig {
+    AudioConfig { format, io: AudioIo.Encoded }
+}
+
+pub fn audio_config_default() -> AudioConfig {
+    audio_config_mlow_pcm()
+}
+
+// Neutral-seam validation: none when the format timing is unusable.
+pub fn audio_config_from_neutral(format: AudioFormat,
+                                 io: AudioIo) -> Option<AudioConfig> {
+    if !audio_format_is_valid(format) {
+        return Option.None
+    }
+    Option.Some(AudioConfig { format, io })
+}

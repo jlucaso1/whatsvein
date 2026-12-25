@@ -1281,3 +1281,24 @@ integrated here in that order. Sealed checks renumber append-only:
 node_io, app_state, lid_pn, messaging and extension lifecycle
 orchestration, SQLite-backed storage, HTTP pooling and streaming
 download are later slices; VoIP is the next parcel.
+
+## 2026-12-24 Parcel 11 slice 11a: VoIP pure media core
+
+Parcel 11 opens with slice 11a, the pure media core of
+`wacore/src/voip/{demux,fec,fec_receive,e2e_srtp,audio,group_audio,codec_probe}.rs`
+at the same oracle pin, plus named support models those files
+depend on (Opus packet shape, audio format table, WARP MI tag,
+RTP/RTCP classification helpers, `VideoFecConfig`). New parcel
+`parcels/parcel11-voip` (`parcel11_voip`) and sealed contract
+`contract/sealed/parcel11`, discovered automatically by
+`tools/ci_parcels.py`. State is explicit values with transitions
+returning the next state; the FEC mask is two u64 words (no u128
+in Blood); PCM samples are i64 in i16 range with saturating mix;
+SHA-1/HMAC-SHA1 and the AES-128 block are local (std has AES-GCM
+and SHA-256 only), HKDF is `std.crypto`. Declared out:
+DTLS/SCTP/ICE, sockets, Opus/MLow encode and decode, driver/engine
+orchestration (slice 11b), and the client VoIP facade (slice 11c).
+Slice 11a seals 445 checks; candidate `blood test` passes 11
+tests. Remaining parcel 11 work: driver/engine orchestration
+(11b) and the client VoIP facade (11c), plus the declared-out
+transports and codecs.

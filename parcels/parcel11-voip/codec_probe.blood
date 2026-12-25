@@ -1,0 +1,73 @@
+namespace parcel11_voip
+
+// Inbound codec probe: promotes a stream negotiated as MLOW to Opus
+// only when the declared Opus duration and the observed RTP
+// timestamp step agree for three consecutive packets at the
+// negotiated cadence. Promote-once; negotiation still drives sending.
+
+pub const CODEC_PROBE_AGREEING_PACKETS_TO_SWITCH: u64 = 3
+
+@derive(Copy)
+pub struct InboundCodecProbe {
+    priv agreeing: u64,
+    priv decided: bool,
+}
+
+pub fn inbound_codec_probe_new() -> InboundCodecProbe {
+    InboundCodecProbe { agreeing: 0, decided: false }
+}
+
+pub fn inbound_codec_probe_agreeing(probe: InboundCodecProbe) -> u64 {
+    probe.agreeing
+}
+
+pub fn inbound_codec_probe_decided(probe: InboundCodecProbe) -> bool {
+    probe.decided
+}
+
+// Feed one authenticated inbound payload. Without a frame span the
+// probe abstains and keeps the streak; a span off the negotiated
+// cadence or a disagreeing payload resets it.
+pub fn inbound_codec_probe_observe(probe: InboundCodecProbe,
+                                   payload: [u8],
+                                   active: AudioCodec,
+                                   frame_span: Option<u64>,
+                                   clock_rate: u64,
+                                   negotiated_step: u64)
+    -> (InboundCodecProbe, Option<AudioCodec>) {
+    if probe.decided || active != AudioCodec.Mlow {
+        return (probe, Option.None)
+    }
+    let span = match frame_span {
+        Option.Some(v) => v,
+        Option.None => return (probe, Option.None),
+    }
+    if span != negotiated_step {
+        return (InboundCodecProbe { agreeing: 0, decided: probe.decided },
+                Option.None)
+    }
+    let agrees = match opus_packet_shape(payload) {
+        Option.Some(shape) => match opus_shape_total_samples(shape,
+                                                             clock_rate) {
+            Option.Some(declared) => declared == span,
+            Option.None => false,
+        }
+        Option.None => false,
+    }
+    if !agrees {
+        return (InboundCodecProbe { agreeing: 0, decided: probe.decided },
+                Option.None)
+    }
+    let agreeing = probe.agreeing + 1
+    if agreeing < CODEC_PROBE_AGREEING_PACKETS_TO_SWITCH {
+        return (InboundCodecProbe { agreeing, decided: false }, Option.None)
+    }
+    (InboundCodecProbe { agreeing, decided: true },
+     Option.Some(AudioCodec.Opus))
+}
+
+// A renumbered stream invalidates the streak, never the decision.
+pub fn inbound_codec_probe_stream_restarted(probe: InboundCodecProbe)
+    -> InboundCodecProbe {
+    InboundCodecProbe { agreeing: 0, decided: probe.decided }
+}
