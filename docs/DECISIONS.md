@@ -2942,3 +2942,24 @@ total 14095. Encoder entropy and shell are sealed
 against the independent model in `oracle/models_11ag.py`;
 bytes are exact. Decoder orchestration and live-call
 proof stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11ah declared: MLow decoder orchestration
+
+Slice 11ah appends to parcel 11 after the 11ag seal (3845
+checks, P11-0001..P11-3845), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is `decoder.rs` production
+code plus the gains decode it calls:
+- `decode_smpl_gains` over explicit CC tables.
+- `MlowDecoder`: RED strip, multiframe routing, TOC
+  routing (std-opus escape, SID, operating-point guard),
+  active-frame decode chaining LSF/pulses/pitch-or-gains/
+  CELP synthesis, endpoint check with state rollback,
+  harmonic postfilter, frame report and counters.
+Table bundles are explicit inputs. Float paths ride in
+f64 where the oracle uses f32, so sealed float checks
+carry a named tolerance; counts and routing are exact.
+
+Declared out, honestly: bit-exact MLow encode/decode of
+real frames and live-call proof. This slice does not
+close parcel 11.
