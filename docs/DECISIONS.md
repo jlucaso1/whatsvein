@@ -2535,3 +2535,36 @@ CELP_TOL (1e-9); integer CMFs, tables and indices are
 exact. The FCB pulse search, `CelpEncoder`, analysis
 front end, orchestration and live-call proof stay
 declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11x declared: MLow CELP encoder state and greedy FCB search
+
+Slice 11x appends to parcel 11 after the 11w seal (3691
+checks, P11-0001..P11-3691), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the next tier of
+`smpl_celp.rs` (the CELP excitation encoder):
+- Encoder state shapes: `Fcb`, `FcbState`, `AcbgParams`,
+  `CelpSubframeOut`, the persistent `CelpEncoder` state,
+  and the pooled subframe, greedy and delayed-decision
+  search scratch, over explicit values.
+- `CelpEncoder::new`: buffer sizing, the deterministic
+  signature LCG, the Hanning window, the MA9 switch, and
+  the perceptual MA filter dispatch.
+- Search leaf helpers: `calc_d_abs_and_sign`,
+  `check_if_better`, `phi_col_offset`, `non_zero_range`,
+  and the search-scratch reset, swap and uniqueness.
+- The greedy FCB pulse search (`smpl_fcb_search`)
+  complete: first-pulse seeding, the num/den update over
+  the non-zero Phi column range, the q quotient argmax,
+  per-rate (FEC/main) thresholding through
+  `check_if_better`, and signed pulse packing.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; pulse
+positions, signs, counts and signatures are exact.
+
+Declared out, honestly: the delayed-decision beam search
+(`add_pulse`, `smpl_fcb_search_deldec`), ACB/FCB gain
+quantization, `encode_subframe`, the analysis front end,
+decoder/encoder orchestration, and bit-exact MLow
+encode/decode of real frames. This slice does not close
+parcel 11.
