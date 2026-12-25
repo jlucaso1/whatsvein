@@ -1,0 +1,425 @@
+namespace parcel11_voip
+
+// MLow LSF quantizer (slice 11s): smpl_lsf_quant.rs
+// complete. Vector helpers, top-K selection, spectral and
+// Laroia RD weights, min-distance push-apart, VQ_temp
+// Mahalanobis shortlist, the RD beam with stage-2 clamps
+// and alt-refinement, and the non-conditional and
+// conditional entry points over the codebook built in 11r
+// as an explicit input. Float paths ride in f64 where the
+// oracle uses f32.
+
+pub struct SmplLsfQuantResult {
+    pub qi: Vec<i64>,
+    pub qlsf: Vec<f64>,
+}
+
+pub struct SmplLsfCondParams {
+    pub st1_cbhalf: Vec<f64>,
+    pub st1_cb_cinv: Vec<f64>,
+    pub st1_we: Vec<Vec<f64>>,
+    pub st1_wie: Vec<Vec<f64>>,
+}
+
+pub fn smpl_lsf_sub_vec(y: Vec<f64>, z: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..16 {
+        out.push(y[i] - z[i])
+    }
+    out
+}
+
+pub fn smpl_lsf_dot_prod(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..16 {
+        s += a[i] * b[i]
+    }
+    s
+}
+
+pub fn smpl_lsf_werr(
+    x: Vec<f64>, y: Vec<f64>, w: Vec<f64>) -> f64 {
+    let s: f64 = 0.0
+    for k in 0..16 {
+        let e = x[k] - y[k]
+        s += w[k] * e * e
+    }
+    s
+}
+
+pub fn smpl_lsf_get_maxi_k(x: Vec<f64>, k: u64) -> Vec<i64> {
+    let used: Vec<bool> = []
+    for _i in 0..x.len() {
+        used.push(false)
+    }
+    let idx: Vec<i64> = []
+    for _slot in 0..k {
+        let best_i: i64 = -1
+        let best_v: f64 = -1.0e308 * 10.0
+        for i in 0..x.len() {
+            if !used[i] && x[i] > best_v {
+                best_v = x[i]
+                best_i = i.to_i64()
+            }
+        }
+        if best_i < 0 {
+            idx.push(0)
+        } else {
+            used[best_i.to_u64()] = true
+            idx.push(best_i)
+        }
+    }
+    idx
+}
+
+pub fn smpl_lsf_weights_spectral(
+    a: Vec<f64>, lsf: Vec<f64>) -> Vec<f64> {
+    let lsfw: Vec<f64> = []
+    for i in 0..16 {
+        let e_re = std.f64.cos(lsf[i])
+        let e_im = std.f64.sin(lsf[i])
+        let acc_re: f64 = 1.0
+        let acc_im: f64 = 0.0
+        let ep_re = e_re
+        let ep_im = e_im
+        for j in 1..16 {
+            acc_re += ep_re * a[j]
+            acc_im -= ep_im * a[j]
+            let nr = ep_re * e_re - ep_im * e_im
+            let ni = ep_re * e_im + ep_im * e_re
+            ep_re = nr
+            ep_im = ni
+        }
+        acc_re += ep_re * a[16]
+        acc_im -= ep_im * a[16]
+        lsfw.push(acc_re * acc_re + acc_im * acc_im)
+    }
+    let min_lsfw = lsfw[0]
+    for i in 1..16 {
+        if lsfw[i] < min_lsfw {
+            min_lsfw = lsfw[i]
+        }
+    }
+    let scale = 1.0 / min_lsfw
+    let out: Vec<f64> = []
+    for v in lsfw {
+        out.push(1.0 / std.f64.sqrt(v * scale))
+    }
+    out
+}
+
+pub fn smpl_lsf_weights_laroia(lsf: Vec<f64>) -> Vec<f64> {
+    smpl_lsf_laroia(lsf)
+}
+
+pub fn smpl_lsf_min_dist(
+    lsfs_in: Vec<f64>, min_dist: Vec<f64>) -> Vec<f64> {
+    let lsfs = lsfs_in.clone()
+    let d: Vec<f64> = []
+    for _i in 0..17 {
+        d.push(0.0)
+    }
+    d[0] = lsfs[0] - min_dist[0]
+    for i in 1..16 {
+        d[i] = (lsfs[i] - lsfs[i - 1]) - min_dist[i]
+    }
+    d[16] = (3.1415927410125732 - lsfs[15]) - min_dist[16]
+    let dm = d[0]
+    let min_ix: u64 = 0
+    for i in 1..17 {
+        if d[i] < dm {
+            dm = d[i]
+            min_ix = i
+        }
+    }
+    if dm > 0.0 {
+        return lsfs
+    }
+    for k in 0..1000 {
+        let delta = k.to_f64() * 1.0e-6 - dm
+        d[min_ix] += delta
+        if min_ix == 0 {
+            d[1] -= delta
+        } else if min_ix == 16 {
+            d[15] -= delta
+        } else {
+            delta = delta * 0.5
+            d[min_ix - 1] -= delta
+            d[min_ix + 1] -= delta
+        }
+        dm = d[0]
+        min_ix = 0
+        for i in 1..17 {
+            if d[i] < dm {
+                dm = d[i]
+                min_ix = i
+            }
+        }
+        if dm >= 0.0 {
+            lsfs[0] = d[0] + min_dist[0]
+            for i in 1..16 {
+                lsfs[i] = lsfs[i - 1] + (d[i] + min_dist[i])
+            }
+            return lsfs
+        }
+    }
+    lsfs
+}
+
+pub fn smpl_lsf_vq_temp(
+    lsf: Vec<f64>,
+    cbhalf: Vec<Vec<f64>>,
+    cb_cinv: Vec<Vec<f64>>,
+    cond_present: bool,
+    cond: SmplLsfCondParams,
+    surv: u64,
+) -> Vec<i64> {
+    let err: Vec<f64> = []
+    for s in 0..16 {
+        err.push(-smpl_lsf_dot_prod(
+            smpl_lsf_sub_vec(cbhalf[s].clone(), lsf.clone()),
+            cb_cinv[s].clone()))
+    }
+    if cond_present {
+        err.push(-smpl_lsf_dot_prod(
+            smpl_lsf_sub_vec(
+                cond.st1_cbhalf.clone(), lsf.clone()),
+            cond.st1_cb_cinv.clone()))
+    }
+    smpl_lsf_get_maxi_k(err, surv)
+}
+
+priv fn lsf_sign(a: f64) -> i64 {
+    if a > 0.0 { 1 } else if a == 0.0 { 0 } else { -1 }
+}
+
+priv fn lsf_round(x: f64) -> i64 {
+    if x >= 0.0 {
+        std.f64.floor(x + 0.5).to_i64()
+    } else {
+        std.f64.ceil(x - 0.5).to_i64()
+    }
+}
+
+pub fn smpl_lsf_quant_core(
+    cb: SmplLsfCbBuilt,
+    a: Vec<f64>,
+    nlsf: Vec<f64>,
+    voiced: u64,
+    low_rate: u64,
+    cond_present: bool,
+    cond: SmplLsfCondParams,
+    rd_w_adj: f64,
+    surv: u64,
+) -> SmplLsfQuantResult {
+    let st1 = cb.st1[voiced]
+    let min_dist = if voiced == 1 {
+        cb.min_dist_v.clone()
+    } else {
+        cb.min_dist_uv.clone()
+    }
+    let lsf: Vec<f64> = []
+    for i in 0..16 {
+        lsf.push(nlsf[i])
+    }
+    let wlsf = smpl_lsf_weights_spectral(a, lsf.clone())
+    let qstep = cb.qstep[voiced][low_rate]
+    let qstep_cond = qstep * 0.8999999761581421
+    let qim1 = smpl_lsf_vq_temp(
+        lsf.clone(), st1.cbhalf.clone(), st1.cb_cinv.clone(),
+        cond_present, cond.clone(), surv)
+    let rd_best: f64 = 1.0e308 * 10.0
+    let out_qi: Vec<i64> = []
+    for _i in 0..17 {
+        out_qi.push(0)
+    }
+    let out_qlsf: Vec<f64> = []
+    for _i in 0..16 {
+        out_qlsf.push(0.0)
+    }
+    for s1 in 0..surv {
+        let qi1 = qim1[s1]
+        let is_cond = qi1 == 16
+        let lsfq1: Vec<f64> = []
+        if is_cond {
+            for i in 0..16 {
+                lsfq1.push(cond.st1_cbhalf[i] * 2.0)
+            }
+        } else {
+            for i in 0..16 {
+                lsfq1.push(st1.cbhalf[qi1.to_u64()][i] * 2.0)
+            }
+        }
+        let wie_ptr = if is_cond {
+            cond.st1_wie.clone()
+        } else {
+            st1.wie[qi1.to_u64()].clone()
+        }
+        let we_ptr = if is_cond {
+            cond.st1_we.clone()
+        } else {
+            st1.we[qi1.to_u64()].clone()
+        }
+        let qerr = smpl_lsf_matrix_mult_transp_16(
+            wie_ptr.clone(),
+            smpl_lsf_sub_vec(lsf.clone(), lsfq1.clone()))
+        let inv_qstep = 1.0
+            / if is_cond { qstep_cond } else { qstep }
+        for i in 0..16 {
+            qerr[i] = qerr[i] * inv_qstep
+        }
+        let bits = if cond_present {
+            st1.bits_cond[qi1.to_u64()]
+        } else {
+            st1.bits[qi1.to_u64()]
+        }
+        let alt: Vec<i64> = []
+        let abs_qerr: Vec<f64> = []
+        let qres: Vec<f64> = []
+        let qi2: Vec<i64> = []
+        for _i in 0..16 {
+            alt.push(0)
+            abs_qerr.push(0.0)
+            qres.push(0.0)
+            qi2.push(0)
+        }
+        let st2 = cb.st2[voiced][low_rate][qi1.to_u64()]
+        for i in 0..16 {
+            let v = lsf_round(qerr[i])
+            let mn = cb.min_qi[voiced][low_rate][qi1.to_u64()][i]
+            let mx = cb.max_qi[voiced][low_rate][qi1.to_u64()][i]
+            if v > mx {
+                v = mx
+            }
+            if v < mn {
+                v = mn
+            }
+            qerr[i] = qerr[i] - v.to_f64()
+            alt[i] = lsf_sign(qerr[i])
+            if (v == mx && alt[i] > 0)
+                || (v == mn && alt[i] < 0) {
+                abs_qerr[i] = -1.0
+            } else {
+                abs_qerr[i] = std.f64.abs(qerr[i])
+            }
+            v = v - mn
+            bits += st2.num_bits[i][v.to_u64()]
+            qres[i] = st2.qlvls[i][v.to_u64()]
+            qi2[i] = v
+        }
+        let i_alt = smpl_lsf_get_maxi_k(abs_qerr.clone(), surv)
+        let lsfq = smpl_lsf_matrix_mult_transp_16(
+            we_ptr.clone(), qres.clone())
+        for i in 0..16 {
+            lsfq[i] = lsfq[i] + lsfq1[i]
+        }
+        let surv2 = surv - s1
+        let ind_chgd: i64 = -1
+        let bits_orig = bits
+        let lsfq_base = lsfq.clone()
+        let cur_bits = bits
+        for s2 in 0..surv2 {
+            lsfq = smpl_lsf_min_dist(
+                lsfq.clone(), min_dist.clone())
+            let w = smpl_lsf_werr(
+                lsf.clone(), lsfq.clone(), wlsf.clone())
+            let rd = if w > 0.0 {
+                0.5 * 16.0 * std.f64.log2(w) * rd_w_adj
+                    + cur_bits
+            } else {
+                -1.0e308 * 10.0
+            }
+            if rd < rd_best {
+                rd_best = rd
+                out_qi[0] = qi1
+                for i in 0..16 {
+                    out_qi[i + 1] = qi2[i]
+                    out_qlsf[i] = lsfq[i]
+                }
+            }
+            if s2 == surv2 - 1
+                || abs_qerr[i_alt[s2].to_u64()] < 0.25 {
+                break
+            }
+            if s2 > 0 {
+                let ic = ind_chgd.to_u64()
+                qi2[ic] = qi2[ic] - alt[ic]
+            }
+            ind_chgd = i_alt[s2]
+            let ic = ind_chgd.to_u64()
+            let qi2_old = qi2[ic]
+            qi2[ic] = qi2[ic] + alt[ic]
+            let qi2_new = qi2[ic]
+            let diff = st2.qlvls[ic][qi2_new.to_u64()]
+                - st2.qlvls[ic][qi2_old.to_u64()]
+            for i in 0..16 {
+                lsfq[i] = lsfq_base[i] + diff * we_ptr[ic][i]
+            }
+            cur_bits = bits_orig
+                + st2.num_bits[ic][qi2_new.to_u64()]
+                - st2.num_bits[ic][qi2_old.to_u64()]
+        }
+    }
+    SmplLsfQuantResult { qi: out_qi, qlsf: out_qlsf }
+}
+
+priv fn lsf_empty_cond() -> SmplLsfCondParams {
+    SmplLsfCondParams {
+        st1_cbhalf: [],
+        st1_cb_cinv: [],
+        st1_we: [],
+        st1_wie: [],
+    }
+}
+
+pub fn smpl_lsf_quant(
+    cb: SmplLsfCbBuilt,
+    a: Vec<f64>,
+    nlsf: Vec<f64>,
+    voiced: u64,
+    low_rate: u64,
+    rd_w_adj: f64,
+    surv: u64,
+) -> SmplLsfQuantResult {
+    smpl_lsf_quant_core(
+        cb, a, nlsf, voiced, low_rate, false,
+        lsf_empty_cond(), rd_w_adj, surv)
+}
+
+pub fn smpl_lsf_quant_cond(
+    cb: SmplLsfCbBuilt,
+    a: Vec<f64>,
+    nlsf: Vec<f64>,
+    lsfq_prev: Vec<f64>,
+    voiced: u64,
+    low_rate: u64,
+    rd_w_adj: f64,
+    surv: u64,
+) -> SmplLsfQuantResult {
+    let st1 = cb.st1[voiced]
+    let mean = if voiced == 1 {
+        cb.mean_v.clone()
+    } else {
+        cb.mean_uv.clone()
+    }
+    let reg = cb.reg_cond[voiced]
+    let prev: Vec<f64> = []
+    let cbhalf: Vec<f64> = []
+    for i in 0..16 {
+        let v = lsfq_prev[i] + reg * (mean[i] - lsfq_prev[i])
+        prev.push(v)
+        cbhalf.push(0.5 * v)
+    }
+    let weighted = smpl_lsf_rot_apply_wght(
+        st1.rotcond[low_rate].clone(), prev.clone())
+    let cond = SmplLsfCondParams {
+        st1_cbhalf: cbhalf,
+        st1_cb_cinv: smpl_lsf_matrix_mult_transp_16(
+            st1.c_inv.clone(), prev),
+        st1_we: weighted.we,
+        st1_wie: weighted.wie,
+    }
+    smpl_lsf_quant_core(
+        cb, a, nlsf, voiced, low_rate, true, cond,
+        rd_w_adj, surv)
+}
