@@ -220,7 +220,7 @@ priv fn queue_remove_at(
 // Drop unstarted video deltas ahead of the next keyframe;
 // true when no keyframe remains queued.
 priv fn discard_video_until_keyframe(
-    queue: SendQueue) -> QueueDropOutcome {
+    queue: SendQueue) -> (QueueDropOutcome, bool) {
     let out = queue.clone()
     let dropped = dropped_media_zero()
     let scanning = true
@@ -235,15 +235,15 @@ priv fn discard_video_until_keyframe(
         match index {
             Option.None => {
                 scanning = false
-                return QueueDropOutcome {
+                return (QueueDropOutcome {
                     queue: out, dropped,
-                }
+                }, true)
             },
             Option.Some(i) => {
                 if out.batches[i].video_keyframe {
-                    return QueueDropOutcome {
+                    return (QueueDropOutcome {
                         queue: out, dropped,
-                    }
+                    }, false)
                 }
                 dropped = dropped_add(
                     dropped, dropped_for_batch(
@@ -252,7 +252,7 @@ priv fn discard_video_until_keyframe(
             },
         }
     }
-    QueueDropOutcome { queue: out, dropped }
+    (QueueDropOutcome { queue: out, dropped }, true)
 }
 
 priv fn shed_victim(queue: SendQueue) -> Option<u64> {
@@ -304,10 +304,10 @@ pub fn send_queue_shed_to_cap(queue: SendQueue) -> QueueDropOutcome {
                         let pruned =
                             discard_video_until_keyframe(out)
                         dropped = dropped_add(
-                            dropped, pruned.dropped)
-                        out = pruned.queue
+                            dropped, pruned.0.dropped)
+                        out = pruned.0.queue
                         out.gate = keyframe_gate_set(
-                            out.gate.clone(), true)
+                            out.gate.clone(), pruned.1)
                     }
                 },
             }

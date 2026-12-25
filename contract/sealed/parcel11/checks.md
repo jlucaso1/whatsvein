@@ -1,0 +1,43 @@
+# Parcel 11 slice 11b sealed checks
+
+Total: 544
+
+- action_unknown: 4
+- action_wire: 15
+- auth_token: 6
+- cancel_in_flight: 20
+- close_reason: 4
+- codec_source: 3
+- codec_switch_error: 3
+- constant: 26
+- constant_str: 4
+- driver: 8
+- engine: 9
+- engine_config: 14
+- engine_error: 6
+- event_heap: 54
+- event_kind: 27
+- fatal: 4
+- group_control_kind: 3
+- input_kind: 5
+- mic_frame: 5
+- next_tick: 6
+- offer_route: 84
+- output_kind: 8
+- pacer: 4
+- phase_rank: 7
+- playout_bounds: 5
+- playout_cap: 6
+- playout_drain: 8
+- queue: 12
+- registry: 11
+- reject: 5
+- relay_setup: 12
+- ringing_admits: 7
+- silence_reason: 7
+- terminate: 12
+- transition: 98
+- transport_choice: 8
+- tx_ids: 6
+- video_state: 13
+- video_unknown: 5

@@ -1344,3 +1344,29 @@ I/O enters here.
 Declared out: media crypto and FEC (slice 11a), transport
 DTLS/SCTP/ICE, the facade client (slice 11c), group media and
 roster internals, codecs, and real sockets, timers and tasks.
+
+## 2026-12-24 Parcel 11 slice 11b sealed: 544 checks
+Slice 11b is sealed as the first slice of parcel 11: 544
+checks (P11-0001..P11-0544) computed by
+`contract/sealed/parcel11/oracle/seal_11b.py` independently of
+the candidate. Verifier PASS (8/8, manifest 11 entries),
+blood check ok, blood test 8 passed, check_sizes PASS. Ten
+new Blood files plus tests, all under 800 lines, zero
+dependencies, service effects with memory layers for
+transaction ids and the media backend seam.
+Delivered: phase transition table and session model, call
+action and video-state taxonomies, stale-offer and terminate
+ring decisions, event taxonomy with bounded queue and
+force-send preservation, registry generations and ringing
+admission with accept/reject/dismiss/terminate targets,
+subsystem state and transport precedence, engine setup and
+control state machines with allocate/keepalive/readiness and
+peer-keyframe throttle, playout decisions, and driver
+send-queue shedding, pop priority and video pacer.
+Divergences are recorded in the sealed coverage: host objects
+as presence flags and ids, explicit millisecond and payload
+size inputs, sample-count playout, explicit packet
+classification, and close records for entry-drop effects.
+Declared out: media crypto and FEC (11a), transport
+DTLS/SCTP/ICE, facade client (11c), group roster and epoch
+internals, codecs, sockets, timers and tasks.
