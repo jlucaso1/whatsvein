@@ -1963,3 +1963,29 @@ independent RFC models in `oracle/models_11i.py`. Live
 TURN/STUN/peer proof, multihoming and real-account proof
 stay declared out. Parcel 11 remains open: the MLow
 analysis/synthesis body and live-call proof are still out.
+
+## 2026-12-25 Parcel 11 slice 11j declared: MLow SILK VAD
+
+Slice 11j appends to parcel 11 after the 11i seal (3313
+checks, P11-0001..P11-3313), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. This continues the MLow
+analysis/synthesis body with one complete oracle file:
+- SILK voice activity detector (`smpl_vad.rs`, complete):
+  fixed-point primitives (SMULWB/SMLAWB/SMULWW/SMULBB/
+  SMLABB, ADD_POS_SAT32, CLZ_FRAC, lin2log, SQRT_APPROX,
+  sigm_Q15), the 2-band allpass filterbank applied three
+  times, the ARMA highpass on the lowest band, per-band
+  energies, noise-level tracking, SNR speech-activity
+  probability SA_Q8, and the per-packet DTX hangover with
+  `coded_as_active_voice` and `speech_detected` over
+  explicit state. Integer arithmetic rides in i64 with i32
+  wrapping emulated where the oracle wraps, so SA_Q8 is
+  bit-exact; the f32 probability is SA_Q8/256 in f64.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization/seeding, generated tables, analysis front
+end, harmonic postfilter) and bit-exact MLow encode/decode
+of real frames. This slice does not close parcel 11.
