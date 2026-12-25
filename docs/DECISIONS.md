@@ -2481,3 +2481,13 @@ Declared out, honestly: the rest of the MLow body (CELP
 excitation search, analysis front end, decoder/encoder
 orchestration) and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11v sealed: 14 checks appended
+
+Slice 11v sealed append-only after P11-3663: 14 checks
+(P11-3664..P11-3677), parcel 11 total 3677, overall sealed
+total 13927. Perceptual model (`smpl_perc.rs`) is sealed
+against the independent model in `oracle/models_11v.py`
+with a named float tolerance; pulse budgets and indices
+are exact. The rest of the MLow body and live-call proof
+stay declared out. Parcel 11 remains open.

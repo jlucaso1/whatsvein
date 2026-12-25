@@ -246,12 +246,10 @@ see `coverage.md`.
   checks; `checks/run_checks.py` dispatches 11a through 11u.
 # Sealed contract parcel 11 slice 11v
 
-Provisional append after P11-3663 (14 proposed checks,
-fixture ids P11-11v-01..P11-11v-14 until integration
-assigns the prefix). MLow perceptual model and bitrate
+Append-only after P11-3663. MLow perceptual model and bitrate
 controller. The rest of the MLow body stays out; see
 `coverage.md`.
 - `fixtures/voip11v.json` - appended cases computed by
   `oracle/seal_11v.py` from `oracle/models_11v.py`.
 - `checks/run_11v.py` - sealed runner for the appended
-  checks; not yet wired into `checks/run_checks.py`.
+  checks; `checks/run_checks.py` dispatches 11a through 11v.

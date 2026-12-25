@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v sealed checks
 
-3663 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u).
+3677 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3755,3 +3755,22 @@ Total: 3663 (appended 14 after P11-3649)
 - P11-3661 pitch_real: pitch voiced real tables 80
 - P11-3662 pitch_real_search: pitch real tables 120 capture search
 - P11-3663 lags_wire_real: pitch encode lags wire real contour
+
+## Slice 11v
+
+Total: 3677 (appended 14 after P11-3663)
+
+- P11-3664 constants11v: mlow perc constants
+- P11-3665 leaf_helpers: perc leaf vec sigmoid ma2
+- P11-3666 ac2rc_rc2a: perc levinson rc and lpc
+- P11-3667 fft_plan: perc fft factors arena twiddles
+- P11-3668 rfft_576: perc rfft 576 fwd bwd reference
+- P11-3669 rfft_512_small: perc rfft 512 and small lengths
+- P11-3670 windows: perc sin cos windows and windowing
+- P11-3671 smth_filt: perc masking smooth and coefficients
+- P11-3672 perc_model_20ms: perc model zero dc signal 20ms
+- P11-3673 perc_model_10ms: perc model 10ms subframes
+- P11-3674 perc_ac2a: perc ac2a emphasis lengths reuse
+- P11-3675 bitrate_pulses: perc bitrate pulse models
+- P11-3676 controller_main: perc controller main rate sequence
+- P11-3677 controller_fec: perc controller fec and low rate

@@ -698,11 +698,9 @@ end) and bit-exact MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11u.py` from
   `oracle/models_11u.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
-## Slice 11v coverage (provisional, appended after P11-3663)
+## Slice 11v coverage (appended after P11-3663)
 
-14 checks proposed (provisional P11-3664..P11-3677 if
-numbered next; fixture ids P11-11v-01..P11-11v-14 until
-integration assigns the prefix). This closes the
+14 checks appended (P11-3664..P11-3677); parcel 11 total 3677. This closes the
 perceptual model declared out in earlier slices with
 `smpl_perc.rs` complete.
 
