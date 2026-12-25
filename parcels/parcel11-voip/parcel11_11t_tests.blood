@@ -1,0 +1,73 @@
+namespace parcel11_voip
+
+priv fn celpdec_test_cb(scale: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..32 {
+        out.push(scale * (i.to_i64() + 1))
+    }
+    out
+}
+
+priv fn celpdec_test_nlsf() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..16 {
+        out.push(0.15 + 0.17 * i.to_f64())
+    }
+    out
+}
+
+priv fn celpdec_test_pulses() -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..320 {
+        if i % 17 == 0 {
+            out.push(if i % 34 == 0 { 1 } else { -1 })
+        } else {
+            out.push(0)
+        }
+    }
+    out
+}
+
+test "mlow celp decoder synthesis" {
+    let params = SmplCelpDecParams {
+        voiced: true,
+        sf_pulses: [5, 5, 5, 5],
+        fcbg_idx: [10, 10, 10, 10],
+        nrgres_dbq_q14: [0, 0, 0, 0],
+        acbg_idx: [3, 3, 3, 3],
+        block_lags: [40.0, 40.0, 40.0, 40.0,
+            40.0, 40.0, 40.0, 40.0],
+        total_pulses: 20,
+    }
+    let r = smpl_celp_synth_frame(
+        smpl_celp_dec_default(), celpdec_test_cb(1000),
+        celpdec_test_cb(500), celpdec_test_nlsf(), 0,
+        celpdec_test_pulses(), params, false, 320, 4)
+    assert r.out.len() == 320
+    assert r.state.acb_state.len() == 808
+    let params2 = SmplCelpDecParams {
+        voiced: false,
+        sf_pulses: [5, 5, 5, 5],
+        fcbg_idx: [10, 10, 10, 10],
+        nrgres_dbq_q14: [0, 0, 0, 0],
+        acbg_idx: [3, 3, 3, 3],
+        block_lags: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        total_pulses: 20,
+    }
+    let r2 = smpl_celp_synth_frame(
+        move r.state, celpdec_test_cb(1000),
+        celpdec_test_cb(500), celpdec_test_nlsf(), 1,
+        celpdec_test_pulses(), params2, true, 320, 2)
+    assert r2.out.len() == 320
+}
+
+test "mlow celpdec primitives" {
+    let gains = smpl_fcb_gains()
+    assert gains.uv.len() == 91
+    assert gains.v.len() == 34
+    let a = smpl_celpdec_nlsf2a(celpdec_test_nlsf())
+    assert a.len() == 17
+    assert a[0] == 1.0
+    let sharp = smpl_pitch_sharp([1.0, 0.0, 0.0, 0.0], 2, 4)
+    assert sharp[2] > 0.98 && sharp[2] < 0.99
+}

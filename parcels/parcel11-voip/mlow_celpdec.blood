@@ -1,0 +1,549 @@
+namespace parcel11_voip
+
+// MLow CELP decoder synthesis (slice 11t):
+// smpl_celpdec.rs complete. FCB gain tables, NLSF-to-LPC,
+// LSF interpolation, ACB dequantize/synthesize with
+// high-boost, pitch sharpening, LTP basis build, voiced
+// CELP decode, AR(16) synthesis, and the per-frame
+// subframe loop over explicit decoder state, reusing the
+// sealed gen-noise (11g) and HP postfilter (11k). ACB
+// codebooks are explicit inputs. Float paths ride in f64
+// where the oracle uses f32.
+
+pub const SMPL_CELPDEC_SUBFR_LEN: u64 = 80
+pub const SMPL_CELPDEC_FRAME_LEN: u64 = 320
+pub const SMPL_CELPDEC_LAG_SUBFRLEN: u64 = 40
+
+pub struct SmplCelpDecParams {
+    pub voiced: bool,
+    pub sf_pulses: Vec<i64>,
+    pub fcbg_idx: Vec<i64>,
+    pub nrgres_dbq_q14: Vec<i64>,
+    pub acbg_idx: Vec<i64>,
+    pub block_lags: Vec<f64>,
+    pub total_pulses: i64,
+}
+
+pub struct SmplCelpDecState {
+    pub noise: SmplNoiseGenerator,
+    pub acb_state: Vec<f64>,
+    pub acb_state_len: u64,
+    pub lpc_synth_mem: Vec<f64>,
+    pub lsf_prev: Vec<f64>,
+    pub prev_nrgres: f64,
+    pub lr_tilt: f64,
+    pub hp: SmplHpPostfilterState,
+}
+
+pub struct SmplCelpDecOutcome {
+    pub state: SmplCelpDecState,
+    pub out: Vec<f64>,
+}
+
+pub fn smpl_celp_dec_default() -> SmplCelpDecState {
+    let acb_state: Vec<f64> = []
+    for _i in 0..808 {
+        acb_state.push(0.0)
+    }
+    let zeros16: Vec<f64> = []
+    for _i in 0..16 {
+        zeros16.push(0.0)
+    }
+    SmplCelpDecState {
+        noise: smpl_noise_generator_default(),
+        acb_state: acb_state,
+        acb_state_len: 808,
+        lpc_synth_mem: zeros16.clone(),
+        lsf_prev: zeros16,
+        prev_nrgres: 0.0,
+        lr_tilt: 0.0,
+        hp: smpl_hp_postfilter_default(),
+    }
+}
+
+pub struct SmplFcbGains {
+    pub uv: Vec<f64>,
+    pub v: Vec<f64>,
+}
+
+pub fn smpl_fcb_gains() -> SmplFcbGains {
+    let uv: Vec<f64> = []
+    for ix in 0..91 {
+        uv.push(std.f64.pow(
+            10.0, 0.05 * (ix.to_f64() * 1.0 - 90.0)))
+    }
+    let v: Vec<f64> = []
+    for ix in 0..34 {
+        v.push(std.f64.pow(
+            10.0, 0.05 * (ix.to_f64() * 3.0 - 100.0)))
+    }
+    SmplFcbGains { uv: uv, v: v }
+}
+
+pub fn smpl_celpdec_dot_prod(
+    a: Vec<f64>, b: Vec<f64>, length: u64) -> f64 {
+    let r: f64 = 0.0
+    for i in 0..length {
+        r += a[i] * b[i]
+    }
+    r
+}
+
+priv fn celpdec_nlsf_poly(
+    cosv: Vec<f64>, parity: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _i in 0..9 {
+        out.push(0.0)
+    }
+    out[0] = 1.0
+    out[1] = -2.0 * cosv[parity]
+    for k in 1..8 {
+        let c = -2.0 * cosv[2 * k + parity]
+        out[k + 1] = 2.0 * out[k - 1] + c * out[k]
+        let n = k
+        while n > 1 {
+            out[n] = out[n] + out[n - 2] + c * out[n - 1]
+            n -= 1
+        }
+        out[1] = out[1] + c
+    }
+    out
+}
+
+pub fn smpl_celpdec_nlsf2a(nlsf: Vec<f64>) -> Vec<f64> {
+    let cosv: Vec<f64> = []
+    for x in nlsf {
+        cosv.push(std.f64.cos(x))
+    }
+    let p = celpdec_nlsf_poly(cosv.clone(), 0)
+    let q = celpdec_nlsf_poly(cosv, 1)
+    let a: Vec<f64> = []
+    for _i in 0..17 {
+        a.push(0.0)
+    }
+    a[0] = 1.0
+    for k in 0..8 {
+        let pt = p[k + 1] + p[k]
+        let qt = q[k + 1] - q[k]
+        a[k + 1] = 0.5 * (pt + qt)
+        a[16 - k] = 0.5 * (pt - qt)
+    }
+    a
+}
+
+pub struct SmplLpcInterpolOutcome {
+    pub a: Vec<Vec<f64>>,
+    pub lsfs: Vec<Vec<f64>>,
+    pub prev_lsf: Vec<f64>,
+}
+
+pub fn smpl_celpdec_lpc_interpol(
+    lsf: Vec<f64>,
+    prev_lsf_in: Vec<f64>,
+    interpol: Vec<f64>,
+) -> SmplLpcInterpolOutcome {
+    let prev_lsf = prev_lsf_in.clone()
+    if prev_lsf[15] == 0.0 {
+        for i in 0..16 {
+            prev_lsf[i] = lsf[i]
+        }
+    }
+    let a_out: Vec<Vec<f64>> = []
+    let lsfs_out: Vec<Vec<f64>> = []
+    for _j in 0..4 {
+        let row: Vec<f64> = []
+        for _i in 0..17 {
+            row.push(0.0)
+        }
+        a_out.push(row)
+        let lrow: Vec<f64> = []
+        for _i in 0..16 {
+            lrow.push(0.0)
+        }
+        lsfs_out.push(lrow)
+    }
+    let ilsf: Vec<f64> = []
+    for _i in 0..16 {
+        ilsf.push(0.0)
+    }
+    let prev_factor: f64 = -1.0
+    for j in 0..interpol.len() {
+        if interpol[j] == prev_factor {
+            a_out[j] = a_out[j - 1].clone()
+        } else {
+            if interpol[j] == 1.0 {
+                for i in 0..16 {
+                    ilsf[i] = lsf[i]
+                }
+            } else {
+                for k in 0..16 {
+                    ilsf[k] = prev_lsf[k]
+                        * (1.0 - interpol[j])
+                        + lsf[k] * interpol[j]
+                }
+            }
+            a_out[j] = smpl_celpdec_nlsf2a(ilsf.clone())
+        }
+        prev_factor = interpol[j]
+        lsfs_out[j] = ilsf.clone()
+    }
+    SmplLpcInterpolOutcome {
+        a: a_out,
+        lsfs: lsfs_out,
+        prev_lsf: ilsf,
+    }
+}
+
+pub fn smpl_acb_dequant(
+    cb: Vec<i64>, acb_idx: i64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for m in 0..2 {
+        out.push(cb[(acb_idx * 2).to_u64() + m].to_f64()
+            / 16384.0)
+    }
+    out
+}
+
+pub fn smpl_acb_synthesize(
+    subfrlen: u64,
+    basis: Vec<f64>,
+    acb_g_in: Vec<f64>,
+    high_boost: f64,
+) -> Vec<f64> {
+    let acb_g = acb_g_in.clone()
+    if high_boost != 0.0 {
+        let f0 = acb_g[0] + 2.0 * acb_g[1]
+        let f1 = acb_g[0] - acb_g[1]
+        let abs_new = (std.f64.abs(f1) + high_boost)
+            .min(std.f64.abs(f0))
+        let f1n = f1 * (abs_new / (std.f64.abs(f1) + 1e-12))
+        acb_g[0] = (f0 + 2.0 * f1n) / 3.0
+        acb_g[1] = (f0 - f1n) / 3.0
+    }
+    let acb: Vec<f64> = []
+    for i in 0..subfrlen {
+        acb.push(acb_g[0] * basis[i])
+    }
+    for i in 0..subfrlen {
+        acb[i] = acb[i] + acb_g[1] * basis[subfrlen + i]
+    }
+    acb
+}
+
+pub fn smpl_pitch_sharp(
+    x_in: Vec<f64>, lag: u64, length: u64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in lag..length {
+        x[i] = x[i] + x[i - lag] * 0.988099992275238
+    }
+    x
+}
+
+priv fn celpdec_kernel() -> Vec<f64> {
+    [
+        -6.392598606907995e-06,
+        0.00011064113641623408,
+        -0.0009153038263320923,
+        0.0048477197997272015,
+        -0.018698347732424736,
+        0.05759090930223465,
+        -0.15997476875782013,
+        0.617045521736145,
+        0.6170454621315002,
+        -0.15997475385665894,
+        0.05759090557694435,
+        -0.018698347732424736,
+        0.0048477197997272015,
+        -0.0009153038263320923,
+        0.00011064114369219169,
+        -6.3925981521606445e-06,
+    ]
+}
+
+pub struct SmplLtpBasisOutcome {
+    pub state: Vec<f64>,
+    pub basis: Vec<f64>,
+}
+
+pub fn smpl_syn_ltp_basis(
+    lags: Vec<f64>,
+    n_lags: u64,
+    state_in: Vec<f64>,
+    state_len: u64,
+    basis_in: Vec<f64>,
+) -> SmplLtpBasisOutcome {
+    let state = state_in.clone()
+    let basis = basis_in.clone()
+    let kernel = celpdec_kernel()
+    let p = state_len - n_lags * 40
+    for subfr in 0..n_lags {
+        let i_lag = std.f64.floor(lags[subfr]).to_i64()
+        if i_lag.to_f64() == lags[subfr] {
+            let il = i_lag.to_u64()
+            for i in 0..40 {
+                state[p + i] = state[p + i - il]
+            }
+            for i in 0..40 {
+                basis[subfr * 40 + i] = state[p + i]
+            }
+            for i in 0..40 {
+                basis[(n_lags + subfr) * 40 + i] =
+                    state[p + i - il - 1]
+                        + state[p + i - il + 1]
+            }
+        } else {
+            let il = i_lag
+            let base_first = (p.to_i64() - 1 - il - 8).to_u64()
+            let facc: f64 = 0.0
+            for i in 0..16 {
+                facc += state[base_first + i] * kernel[i]
+            }
+            let first_v = facc
+            let src_base = p.to_i64() - il - 8
+            for nn in 0..40 {
+                let ret: f64 = 0.0
+                for i in 0..8 {
+                    let s0 = state[(src_base + nn.to_i64()
+                        + i.to_i64()).to_u64()]
+                    let s1 = state[(src_base + nn.to_i64()
+                        + 15 - i.to_i64()).to_u64()]
+                    ret += (s0 + s1) * kernel[i]
+                }
+                state[p + nn] = ret
+            }
+            let base_last = (p.to_i64() + 40 - il - 8).to_u64()
+            let lacc: f64 = 0.0
+            for i in 0..16 {
+                lacc += state[base_last + i] * kernel[i]
+            }
+            for i in 0..40 {
+                basis[subfr * 40 + i] = state[p + i]
+            }
+            let b1 = (n_lags + subfr) * 40
+            basis[b1] = first_v + state[p + 1]
+            for i in 0..38 {
+                basis[b1 + 1 + i] = state[p + i] + state[p + i + 2]
+            }
+            basis[b1 + 39] = state[p + 38] + lacc
+        }
+        p += 40
+    }
+    SmplLtpBasisOutcome { state: state, basis: basis }
+}
+
+pub struct SmplCelpDecodeOutcome {
+    pub state: SmplCelpDecState,
+    pub lpc_res: Vec<f64>,
+}
+
+pub fn smpl_celp_decode(
+    move state: SmplCelpDecState,
+    cb_hr: Vec<i64>,
+    cb_lr: Vec<i64>,
+    voiced: bool,
+    acb_gain_idx: i64,
+    lags: Vec<f64>,
+    num_lags: u64,
+    subfrlen: u64,
+    low_rate: bool,
+    norm_br: f64,
+    lpc_res_in: Vec<f64>,
+) -> SmplCelpDecodeOutcome {
+    let history = state.acb_state_len - 160
+    let lpc_res = lpc_res_in.clone()
+    if voiced {
+        let high_boost = 0.3499999940395355
+            + (0.18000000715255737 - 0.3499999940395355)
+                * norm_br
+        let i_lag = lags[num_lags - 1].to_i64()
+        if low_rate {
+            lpc_res = smpl_pitch_sharp(
+                lpc_res.clone(), i_lag.to_u64(), subfrlen)
+        }
+        let basis: Vec<f64> = []
+        for _i in 0..subfrlen * 2 {
+            basis.push(0.0)
+        }
+        let built = smpl_syn_ltp_basis(
+            lags.clone(), num_lags, state.acb_state.clone(),
+            history + subfrlen, basis)
+        state.acb_state = built.state
+        let gain = smpl_acb_dequant(
+            if low_rate { cb_lr.clone() } else { cb_hr.clone() },
+            acb_gain_idx)
+        let acb = smpl_acb_synthesize(
+            subfrlen, built.basis, gain, high_boost)
+        for i in 0..subfrlen {
+            lpc_res[i] = lpc_res[i] + acb[i]
+        }
+    }
+    let new_state: Vec<f64> = []
+    for i in subfrlen..history {
+        new_state.push(state.acb_state[i])
+    }
+    for i in 0..subfrlen {
+        new_state.push(lpc_res[i])
+    }
+    for i in history..state.acb_state_len {
+        new_state.push(state.acb_state[i])
+    }
+    state.acb_state = new_state
+    SmplCelpDecodeOutcome { state: state, lpc_res: lpc_res }
+}
+
+pub fn smpl_filt_ar16(
+    x: Vec<f64>,
+    a: Vec<f64>,
+    ybuf_in: Vec<f64>,
+    base: u64,
+    n: u64,
+) -> Vec<f64> {
+    let ybuf = ybuf_in.clone()
+    for nn in 0..n {
+        let res = x[nn]
+        for i in 0..16 {
+            res -= a[16 - i] * ybuf[base + nn - 16 + i]
+        }
+        ybuf[base + nn] = res
+    }
+    ybuf
+}
+
+pub fn smpl_celp_synth_frame(
+    move state: SmplCelpDecState,
+    cb_hr: Vec<i64>,
+    cb_lr: Vec<i64>,
+    nlsf: Vec<f64>,
+    interpol_idx: u64,
+    pulses: Vec<i64>,
+    params: SmplCelpDecParams,
+    low_rate: bool,
+    frame_length_16: i64,
+    subframes: u64,
+) -> SmplCelpDecOutcome {
+    let gains = smpl_fcb_gains()
+    let subfr_len = 320 / subframes
+    let idx = if interpol_idx < 1 { interpol_idx } else { 1 }
+    let interpol: Vec<f64> = if subframes == 2 {
+        if idx == 0 {
+            [0.75, 1.0]
+        } else {
+            [0.4000000059604645, 0.949999988079071]
+        }
+    } else if idx == 0 {
+        [0.550000011920929, 0.8799999952316284, 1.0, 1.0]
+    } else {
+        [0.30000001192092896, 0.6499999761581421,
+         0.949999988079071, 1.0]
+    }
+    let interp = smpl_celpdec_lpc_interpol(
+        nlsf.clone(), state.lsf_prev.clone(), interpol)
+    state.lsf_prev = interp.prev_lsf
+    let norm_br = smpl_get_normalized_bitrate(
+        params.total_pulses, frame_length_16)
+    let lpc_res: Vec<f64> = []
+    for _i in 0..320 {
+        lpc_res.push(0.0)
+    }
+    let gain_tab = if params.voiced {
+        gains.v.clone()
+    } else {
+        gains.uv.clone()
+    }
+    for pos in 0..320 {
+        if pulses[pos] != 0 {
+            let sf = pos / subfr_len
+            lpc_res[pos] = pulses[pos].to_f64()
+                * gain_tab[params.fcbg_idx[sf].to_u64()]
+        }
+    }
+    let lags_per_subfr = subfr_len / 40
+    let ybuf: Vec<f64> = []
+    for i in 0..16 {
+        ybuf.push(state.lpc_synth_mem[i])
+    }
+    for _i in 0..320 {
+        ybuf.push(0.0)
+    }
+    for sf in 0..subframes {
+        let base = sf * subfr_len
+        let first = base / 40
+        let lags: Vec<f64> = []
+        for k in 0..lags_per_subfr {
+            lags.push(params.block_lags[first + k])
+        }
+        let seg: Vec<f64> = []
+        for i in 0..subfr_len {
+            seg.push(lpc_res[base + i])
+        }
+        let decoded = smpl_celp_decode(
+            move state, cb_hr.clone(), cb_lr.clone(),
+            params.voiced, params.acbg_idx[sf], lags,
+            lags_per_subfr, subfr_len, low_rate, norm_br, seg)
+        state = decoded.state
+        for i in 0..subfr_len {
+            lpc_res[base + i] = decoded.lpc_res[i]
+        }
+        let nrgres = smpl_decode_resnrg(
+            params.nrgres_dbq_q14[sf], subfr_len.to_i64())
+        if !params.voiced {
+            state.prev_nrgres = nrgres
+        }
+        let seg2: Vec<f64> = []
+        for i in 0..subfr_len {
+            seg2.push(lpc_res[base + i])
+        }
+        let noise_out = smpl_celp_gen_noise(
+            move state.noise, seg2, subfr_len, params.voiced,
+            params.sf_pulses[sf], nrgres,
+            params.fcbg_idx[sf], interp.lsfs[sf].clone(),
+            norm_br, gains.uv.clone())
+        state.noise = noise_out.ng
+        for i in 0..subfr_len {
+            lpc_res[base + i] = lpc_res[base + i]
+                + noise_out.noise[i]
+        }
+        if low_rate && params.voiced {
+            for i in base..base + subfr_len {
+                let x = lpc_res[i]
+                lpc_res[i] = 0.8399999737739563 * x
+                    + 0.1599999964237213 * state.lr_tilt
+                state.lr_tilt = x
+            }
+        } else {
+            state.lr_tilt = lpc_res[base + subfr_len - 1]
+        }
+        let seg3: Vec<f64> = []
+        for i in 0..subfr_len {
+            seg3.push(lpc_res[base + i])
+        }
+        ybuf = smpl_filt_ar16(
+            seg3, interp.a[sf].clone(), ybuf.clone(),
+            16 + base, subfr_len)
+    }
+    let out: Vec<f64> = []
+    for i in 0..320 {
+        out.push(ybuf[16 + i])
+    }
+    let mem: Vec<f64> = []
+    for i in 0..16 {
+        mem.push(ybuf[16 + 320 - 16 + i])
+    }
+    state.lpc_synth_mem = mem
+    let lag: f64 = 0.0
+    if params.voiced {
+        let sl: f64 = 0.0
+        let sll: f64 = 0.0
+        for v in params.block_lags.clone() {
+            sl += v
+            sll += v * v
+        }
+        if sl > 0.0 {
+            lag = sll / sl
+        }
+    }
+    let hp_out = smpl_hp_postfilter(
+        move state.hp, out, 320, lag)
+    state.hp = hp_out.state
+    SmplCelpDecOutcome { state: state, out: hp_out.out }
+}
