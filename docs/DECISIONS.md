@@ -3007,3 +3007,9 @@ selection; this restores the oracle indexing:
 Declared out, honestly: embedded table payloads and
 bit-exact MLow encode/decode of real frames. This slice
 does not close parcel 11.
+
+Parcel 11 slice 11aj sealed at 14 appended checks
+(P11-3874..P11-3887; parcel 11 total 3887). Synth
+selection over the full LSF-seed build, per internal frame
+in analysis and decode. Embedded payloads and bit-exact
+real frames stay out.

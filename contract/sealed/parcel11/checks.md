@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj sealed checks
 
-3873 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai).
+3887 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4040,3 +4040,22 @@ Total: 3873 (appended 14 after P11-3859)
 - P11-3871 pitch_lr: lr prev filt zero
 - P11-3872 pitch_lr: lr blockseg 0d
 - P11-3873 pitch_lr: lr repeat
+
+## Slice 11aj
+
+Total: 3887 (appended 14 after P11-3873)
+
+- P11-3874 constants11aj: mlow synth selection constants
+- P11-3875 select: select uv cfg0 grid0
+- P11-3876 select: select v cfg0 grid3
+- P11-3877 select: select uv cfg1 grid15
+- P11-3878 select: select v cfg1 grid16
+- P11-3879 select: select uv cfg0 grid16
+- P11-3880 select: select out of range
+- P11-3881 reconstruct: reconstruct uv grid0
+- P11-3882 reconstruct: reconstruct v grid3
+- P11-3883 reconstruct: reconstruct uv cfg1 grid15
+- P11-3884 reconstruct: reconstruct v grid16
+- P11-3885 reconstruct: reconstruct uv cfg1 grid16
+- P11-3886 wrap: wrap selected replicates
+- P11-3887 select: select v cfg1 grid0
