@@ -2657,3 +2657,30 @@ sealed against the independent model in
 (1e-9); indices and survivor counts are exact.
 `encode_subframe`, analysis front end, orchestration and
 live-call proof stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11aa declared: MLow CELP encode_subframe
+
+Slice 11aa appends to parcel 11 after the 11z seal (3733
+checks, P11-0001..P11-3733), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is tier 6 of `smpl_celp.rs`,
+the last unported tier of that file:
+- `encode_subframe` complete: perceptual impulse
+  response and Phi/PhiFlip build, d_lpc Toeplitz target,
+  ZIR (zero-input response) state path and the
+  ignore-zir branch, voiced ACB basis/gain/synthesis,
+  weighted target and per-rate pulse thresholds, greedy
+  vs delayed-decision FCB search dispatch (including
+  low-rate pitch sharpening), per-rate gain quantization
+  (voiced joint search, unvoiced quantize), excitation
+  build, ACB state shift, ZIR state update, and the
+  packet-boundary previous-index reset.
+Float paths ride in f64 where the oracle uses f32, so
+sealed float checks carry a named tolerance; pulse
+positions, signs, counts and indices are exact.
+
+Declared out, honestly: the analysis front end
+(`analysis.rs`), decoder/encoder orchestration
+(`decoder.rs`, `encode.rs`, `smpl_decode.rs`), the
+tables blob load, and bit-exact MLow encode/decode of
+real frames. This slice does not close parcel 11.
