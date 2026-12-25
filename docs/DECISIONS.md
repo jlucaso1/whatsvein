@@ -2025,3 +2025,13 @@ LSF quantization/seeding, generated tables, analysis front
 end, harmonic postfilter core) and bit-exact MLow
 encode/decode of real frames. This slice does not close
 parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11k sealed: 36 checks appended
+
+Slice 11k sealed append-only after P11-3453: 36 checks
+(P11-3454..P11-3489), parcel 11 total 3489, overall sealed
+total 13713. The complete HP postfilter
+(`smpl_harmcomb.rs`) is sealed against the independent
+model in `oracle/models_11k.py` with a named 1e-9 float
+tolerance. The rest of the MLow body and live-call proof
+stay declared out. Parcel 11 remains open.

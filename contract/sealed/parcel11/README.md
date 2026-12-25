@@ -130,3 +130,13 @@ stays out; see `coverage.md`.
   `oracle/seal_11j.py` from `oracle/models_11j.py`.
 - `checks/run_11j.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11j.
+
+# Sealed contract parcel 11 slice 11k
+
+Append-only after P11-3453. MLow HP (harmonic/pitch)
+postfilter with lag-change overlap-add. The rest of the
+MLow body stays out; see `coverage.md`.
+- `fixtures/voip11k.json` - appended cases computed by
+  `oracle/seal_11k.py` from `oracle/models_11k.py`.
+- `checks/run_11k.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11k.

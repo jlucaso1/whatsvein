@@ -167,3 +167,9 @@ detector. The rest of the MLow body stays out; the sealed
 coverage names it.
 - `mlow_vad.blood` - fixed-point primitives, filterbank,
   noise tracking, SA_Q8 and DTX hangover.
+
+VoIP codec body, slice 11k: MLow HP (harmonic/pitch)
+postfilter. The rest of the MLow body stays out; the sealed
+coverage names it.
+- `mlow_harmcomb.blood` - comb coefficients, FIR/ARMA2
+  kernels, lag-change overlap-add, postfilter state.

@@ -390,3 +390,30 @@ and bit-exact MLow encode/decode of real frames.
   The model was cross-checked against the oracle testdata
   ground truth (180 SA records and 110 routing packets,
   zero mismatches) before sealing.
+
+## Slice 11k coverage (appended after P11-3453)
+
+36 checks appended (P11-3454..P11-3489); parcel 11 total
+3489. This continues the MLow body with `smpl_harmcomb.rs`
+complete.
+
+| Area | Coverage |
+|---|---|
+| HP postfilter (smpl_harmcomb.rs) | C: cos_approx, default-corner and pitch-lag comb coefficients with corner clamping, cos^2 down-ramp, 3-tap FIR, ARMA2 kernel at boundary lengths, and full frames: unvoiced default curve, steady voiced lag, lag-change overlap-add up and down, small lag change without overlap, voiced/unvoiced transitions, the 1.25 lag-ratio boundary, copy-state semantics, and final persistent state. |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization/seeding,
+generated tables, analysis front end, harmonic postfilter
+core) and bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- State is an explicit value returned with each frame; the
+  oracle scratch buffers carry no state and are not modeled.
+  Float paths ride in f64 where the oracle uses f32, so
+  sealed float checks carry a named 1e-9 tolerance.
+- Fixtures are computed by `oracle/seal_11k.py` from
+  `oracle/models_11k.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

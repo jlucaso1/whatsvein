@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k sealed checks
 
-3453 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j).
+3489 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3490,3 +3490,44 @@ Total: 3453 (appended 140 after P11-3313)
 - P11-3451 vad_packets: vad tuning highpass sharpness
 - P11-3452 vad_packets: vad hangover zero
 - P11-3453 vad_packets: vad full scale alternating
+
+## Slice 11k
+
+Total: 3489 (appended 36 after P11-3453)
+
+- P11-3454 constants11k: mlow hp postfilter constants
+- P11-3455 cos_approx: cos approx 0.0
+- P11-3456 cos_approx: cos approx 0.1
+- P11-3457 cos_approx: cos approx -0.1
+- P11-3458 cos_approx: cos approx 0.5
+- P11-3459 cos_approx: cos approx 1.0
+- P11-3460 cos_approx: cos approx 3.1415927410125
+- P11-3461 hp_coefs: hp coefs 1.0
+- P11-3462 hp_coefs: hp coefs 5.0
+- P11-3463 hp_coefs: hp coefs 50.0
+- P11-3464 hp_coefs: hp coefs 100.0
+- P11-3465 hp_coefs: hp coefs 400.0
+- P11-3466 hp_coefs: hp coefs 1500.0
+- P11-3467 hp_coefs: hp coefs 9000.0
+- P11-3468 hp_ramp: hp ramp down
+- P11-3469 pf_fir3: pf fir3 n=0
+- P11-3470 pf_fir3: pf fir3 n=1
+- P11-3471 pf_fir3: pf fir3 n=2
+- P11-3472 pf_fir3: pf fir3 n=8
+- P11-3473 filt_arma2: filt arma2 n=0
+- P11-3474 filt_arma2: filt arma2 n=1
+- P11-3475 filt_arma2: filt arma2 n=3
+- P11-3476 filt_arma2: filt arma2 n=4
+- P11-3477 filt_arma2: filt arma2 n=5
+- P11-3478 filt_arma2: filt arma2 n=9
+- P11-3479 filt_arma2: filt arma2 n=16
+- P11-3480 hp_frames: hp unvoiced default curve
+- P11-3481 hp_frames: hp voiced lag 40 steady
+- P11-3482 hp_frames: hp voiced lag 100 noise
+- P11-3483 hp_frames: hp lag change overlap up
+- P11-3484 hp_frames: hp lag change overlap down
+- P11-3485 hp_frames: hp small lag change no overlap
+- P11-3486 hp_frames: hp voiced to unvoiced
+- P11-3487 hp_frames: hp unvoiced to voiced
+- P11-3488 hp_frames: hp boundary lag ratio
+- P11-3489 hp_copy_state: hp copy state from
