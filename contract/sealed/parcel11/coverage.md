@@ -527,3 +527,33 @@ encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11o.py` from
   `oracle/models_11o.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11p coverage (appended after P11-3597)
+
+15 checks appended (P11-3598..P11-3612); parcel 11 total
+3612. This closes the seed construction declared out in
+11o with `smpl_pitch_seed.rs` and `smpl_mem.rs` complete.
+
+| Area | Coverage |
+|---|---|
+| Pitch seed build | C: blocksegs range-decode, per-track expansion, DCMF-to-CMF, full tables and FNV-1a checksum; the real seed seals against the oracle golden checksum, synthetic seeds cover the wide-index guard. Seed fields are explicit inputs. |
+| Contour window | C: records, contour map, lag/frac/delta CDFs and bounds from the real seed. |
+| Heap window | C: six regions at the fixed addresses, header pointers, record reads, CDF materialize and in-place bytes including boundary misses, zero-fill outside, delta-bounds padding. |
+
+## Out, declared
+
+Blob inflate/protobuf load, test-only JSON parsers, the
+rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization/seeding,
+CC tables, analysis front end) and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- Seed fields are explicit inputs instead of an embedded
+  blob load. A malformed seed saturates the track fill
+  and index reads instead of panicking; the real seed
+  never reaches those guards. All checks are exact.
+- Fixtures are computed by `oracle/seal_11p.py` from
+  `oracle/models_11p.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -182,3 +182,14 @@ the rest of the MLow body stay out; see `coverage.md`.
   `oracle/seal_11o.py` from `oracle/models_11o.py`.
 - `checks/run_11o.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11o.
+
+# Sealed contract parcel 11 slice 11p
+
+Append-only after P11-3597. MLow pitch seed build and
+contour heap window; the real seed seals against the
+oracle golden checksum. Blob load and the rest of the
+MLow body stay out; see `coverage.md`.
+- `fixtures/voip11p.json` - appended cases computed by
+  `oracle/seal_11p.py` from `oracle/models_11p.py`.
+- `checks/run_11p.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11p.

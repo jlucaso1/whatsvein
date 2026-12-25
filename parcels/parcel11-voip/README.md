@@ -197,3 +197,11 @@ construction and the rest of the MLow body stay out; the
 sealed coverage names it.
 - `mlow_pitch.blood` - gain indices, lag/contour decode,
   fine and fractional segment lags.
+
+VoIP codec body, slice 11p: MLow pitch seed build and
+contour heap window. Blob load and the rest of the MLow
+body stay out; the sealed coverage names it.
+- `mlow_pitch_seed.blood` - blocksegs decode, blocktracks,
+  DCMF-to-CMF, pitch tables, contour window, checksum.
+- `mlow_mem.blood` - heap window at fixed addresses,
+  region readers, CDF materialize and bytes.

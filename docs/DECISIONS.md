@@ -2259,3 +2259,15 @@ the test-only JSON parsers, the rest of the MLow body
 model, LSF quantization/seeding, CC tables, analysis
 front end) and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11p sealed: 15 checks appended
+
+Slice 11p sealed append-only after P11-3597: 15 checks
+(P11-3598..P11-3612), parcel 11 total 3612, overall sealed
+total 13862. Pitch seed build and contour heap window
+(`smpl_pitch_seed.rs`, `smpl_mem.rs`) are sealed exact
+against the independent model in `oracle/models_11p.py`;
+the real seed fields reproduce the oracle golden checksum
+`0x21ce965d809c8048`. Blob load, the rest of the MLow body
+and live-call proof stay declared out. Parcel 11 remains
+open.

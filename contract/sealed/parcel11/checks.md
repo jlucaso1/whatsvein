@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p sealed checks
 
-3597 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 26 in 11n, 13 in 11o).
+3612 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3659,3 +3659,23 @@ Total: 3597 (appended 13 after P11-3584)
 - P11-3595 pitch_decode: pitch seed 777
 - P11-3596 pitch_decode: pitch seed 31337
 - P11-3597 pitch_decode: pitch seed 271828
+
+## Slice 11p
+
+Total: 3612 (appended 15 after P11-3597)
+
+- P11-3598 constants11p: mlow pitch seed constants
+- P11-3599 real_seed_build: real pitch seed build golden checksum
+- P11-3600 real_seed_window: real pitch seed contour window
+- P11-3601 real_seed_mem: real pitch seed contour heap window
+- P11-3602 synthetic_build: synthetic pitch seed 7
+- P11-3603 synthetic_build: synthetic pitch seed 99
+- P11-3604 synthetic_build: synthetic pitch seed 12345
+- P11-3605 synthetic_build: synthetic pitch seed 271828
+- P11-3606 synthetic_build: synthetic pitch seed wide index guard
+- P11-3607 dcmf: dcmf zeros
+- P11-3608 dcmf: dcmf max
+- P11-3609 dcmf: dcmf ramp
+- P11-3610 dcmf: dcmf single
+- P11-3611 dcmf: dcmf empty
+- P11-3612 synthetic_mem: synthetic contour heap window
