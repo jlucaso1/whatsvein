@@ -2963,3 +2963,10 @@ carry a named tolerance; counts and routing are exact.
 Declared out, honestly: bit-exact MLow encode/decode of
 real frames and live-call proof. This slice does not
 close parcel 11.
+
+Parcel 11 slice 11ah sealed at 14 appended checks
+(P11-3846..P11-3859; parcel 11 total 3859). Decoder
+orchestration: RED/multiframe/TOC routing, active-frame
+decode chain, endpoint rollback, harmonic postfilter,
+frame report. LR pitch heap window and bit-exact real
+frames stay out.
