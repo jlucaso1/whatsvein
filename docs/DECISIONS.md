@@ -2934,3 +2934,11 @@ Bytes and indices are exact.
 Declared out, honestly: decoder orchestration, LR pitch
 heap window, and bit-exact MLow encode/decode of real
 frames. This slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11ag sealed: 14 checks appended
+
+Slice 11ag sealed append-only after P11-3831: 14 checks
+(P11-3832..P11-3845), parcel 11 total 3845, overall sealed
+total 14095. Encoder entropy and shell are sealed
+against the independent model in `oracle/models_11ag.py`;
+bytes are exact. Decoder orchestration and live-call
+proof stay declared out. Parcel 11 remains open.

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag sealed checks
 
-3831 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb).
+3845 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3983,3 +3983,22 @@ Total: 3831 (appended 14 after P11-3817)
 - P11-3829 malformed: mlow blob malformed rejection
 - P11-3830 zlib_load: mlow blob zlib cc load
 - P11-3831 zlib_reject: mlow blob zlib rejection and cap
+
+## Slice 11ag
+
+Total: 3845 (appended 14 after P11-3831)
+
+- P11-3832 encode: mlow encoder encode
+- P11-3833 encode_quiet: mlow encoder quiet
+- P11-3834 encode_loud: mlow encoder loud
+- P11-3835 encode_silent: mlow encoder silent
+- P11-3836 encode_second: mlow encoder second
+- P11-3837 encode_then_silent: mlow encoder then silent
+- P11-3838 encode_i16: mlow encoder i16
+- P11-3839 encode_i16_quiet: mlow encoder i16 quiet
+- P11-3840 encode_mid: mlow encoder mid
+- P11-3841 encode_neg: mlow encoder negative
+- P11-3842 encode_tiny: mlow encoder tiny
+- P11-3843 encode_third: mlow encoder third
+- P11-3844 encode_length: mlow encoder frame length
+- P11-3845 encode_reset: mlow encoder reset
