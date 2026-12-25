@@ -333,3 +333,8 @@ names it.
 - `mlow_decoder.blood` - RED/multiframe/TOC routing,
   active-frame decode chain, endpoint rollback, frame
   report.
+VoIP codec body, slice 11ai: LR pitch heap-window
+encode. Bit-exact real frames stay out; the sealed
+coverage names it.
+- `mlow_pitch_lr.blood` - p6!=0 gain/filter/weight
+  reads through the explicit heap window.

@@ -1100,3 +1100,24 @@ LR pitch heap window, bit-exact real frames.
 - Fixtures are computed by `oracle/seal_11ah.py` from
   `oracle/models_11ah.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ai
+
+14 checks appended (P11-3860..P11-3873); parcel 11 total
+3873. LR pitch heap-window encode.
+
+| Area | Coverage |
+|---|---|
+| LR pitch | C: gain/filter CDF rows and weights through the heap window, lag wire, predictor state. |
+
+## Out, declared
+
+Bit-exact real frames.
+
+## Divergences
+
+- Heap window is an explicit input at oracle addresses;
+  sealed bytes are exact against the independent model.
+- Fixtures are computed by `oracle/seal_11ai.py` from
+  `oracle/models_11ai.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
