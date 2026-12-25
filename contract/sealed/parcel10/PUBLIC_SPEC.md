@@ -1743,3 +1743,24 @@ transport dialing and signal-cache flushing. Real sockets, tasks,
 timers and storage I/O stay host-side; `node_io`, `app_state`,
 `device_registry`, `lid_pn`, `voip` and `messaging` are later
 slices.
+
+## Slice 10n: orchestration residues, HTTP pool/streaming, real SQLite
+
+Pure decision models of `src/client/node_io.rs`,
+`app_state.rs`, `lid_pn.rs`, `messaging.rs` and
+`extension_lifecycle.rs`: stanza classification, dispatch
+and ack gates, decrypt desync, stream-error table,
+collection set and global IQ classification, key-request
+scheduling, log redaction, LID-PN write policy and
+resolution, burst and waiter decisions, receipts tri-state,
+edit routing, connection scope and callback queue policy,
+with service effects and memory layers for the mapping
+store, stanza send and client lifecycle. HTTP pooling
+decisions mirror the oracle adapter (3 idle, 2 per host,
+15 s lazy expiry, dispatchable latch, resource report) and
+streaming download is GET-only with the shared body cap
+reading as EOF at the cap. A real `BackendIo.Sqlite` layer
+over the official Blood `pkg/bsqlite` carries the batch
+semantics transactionally on oracle-shaped tables. Sockets,
+tasks, timers, handler bodies, socket reuse and the full
+SQLite store stay host-side.

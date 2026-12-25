@@ -310,3 +310,27 @@ SQLite, socket, timer, task or file I/O is modeled.
 Slice 10m out, declared: real SQLite and every other real
 backend, client orchestration (slice 10l), real HTTP transport
 (slice 10k).
+
+## Slice 10n covered
+| Oracle file | Status |
+|---|---|
+| `src/client/node_io.rs` | P: stanza tag vocabulary, ping and connection-critical classification, message-handler reach, group-notification queue gate, inline-processing decision, dispatch route and generic-ack cancellation, transport-ack and nack gates, interceptor-claim settlement, frame routing, decrypt outcome with the five-failure desync streak, idle buffer gap, permit pools and suspension verdict, ack burst cap, outbound-teardown and deferred-ack admission, read-loop exit/error taxonomy, stream-error decision table, group-repair window, critical-collection plan constants, server-time offset. Read loop, sockets, tasks and handler bodies stay host-side. |
+| `src/client/app_state.rs` | P: collection set algebra over reservation ranks, refused-retryable projection, sync failure taxonomy with stale projection and processing-error routing, global IQ refusal classification with one-hour backoff cap, sync-still-owed, authoritative snapshot discard, unserved snapshot marking, key-request classification, peer finalization, dedup window, missing-key filtering, patch-send decision, sync query plan, dispatch outcome, log fingerprint/redaction/index shapes with the eight-part cap. Workers, IQs, timers and storage stay host-side; the fingerprint key is explicit. |
+| `src/client/lid_pn.rs` | P: learning-source write policy, stale-source timestamp, record decision with migration work, batch dedup last-LID-wins in input order, migration-pending clearing, warm-up pending classification and chunk bound, migration sweep completion, identity step and device range, learning error taxonomy, migration-mapping filter, encryption/DM-wire/recipient resolution, namespace swap, pair currency, shared identity, `LidPnStore` service effect with memory layer. Cache, locks, usync and migration workers stay host-side. |
+| `src/client/messaging.rs` | P: plain payload gate and packing, scoped-send and account-bound admission, send-scope capture, accepted point, burst plan and result alignment, burst gate, sent-node observation, unified-session decision, waiter registry (guarded insert, phash replace, generation-scoped removal, take), protocol receipt and server reaction plans, chatstate dispatch and mailbox bound, receipts-active tri-state, edit routing/creator/secret classification, stanza-send service effect with memory layer. Noise socket, sender task and encryption stay host-side. |
+| `src/client/extension_lifecycle.rs` | P: connection scope state machine with notification rules, construction activation/wait, install outcome taxonomy, scope registry begin/find/close, ready publication admission, callback queue pressure policy and shutdown compaction, callback timeout outcome, dropped-callback warning, `ClientLifecycle` service effect with memory layer. Handlers, tasks and timers stay host-side. |
+| `http_clients/ureq-client`, `wacore/src/net.rs` | P: pool bounds (3 idle, 2 per host, 16 KiB buffers, lazy 15 s expiry), Connection-close token rule, dispatchable latch, resource report, checkout/checkin decisions with close/truncation drops, streaming GET gate, cap-bounded streaming reader with EOF-at-cap, chunk plan, `HttpStream` service effect with memory layer. Socket reuse stays with the host transport; the sealed 10k live layer keeps one connection per request and `supports_streaming` false. |
+| `storages/sqlite-storage` | P+C: real `BackendIo.Sqlite` layer over official `pkg/bsqlite` (single official dependency, pinned in `package.lock`) carrying the 10m batch semantics transactionally on oracle-shaped identities/sessions/sender_keys/group_metadata tables with device-id scoping, oracle connection defaults as pragmas, table whitelist SQL shapes, engine-to-store error mapping with busy wording. Full multi-table store, migrations, reader pool and WAL management stay out. |
+Slice 10n divergences: host objects (sockets, tasks, timers,
+handlers, caches) are presence flags, ids and explicit
+millisecond inputs; the log fingerprint key is an explicit
+input where the oracle generates a process-local secret;
+missing-key filtering keeps request order where the oracle
+swap-removes; pool reuse order and expiry are decision
+models, not a socket pool; the streaming reader models
+EOF-at-cap over explicit reads; SQLite opens per operation
+with schema creation instead of pooled connections and
+migrations, and omits the device foreign key.
+Slice 10n out, declared: real sockets/tasks/timers for
+client orchestration, handler bodies, VoIP (parcel 11),
+the full SQLite store surface, proxies, HTTP/2.

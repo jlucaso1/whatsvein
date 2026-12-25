@@ -1,0 +1,708 @@
+namespace parcel10_core
+
+// Node I/O decision core: stanza classification, dispatch
+// routing, transport-ack and nack gates, decrypt desync
+// threshold, permit pools and read-loop exits. The read
+// loop, sockets, tasks and handler bodies stay host-side;
+// every decision the loop makes before handing a stanza to
+// a handler is modeled here over explicit inputs.
+
+pub const MESSAGE_LIVE_PERMITS: u64 = 64
+pub const MAX_CONSECUTIVE_DECRYPT_FAILURES: u64 = 5
+pub const IDLE_BUFFER_GAP_MS: u64 = 10000
+pub const PERMIT_WAIT_WARN_MS: u64 = 10000
+pub const MAX_ACK_BURST: u64 = 4
+pub const CRITICAL_SYNC_TIMEOUT_MS: u64 = 180000
+pub const KEY_SHARE_GRACE_MS: u64 = 10000
+
+// --- Stanza tag vocabulary ---
+
+@derive(Copy, Eq)
+pub enum StanzaTag {
+    Ack,
+    Call,
+    ChatState,
+    ErrorStanza,
+    Failure,
+    InfoBanner,
+    Iq,
+    Message,
+    Notification,
+    Presence,
+    Receipt,
+    Status,
+    StreamError,
+    Success,
+    XmlStreamEnd,
+}
+
+pub fn StanzaTag.wire(tag: StanzaTag) -> str {
+    match tag {
+        StanzaTag.Ack => "ack",
+        StanzaTag.Call => "call",
+        StanzaTag.ChatState => "chatstate",
+        StanzaTag.ErrorStanza => "error",
+        StanzaTag.Failure => "failure",
+        StanzaTag.InfoBanner => "ib",
+        StanzaTag.Iq => "iq",
+        StanzaTag.Message => "message",
+        StanzaTag.Notification => "notification",
+        StanzaTag.Presence => "presence",
+        StanzaTag.Receipt => "receipt",
+        StanzaTag.Status => "status",
+        StanzaTag.StreamError => "stream:error",
+        StanzaTag.Success => "success",
+        StanzaTag.XmlStreamEnd => "xmlstreamend",
+    }
+}
+
+pub fn stanza_tag_parse(wire: str) -> Option<StanzaTag> {
+    match wire {
+        "ack" => Option.Some(StanzaTag.Ack),
+        "call" => Option.Some(StanzaTag.Call),
+        "chatstate" => Option.Some(StanzaTag.ChatState),
+        "error" => Option.Some(StanzaTag.ErrorStanza),
+        "failure" => Option.Some(StanzaTag.Failure),
+        "ib" => Option.Some(StanzaTag.InfoBanner),
+        "iq" => Option.Some(StanzaTag.Iq),
+        "message" => Option.Some(StanzaTag.Message),
+        "notification" => Option.Some(StanzaTag.Notification),
+        "presence" => Option.Some(StanzaTag.Presence),
+        "receipt" => Option.Some(StanzaTag.Receipt),
+        "status" => Option.Some(StanzaTag.Status),
+        "stream:error" => Option.Some(StanzaTag.StreamError),
+        "success" => Option.Some(StanzaTag.Success),
+        "xmlstreamend" => Option.Some(StanzaTag.XmlStreamEnd),
+        _ => Option.None,
+    }
+}
+
+// The sender shape the gates read: newsletter and
+// status-broadcast senders take different ack paths.
+@derive(Copy, Eq)
+pub enum StanzaSender {
+    Other,
+    Newsletter,
+    StatusBroadcast,
+    Absent,
+}
+
+pub fn StanzaSender.code(sender: StanzaSender) -> str {
+    match sender {
+        StanzaSender.Other => "Other",
+        StanzaSender.Newsletter => "Newsletter",
+        StanzaSender.StatusBroadcast => "StatusBroadcast",
+        StanzaSender.Absent => "Absent",
+    }
+}
+
+// A server ping owes a pong: type absent or "get", with a
+// ping child or the ping xmlns. A result/error ping is a
+// response to our own ping and is never ponged.
+pub fn is_ping_request(
+    iq_type: Option<str>, has_ping_child: bool,
+    xmlns: Option<str>) -> bool {
+    let type_ok = match iq_type {
+        Option.None => true,
+        Option.Some(value) => value == "get",
+    }
+    let xmlns_ok = match xmlns {
+        Option.Some(value) => value == "urn:xmpp:ping",
+        Option.None => false,
+    }
+    type_ok && (has_ping_child || xmlns_ok)
+}
+
+// Stanzas carrying connection state an interceptor may not
+// claim: success/failure settle authentication, stream:error
+// drives shutdown, ack resolves send waiters, and a server
+// ping iq owes a pong.
+pub fn is_connection_critical(
+    tag: Option<StanzaTag>, ping_request: bool) -> bool {
+    match tag {
+        Option.Some(StanzaTag.Success) => true,
+        Option.Some(StanzaTag.Failure) => true,
+        Option.Some(StanzaTag.StreamError) => true,
+        Option.Some(StanzaTag.Ack) => true,
+        Option.Some(StanzaTag.Iq) => ping_request,
+        _ => false,
+    }
+}
+
+// Whether dispatch hands the stanza to the message handler,
+// which queues it in a chat lane: messages, and non-newsletter
+// status stanzas.
+pub fn reaches_message_handler(
+    tag: Option<StanzaTag>, sender: StanzaSender) -> bool {
+    match tag {
+        Option.Some(StanzaTag.Message) => true,
+        Option.Some(StanzaTag.Status) =>
+            sender != StanzaSender.Newsletter,
+        _ => false,
+    }
+}
+
+// A group notification queues behind the durability hook only
+// when the hook is installed, the type is w:gp2 and a sender
+// is present.
+pub fn queues_group_notification(
+    hook_installed: bool, tag: Option<StanzaTag>,
+    notification_type: Option<str>, has_from: bool) -> bool {
+    let type_ok = match notification_type {
+        Option.Some(value) => value == "w:gp2",
+        Option.None => false,
+    }
+    hook_installed
+        && tag == Option.Some(StanzaTag.Notification)
+        && type_ok && has_from
+}
+
+// --- Inline processing and dispatch routing ---
+
+pub struct InlineInputs {
+    pub sender: StanzaSender,
+    pub queues_group: bool,
+    pub synchronous_ack: bool,
+    pub raw_forwarding: bool,
+    pub receipt_handler: bool,
+    pub server_ack_handler: bool,
+}
+
+// Whether a decrypted node stays on the read loop instead of
+// moving to a spawned task. Acks and receipts qualify only
+// while nothing observes them.
+pub fn processes_inline(
+    tag: Option<StanzaTag>, inputs: InlineInputs) -> bool {
+    match tag {
+        Option.Some(StanzaTag.Success) => true,
+        Option.Some(StanzaTag.Failure) => true,
+        Option.Some(StanzaTag.StreamError) => true,
+        Option.Some(StanzaTag.Message) => true,
+        Option.Some(StanzaTag.InfoBanner) => true,
+        Option.Some(StanzaTag.Status) =>
+            inputs.sender != StanzaSender.Newsletter,
+        Option.Some(StanzaTag.Notification) => inputs.queues_group,
+        Option.Some(StanzaTag.Receipt) =>
+            !inputs.synchronous_ack && !inputs.raw_forwarding
+                && !inputs.receipt_handler,
+        Option.Some(StanzaTag.Ack) =>
+            !inputs.raw_forwarding && !inputs.server_ack_handler,
+        _ => false,
+    }
+}
+
+// The built-in handler dispatch selects. Fallback covers
+// tags with a router fallback handler; unhandled fallback
+// stanzas are nacked when addressable.
+pub fn dispatch_route(
+    tag: Option<StanzaTag>, sender: StanzaSender,
+    fallback_handled: bool) -> str {
+    match tag {
+        Option.Some(StanzaTag.Iq) => "Iq",
+        Option.Some(StanzaTag.Notification) => "Notification",
+        Option.Some(StanzaTag.Ack) => "Ack",
+        Option.Some(StanzaTag.Receipt) => "Receipt",
+        Option.Some(StanzaTag.Message) => "Message",
+        Option.Some(StanzaTag.Status) => {
+            if sender != StanzaSender.Newsletter {
+                "Message"
+            } else if fallback_handled {
+                "Fallback"
+            } else {
+                "Unhandled"
+            }
+        },
+        Option.Some(StanzaTag.Presence) => "Presence",
+        _ => {
+            if fallback_handled {
+                "Fallback"
+            } else {
+                "Unhandled"
+            }
+        },
+    }
+}
+
+// Dispatch cancels the generic deferred ack for status and
+// newsletter messages: the processing result owns the
+// response there.
+pub fn dispatch_cancels_generic_ack(
+    tag: Option<StanzaTag>, sender: StanzaSender) -> bool {
+    match tag {
+        Option.Some(StanzaTag.Message) =>
+            sender == StanzaSender.StatusBroadcast
+                || sender == StanzaSender.Newsletter,
+        Option.Some(StanzaTag.Status) =>
+            sender != StanzaSender.Newsletter,
+        _ => false,
+    }
+}
+
+// --- Ack and nack gates ---
+
+// Only newsletter/status messages get a generic transport
+// ack; DM/group messages draw a delivery receipt instead.
+// Receipt, notification and call stanzas always ack. Every
+// ack needs id and from to address it.
+pub fn should_ack_stanza(
+    tag: Option<StanzaTag>, sender: StanzaSender,
+    has_id: bool, has_from: bool) -> bool {
+    let needs_ack = match tag {
+        Option.Some(StanzaTag.Receipt) => true,
+        Option.Some(StanzaTag.Notification) => true,
+        Option.Some(StanzaTag.Call) => true,
+        Option.Some(StanzaTag.Message) =>
+            sender == StanzaSender.Newsletter
+                || sender == StanzaSender.StatusBroadcast,
+        Option.Some(StanzaTag.Status) =>
+            sender != StanzaSender.Newsletter,
+        _ => false,
+    }
+    needs_ack && has_id && has_from
+}
+
+// An unmodeled stanza is nacked only when id and from allow
+// addressing the reply.
+pub fn nack_unrecognized(has_id: bool, has_from: bool) -> bool {
+    has_id && has_from
+}
+
+// What an interceptor claim settles: the deferred ack where
+// the gate already owed one; an ack instead of a nack for an
+// unmodeled tag someone handled; nothing for a modeled tag
+// answered some other way (receipt, iq result).
+pub fn claim_ack_settlement(
+    deferred_ack: bool, modeled: bool,
+    has_id: bool, has_from: bool) -> str {
+    if deferred_ack {
+        "DeferredAck"
+    } else if !modeled && has_id && has_from {
+        "ClaimAck"
+    } else {
+        "None"
+    }
+}
+
+// Queued outbound work drops during expected teardown or
+// when the socket is gone, rather than racing disconnect.
+pub fn outbound_teardown_in_progress(
+    expected_disconnect: bool, socket_connected: bool) -> bool {
+    expected_disconnect || !socket_connected
+}
+
+// A deferred ack sends only when not cancelled, shutdown has
+// not fired, the group capture generation is still current
+// and a deferred ack was reserved.
+pub fn deferred_ack_admitted(
+    cancelled: bool, shutdown_fired: bool,
+    capture_generation: Option<u64>, current_generation: u64,
+    has_deferred_ack: bool) -> bool {
+    let generation_ok = match capture_generation {
+        Option.None => true,
+        Option.Some(generation) =>
+            generation == current_generation,
+    }
+    !cancelled && !shutdown_fired && generation_ok
+        && has_deferred_ack
+}
+
+// --- Frame routing and decrypt desync ---
+
+@derive(Copy, Eq)
+pub enum FrameRoute {
+    Streamed,
+    Inflated,
+    Untouched,
+}
+
+pub fn FrameRoute.code(route: FrameRoute) -> str {
+    match route {
+        FrameRoute.Streamed => "Streamed",
+        FrameRoute.Inflated => "Inflated",
+        FrameRoute.Untouched => "Untouched",
+    }
+}
+
+pub fn frame_route(
+    waiter_consumed: bool, compressed: bool) -> FrameRoute {
+    if waiter_consumed {
+        FrameRoute.Streamed
+    } else if compressed {
+        FrameRoute.Inflated
+    } else {
+        FrameRoute.Untouched
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DecryptOutcome {
+    Node,
+    Dropped,
+    Failed,
+}
+
+pub fn DecryptOutcome.code(outcome: DecryptOutcome) -> str {
+    match outcome {
+        DecryptOutcome.Node => "Node",
+        DecryptOutcome.Dropped => "Dropped",
+        DecryptOutcome.Failed => "Failed",
+    }
+}
+
+// Only an authenticated frame proves the stream alive; only
+// an unauthenticated one counts toward desync. The streak
+// resets on any authenticated frame and trips the recycle
+// threshold at five consecutive failures.
+pub struct DecryptStreak {
+    pub consecutive_failures: u64,
+}
+
+pub fn decrypt_streak_new() -> DecryptStreak {
+    DecryptStreak { consecutive_failures: 0 }
+}
+
+pub fn decrypt_streak_apply(
+    streak: DecryptStreak,
+    outcome: DecryptOutcome) -> (DecryptStreak, bool) {
+    match outcome {
+        DecryptOutcome.Failed => {
+            let failures = streak.consecutive_failures + 1
+            (DecryptStreak { consecutive_failures: failures },
+             failures >= MAX_CONSECUTIVE_DECRYPT_FAILURES)
+        },
+        _ => (decrypt_streak_new(), false),
+    }
+}
+
+// A ten-second gap separates bursts: the decoder takes the
+// after-idle feed path, and unauthenticated bytes never
+// stamp activity.
+pub fn feed_after_idle(
+    last_data_ms: Option<u64>, now_ms: u64) -> bool {
+    match last_data_ms {
+        Option.Some(last) =>
+            now_ms >= last && now_ms - last >= IDLE_BUFFER_GAP_MS,
+        Option.None => false,
+    }
+}
+
+// --- Permit pools ---
+
+@derive(Copy, Eq)
+pub enum PermitPoolKind {
+    Live,
+    Drain,
+}
+
+pub fn PermitPoolKind.code(kind: PermitPoolKind) -> str {
+    match kind {
+        PermitPoolKind.Live => "Live",
+        PermitPoolKind.Drain => "Drain",
+    }
+}
+
+pub struct PermitPool {
+    pub kind: PermitPoolKind,
+    pub permits: u64,
+    pub generation: u64,
+}
+
+pub fn permit_pool_live(generation: u64) -> PermitPool {
+    PermitPool {
+        kind: PermitPoolKind.Live,
+        permits: MESSAGE_LIVE_PERMITS,
+        generation,
+    }
+}
+
+pub fn permit_pool_drain(
+    generation: u64, offline_permits: u64) -> PermitPool {
+    PermitPool {
+        kind: PermitPoolKind.Drain,
+        permits: offline_permits,
+        generation,
+    }
+}
+
+// Installing a pool bumps the generation so readers see a
+// consistent (generation, pool) pair.
+pub fn permit_pool_install(
+    current: PermitPool, kind: PermitPoolKind,
+    offline_permits: u64) -> PermitPool {
+    match kind {
+        PermitPoolKind.Live =>
+            permit_pool_live(current.generation + 1),
+        PermitPoolKind.Drain => permit_pool_drain(
+            current.generation + 1, offline_permits),
+    }
+}
+
+// Quiescence takes every permit of a drain pool and a single
+// permit of the live pool.
+pub fn permit_pool_quiescence_permits(pool: PermitPool) -> u64 {
+    match pool.kind {
+        PermitPoolKind.Drain => pool.permits,
+        PermitPoolKind.Live => 1,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PermitSuspension {
+    Resumed,
+    Reconnected,
+}
+
+pub fn PermitSuspension.code(
+    suspension: PermitSuspension) -> str {
+    match suspension {
+        PermitSuspension.Resumed => "Resumed",
+        PermitSuspension.Reconnected => "Reconnected",
+    }
+}
+
+// A suspended stanza resumes only on the same connection; a
+// replaced connection abandons remaining payloads unacked
+// so the server redelivers them.
+pub fn permit_suspension(
+    captured_generation: u64,
+    current_generation: u64) -> PermitSuspension {
+    if captured_generation == current_generation {
+        PermitSuspension.Resumed
+    } else {
+        PermitSuspension.Reconnected
+    }
+}
+
+// A permit wait warns once it crosses ten seconds.
+pub fn permit_wait_warns(waited_ms: u64) -> bool {
+    waited_ms >= PERMIT_WAIT_WARN_MS
+}
+
+// --- Read-loop exits and stream errors ---
+
+@derive(Copy, Eq)
+pub enum ReadLoopExit {
+    Expected,
+    ServerRecycle,
+}
+
+pub fn ReadLoopExit.code(exit: ReadLoopExit) -> str {
+    match exit {
+        ReadLoopExit.Expected => "Expected",
+        ReadLoopExit.ServerRecycle => "ServerRecycle",
+    }
+}
+
+pub enum ReadLoopError {
+    NotStarted(str),
+    Transport(str),
+    ChannelClosed,
+    DecryptDesync(u64),
+}
+
+pub fn ReadLoopError.code(error: ReadLoopError) -> str {
+    match error {
+        ReadLoopError.NotStarted(detail) =>
+            "NotStarted:${detail}",
+        ReadLoopError.Transport(reason) =>
+            "Transport:${reason}",
+        ReadLoopError.ChannelClosed => "ChannelClosed",
+        ReadLoopError.DecryptDesync(count) =>
+            "DecryptDesync:${count}",
+    }
+}
+
+pub fn ReadLoopError.message(error: ReadLoopError) -> str {
+    match error {
+        ReadLoopError.NotStarted(detail) =>
+            "cannot start message loop: ${detail}",
+        ReadLoopError.Transport(reason) =>
+            "transport disconnected: ${reason}",
+        ReadLoopError.ChannelClosed =>
+            "transport event channel closed",
+        ReadLoopError.DecryptDesync(count) =>
+            "${count} consecutive frames failed AEAD decryption; read counter desynced",
+    }
+}
+
+// Failures carrying no disconnect reason surface Unknown.
+pub fn read_loop_error_reason(error: ReadLoopError) -> str {
+    match error {
+        ReadLoopError.Transport(reason) => reason.clone(),
+        _ => "Unknown",
+    }
+}
+
+// The stream-error decision table: conflict first, then the
+// code classes. `penalty` is the reconnect penalty factor
+// (429 only); `terminal` records a protocol terminal reason;
+// `event` names the dispatched event class.
+pub struct StreamErrorDecision {
+    pub disconnect: bool,
+    pub expected: bool,
+    pub stop_reconnect: bool,
+    pub invalidate_auth: bool,
+    pub unexpected_close: bool,
+    pub penalty: u64,
+    pub terminal: str,
+    pub event: str,
+}
+
+pub fn stream_error_decision(
+    code: str, conflict_type: str,
+    has_xml_not_well_formed: bool,
+    has_ack_child: bool) -> StreamErrorDecision {
+    let base = StreamErrorDecision {
+        disconnect: false, expected: false,
+        stop_reconnect: false, invalidate_auth: false,
+        unexpected_close: false, penalty: 0,
+        terminal: "none", event: "StreamError",
+    }
+    if !conflict_type.is_empty() {
+        let out = base.clone()
+        out.disconnect = true
+        out.expected = true
+        out.stop_reconnect = true
+        out.invalidate_auth = true
+        out.terminal = match conflict_type {
+            "replaced" => "Conflict:Replaced",
+            "device_removed" => "Conflict:DeviceRemoved",
+            _ => "Conflict:Unknown",
+        }
+        out.event = if conflict_type == "replaced" {
+            "StreamReplaced"
+        } else {
+            "LoggedOut"
+        }
+        return out
+    }
+    match code {
+        "515" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.expected = true
+            out.invalidate_auth = true
+            out.event = "none"
+            out
+        },
+        "516" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.expected = true
+            out.stop_reconnect = true
+            out.invalidate_auth = true
+            out.terminal = "StreamErrorCode:516"
+            out.event = "LoggedOut"
+            out
+        },
+        "401" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.expected = true
+            out.stop_reconnect = true
+            out.invalidate_auth = true
+            out.terminal = "StreamErrorCode:401"
+            out.event = "LoggedOut"
+            out
+        },
+        "409" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.expected = true
+            out.stop_reconnect = true
+            out.invalidate_auth = true
+            out.terminal = "StreamErrorCode:409"
+            out.event = "StreamReplaced"
+            out
+        },
+        "429" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.invalidate_auth = true
+            out.unexpected_close = true
+            out.penalty = 5
+            out
+        },
+        "503" => {
+            let out = base.clone()
+            out.disconnect = true
+            out.invalidate_auth = true
+            out.unexpected_close = true
+            out.event = "none"
+            out
+        },
+        _ => {
+            let numeric: Option<u64> = try {
+                Option.Some(std.num.parse_u64(code.clone())?)
+            } catch {
+                _ => Option.None
+            }
+            let server_error = match numeric {
+                Option.Some(value) => value >= 500 && value < 600,
+                Option.None => false,
+            }
+            if server_error || has_xml_not_well_formed {
+                let out = base.clone()
+                out.disconnect = true
+                out.invalidate_auth = true
+                out.unexpected_close = true
+                out
+            } else if has_ack_child {
+                let out = base.clone()
+                out.event = "StreamError:ack-owed"
+                out
+            } else {
+                base
+            }
+        },
+    }
+}
+
+pub fn stream_error_summary(
+    decision: StreamErrorDecision) -> str {
+    "disconnect=${decision.disconnect};expected=${decision.expected};stop=${decision.stop_reconnect};invalidate=${decision.invalidate_auth};unexpected=${decision.unexpected_close};penalty=${decision.penalty};terminal=${decision.terminal};event=${decision.event}"
+}
+
+// --- Misc windows and plans ---
+
+// Group repair window: a non-positive or unparseable minute
+// count defaults to five minutes; remaining time saturates
+// at zero.
+pub fn group_repair_time_left_ms(
+    ack_at_ms: u64, now_ms: u64, minutes: i64) -> u64 {
+    let effective = if minutes > 0 {
+        minutes.to_u64()
+    } else {
+        5
+    }
+    let deadline = ack_at_ms + effective * 60000
+    if deadline > now_ms {
+        deadline - now_ms
+    } else {
+        0
+    }
+}
+
+// Critical collections awaited before Connected on a fresh
+// pairing, under one 180 s deadline with a 10 s key-share
+// grace inside it.
+pub fn critical_collections() -> Vec<WAPatchName> {
+    [WAPatchName.CriticalBlock,
+     WAPatchName.CriticalUnblockLow]
+}
+
+// Server-time offset from a success stanza timestamp: the
+// offset is server minus local wall seconds.
+pub fn server_time_offset_secs(
+    server_secs: i64, local_secs: i64) -> i64 {
+    server_secs - local_secs
+}
+
+// Ack bursts take at most four queued acks per send burst.
+pub fn ack_burst_take(queued: u64) -> u64 {
+    if queued > MAX_ACK_BURST {
+        MAX_ACK_BURST
+    } else {
+        queued
+    }
+}

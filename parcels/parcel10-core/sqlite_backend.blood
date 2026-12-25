@@ -1,0 +1,345 @@
+namespace parcel10_core
+
+// Real SQLite backend over the official Blood pkg/bsqlite
+// package: the BackendIo batch semantics of slice 10m on
+// oracle-shaped tables, transactionally. Connection
+// defaults mirror the oracle store config (busy timeout
+// 30 s, synchronous NORMAL, 512 KiB page cache, foreign
+// keys on, one writer and one reader). The full multi-table
+// store, migrations and reader pool stay out; this layer
+// carries identities, sessions, sender_keys and
+// group_metadata for one device id.
+
+pub const SQLITE_BUSY_TIMEOUT_MS: u64 = 30000
+pub const SQLITE_CACHE_SIZE_KIB: u64 = 512
+pub const SQLITE_POOL_SIZE: u64 = 1
+pub const SQLITE_READ_POOL_SIZE: u64 = 1
+pub const SQLITE_DEFAULT_DEVICE_ID: i64 = 1
+
+@derive(Copy, Eq)
+pub enum SqliteSynchronous {
+    Off,
+    Normal,
+    Full,
+}
+
+pub fn SqliteSynchronous.pragma(
+    level: SqliteSynchronous) -> str {
+    match level {
+        SqliteSynchronous.Off => "OFF",
+        SqliteSynchronous.Normal => "NORMAL",
+        SqliteSynchronous.Full => "FULL",
+    }
+}
+
+pub struct SqliteConfig {
+    pub path: str,
+    pub device_id: i64,
+    pub busy_timeout_ms: u64,
+    pub cache_size_kib: u64,
+    pub synchronous: SqliteSynchronous,
+}
+
+pub fn sqlite_config_default(path: str) -> SqliteConfig {
+    SqliteConfig {
+        path: path.clone(),
+        device_id: SQLITE_DEFAULT_DEVICE_ID,
+        busy_timeout_ms: SQLITE_BUSY_TIMEOUT_MS,
+        cache_size_kib: SQLITE_CACHE_SIZE_KIB,
+        synchronous: SqliteSynchronous.Normal,
+    }
+}
+
+// Per-connection pragmas in oracle order: foreign keys,
+// busy timeout, synchronous, page cache (negative KiB).
+pub fn sqlite_pragma_statements(
+    config: SqliteConfig) -> Vec<str> {
+    [
+        "PRAGMA foreign_keys = ON",
+        "PRAGMA busy_timeout = ${config.busy_timeout_ms}",
+        "PRAGMA synchronous = ${config.synchronous.pragma()}",
+        "PRAGMA cache_size = -${config.cache_size_kib}",
+    ]
+}
+
+// Oracle-shaped DDL for the batch tables. device_id scopes
+// every row to one account, defaulting to 1.
+pub fn sqlite_schema_statements() -> Vec<str> {
+    [
+        "CREATE TABLE IF NOT EXISTS identities (address TEXT NOT NULL, key BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (address, device_id))",
+        "CREATE TABLE IF NOT EXISTS sessions (address TEXT NOT NULL, record BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (address, device_id))",
+        "CREATE TABLE IF NOT EXISTS sender_keys (address TEXT NOT NULL, record BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (address, device_id))",
+        "CREATE TABLE IF NOT EXISTS group_metadata (group_jid TEXT NOT NULL, info BLOB NOT NULL, device_id INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), PRIMARY KEY (group_jid, device_id))",
+    ]
+}
+
+// Table whitelist: model table name to (table, key column,
+// value column). Anything else refuses before SQL is built.
+pub fn sqlite_table_shape(table: str) -> Option<(str, str, str)> {
+    match table {
+        "identities" =>
+            Option.Some(("identities", "address", "key")),
+        "sessions" =>
+            Option.Some(("sessions", "address", "record")),
+        "sender_keys" =>
+            Option.Some(("sender_keys", "address", "record")),
+        "group_metadata" => Option.Some(
+            ("group_metadata", "group_jid", "info")),
+        _ => Option.None,
+    }
+}
+
+pub fn sqlite_put_sql(table: str) -> Option<str> {
+    match sqlite_table_shape(table.clone()) {
+        Option.Some(shape) => Option.Some(
+            "INSERT INTO ${shape.0} (${shape.1}, ${shape.2}, device_id) VALUES (?, ?, ?) ON CONFLICT(${shape.1}, device_id) DO UPDATE SET ${shape.2} = excluded.${shape.2}"),
+        Option.None => Option.None,
+    }
+}
+
+pub fn sqlite_delete_sql(table: str) -> Option<str> {
+    match sqlite_table_shape(table.clone()) {
+        Option.Some(shape) => Option.Some(
+            "DELETE FROM ${shape.0} WHERE ${shape.1} = ? AND device_id = ?"),
+        Option.None => Option.None,
+    }
+}
+
+pub fn sqlite_get_sql(table: str) -> Option<str> {
+    match sqlite_table_shape(table.clone()) {
+        Option.Some(shape) => Option.Some(
+            "SELECT ${shape.2} FROM ${shape.0} WHERE ${shape.1} = ? AND device_id = ?"),
+        Option.None => Option.None,
+    }
+}
+
+// Engine errors map onto the store taxonomy; busy keeps the
+// contention wording the busy-chain rule reads.
+pub fn sqlite_store_error(
+    error: bsqlite.Error) -> StoreError {
+    match error {
+        bsqlite.Error.Busy => StoreError.Database(
+            "database is locked (busy)"),
+        bsqlite.Error.Constraint => StoreError.Database(
+            "constraint violation"),
+        bsqlite.Error.Corrupt => StoreError.Database(
+            "database disk image is malformed"),
+        bsqlite.Error.Io => StoreError.Io("sqlite io error"),
+        _ => StoreError.Database(
+            "sqlite error: ${bsqlite.error_text(error)}"),
+    }
+}
+
+priv fn sqlite_open(
+    config: SqliteConfig) -> bsqlite.Database
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(config.path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for statement in sqlite_pragma_statements(config.clone()) {
+        if failure.is_none() {
+            failure = try {
+                db.exec(statement.clone())?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_store_error(e))
+            }
+        }
+    }
+    for statement in sqlite_schema_statements() {
+        if failure.is_none() {
+            failure = try {
+                db.exec(statement.clone())?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_store_error(e))
+            }
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            bsqlite.Database.close(move db)
+            fail error
+        },
+        Option.None => move db,
+    }
+}
+
+// One batch write in a single transaction: all or nothing,
+// duplicate keys last-wins by upsert order.
+priv fn sqlite_put_batch(
+    config: SqliteConfig, table: str,
+    items: Vec<(str, Vec<u8>)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let sql = match sqlite_put_sql(table.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for item in items {
+        if failure.is_none() {
+            failure = try {
+                let _ = db.exec_params(sql.clone(), [
+                    bsqlite.OwnedVal.text(item.0.clone()),
+                    bsqlite.OwnedVal.blob(item.1.clone()),
+                    bsqlite.OwnedVal.Int(config.device_id),
+                ])?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_store_error(e))
+            }
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+
+priv fn sqlite_delete_batch(
+    config: SqliteConfig, table: str, keys: Vec<str>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let sql = match sqlite_delete_sql(table.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for key in keys {
+        if failure.is_none() {
+            failure = try {
+                let _ = db.exec_params(sql.clone(), [
+                    bsqlite.OwnedVal.text(key.clone()),
+                    bsqlite.OwnedVal.Int(config.device_id),
+                ])?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_store_error(e))
+            }
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+
+// Present-only loads in request order, like the model.
+priv fn sqlite_get_batch(
+    config: SqliteConfig, table: str,
+    keys: Vec<str>) -> Vec<(str, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let sql = match sqlite_get_sql(table.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<(str, Vec<u8>)> = []
+    for key in keys {
+        let rows = try {
+            db.query_params(sql.clone(), [
+                bsqlite.OwnedVal.text(key.clone()),
+                bsqlite.OwnedVal.Int(config.device_id),
+            ])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if rows.len() > 0 {
+            match rows.cell(0, 0) {
+                Option.Some(value) => {
+                    match value.as_blob() {
+                        Option.Some(bytes) => {
+                            let owned: Vec<u8> = []
+                            for i in 0..bytes.len {
+                                owned.push(bytes[i])
+                            }
+                            out.push((key.clone(), owned.clone()))
+                        },
+                        Option.None => {},
+                    }
+                },
+                Option.None => {},
+            }
+        }
+    }
+    out.clone()
+}
+
+// The real backend layer. Each operation opens the file,
+// applies pragmas and schema, and closes; durability is the
+// file's, so a reopened layer reads what a prior one wrote.
+pub layer BackendIo.Sqlite(
+    move config: SqliteConfig,
+): BackendIo needs { std.sys.Fs } {
+    fn put_batch(table: str, items: Vec<(str, Vec<u8>)>)
+        fails { StoreError } {
+        sqlite_put_batch(config.clone(), table, items)?
+    }
+
+    fn delete_batch(table: str, keys: Vec<str>)
+        fails { StoreError } {
+        sqlite_delete_batch(config.clone(), table, keys)?
+    }
+
+    fn get_batch(table: str, keys: Vec<str>)
+        -> Vec<(str, Vec<u8>)> fails { StoreError } {
+        sqlite_get_batch(config.clone(), table, keys)?
+    }
+}
+
+// Direct roundtrip helper for hosts without the effect:
+// write a batch, read it back from the same file.
+pub fn sqlite_backend_roundtrip(
+    config: SqliteConfig, table: str,
+    items: Vec<(str, Vec<u8>)>, keys: Vec<str>)
+    -> Vec<(str, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_put_batch(config.clone(), table.clone(), items)?
+    sqlite_get_batch(config.clone(), table.clone(), keys)?
+}
