@@ -2736,8 +2736,8 @@ orchestration, blob load and live-call proof stay
 declared out. Parcel 11 remains open.
 ## 2026-12-25 Parcel 11 slice 11ac declared: MLow analysis shapes and leaf helpers
 
-Slice 11ac appends to parcel 11 after the 11ab seal (3761
-checks, P11-0001..P11-3761), against oracle pin
+Slice 11ac appends to parcel 11 after the 11ac seal (3775
+checks, P11-0001..P11-3775), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, zero dependencies, std only, every
 file under 800 lines. Scope is the first tier of
@@ -2878,3 +2878,29 @@ total 14067. Analysis entry points (completing
 in `oracle/models_11af.py`; indices, counts and symbols
 are exact. Orchestration, blob load and live-call proof
 stay declared out. Parcel 11 remains open.
+## 2026-12-25 Parcel 11 slice 11tb declared: MLow tables blob load
+
+Slice 11tb appends to parcel 11 after the 11ac seal (3775
+checks, P11-0001..P11-3775), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. The label is non-sequential so this
+front cannot collide with the analysis slices running in
+parallel; numbering is assigned at integration. Scope is
+`smpl_tables_blob.rs` plus the `tables.proto` wire shape:
+- Zlib inflate of the embedded blob under the oracle
+  4 MiB cap, through `std.compress.deflate`.
+- Protobuf wire reader: varint, length-delimited, 32-bit
+  and 64-bit fields, unknown-field skip, packed repeated
+  uint32/sint32/float, truncated and malformed rejection.
+- Decoders for `LsfSeed`, `PitchSeed`, `CcSeed` into the
+  sealed seed structs, and `HeapWindow` regions plus the
+  four table-base pointers.
+Packed f32 widens to f64 exactly; byte, integer and
+pointer fields are exact.
+
+Declared out, honestly: the embedded `.bin` payloads
+themselves (callers pass the compressed bytes), the
+JSON-dump generator, `analysis.rs`, decoder/encoder
+orchestration, and bit-exact MLow encode/decode of real
+frames. This slice does not close parcel 11.
