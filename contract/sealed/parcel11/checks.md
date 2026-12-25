@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j sealed checks
 
-3313 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i).
+3453 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3345,3 +3345,148 @@ Total: 3313 (appended 83 after P11-3230)
 - P11-3311 congestion: congestion avoidance partial bytes
 - P11-3312 congestion: congestion can send window
 - P11-3313 congestion: congestion duplicate sack no ack
+
+## Slice 11j
+
+Total: 3453 (appended 140 after P11-3313)
+
+- P11-3314 constants11j: mlow vad constants
+- P11-3315 sat16: sat16 0
+- P11-3316 sat16: sat16 1
+- P11-3317 sat16: sat16 -1
+- P11-3318 sat16: sat16 32767
+- P11-3319 sat16: sat16 32768
+- P11-3320 sat16: sat16 -32768
+- P11-3321 sat16: sat16 -32769
+- P11-3322 sat16: sat16 2147483647
+- P11-3323 sat16: sat16 -2147483648
+- P11-3324 smulwb: smulwb 65536 32767
+- P11-3325 smulww: smulww 65536 32767
+- P11-3326 smulbb: smulbb 65536 32767
+- P11-3327 smulwb: smulwb 65536 -32768
+- P11-3328 smulww: smulww 65536 -32768
+- P11-3329 smulbb: smulbb 65536 -32768
+- P11-3330 smulwb: smulwb 2147483647 32767
+- P11-3331 smulww: smulww 2147483647 32767
+- P11-3332 smulbb: smulbb 2147483647 32767
+- P11-3333 smulwb: smulwb -2147483648 -32768
+- P11-3334 smulww: smulww -2147483648 -32768
+- P11-3335 smulbb: smulbb -2147483648 -32768
+- P11-3336 smulwb: smulwb 123456789 9876
+- P11-3337 smulww: smulww 123456789 9876
+- P11-3338 smulbb: smulbb 123456789 9876
+- P11-3339 smulwb: smulwb -987654321 -12345
+- P11-3340 smulww: smulww -987654321 -12345
+- P11-3341 smulbb: smulbb -987654321 -12345
+- P11-3342 smulwb: smulwb 0 32767
+- P11-3343 smulww: smulww 0 32767
+- P11-3344 smulbb: smulbb 0 32767
+- P11-3345 smulwb: smulwb 100000 70000
+- P11-3346 smulww: smulww 100000 70000
+- P11-3347 smulbb: smulbb 100000 70000
+- P11-3348 smlabb: smlabb 10 300 400
+- P11-3349 smlawb: smlawb 10 300 400
+- P11-3350 smlabb: smlabb -5 -32768 32767
+- P11-3351 smlawb: smlawb -5 -32768 32767
+- P11-3352 smlabb: smlabb 2147483647 32767 32767
+- P11-3353 smlawb: smlawb 2147483647 32767 32767
+- P11-3354 smlabb: smlabb 0 123456 -789
+- P11-3355 smlawb: smlawb 0 123456 -789
+- P11-3356 smlabb: smlabb 1000000 -2000000 30000
+- P11-3357 smlawb: smlawb 1000000 -2000000 30000
+- P11-3358 add_pos_sat32: add pos sat32 0 0
+- P11-3359 add_pos_sat32: add pos sat32 2147483647 1
+- P11-3360 add_pos_sat32: add pos sat32 2000000000 200000000
+- P11-3361 add_pos_sat32: add pos sat32 1073741824 1073741823
+- P11-3362 add_pos_sat32: add pos sat32 5 7
+- P11-3363 clz32: clz32 0
+- P11-3364 clz_frac: clz frac 0
+- P11-3365 clz32: clz32 1
+- P11-3366 clz_frac: clz frac 1
+- P11-3367 clz32: clz32 2
+- P11-3368 clz_frac: clz frac 2
+- P11-3369 clz32: clz32 3
+- P11-3370 clz_frac: clz frac 3
+- P11-3371 clz32: clz32 255
+- P11-3372 clz_frac: clz frac 255
+- P11-3373 clz32: clz32 256
+- P11-3374 clz_frac: clz frac 256
+- P11-3375 clz32: clz32 65535
+- P11-3376 clz_frac: clz frac 65535
+- P11-3377 clz32: clz32 2147483647
+- P11-3378 clz_frac: clz frac 2147483647
+- P11-3379 clz32: clz32 -1
+- P11-3380 clz_frac: clz frac -1
+- P11-3381 clz32: clz32 -2147483648
+- P11-3382 clz_frac: clz frac -2147483648
+- P11-3383 clz32: clz32 305419896
+- P11-3384 clz_frac: clz frac 305419896
+- P11-3385 ror32: ror32 1 1
+- P11-3386 ror32: ror32 1 0
+- P11-3387 ror32: ror32 1 32
+- P11-3388 ror32: ror32 -2147483648 1
+- P11-3389 ror32: ror32 305419896 8
+- P11-3390 ror32: ror32 305419896 -8
+- P11-3391 ror32: ror32 -1 13
+- P11-3392 lin2log: lin2log 0
+- P11-3393 sqrt_approx: sqrt approx 0
+- P11-3394 lin2log: lin2log 1
+- P11-3395 sqrt_approx: sqrt approx 1
+- P11-3396 lin2log: lin2log 2
+- P11-3397 sqrt_approx: sqrt approx 2
+- P11-3398 lin2log: lin2log 127
+- P11-3399 sqrt_approx: sqrt approx 127
+- P11-3400 lin2log: lin2log 128
+- P11-3401 sqrt_approx: sqrt approx 128
+- P11-3402 lin2log: lin2log 255
+- P11-3403 sqrt_approx: sqrt approx 255
+- P11-3404 lin2log: lin2log 256
+- P11-3405 sqrt_approx: sqrt approx 256
+- P11-3406 lin2log: lin2log 1000
+- P11-3407 sqrt_approx: sqrt approx 1000
+- P11-3408 lin2log: lin2log 65536
+- P11-3409 sqrt_approx: sqrt approx 65536
+- P11-3410 lin2log: lin2log 1048576
+- P11-3411 sqrt_approx: sqrt approx 1048576
+- P11-3412 lin2log: lin2log 2147483647
+- P11-3413 sqrt_approx: sqrt approx 2147483647
+- P11-3414 lin2log: lin2log -1
+- P11-3415 sqrt_approx: sqrt approx -1
+- P11-3416 sigm_q15: sigm q15 -1000
+- P11-3417 sigm_q15: sigm q15 -192
+- P11-3418 sigm_q15: sigm q15 -191
+- P11-3419 sigm_q15: sigm q15 -160
+- P11-3420 sigm_q15: sigm q15 -128
+- P11-3421 sigm_q15: sigm q15 -96
+- P11-3422 sigm_q15: sigm q15 -64
+- P11-3423 sigm_q15: sigm q15 -32
+- P11-3424 sigm_q15: sigm q15 -1
+- P11-3425 sigm_q15: sigm q15 0
+- P11-3426 sigm_q15: sigm q15 1
+- P11-3427 sigm_q15: sigm q15 31
+- P11-3428 sigm_q15: sigm q15 32
+- P11-3429 sigm_q15: sigm q15 63
+- P11-3430 sigm_q15: sigm q15 64
+- P11-3431 sigm_q15: sigm q15 100
+- P11-3432 sigm_q15: sigm q15 128
+- P11-3433 sigm_q15: sigm q15 160
+- P11-3434 sigm_q15: sigm q15 191
+- P11-3435 sigm_q15: sigm q15 192
+- P11-3436 sigm_q15: sigm q15 1000
+- P11-3437 vad_new: vad initial state
+- P11-3438 vad_packets: vad silence 4 packets
+- P11-3439 vad_packets: vad quiet noise settles
+- P11-3440 vad_packets: vad loud onset after quiet
+- P11-3441 vad_packets: vad alternating loud then hangover silence
+- P11-3442 vad_packets: vad ramp packets
+- P11-3443 vad_packets: vad impulse packets
+- P11-3444 vad_packets: vad steps packets
+- P11-3445 vad_packets: vad lcg sustained adapts
+- P11-3446 vad_packets: vad mixed levels
+- P11-3447 vad_packets: vad framelen 80
+- P11-3448 vad_packets: vad framelen 160
+- P11-3449 vad_packets: vad tuning speed
+- P11-3450 vad_packets: vad tuning non binariness
+- P11-3451 vad_packets: vad tuning highpass sharpness
+- P11-3452 vad_packets: vad hangover zero
+- P11-3453 vad_packets: vad full scale alternating

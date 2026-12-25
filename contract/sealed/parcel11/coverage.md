@@ -359,3 +359,34 @@ these are support models named as such.
 - Fixtures are computed by `oracle/seal_11i.py` from
   `oracle/models_11i.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11j coverage (appended after P11-3313)
+
+140 checks appended (P11-3314..P11-3453); parcel 11 total
+3453. This continues the MLow body with `smpl_vad.rs`
+complete.
+
+| Area | Coverage |
+|---|---|
+| SILK fixed point | C: sat16, SMULWB/SMLAWB/SMULWW/SMULBB/SMLABB, ADD_POS_SAT32, CLZ32/ROR32/CLZ_FRAC, lin2log, SQRT_APPROX and sigm_Q15, exact at edge values. |
+| VAD (smpl_vad.rs) | C: initial state, 2-band allpass filterbank three times, ARMA highpass on the lowest band, per-band energies, noise-level tracking, SA_Q8 speech-activity probability, per-packet DTX hangover with coded_as_active_voice and speech_detected, tuning fields and framelen variants, over explicit state. SA_Q8 and final state are exact. |
+
+## Out, declared
+
+The rest of the MLow body (CELP excitation/synthesis, pitch
+estimation, perceptual model, LSF quantization/seeding,
+generated tables, analysis front end, harmonic postfilter)
+and bit-exact MLow encode/decode of real frames.
+
+## Divergences
+
+- State is an explicit value returned with each packet;
+  PCM rides in i64 where the oracle uses i16/i32, with i32
+  wrapping emulated. The probability is SA_Q8/256 in f64
+  where the oracle returns f32.
+- Fixtures are computed by `oracle/seal_11j.py` from
+  `oracle/models_11j.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
+  The model was cross-checked against the oracle testdata
+  ground truth (180 SA records and 110 routing packets,
+  zero mismatches) before sealing.

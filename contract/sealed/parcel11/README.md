@@ -119,3 +119,14 @@ retransmission. Live server/peer proof stays out; see
   `oracle/seal_11i.py` from `oracle/models_11i.py`.
 - `checks/run_11i.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through 11i.
+
+# Sealed contract parcel 11 slice 11j
+
+Append-only after P11-3313. MLow SILK voice activity
+detector: fixed-point SA_Q8, noise-level tracking,
+filterbank and DTX hangover. The rest of the MLow body
+stays out; see `coverage.md`.
+- `fixtures/voip11j.json` - appended cases computed by
+  `oracle/seal_11j.py` from `oracle/models_11j.py`.
+- `checks/run_11j.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through 11j.

@@ -161,3 +161,9 @@ names it.
 - `ice_gather.blood` - gathering, pacing, nomination, 487.
 - `sctp_congestion.blood` - cwnd, SACK, fast retransmit,
   RTO estimation, timeout collapse.
+
+VoIP codec body, slice 11j: MLow SILK voice activity
+detector. The rest of the MLow body stays out; the sealed
+coverage names it.
+- `mlow_vad.blood` - fixed-point primitives, filterbank,
+  noise tracking, SA_Q8 and DTX hangover.

@@ -1989,3 +1989,14 @@ excitation/synthesis, pitch estimation, perceptual model,
 LSF quantization/seeding, generated tables, analysis front
 end, harmonic postfilter) and bit-exact MLow encode/decode
 of real frames. This slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11j sealed: 140 checks appended
+
+Slice 11j sealed append-only after P11-3313: 140 checks
+(P11-3314..P11-3453), parcel 11 total 3453, overall sealed
+total 13677. The complete SILK VAD (`smpl_vad.rs`) is
+sealed exact against the independent model in
+`oracle/models_11j.py`, cross-checked against the oracle
+testdata ground truth before sealing. The rest of the MLow
+body and live-call proof stay declared out. Parcel 11
+remains open.
