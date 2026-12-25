@@ -1045,3 +1045,53 @@ open: real HTTP transport and client orchestration around these
 engines are later slices, with registry storage, the identity
 continuity journal and backend I/O host-side as declared in
 `contract/sealed/parcel10/coverage.md`.
+
+## 2026-12-24 Parcel 10 slice 10k declared: real HTTP transport
+
+Oracle pin: whatsapp-rust `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+Blood 0.0.22. Every source file stays under 800 lines. Slice 10k
+extends the parcel 10 sealed contract append-only after P10-2911
+and gives the existing `HttpClient` effect a real transport,
+following the oracle contract in `wacore/src/net.rs` and its
+bundled adapter in `http_clients/ureq-client/src/lib.rs`: GET and
+POST only for `execute`, POST only for `execute_upload` with an
+explicit `Content-Length` (never chunked), redirects never
+followed (`max_redirects(0)`; the 3xx response is returned),
+non-2xx statuses returned as responses rather than errors, a
+2 GiB default success-body cap, non-2xx bodies truncated at
+64 KiB best-effort so the status survives a failed or over-cap
+error body, a 10 s connection-establishment budget including
+TLS divided across resolved addresses, no global or read timeout
+by default, and timeout failures mapped to `HttpError.Timeout`
+with everything else in `HttpError.Adapter`.
+
+Transport choice, with evidence: `pkg/http` is the official HTTP
+package but carries 187 files and about 138k lines plus
+`Clock, Fs, Net, Process, Random, Scheduler` caps for a client
+and server surface this parcel does not need, so it is rejected.
+The wire layer is written here over Blood std (`std.sys.Net`,
+`std.sys.Dns`, `std.sys.Poll`, `std.sys.Clock`): URL parsing,
+request encoding, response head parsing, and content-length,
+chunked and close-delimited body framing as pure models, plus a
+live `HttpClient` layer driving them over non-blocking sockets
+with poll deadlines. TLS comes from the official `pkg/tls.io`
+(and its `pkg/tls` dependency, about 32k lines, caps `Fs, Net`),
+pinned by `parcels/parcel10-core/package.lock` at the Blood
+0.0.22 tag commit. A cold package cache needs `blood pkg fetch`
+before `blood check`, so CI and the verifier fetch first when a
+`package.lock` is present; that is a network fetch from the same
+GitHub release source CI already downloads the compiler from.
+Vendoring the TLS packages is rejected: it would copy about 32k
+lines into the tree against the size guard and freeze an
+early, unaudited TLS implementation without its provenance
+receipts. Blood TLS is early pre-alpha and unaudited; that risk
+is declared, and certificate verification uses the system trust
+store with no skip-verify option.
+
+Declared out: connection pooling and reuse (one connection per
+request, `connection: close`), streaming download bodies (the
+effect model has no streaming operation; upload streaming is
+real), gzip or other content decoding (the oracle adapter builds
+ureq without it), proxies, HTTP/2, client orchestration, and
+registry storage. Loopback tests cover the live plain-HTTP path;
+live HTTPS against a public endpoint is not part of CI.
