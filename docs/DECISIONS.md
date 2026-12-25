@@ -2869,3 +2869,12 @@ Declared out, honestly: decoder/encoder orchestration
 beyond analysis, the tables blob load, and bit-exact
 MLow encode/decode of real frames. This slice does not
 close parcel 11.
+## 2026-12-25 Parcel 11 slice 11af sealed: 14 checks appended
+
+Slice 11af sealed append-only after P11-3803: 14 checks
+(P11-3804..P11-3817), parcel 11 total 3817, overall sealed
+total 14067. Analysis entry points (completing
+`analysis.rs`) are sealed against the independent model
+in `oracle/models_11af.py`; indices, counts and symbols
+are exact. Orchestration, blob load and live-call proof
+stay declared out. Parcel 11 remains open.
