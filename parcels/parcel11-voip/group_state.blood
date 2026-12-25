@@ -1,0 +1,672 @@
+namespace parcel11_voip
+
+// Group call state transitions, slice 11c: snapshot
+// admission, rekey parking, waiting room, and participant
+// controls over the roster model in group_roster.blood.
+
+@derive(Copy, Eq)
+pub enum GroupStateApply {
+    Applied,
+    Stale,
+    UnknownCall,
+    IdentityMismatch,
+    InvalidSnapshot,
+}
+
+pub fn GroupStateApply.code(a: GroupStateApply) -> str {
+    match a {
+        GroupStateApply.Applied => "Applied",
+        GroupStateApply.Stale => "Stale",
+        GroupStateApply.UnknownCall => "UnknownCall",
+        GroupStateApply.IdentityMismatch => "IdentityMismatch",
+        GroupStateApply.InvalidSnapshot => "InvalidSnapshot",
+    }
+}
+
+pub struct GroupCallState {
+    pub call_id: str,
+    pub call_creator: str,
+    pub snapshot: Option<GroupSnapshot>,
+    pub waiting_room: Option<WaitingRoom>,
+    pub waiting_room_transaction: Option<u64>,
+    pub raised_hands: Vec<str>,
+    pub screen_shares: Vec<ScreenShareEntry>,
+    pub owed_rekey: bool,
+    pub rekey_claimed: Option<u64>,
+    pub deferred_rekey: Option<u64>,
+}
+
+pub fn group_call_state_new(
+    call_id: str, call_creator: str) -> GroupCallState {
+    GroupCallState {
+        call_id: call_id.clone(),
+        call_creator: call_creator.clone(),
+        snapshot: Option.None, waiting_room: Option.None,
+        waiting_room_transaction: Option.None,
+        raised_hands: [], screen_shares: [],
+        owed_rekey: false, rekey_claimed: Option.None,
+        deferred_rekey: Option.None,
+    }
+}
+
+pub struct GroupApplyOutcome {
+    pub state: GroupCallState,
+    pub result: GroupStateApply,
+}
+
+fn group_identity_matches(
+    state: GroupCallState, call_id: str, creator: str) -> bool {
+    state.call_id == call_id && state.call_creator == creator
+}
+
+fn relay_advances(
+    current: Option<GroupSnapshot>, update: GroupSnapshot)
+    -> bool {
+    match update.relay {
+        Option.None => false,
+        Option.Some(incoming) => match current {
+            Option.None => true,
+            Option.Some(held_snapshot) =>
+                match held_snapshot.relay {
+                    Option.None => true,
+                    Option.Some(held) =>
+                        match incoming.transaction_id {
+                            Option.None => false,
+                            Option.Some(next) =>
+                                match held.transaction_id {
+                                    Option.None => true,
+                                    Option.Some(prev) =>
+                                        next > prev,
+                                },
+                        },
+                },
+        },
+    }
+}
+
+// Fill missing PIDs of current from a same-transaction update:
+// exact device spellings first, then PN/LID aliases, never
+// handing out a PID twice. Returns the candidate and whether
+// any PID was added.
+pub struct PidFillOutcome {
+    pub snapshot: GroupSnapshot,
+    pub filled: bool,
+}
+
+pub fn fill_missing_pids(
+    current: GroupSnapshot, update: GroupSnapshot)
+    -> PidFillOutcome {
+    let held: Vec<u64> = []
+    for p in current.participants {
+        for d in p.devices {
+            match d.pid {
+                Option.Some(pid) => held.push(pid),
+                Option.None => {},
+            }
+        }
+    }
+    let out = current.clone()
+    let filled = false
+    for exact_pass in [true, false] {
+        for pi in 0..out.participants.len() {
+            if !group_participant_connected(
+                out.participants[pi]) {
+                continue
+            }
+            for di in 0..out.participants[pi].devices.len() {
+                let device = out.participants[pi].devices[di]
+                match device.pid {
+                    Option.Some(_) => continue,
+                    Option.None => {},
+                }
+                let offered = offered_pid(
+                    update, out.participants[pi], device,
+                    exact_pass)
+                match offered {
+                    Option.Some(pid) => {
+                        if !u64_in(held, pid) {
+                            held.push(pid)
+                            out.participants[pi].devices[di].pid =
+                                Option.Some(pid)
+                            filled = true
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    PidFillOutcome { snapshot: out, filled: filled }
+}
+
+fn offered_pid(
+    update: GroupSnapshot, participant: GroupParticipant,
+    device: GroupDevice, exact_pass: bool) -> Option<u64> {
+    for p in update.participants {
+        if !group_participant_connected(p) {
+            continue
+        }
+        for d in p.devices {
+            match d.pid {
+                Option.None => continue,
+                Option.Some(pid) => {
+                    if exact_pass {
+                        if d.jid == device.jid {
+                            return Option.Some(pid)
+                        }
+                    } else {
+                        let alias = mapped_group_device(
+                            participant.jid, participant.pn,
+                            device.jid)
+                        match alias {
+                            Option.Some(a) => {
+                                if a == d.jid {
+                                    return Option.Some(pid)
+                                }
+                            },
+                            Option.None => {},
+                        }
+                        let reverse = mapped_group_device(
+                            p.jid, p.pn, d.jid)
+                        match reverse {
+                            Option.Some(a) => {
+                                if a == device.jid {
+                                    return Option.Some(pid)
+                                }
+                            },
+                            Option.None => {},
+                        }
+                    }
+                },
+            }
+        }
+    }
+    Option.None
+}
+
+// Inherit known PIDs into a newer roster that omits them:
+// exact spellings win over mapped aliases.
+fn inherit_pids(
+    previous: GroupSnapshot, update: GroupSnapshot)
+    -> GroupSnapshot {
+    let out = update.clone()
+    for pi in 0..out.participants.len() {
+        if !group_participant_connected(out.participants[pi]) {
+            continue
+        }
+        for di in 0..out.participants[pi].devices.len() {
+            let device = out.participants[pi].devices[di]
+            match device.pid {
+                Option.Some(_) => continue,
+                Option.None => {},
+            }
+            let exact = known_pid(previous, device.jid)
+            match exact {
+                Option.Some(pid) => {
+                    out.participants[pi].devices[di].pid =
+                        Option.Some(pid)
+                },
+                Option.None => {
+                    let alias = mapped_group_device(
+                        out.participants[pi].jid,
+                        out.participants[pi].pn, device.jid)
+                    match alias {
+                        Option.Some(a) => {
+                            match known_pid(previous, a) {
+                                Option.Some(pid) => {
+                                    out.participants[pi]
+                                        .devices[di].pid =
+                                        Option.Some(pid)
+                                },
+                                Option.None => {
+                                    match alias_known_pid(
+                                        previous, device.jid) {
+                                        Option.Some(pid) => {
+                                            out.participants[pi]
+                                                .devices[di].pid =
+                                                Option.Some(pid)
+                                        },
+                                        Option.None => {},
+                                    }
+                                },
+                            }
+                        },
+                        Option.None => {
+                            match alias_known_pid(
+                                previous, device.jid) {
+                                Option.Some(pid) => {
+                                    out.participants[pi]
+                                        .devices[di].pid =
+                                        Option.Some(pid)
+                                },
+                                Option.None => {},
+                            }
+                        },
+                    }
+                },
+            }
+        }
+    }
+    out
+}
+
+fn known_pid(snapshot: GroupSnapshot, jid: str) -> Option<u64> {
+    for p in snapshot.participants {
+        for d in p.devices {
+            if d.jid == jid {
+                match d.pid {
+                    Option.Some(pid) => return Option.Some(pid),
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+fn alias_known_pid(
+    snapshot: GroupSnapshot, jid: str) -> Option<u64> {
+    for p in snapshot.participants {
+        for d in p.devices {
+            match d.pid {
+                Option.None => continue,
+                Option.Some(pid) => {
+                    match mapped_group_device(p.jid, p.pn, d.jid) {
+                        Option.Some(alias) => {
+                            if alias == jid {
+                                return Option.Some(pid)
+                            }
+                        },
+                        Option.None => {},
+                    }
+                },
+            }
+        }
+    }
+    Option.None
+}
+
+fn canonical_participant(
+    snapshot: GroupSnapshot, participant: str) -> Option<str> {
+    let target = jid_non_ad(participant)
+    for p in snapshot.participants {
+        if !group_participant_connected(p) {
+            continue
+        }
+        if jid_non_ad(p.jid) == target {
+            return Option.Some(jid_non_ad(p.jid))
+        }
+        match p.pn {
+            Option.Some(pn) => {
+                if jid_non_ad(pn) == target {
+                    return Option.Some(jid_non_ad(p.jid))
+                }
+            },
+            Option.None => {},
+        }
+    }
+    Option.None
+}
+
+pub fn group_apply_update(
+    state: GroupCallState, update: GroupSnapshot)
+    -> GroupApplyOutcome {
+    group_apply_snapshot(state, update, false)
+}
+
+pub fn group_apply_initial_offer_ack(
+    state: GroupCallState, update: GroupSnapshot)
+    -> GroupApplyOutcome {
+    group_apply_snapshot(state, update, true)
+}
+
+fn group_apply_snapshot(
+    state: GroupCallState, update_in: GroupSnapshot,
+    initial_ack: bool) -> GroupApplyOutcome {
+    let out = state.clone()
+    let update = update_in.clone()
+    if !group_identity_matches(
+        out, update.call_id, update.call_creator) {
+        return GroupApplyOutcome {
+            state: out,
+            result: GroupStateApply.IdentityMismatch }
+    }
+    match out.snapshot {
+        Option.Some(current) => {
+            match current.group_jid {
+                Option.Some(current_group) => {
+                    match update.group_jid {
+                        Option.Some(g) => {
+                            if g != current_group {
+                                return GroupApplyOutcome {
+                                    state: out,
+                                    result: GroupStateApply.IdentityMismatch }
+                            }
+                        },
+                        Option.None => {
+                            update.group_jid =
+                                Option.Some(current_group.clone())
+                        },
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    let has_snapshot = match out.snapshot {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+    let partial = initial_ack && !has_snapshot
+    if initial_ack && has_snapshot
+        && (update.transaction_id == 0
+            || update.connected_limit == 0) {
+        return GroupApplyOutcome {
+            state: out, result: GroupStateApply.Stale }
+    }
+    if !valid_group_snapshot(update, partial) {
+        return GroupApplyOutcome {
+            state: out,
+            result: GroupStateApply.InvalidSnapshot }
+    }
+    let advances = relay_advances(out.snapshot, update)
+    match out.snapshot {
+        Option.Some(current) => {
+            if update.transaction_id <= current.transaction_id {
+                let completes = false
+                if update.transaction_id
+                    == current.transaction_id {
+                    let candidate =
+                        fill_missing_pids(current, update)
+                    let candidate_partial =
+                        candidate.snapshot.transaction_id == 0
+                        || candidate.snapshot.connected_limit
+                            == 0
+                    if candidate.filled
+                        && valid_group_snapshot(
+                            candidate.snapshot,
+                            candidate_partial) {
+                        out.snapshot =
+                            Option.Some(candidate.snapshot)
+                        completes = true
+                    }
+                }
+                if advances {
+                    match out.snapshot {
+                        Option.Some(held_in) => {
+                            let held = held_in.clone()
+                            held.relay = update.relay
+                            out.snapshot = Option.Some(held)
+                        },
+                        Option.None => {},
+                    }
+                    return GroupApplyOutcome {
+                        state: out,
+                        result: GroupStateApply.Applied }
+                }
+                return GroupApplyOutcome {
+                    state: out,
+                    result: if completes {
+                        GroupStateApply.Applied
+                    } else {
+                        GroupStateApply.Stale
+                    } }
+            }
+            update = inherit_pids(current, update).clone()
+            if !advances {
+                update.relay = current.relay.clone()
+            }
+        },
+        Option.None => {},
+    }
+    if !valid_group_snapshot(update, partial) {
+        return GroupApplyOutcome {
+            state: state.clone(),
+            result: GroupStateApply.InvalidSnapshot }
+    }
+    let hands: Vec<str> = []
+    for hand in out.raised_hands {
+        match canonical_participant(update, hand) {
+            Option.Some(c) => {
+                if !str_in(hands, c) {
+                    hands.push(c)
+                }
+            },
+            Option.None => {},
+        }
+    }
+    out.raised_hands = hands
+    if update.media == "audio" {
+        out.screen_shares = []
+    } else {
+        let shares: Vec<ScreenShareEntry> = []
+        for share in out.screen_shares {
+            match canonical_participant(
+                update, share.participant) {
+                Option.Some(c) => {
+                    let kept = share.clone()
+                    kept.participant = c
+                    shares.push(kept)
+                },
+                Option.None => {},
+            }
+        }
+        out.screen_shares = shares
+    }
+    let owed = partial && update.rekey_requested
+        && update.transaction_id == 0
+    out.snapshot = Option.Some(update)
+    if owed {
+        out.owed_rekey = true
+    }
+    GroupApplyOutcome {
+        state: out, result: GroupStateApply.Applied }
+}
+
+pub struct GroupRekeyOutcome {
+    pub state: GroupCallState,
+    pub taken: bool,
+}
+
+pub fn group_take_owed_rekey(
+    state: GroupCallState) -> GroupRekeyOutcome {
+    let out = state.clone()
+    let taken = out.owed_rekey
+    out.owed_rekey = false
+    GroupRekeyOutcome { state: out, taken: taken }
+}
+
+pub fn group_defer_rekey(
+    state: GroupCallState, transaction_id: u64)
+    -> GroupCallState {
+    let out = state.clone()
+    out.deferred_rekey = Option.Some(transaction_id)
+    out
+}
+
+pub fn group_take_deferred_rekey(
+    state: GroupCallState, transaction_id: u64) -> GroupRekeyOutcome {
+    let out = state.clone()
+    match out.deferred_rekey {
+        Option.Some(parked) => {
+            if parked <= transaction_id {
+                out.deferred_rekey = Option.None
+                return GroupRekeyOutcome { state: out, taken: true }
+            }
+        },
+        Option.None => {},
+    }
+    GroupRekeyOutcome { state: out, taken: false }
+}
+
+// Claim at most once per transaction, never older than a
+// claimed one; claiming answers a parked older request.
+pub fn group_claim_rekey(
+    state: GroupCallState, transaction_id: u64) -> GroupRekeyOutcome {
+    let out = state.clone()
+    match out.rekey_claimed {
+        Option.Some(claimed) => {
+            if claimed >= transaction_id {
+                return GroupRekeyOutcome { state: out, taken: false }
+            }
+        },
+        Option.None => {},
+    }
+    out.rekey_claimed = Option.Some(transaction_id)
+    match out.deferred_rekey {
+        Option.Some(parked) => {
+            if parked <= transaction_id {
+                out.deferred_rekey = Option.None
+            }
+        },
+        Option.None => {},
+    }
+    GroupRekeyOutcome { state: out, taken: true }
+}
+
+pub fn group_apply_waiting_room(
+    state: GroupCallState, room: WaitingRoom)
+    -> GroupApplyOutcome {
+    let out = state.clone()
+    if !group_identity_matches(
+        out, room.call_id, room.call_creator) {
+        return GroupApplyOutcome {
+            state: out,
+            result: GroupStateApply.IdentityMismatch }
+    }
+    match out.waiting_room {
+        Option.Some(current) => {
+            if current.link_token != room.link_token
+                || current.media != room.media {
+                return GroupApplyOutcome {
+                    state: out,
+                    result: GroupStateApply.IdentityMismatch }
+            }
+        },
+        Option.None => {},
+    }
+    match out.waiting_room_transaction {
+        Option.Some(current_tx) => {
+            match room.transaction_id {
+                Option.Some(next) => {
+                    if next <= current_tx {
+                        return GroupApplyOutcome {
+                            state: out,
+                            result: GroupStateApply.Stale }
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    match room.transaction_id {
+        Option.Some(tx) => {
+            out.waiting_room_transaction = Option.Some(
+                match out.waiting_room_transaction {
+                    Option.Some(current) => {
+                        if current > tx { current } else { tx }
+                    },
+                    Option.None => tx,
+                })
+        },
+        Option.None => {},
+    }
+    out.waiting_room = Option.Some(room.clone())
+    GroupApplyOutcome {
+        state: out, result: GroupStateApply.Applied }
+}
+
+pub struct GroupBoolOutcome {
+    pub state: GroupCallState,
+    pub ok: bool,
+}
+
+pub fn group_set_waiting_room_enabled(
+    state: GroupCallState, enabled: bool) -> GroupBoolOutcome {
+    let out = state.clone()
+    match out.waiting_room {
+        Option.Some(room_in) => {
+            let room = room_in.clone()
+            room.enabled = enabled
+            out.waiting_room = Option.Some(room.clone())
+            GroupBoolOutcome { state: out, ok: true }
+        },
+        Option.None => GroupBoolOutcome { state: out, ok: false },
+    }
+}
+
+pub fn group_set_raised_hand(
+    state: GroupCallState, participant: str, raised: bool)
+    -> GroupCallState {
+    let out = state.clone()
+    let user = jid_non_ad(participant)
+    if raised {
+        if !str_in(out.raised_hands, user) {
+            out.raised_hands.push(user)
+        }
+    } else {
+        let kept: Vec<str> = []
+        for hand in out.raised_hands {
+            if hand != user {
+                kept.push(hand.clone())
+            }
+        }
+        out.raised_hands = kept
+    }
+    out
+}
+
+pub fn group_set_screen_share(
+    state: GroupCallState, participant: str,
+    share: ScreenShareEntry) -> GroupCallState {
+    let out = state.clone()
+    let user = jid_non_ad(participant)
+    let kept: Vec<ScreenShareEntry> = []
+    for existing in out.screen_shares {
+        if existing.participant != user {
+            kept.push(existing.clone())
+        }
+    }
+    if share.state != "Stopped" {
+        let entry = share.clone()
+        entry.participant = user
+        kept.push(entry)
+    }
+    out.screen_shares = kept
+    out
+}
+
+// Local device match: participant or PN alias owns the local
+// user, device suffixes agree, device belongs to participant.
+pub fn group_device_is_local(
+    participant: GroupParticipant, device: GroupDevice,
+    local_device: str) -> bool {
+    let owns = jid_same_user(participant.jid, local_device)
+        || match participant.pn {
+            Option.Some(pn) => jid_same_user(pn, local_device),
+            Option.None => false,
+        }
+    let suffix = match jid_device(device.jid) {
+        Option.Some(d) => d,
+        Option.None => 0,
+    }
+    let local_suffix = match jid_device(local_device) {
+        Option.Some(d) => d,
+        Option.None => 0,
+    }
+    let belongs = jid_same_user(device.jid, participant.jid)
+        || match participant.pn {
+            Option.Some(pn) => jid_same_user(device.jid, pn),
+            Option.None => false,
+        }
+    owns && suffix == local_suffix && belongs
+}
+
+pub fn call_link_media_wire(media: str) -> str {
+    match media {
+        "video" => "video",
+        _ => "audio",
+    }
+}

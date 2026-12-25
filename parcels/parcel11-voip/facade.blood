@@ -1,0 +1,782 @@
+namespace parcel11_voip
+
+// Client VoIP facade pure core, slice 11c: call error taxonomy,
+// builder state, start preflight decisions, negotiated audio
+// plan, capability blobs, answer signaling plan, and handle
+// guard decisions. Host, socket, timer and Signal work stay
+// behind effects or explicit inputs; stanza building is parcel 8.
+
+// --- CallError taxonomy (src/client/voip.rs) ---
+
+@derive(Eq)
+pub enum CallError {
+    Send(str),
+    EmptyCallId,
+    NotAnOffer,
+    MissingAudio,
+    AudioFormatNotOffered(u64),
+    EncodedAudioCodecNotNegotiated(str, str),
+    VideoNotOffered,
+    CallEndedDuringSetup,
+    Decrypt(str),
+    SignalProtocol(str),
+    Setup(str),
+    Connect(str),
+    Media(str),
+    VideoUpgradeExpired,
+    NoDevices,
+    MissingDeviceIdentity,
+    Response(str),
+    ResponseTimeout,
+}
+
+pub fn CallError.code(e: CallError) -> str {
+    match e {
+        CallError.Send(_) => "Send",
+        CallError.EmptyCallId => "EmptyCallId",
+        CallError.NotAnOffer => "NotAnOffer",
+        CallError.MissingAudio => "MissingAudio",
+        CallError.AudioFormatNotOffered(_) =>
+            "AudioFormatNotOffered",
+        CallError.EncodedAudioCodecNotNegotiated(_, _) =>
+            "EncodedAudioCodecNotNegotiated",
+        CallError.VideoNotOffered => "VideoNotOffered",
+        CallError.CallEndedDuringSetup =>
+            "CallEndedDuringSetup",
+        CallError.Decrypt(_) => "Decrypt",
+        CallError.SignalProtocol(_) => "SignalProtocol",
+        CallError.Setup(_) => "Setup",
+        CallError.Connect(_) => "Connect",
+        CallError.Media(_) => "Media",
+        CallError.VideoUpgradeExpired => "VideoUpgradeExpired",
+        CallError.NoDevices => "NoDevices",
+        CallError.MissingDeviceIdentity =>
+            "MissingDeviceIdentity",
+        CallError.Response(_) => "Response",
+        CallError.ResponseTimeout => "ResponseTimeout",
+    }
+}
+
+pub fn CallError.message(e: CallError) -> str {
+    match e {
+        CallError.Send(m) => m.clone(),
+        CallError.EmptyCallId => "call_id cannot be empty",
+        CallError.NotAnOffer => "not an incoming call offer",
+        CallError.MissingAudio =>
+            "accept() requires audio(...) or encoded_audio(...) before start()",
+        CallError.AudioFormatNotOffered(rate) =>
+            "incoming offer does not advertise the selected audio rate ${rate}",
+        CallError.EncodedAudioCodecNotNegotiated(c, s) =>
+            "encoded audio is fixed at ${c} but the peer's capability selects ${s}",
+        CallError.VideoNotOffered =>
+            "incoming offer did not advertise video; use start_video() after answering",
+        CallError.CallEndedDuringSetup =>
+            "call ended during answer setup",
+        CallError.Decrypt(m) => "callKey decrypt failed: ${m}",
+        CallError.SignalProtocol(m) =>
+            "Signal decrypt failed: ${m}",
+        CallError.Setup(m) => "call setup failed: ${m}",
+        CallError.Connect(m) => "relay connect failed: ${m}",
+        CallError.Media(m) => "media offer error: ${m}",
+        CallError.VideoUpgradeExpired =>
+            "video upgrade request is no longer current",
+        CallError.NoDevices => "peer has no resolvable devices",
+        CallError.MissingDeviceIdentity =>
+            "offer pkmsg requires <device-identity> (account is None)",
+        CallError.Response(m) =>
+            "call service response failed: ${m}",
+        CallError.ResponseTimeout =>
+            "call service request timed out",
+    }
+}
+
+pub fn disconnected_during_setup() -> str {
+    "connection dropped during call setup"
+}
+
+pub fn cancelled_start_reason() -> str {
+    "call_start_cancelled_remote_unconfirmed"
+}
+
+// --- Audio endpoints and builders ---
+
+@derive(Copy, Eq)
+pub enum AudioEndpointKind {
+    Pcm,
+    PcmOpus,
+    Encoded,
+}
+
+pub fn AudioEndpointKind.code(k: AudioEndpointKind) -> str {
+    match k {
+        AudioEndpointKind.Pcm => "Pcm",
+        AudioEndpointKind.PcmOpus => "PcmOpus",
+        AudioEndpointKind.Encoded => "Encoded",
+    }
+}
+
+// PCM is MLOW, PCM-Opus is standard Opus 16 kHz, encoded keeps
+// the caller's format. I/O is Pcm for the first two.
+pub fn audio_endpoint_format(
+    kind: AudioEndpointKind, encoded: AudioFormat) -> AudioFormat {
+    match kind {
+        AudioEndpointKind.Pcm => audio_format_mlow_16khz_60ms(),
+        AudioEndpointKind.PcmOpus =>
+            audio_format_opus_16khz_60ms(),
+        AudioEndpointKind.Encoded => encoded,
+    }
+}
+
+pub fn audio_endpoint_io(kind: AudioEndpointKind) -> AudioIo {
+    match kind {
+        AudioEndpointKind.Encoded => AudioIo.Encoded,
+        _ => AudioIo.Pcm,
+    }
+}
+
+pub fn audio_endpoint_signaling_rate(
+    kind: AudioEndpointKind, encoded: AudioFormat) -> u64 {
+    audio_endpoint_format(kind, encoded).signaling_rate
+}
+
+@derive(Copy, Eq)
+pub enum CallBuilderKind {
+    Accept,
+    Outgoing,
+    OutgoingGroup,
+    GroupBound,
+    CallLink,
+}
+
+pub fn CallBuilderKind.code(k: CallBuilderKind) -> str {
+    match k {
+        CallBuilderKind.Accept => "Accept",
+        CallBuilderKind.Outgoing => "Outgoing",
+        CallBuilderKind.OutgoingGroup => "OutgoingGroup",
+        CallBuilderKind.GroupBound => "GroupBound",
+        CallBuilderKind.CallLink => "CallLink",
+    }
+}
+
+// Builder state: audio/video endpoints are replaceable until
+// start consumes them. Only Accept carries local-only-on-cancel;
+// only OutgoingGroup carries an optional group binding.
+pub struct CallBuilder {
+    pub kind: CallBuilderKind,
+    pub audio: Option<AudioEndpointKind>,
+    pub encoded_format: AudioFormat,
+    pub has_video: bool,
+    pub video_stride: u64,
+    pub local_only_on_cancel: bool,
+    pub group_jid: Option<str>,
+    pub exclude_local_user: bool,
+    pub link_media: str,
+}
+
+pub fn call_builder_new(kind: CallBuilderKind) -> CallBuilder {
+    CallBuilder {
+        kind: kind, audio: Option.None,
+        encoded_format: audio_format_mlow_16khz_60ms(),
+        has_video: false, video_stride: 0,
+        local_only_on_cancel: false, group_jid: Option.None,
+        exclude_local_user: false, link_media: "audio",
+    }
+}
+
+pub fn call_builder_audio(
+    b: CallBuilder, kind: AudioEndpointKind) -> CallBuilder {
+    let out = b.clone()
+    out.audio = Option.Some(kind)
+    out
+}
+
+pub fn call_builder_encoded_audio(
+    b: CallBuilder, format: AudioFormat) -> CallBuilder {
+    let out = b.clone()
+    out.audio = Option.Some(AudioEndpointKind.Encoded)
+    out.encoded_format = format
+    out
+}
+
+pub fn call_builder_video(
+    b: CallBuilder, stride: u64) -> CallBuilder {
+    let out = b.clone()
+    out.has_video = true
+    out.video_stride = stride
+    out
+}
+
+pub fn call_builder_local_only_on_cancel(
+    b: CallBuilder) -> CallBuilder {
+    let out = b.clone()
+    if out.kind == CallBuilderKind.Accept {
+        out.local_only_on_cancel = true
+    }
+    out
+}
+
+pub fn call_builder_group(
+    b: CallBuilder, group_jid: str) -> CallBuilder {
+    let out = b.clone()
+    if out.kind == CallBuilderKind.OutgoingGroup {
+        out.group_jid = Option.Some(group_jid.clone())
+    }
+    out
+}
+
+pub fn call_builder_link_media(
+    b: CallBuilder, media: str) -> CallBuilder {
+    let out = b.clone()
+    if out.kind == CallBuilderKind.CallLink {
+        out.link_media = media.clone()
+    }
+    out
+}
+
+// Every builder's start refuses missing audio before any host
+// work. Returns the error code, or "" when audio is present.
+pub fn call_builder_start_audio_error(b: CallBuilder) -> str {
+    match b.audio {
+        Option.None => "MissingAudio",
+        Option.Some(_) => "",
+    }
+}
+
+pub fn video_timing_valid(has_video: bool, stride: u64) -> bool {
+    !has_video || stride != 0
+}
+
+// --- Start preflight decisions ---
+// Each returns "" to proceed or the CallError code (with the
+// media detail after a colon for Media/Setup/Response).
+
+pub fn direct_accept_preflight(
+    is_offer: bool, group_offer: bool, registry_group: bool,
+    call_id: str, has_video: bool, video_stride: u64,
+    offered_video: bool, audio_offered: bool,
+    has_media: bool) -> str {
+    if !is_offer {
+        return "NotAnOffer"
+    }
+    if !group_offer && registry_group {
+        return "CallEndedDuringSetup"
+    }
+    if group_offer {
+        return "Media:direct call control does not accept group offers"
+    }
+    if call_id == "" {
+        return "EmptyCallId"
+    }
+    if !video_timing_valid(has_video, video_stride) {
+        return "Media:video RTP timestamp stride must be non-zero"
+    }
+    if has_video && !offered_video {
+        return "VideoNotOffered"
+    }
+    if !audio_offered {
+        return "AudioFormatNotOffered"
+    }
+    if !has_media {
+        return "Media:offer carried no media block"
+    }
+    ""
+}
+
+pub fn group_accept_preflight(
+    is_offer: bool, call_id: str, has_video: bool,
+    video_stride: u64, offered_video: bool,
+    ringing_current: bool, needs_relay: bool,
+    has_media: bool) -> str {
+    if !is_offer {
+        return "NotAnOffer"
+    }
+    if call_id == "" {
+        return "EmptyCallId"
+    }
+    if !video_timing_valid(has_video, video_stride) {
+        return "Media:video RTP timestamp stride must be non-zero"
+    }
+    if has_video && !offered_video {
+        return "VideoNotOffered"
+    }
+    if !ringing_current {
+        return "CallEndedDuringSetup"
+    }
+    if !needs_relay && !has_media {
+        return "Media:offer carried no media block"
+    }
+    ""
+}
+
+// Direct spec assembly order: offer, own LID, media, enc for
+// this device, enc type, decrypt, unpad, decode, callKey, relay.
+pub fn direct_spec_preflight(
+    is_offer: bool, has_own_lid: bool, has_media: bool,
+    has_enc: bool, enc_type_known: bool, decrypt_ok: bool,
+    unpad_ok: bool, decode_ok: bool, has_call_key: bool,
+    has_relay: bool) -> str {
+    if !is_offer {
+        return "NotAnOffer"
+    }
+    if !has_own_lid {
+        return "Media:no own LID"
+    }
+    if !has_media {
+        return "Media:offer carried no media block"
+    }
+    if !has_enc {
+        return "Media:offer carried no callKey for this device"
+    }
+    if !enc_type_known {
+        return "Media:unknown enc type"
+    }
+    if !decrypt_ok {
+        return "Decrypt"
+    }
+    if !unpad_ok {
+        return "Decrypt"
+    }
+    if !decode_ok {
+        return "Decrypt"
+    }
+    if !has_call_key {
+        return "Media:offer carried no callKey"
+    }
+    if !has_relay {
+        return "Media:offer carried no <relay>"
+    }
+    ""
+}
+
+pub fn group_call_max_participants() -> u64 {
+    32
+}
+
+pub fn group_call_max_remote_participants() -> u64 {
+    31
+}
+
+pub fn group_call_min_remote_participants(
+    group_bound: bool) -> u64 {
+    if group_bound {
+        1
+    } else {
+        2
+    }
+}
+
+// Outgoing group roster bounds: candidate and resolved counts
+// cap at 31 remote; the final count must reach the minimum.
+pub fn group_roster_count_error(
+    group_bound: bool, count: u64) -> str {
+    if count > group_call_max_remote_participants() {
+        return "Setup:group roster size out of range"
+    }
+    if count < group_call_min_remote_participants(group_bound) {
+        return "Setup:group roster size out of range"
+    }
+    ""
+}
+
+pub fn group_bound_jid_error(
+    is_group_server: bool, user: str) -> str {
+    if !is_group_server || user == "" {
+        return "Setup:group-bound call requires a group JID"
+    }
+    ""
+}
+
+pub fn call_link_start_preflight(
+    signaling_rate: u64, has_video: bool, video_stride: u64,
+    link_media: str) -> str {
+    if signaling_rate != 16000 {
+        return "AudioFormatNotOffered"
+    }
+    if !video_timing_valid(has_video, video_stride) {
+        return "Media:video RTP timestamp stride must be non-zero"
+    }
+    if link_media == "video" && !has_video {
+        return "Media:video call link requires video source and sink"
+    }
+    if link_media == "audio" && has_video {
+        return "Media:audio call link cannot attach video endpoints"
+    }
+    ""
+}
+
+// Call-link admission loop: media opens on a relay snapshot
+// outside the waiting room; alone in Connecting waits for
+// others; otherwise the relay wait is bounded and times out.
+pub fn call_link_admission_decision(
+    phase: str, has_snapshot: bool, has_relay: bool,
+    alone: bool) -> str {
+    if !has_snapshot {
+        return "Wait"
+    }
+    if has_relay && phase != "WaitingRoom" {
+        return "Open"
+    }
+    if phase == "Connecting" && !alone {
+        return "WaitRelayBounded"
+    }
+    "Wait"
+}
+
+pub fn ensure_group_offer_media(
+    update_media: str, requested_video: bool) -> str {
+    let requested = if requested_video { "video" } else { "audio" }
+    if update_media == requested {
+        ""
+    } else {
+        "Response:group offer ack changed the requested media mode"
+    }
+}
+
+pub fn ensure_call_link_admitted(
+    creator_matches: bool, update_media: str,
+    requested_media: str) -> str {
+    if !creator_matches {
+        return "Response:call-link admitted snapshot changed call identity"
+    }
+    if update_media != requested_media {
+        return "Response:call-link admitted snapshot changed the requested media mode"
+    }
+    ""
+}
+
+// --- Device filtering for the offer ---
+
+pub fn drop_hosted_devices(
+    devices: Vec<str>, hosted: Vec<bool>) -> Vec<str> {
+    let kept: Vec<str> = []
+    for i in 0..devices.len() {
+        if i >= hosted.len() || !hosted[i] {
+            kept.push(devices[i].clone())
+        }
+    }
+    kept
+}
+
+pub struct DeviceFilterOutcome {
+    pub devices: Vec<str>,
+    pub error: str,
+}
+
+pub fn keep_non_pkmsg_devices(
+    devices: Vec<str>, would_pkmsg: Vec<bool>)
+    -> DeviceFilterOutcome {
+    let kept: Vec<str> = []
+    for i in 0..devices.len() {
+        if i < would_pkmsg.len() && !would_pkmsg[i] {
+            kept.push(devices[i].clone())
+        }
+    }
+    if kept.len() == 0 {
+        DeviceFilterOutcome {
+            devices: kept, error: "MissingDeviceIdentity" }
+    } else {
+        DeviceFilterOutcome { devices: kept, error: "" }
+    }
+}
+
+// --- Capability blobs ---
+
+pub fn capability_index_mlow_v1() -> u64 {
+    31
+}
+
+pub fn capability_offer() -> Vec<u64> {
+    [1, 5, 247, 9, 224, 187, 19]
+}
+
+pub fn capability_preaccept() -> Vec<u64> {
+    [1, 5, 247, 9, 224, 187, 7]
+}
+
+pub fn capability_video_offer() -> Vec<u64> {
+    [1, 5, 247, 9, 224, 187, 83]
+}
+
+pub fn capability_without_mlow(blob: Vec<u64>) -> Vec<u64> {
+    let out = blob.clone()
+    if out.len() > 5 {
+        out[5] = out[5] & 127
+    }
+    out
+}
+
+pub fn offer_capability(
+    video: bool, format: AudioFormat) -> Vec<u64> {
+    let standard =
+        format.rtp_profile == AudioRtpProfile.StandardOpus
+    let base = if video {
+        capability_video_offer()
+    } else {
+        capability_offer()
+    }
+    if standard {
+        capability_without_mlow(base)
+    } else {
+        base
+    }
+}
+
+// A video callee preaccepts with the audio offer blob; standard
+// Opus clears the MLOW bit in every form.
+pub fn answer_preaccept_capability(
+    video: bool, format: AudioFormat) -> Vec<u64> {
+    let standard =
+        format.rtp_profile == AudioRtpProfile.StandardOpus
+    let base = if video {
+        capability_offer()
+    } else {
+        capability_preaccept()
+    }
+    if standard {
+        capability_without_mlow(base)
+    } else {
+        base
+    }
+}
+
+// Accept capability: none for video, else the offer blob for
+// the selected profile. Empty means absent.
+pub fn answer_accept_capability(
+    video: bool, format: AudioFormat) -> Vec<u64> {
+    if video {
+        let empty: Vec<u64> = []
+        return empty
+    }
+    offer_capability(false, format)
+}
+
+@derive(Copy, Eq)
+pub enum CapabilityBit {
+    Set,
+    Clear,
+    Unknown,
+}
+
+pub fn CapabilityBit.code(b: CapabilityBit) -> str {
+    match b {
+        CapabilityBit.Set => "Set",
+        CapabilityBit.Clear => "Clear",
+        CapabilityBit.Unknown => "Unknown",
+    }
+}
+
+// Read one capability index. Missing version, version below 1,
+// a bad blob header, or a declared length past the content all
+// read Clear; only an absent node is Unknown (caller-supplied).
+pub fn capability_bit(
+    version: Option<u64>, blob: Vec<u64>, index: u64)
+    -> CapabilityBit {
+    match version {
+        Option.None => CapabilityBit.Clear,
+        Option.Some(v) => {
+            if v < 1 || blob.len() < 2 || blob[0] < 1
+                || blob[1] > blob.len() - 2 {
+                return CapabilityBit.Clear
+            }
+            let byte_at = 2 + index / 8
+            if byte_at >= blob.len() {
+                return CapabilityBit.Clear
+            }
+            if blob[byte_at] & (1 << (index % 8)) != 0 {
+                CapabilityBit.Set
+            } else {
+                CapabilityBit.Clear
+            }
+        },
+    }
+}
+
+pub fn mlow_after_peer_capability(
+    local_mlow: bool, peer: CapabilityBit) -> bool {
+    local_mlow && peer != CapabilityBit.Clear
+}
+
+// --- Negotiated audio plan ---
+
+pub struct NegotiatedAudioPlan {
+    pub engine_format: AudioFormat,
+    pub wire_format: AudioFormat,
+    pub engine_switch: Option<AudioCodec>,
+    pub error: str,
+}
+
+pub fn negotiated_audio_plan(
+    configured: AudioFormat, encoded_endpoint: bool,
+    selected: Option<AudioCodec>) -> NegotiatedAudioPlan {
+    let unchanged = NegotiatedAudioPlan {
+        engine_format: configured, wire_format: configured,
+        engine_switch: Option.None, error: "",
+    }
+    match selected {
+        Option.None => unchanged,
+        Option.Some(codec) => {
+            match audio_format_sibling_for(configured, codec) {
+                Option.None => unchanged,
+                Option.Some(format) => {
+                    if encoded_endpoint
+                        && configured.codec != codec {
+                        NegotiatedAudioPlan {
+                            engine_format: configured,
+                            wire_format: configured,
+                            engine_switch: Option.None,
+                            error: "EncodedAudioCodecNotNegotiated",
+                        }
+                    } else {
+                        NegotiatedAudioPlan {
+                            engine_format: if encoded_endpoint {
+                                configured
+                            } else {
+                                format
+                            },
+                            wire_format: format,
+                            engine_switch: if encoded_endpoint {
+                                Option.Some(codec)
+                            } else {
+                                Option.None
+                            },
+                            error: "",
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+// Peer codec selection from a 1:1 offer capability. Group
+// offers and formats outside the 16 kHz family select nothing.
+pub fn peer_selected_codec_from_offer(
+    is_group: bool, format: AudioFormat, peer: CapabilityBit)
+    -> Option<AudioCodec> {
+    if is_group {
+        return Option.None
+    }
+    let known = audio_format_eq(
+            format, audio_format_mlow_16khz_60ms())
+        || audio_format_eq(
+            format, audio_format_opus_16khz_60ms())
+        || audio_format_eq(
+            format, audio_format_opus_mlow_16khz_60ms())
+    if !known {
+        return Option.None
+    }
+    let local_mlow =
+        format.rtp_profile == AudioRtpProfile.Mlow
+    let effective = mlow_after_peer_capability(local_mlow, peer)
+    if effective == local_mlow {
+        Option.None
+    } else if effective {
+        Option.Some(AudioCodec.Mlow)
+    } else {
+        Option.Some(AudioCodec.Opus)
+    }
+}
+
+// Answer signaling plan: target is the call scope for group,
+// the peer for direct; metadata rides only video accepts;
+// voip settings only for standard Opus.
+pub struct AnswerSignalingPlan {
+    pub target_is_call_scope: bool,
+    pub audio_rate: u64,
+    pub preaccept_capability: Vec<u64>,
+    pub accept_capability: Vec<u64>,
+    pub has_voip_settings: bool,
+    pub voip_settings_48k: bool,
+    pub carries_metadata: bool,
+    pub error: str,
+}
+
+pub fn answer_signaling_plan(
+    is_offer: bool, format: AudioFormat, video: bool,
+    is_group: bool) -> AnswerSignalingPlan {
+    if !is_offer {
+        return AnswerSignalingPlan {
+            target_is_call_scope: false, audio_rate: 0,
+            preaccept_capability: [], accept_capability: [],
+            has_voip_settings: false, voip_settings_48k: false,
+            carries_metadata: false, error: "NotAnOffer",
+        }
+    }
+    let standard =
+        format.rtp_profile == AudioRtpProfile.StandardOpus
+    AnswerSignalingPlan {
+        target_is_call_scope: is_group,
+        audio_rate: format.signaling_rate,
+        preaccept_capability:
+            answer_preaccept_capability(video, format),
+        accept_capability:
+            answer_accept_capability(video, format),
+        has_voip_settings: standard,
+        voip_settings_48k: format.rtp_clock_rate == 48000,
+        carries_metadata: video,
+        error: "",
+    }
+}
+
+// Offered-audio gate: an empty offer list admits any rate;
+// otherwise an opus entry at the wire rate must be present
+// (codec name compared case-insensitively by the caller flag).
+pub fn offered_audio_admits(
+    offered_rates: Vec<u64>, offered_opus: Vec<bool>,
+    wire_rate: u64) -> bool {
+    if offered_rates.len() == 0 {
+        return true
+    }
+    for i in 0..offered_rates.len() {
+        if offered_rates[i] == wire_rate && i < offered_opus.len()
+            && offered_opus[i] {
+            return true
+        }
+    }
+    false
+}
+
+// --- Epoch fan-out claim decision ---
+
+pub struct EpochClaimDecision {
+    pub claim: bool,
+    pub defer: bool,
+    pub transaction_id: u64,
+}
+
+// The roster a group offer ack's rekey keys: none when not
+// requested or the current roster is transaction zero; a
+// retained epoch at or past the requested transaction
+// suppresses; incomplete PIDs defer instead of claiming.
+pub fn group_offer_epoch_decision(
+    rekey_requested: bool, ack_transaction: u64,
+    current_transaction: u64, retained_epoch: Option<u64>,
+    pids_complete: bool) -> EpochClaimDecision {
+    if !rekey_requested || current_transaction == 0 {
+        return EpochClaimDecision {
+            claim: false, defer: false, transaction_id: 0 }
+    }
+    let requested = if ack_transaction == 0 {
+        current_transaction
+    } else {
+        ack_transaction
+    }
+    match retained_epoch {
+        Option.Some(t) => {
+            if t >= requested {
+                return EpochClaimDecision {
+                    claim: false, defer: false,
+                    transaction_id: 0 }
+            }
+        },
+        Option.None => {},
+    }
+    if !pids_complete {
+        return EpochClaimDecision {
+            claim: false, defer: true,
+            transaction_id: current_transaction }
+    }
+    EpochClaimDecision {
+        claim: true, defer: false,
+        transaction_id: current_transaction }
+}
