@@ -1,0 +1,398 @@
+namespace parcel11_voip
+
+// MLow HP (harmonic/pitch) postfilter (slice 11k):
+// smpl_harmcomb.rs complete. De-emphasis AR1, ARMA2 pitch
+// comb keyed on the pitch lag, lag-change overlap-add with
+// the cos^2 down-ramp, companion pre-emphasis MA1, over
+// explicit state. Float paths ride in f64 where the oracle
+// uses f32.
+
+pub const SMPL_HP_FRAME_LEN: u64 = 320
+pub const SMPL_HP_LAG_CHANGE_THRESHOLD: f64 = 1.25
+
+pub struct SmplHpCoefs {
+    pub coef_ma: Vec<f64>,
+    pub coef_ar: Vec<f64>,
+}
+
+pub struct SmplHpPostfilterState {
+    pub state_lo_emph1: f64,
+    pub state_lo_emph2: f64,
+    pub state_hp: Vec<f64>,
+    pub lag_old: f64,
+    pub x_old: Vec<f64>,
+    pub coef_ma: Vec<f64>,
+    pub coef_ar: Vec<f64>,
+}
+
+pub fn smpl_hp_postfilter_default() -> SmplHpPostfilterState {
+    let x_old: Vec<f64> = []
+    for _i in 0..320 {
+        x_old.push(0.0)
+    }
+    SmplHpPostfilterState {
+        state_lo_emph1: 0.0,
+        state_lo_emph2: 0.0,
+        state_hp: [0.0, 0.0, 0.0, 0.0],
+        lag_old: -1.0,
+        x_old: x_old,
+        coef_ma: [0.0, 0.0, 0.0],
+        coef_ar: [0.0, 0.0, 0.0],
+    }
+}
+
+// Copy the persistent filter state out of src.
+pub fn smpl_hp_copy_state_from(
+    move dst: SmplHpPostfilterState,
+    src: SmplHpPostfilterState,
+) -> SmplHpPostfilterState {
+    dst.state_lo_emph1 = src.state_lo_emph1
+    dst.state_lo_emph2 = src.state_lo_emph2
+    dst.state_hp = src.state_hp.clone()
+    dst.lag_old = src.lag_old
+    dst.x_old = src.x_old.clone()
+    dst.coef_ma = src.coef_ma.clone()
+    dst.coef_ar = src.coef_ar.clone()
+    dst
+}
+
+// Small-angle cosine cos_approx(x) = 1 - 0.5*x^2.
+pub fn smpl_cos_approx(x: f64) -> f64 {
+    1.0 - 0.5 * x * x
+}
+
+pub struct SmplFiltOutcome {
+    pub out: Vec<f64>,
+    pub state: Vec<f64>,
+}
+
+// 3-tap FIR with carried 2-sample input history.
+pub fn smpl_pf_fir3(
+    input: Vec<f64>,
+    n: u64,
+    coef: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFiltOutcome {
+    let xm1 = state[0]
+    let xm2 = state[1]
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    for i in 0..n {
+        let p1 = if i >= 1 { input[i - 1] } else { xm1 }
+        let p2: f64 = 0.0
+        if i >= 2 {
+            p2 = input[i - 2]
+        } else if i == 1 {
+            p2 = xm1
+        } else {
+            p2 = xm2
+        }
+        out[i] = coef[0] * input[i] + coef[1] * p1 + coef[2] * p2
+    }
+    let st = state.clone()
+    if n >= 2 {
+        st[0] = input[n - 1]
+        st[1] = input[n - 2]
+    } else if n == 1 {
+        st[1] = xm1
+        st[0] = input[0]
+    }
+    SmplFiltOutcome { out: out, state: st }
+}
+
+// 2nd-order all-pole filter, 4-wide unrolled form.
+priv fn hp_filt_ar2(
+    input: Vec<f64>,
+    n: u64,
+    c1: f64,
+    c2: f64,
+    state: Vec<f64>,
+) -> SmplFiltOutcome {
+    let ytmp0 = state[1]
+    let ytmp1 = state[0]
+    let ar1 = -c1
+    let ar2 = -c2
+    let ar1_2 = ar1 * ar1
+    let ar1_3 = ar1 * ar1_2
+    let ar1_4 = ar1 * ar1_3
+    let imp1 = ar1
+    let imp2 = ar1_2 + ar2
+    let imp3 = ar1_3 + 2.0 * ar1 * ar2
+    let imp4 = ar1_4 + ar2 * ar2 + 3.0 * ar1_2 * ar2
+    let ymp1 = ar2
+    let ymp2 = ar2 * imp1
+    let ymp3 = ar2 * imp2
+    let ymp4 = ar2 * imp3
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    let nn: u64 = 0
+    while nn + 3 < n {
+        let x0 = input[nn]
+        let x1 = input[nn + 1]
+        let x2 = input[nn + 2]
+        let x3 = input[nn + 3]
+        out[nn + 2] = x2 + imp1 * x1 + imp2 * x0
+            + imp3 * ytmp1 + ymp3 * ytmp0
+        out[nn + 3] = x3 + imp1 * x2 + imp2 * x1 + imp3 * x0
+            + imp4 * ytmp1 + ymp4 * ytmp0
+        out[nn] = x0 + imp1 * ytmp1 + ymp1 * ytmp0
+        out[nn + 1] = x1 + imp1 * x0 + imp2 * ytmp1 + ymp2 * ytmp0
+        ytmp0 = out[nn + 2]
+        ytmp1 = out[nn + 3]
+        nn = nn + 4
+    }
+    while nn < n {
+        out[nn] = input[nn] + ar1 * ytmp1 + ar2 * ytmp0
+        ytmp0 = ytmp1
+        ytmp1 = out[nn]
+        nn = nn + 1
+    }
+    SmplFiltOutcome { out: out, state: [ytmp1, ytmp0] }
+}
+
+pub struct SmplFilt1Outcome {
+    pub out: Vec<f64>,
+    pub state: f64,
+}
+
+// AR1 leaky integrator, 5-wide unrolled form.
+priv fn hp_filt_ar1(
+    input: Vec<f64>,
+    n: u64,
+    c1: f64,
+    state: f64,
+) -> SmplFilt1Outcome {
+    let ar1 = -c1
+    let ar1_2 = ar1 * ar1
+    let ar1_3 = ar1 * ar1_2
+    let ar1_4 = ar1 * ar1_3
+    let ar1_5 = ar1 * ar1_4
+    let ytmp = state
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    let nn: u64 = 0
+    while nn + 4 < n {
+        let x0 = input[nn]
+        let x1 = input[nn + 1]
+        let x2 = input[nn + 2]
+        let x3 = input[nn + 3]
+        let x4 = input[nn + 4]
+        out[nn + 4] = x4 + ar1 * x3 + ar1_2 * x2 + ar1_3 * x1
+            + ar1_4 * x0 + ar1_5 * ytmp
+        out[nn] = x0 + ar1 * ytmp
+        out[nn + 1] = x1 + ar1 * x0 + ar1_2 * ytmp
+        out[nn + 2] = x2 + ar1 * x1 + ar1_2 * x0 + ar1_3 * ytmp
+        out[nn + 3] = x3 + ar1 * x2 + ar1_2 * x1 + ar1_3 * x0
+            + ar1_4 * ytmp
+        ytmp = out[nn + 4]
+        nn = nn + 5
+    }
+    while nn < n {
+        ytmp = input[nn] + ytmp * ar1
+        out[nn] = ytmp
+        nn = nn + 1
+    }
+    SmplFilt1Outcome { out: out, state: ytmp }
+}
+
+// MA1 differentiator form.
+priv fn hp_filt_ma1(
+    input: Vec<f64>,
+    n: u64,
+    c1: f64,
+    state: f64,
+) -> SmplFilt1Outcome {
+    let out: Vec<f64> = []
+    for _i in 0..n {
+        out.push(0.0)
+    }
+    let i = n
+    while i > 1 {
+        i = i - 1
+        out[i] = input[i] + c1 * input[i - 1]
+    }
+    let st = state
+    if n > 0 {
+        out[0] = input[0] + c1 * state
+        st = input[n - 1]
+    }
+    SmplFilt1Outcome { out: out, state: st }
+}
+
+// Unity-DC-gain comb biquad coefficients.
+priv fn hp_calc_coefs(
+    maf: f64,
+    arf: Vec<f64>,
+    arr: Vec<f64>,
+    f: f64,
+) -> SmplHpCoefs {
+    let pi = 3.1415927410125
+    let coef_ma: Vec<f64> = [
+        1.0,
+        -2.0 * smpl_cos_approx(2.0 * pi * maf * f),
+        1.0,
+    ]
+    let far = arf[0] * f + arf[1] * f * f
+    let rar = arr[0] * f + arr[1] * f * f
+    let coef_ar: Vec<f64> = [
+        1.0,
+        -2.0 * smpl_cos_approx(2.0 * pi * far) * (1.0 + rar),
+        1.0 + (2.0 * rar + rar * rar),
+    ]
+    let sc = (1.0 - coef_ar[1] + coef_ar[2])
+        / (1.0 - coef_ma[1] + coef_ma[2])
+    for i in 0..3 {
+        coef_ma[i] = coef_ma[i] * sc
+    }
+    SmplHpCoefs { coef_ma: coef_ma, coef_ar: coef_ar }
+}
+
+// Default fixed-corner ARMA2 biquad; corner clamped.
+pub fn smpl_get_hp_coefs(fcorner_hz: f64) -> SmplHpCoefs {
+    let fc: f64 = 0.0
+    if fcorner_hz < 5.0 {
+        fc = 5.0
+    } else if fcorner_hz > 1500.0 {
+        fc = 1500.0
+    } else {
+        fc = fcorner_hz
+    }
+    hp_calc_coefs(
+        0.1,
+        [0.728508218, 0.476039848],
+        [-4.363803713, 8.441854006],
+        fc / 16000.0,
+    )
+}
+
+// MA2 numerator then AR2 denominator, shared 4-wide state.
+pub fn smpl_filt_arma2(
+    input: Vec<f64>,
+    n: u64,
+    coef_ma: Vec<f64>,
+    coef_ar: Vec<f64>,
+    state: Vec<f64>,
+) -> SmplFiltOutcome {
+    let ma = smpl_pf_fir3(
+        input, n, coef_ma, [state[0], state[1]],
+    )
+    let ar = hp_filt_ar2(
+        ma.out, n, coef_ar[1], coef_ar[2], [state[2], state[3]],
+    )
+    SmplFiltOutcome {
+        out: ar.out,
+        state: [ma.state[0], ma.state[1], ar.state[0], ar.state[1]],
+    }
+}
+
+// Voiced pitch curve when lag > 0, else default 50 Hz curve.
+priv fn hp_new_coefs(lag: f64) -> SmplHpCoefs {
+    if lag > 0.0 {
+        hp_calc_coefs(
+            0.1,
+            [0.608057355, 0.070939485],
+            [-2.187380512, 2.291030664],
+            1.0 / lag,
+        )
+    } else {
+        hp_calc_coefs(
+            0.1,
+            [0.728508218, 0.476039848],
+            [-4.363803713, 8.441854006],
+            50.0 / 16000.0,
+        )
+    }
+}
+
+// cos(omega)^2 down-ramp for the lag-change overlap-add.
+pub fn smpl_hp_ramp_dn() -> Vec<f64> {
+    let pi = 3.1415927410125
+    let d_omega = pi / (2.0 * 321.0)
+    let omega = d_omega
+    let v: Vec<f64> = []
+    for _i in 0..320 {
+        let c = std.f64.cos(omega)
+        v.push(c * c)
+        omega = omega + d_omega
+    }
+    v
+}
+
+pub struct SmplHpOutcome {
+    pub state: SmplHpPostfilterState,
+    pub out: Vec<f64>,
+}
+
+// Apply the HP postfilter to one frame. Lag is the frame's
+// average pitch lag, 0 for unvoiced.
+pub fn smpl_hp_postfilter(
+    move st: SmplHpPostfilterState,
+    x_in: Vec<f64>,
+    n: u64,
+    lag: f64,
+) -> SmplHpOutcome {
+    let de = hp_filt_ar1(x_in, n, -0.995, st.state_lo_emph1)
+    st.state_lo_emph1 = de.state
+    let scratch_x = de.out
+    let overlap = false
+    let y_old: Vec<f64> = []
+    if st.lag_old < 0.0 {
+        let coefs = hp_new_coefs(lag)
+        st.coef_ma = coefs.coef_ma
+        st.coef_ar = coefs.coef_ar
+        st.lag_old = lag
+    } else if lag > 1.25 * st.lag_old || 1.25 * lag < st.lag_old {
+        overlap = true
+        let old = smpl_filt_arma2(
+            scratch_x.clone(), n,
+            st.coef_ma.clone(), st.coef_ar.clone(),
+            st.state_hp.clone(),
+        )
+        y_old = old.out
+        st.state_hp = old.state
+        let coefs = hp_new_coefs(lag)
+        st.coef_ma = coefs.coef_ma
+        st.coef_ar = coefs.coef_ar
+        st.lag_old = lag
+        let xold: Vec<f64> = []
+        for i in 0..n {
+            xold.push(st.x_old[i])
+        }
+        let dummy = smpl_filt_arma2(
+            xold, n,
+            st.coef_ma.clone(), st.coef_ar.clone(),
+            st.state_hp.clone(),
+        )
+        st.state_hp = dummy.state
+    } else if lag != st.lag_old {
+        let coefs = hp_new_coefs(lag)
+        st.coef_ma = coefs.coef_ma
+        st.coef_ar = coefs.coef_ar
+        st.lag_old = lag
+    }
+    for i in 0..n {
+        st.x_old[i] = scratch_x[i]
+    }
+    let y = smpl_filt_arma2(
+        scratch_x, n,
+        st.coef_ma.clone(), st.coef_ar.clone(),
+        st.state_hp.clone(),
+    )
+    st.state_hp = y.state
+    let y_tmp = y.out
+    if overlap {
+        let ramp = smpl_hp_ramp_dn()
+        for i in 0..n {
+            y_tmp[i] = y_tmp[i] + (y_old[i] - y_tmp[i]) * ramp[i]
+        }
+    }
+    let pre = hp_filt_ma1(y_tmp, n, -0.995, st.state_lo_emph2)
+    st.state_lo_emph2 = pre.state
+    SmplHpOutcome { state: st, out: pre.out }
+}

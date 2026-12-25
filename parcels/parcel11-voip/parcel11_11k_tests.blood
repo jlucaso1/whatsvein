@@ -1,0 +1,33 @@
+namespace parcel11_voip
+
+test "mlow hp postfilter coefs" {
+    assert smpl_cos_approx(0.0) == 1.0
+    let c = smpl_get_hp_coefs(50.0)
+    assert c.coef_ma.len() == 3 && c.coef_ar.len() == 3
+    assert c.coef_ar[0] == 1.0
+    let clamped = smpl_get_hp_coefs(1.0)
+    let at5 = smpl_get_hp_coefs(5.0)
+    assert clamped.coef_ma[1] == at5.coef_ma[1]
+    let ramp = smpl_hp_ramp_dn()
+    assert ramp.len() == 320
+    assert ramp[0] > 0.99 && ramp[319] < 0.01
+}
+
+test "mlow hp postfilter frames" {
+    let x: Vec<f64> = []
+    for i in 0..320 {
+        x.push(if i % 40 == 0 { 0.5 } else { 0.0 })
+    }
+    let st = smpl_hp_postfilter_default()
+    assert st.lag_old == -1.0
+    let out = smpl_hp_postfilter(move st, x.clone(), 320, 40.0)
+    assert out.out.len() == 320
+    assert out.state.lag_old == 40.0
+    let out2 = smpl_hp_postfilter(move out.state, x.clone(), 320, 40.0)
+    assert out2.state.lag_old == 40.0
+    let out3 = smpl_hp_postfilter(move out2.state, x, 320, 0.0)
+    assert out3.state.lag_old == 0.0
+    let fir = smpl_pf_fir3([1.0, 2.0, 3.0], 3, [1.0, 0.5, 0.25], [0.0, 0.0])
+    assert fir.out[0] == 1.0
+    assert fir.state[0] == 3.0 && fir.state[1] == 2.0
+}
