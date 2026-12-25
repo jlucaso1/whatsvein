@@ -2802,3 +2802,13 @@ Declared out, honestly: voiced/unvoiced candidates,
 decoder/encoder orchestration, the tables blob load,
 and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
+## 2026-12-25 Parcel 11 slice 11ad sealed: 14 checks appended
+
+Slice 11ad sealed append-only after P11-3775: 14 checks
+(P11-3776..P11-3789), parcel 11 total 3789, overall sealed
+total 14039. Analysis frame context is sealed against
+the independent model in `oracle/models_11ad.py` with
+the named tolerance ANALYSIS_TOL (1e-9); indices, counts
+and symbols are exact. Candidates, analyze entry points,
+orchestration, blob load and live-call proof stay
+declared out. Parcel 11 remains open.
