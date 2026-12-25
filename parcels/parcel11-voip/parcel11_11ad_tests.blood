@@ -1,0 +1,306 @@
+namespace parcel11_voip
+
+priv fn ana11ad_signal(n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let a = ((i * 37) % 101).to_i64() - 50
+        out.push(a.to_f64() / 50.0)
+    }
+    out
+}
+
+priv fn ana11ad_lsf() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..16 {
+        out.push((i + 1).to_f64() * SMPL_LPC_PI / 17.0)
+    }
+    out
+}
+
+priv fn ana11ad_predcoef() -> Vec<f64> {
+    let out: Vec<f64> = [1.0]
+    for i in 0..16 {
+        out.push(std.f64.pow(-0.5, (i + 1).to_f64())
+            / (i + 1).to_f64())
+    }
+    out
+}
+
+priv fn ana11ad_cb() -> SmplLsfCbBuilt {
+    let st1: Vec<SmplLsfSt1> = []
+    for v in 0..2 {
+        let cbhalf: Vec<Vec<f64>> = []
+        let cb_cinv: Vec<Vec<f64>> = []
+        let we: Vec<Vec<Vec<f64>>> = []
+        let wie: Vec<Vec<Vec<f64>>> = []
+        for c in 0..16 {
+            let half: Vec<f64> = []
+            let cinv_row: Vec<f64> = []
+            for i in 0..16 {
+                half.push(0.005 * c.to_f64()
+                    + 0.085 * (i + 1).to_f64()
+                    + 0.01 * v.to_f64())
+                cinv_row.push(0.03 * c.to_f64()
+                    - 0.01 * i.to_f64())
+            }
+            cbhalf.push(half)
+            cb_cinv.push(cinv_row)
+            let we_mat: Vec<Vec<f64>> = []
+            let wie_mat: Vec<Vec<f64>> = []
+            for i in 0..16 {
+                let we_row: Vec<f64> = []
+                let wie_row: Vec<f64> = []
+                for j in 0..16 {
+                    we_row.push(if i == j { 0.9 } else { 0.01 })
+                    wie_row.push(if i == j { 0.5 } else { 0.02 })
+                }
+                we_mat.push(we_row)
+                wie_mat.push(wie_row)
+            }
+            we.push(we_mat)
+            wie.push(wie_mat)
+        }
+        let c_inv: Vec<Vec<f64>> = []
+        for i in 0..16 {
+            let row: Vec<f64> = []
+            for j in 0..16 {
+                row.push(if i == j {
+                    0.5
+                } else {
+                    0.01 * (i.to_i64() - j.to_i64()).to_f64()
+                })
+            }
+            c_inv.push(row)
+        }
+        let rotcond: Vec<Vec<Vec<f64>>> = []
+        for lr in 0..2 {
+            let mat: Vec<Vec<f64>> = []
+            for i in 0..16 {
+                let row: Vec<f64> = []
+                for j in 0..16 {
+                    row.push(if i == j {
+                        1.0
+                    } else {
+                        0.02 * (lr + 1).to_f64()
+                    })
+                }
+                mat.push(row)
+            }
+            rotcond.push(mat)
+        }
+        let bits: Vec<f64> = []
+        let bits_cond: Vec<f64> = []
+        for k in 0..16 {
+            bits.push(2.0 + 0.05 * k.to_f64())
+        }
+        for k in 0..17 {
+            bits_cond.push(1.0 + 0.1 * k.to_f64())
+        }
+        st1.push(SmplLsfSt1 {
+            cbhalf: cbhalf,
+            c_inv: c_inv,
+            bits_cond: bits_cond,
+            rotcond: rotcond,
+            cb_cinv: cb_cinv,
+            we: we,
+            bits: bits,
+            wie: wie,
+        })
+    }
+    let st2: Vec<Vec<Vec<SmplLsfSt2>>> = []
+    let min_qi: Vec<Vec<Vec<Vec<i64>>>> = []
+    let max_qi: Vec<Vec<Vec<Vec<i64>>>> = []
+    for _v in 0..2 {
+        let st2_v: Vec<Vec<SmplLsfSt2>> = []
+        let min_v: Vec<Vec<Vec<i64>>> = []
+        let max_v: Vec<Vec<Vec<i64>>> = []
+        for _lr in 0..2 {
+            let st2_lr: Vec<SmplLsfSt2> = []
+            let min_lr: Vec<Vec<i64>> = []
+            let max_lr: Vec<Vec<i64>> = []
+            for _c in 0..17 {
+                let num_qlvls: Vec<i64> = []
+                let qlvls: Vec<Vec<f64>> = []
+                let num_bits: Vec<Vec<f64>> = []
+                let min_row: Vec<i64> = []
+                let max_row: Vec<i64> = []
+                for _i in 0..16 {
+                    num_qlvls.push(6)
+                    min_row.push(-2)
+                    max_row.push(3)
+                    let qrow: Vec<f64> = []
+                    let brow: Vec<f64> = []
+                    for k in 0..6 {
+                        qrow.push((k.to_i64() - 2).to_f64() * 0.05)
+                        brow.push(1.0 + 0.2 * k.to_f64())
+                    }
+                    qlvls.push(qrow)
+                    num_bits.push(brow)
+                }
+                st2_lr.push(SmplLsfSt2 {
+                    num_qlvls: num_qlvls,
+                    qlvls: qlvls,
+                    num_bits: num_bits,
+                })
+                min_lr.push(min_row)
+                max_lr.push(max_row)
+            }
+            st2_v.push(st2_lr)
+            min_v.push(min_lr)
+            max_v.push(max_lr)
+        }
+        st2.push(st2_v)
+        min_qi.push(min_v)
+        max_qi.push(max_v)
+    }
+    let mean_v: Vec<f64> = []
+    let mean_uv: Vec<f64> = []
+    let min_dist: Vec<f64> = []
+    for i in 0..16 {
+        mean_v.push(0.1 + 0.09 * i.to_f64())
+        mean_uv.push(0.05 + 0.09 * i.to_f64())
+    }
+    for _i in 0..17 {
+        min_dist.push(0.01)
+    }
+    SmplLsfCbBuilt {
+        st1: st1,
+        st2: st2,
+        min_qi: min_qi,
+        max_qi: max_qi,
+        qstep: [[0.1, 0.2], [0.15, 0.25]],
+        mean_v: mean_v,
+        mean_uv: mean_uv,
+        reg_cond: [0.5, 0.25],
+        min_dist_v: min_dist.clone(),
+        min_dist_uv: min_dist,
+    }
+}
+
+priv fn ana11ad_synth() -> SmplSynthTables {
+    let val: Vec<Vec<f64>> = []
+    for k in 0..16 {
+        let row: Vec<f64> = []
+        for s in 0..8 {
+            row.push((s.to_f64() - 3.5) * 0.01 * (k + 1).to_f64() / 16.0)
+        }
+        val.push(row)
+    }
+    let centroid: Vec<f64> = []
+    for k in 0..16 {
+        centroid.push((k + 1).to_f64() * 3.1415927410125 / 34.0)
+    }
+    let matrix: Vec<Vec<f64>> = []
+    for c in 0..16 {
+        let row: Vec<f64> = []
+        for r in 0..16 {
+            row.push(if c == r { 0.5 } else { 0.01 })
+        }
+        matrix.push(row)
+    }
+    let min_spacing: Vec<f64> = []
+    for _i in 0..17 {
+        min_spacing.push(0.01)
+    }
+    let grid16_w: Vec<f64> = []
+    for k in 0..16 {
+        grid16_w.push((k + 1).to_f64() * 3.1415927410125 / 17.0)
+    }
+    let grid16_matrix: Vec<f64> = []
+    for i in 0..256 {
+        grid16_matrix.push(if i % 17 == 0 { 0.5 } else { 0.001 })
+    }
+    SmplSynthTables {
+        val: val,
+        centroid: centroid,
+        matrix: matrix,
+        min_spacing: min_spacing,
+        grid16_w_other: grid16_w,
+        grid16_alpha: 0.25,
+        grid16_matrix: grid16_matrix,
+    }
+}
+
+
+test "mlow analysis perc corrs and ltp buf" {
+    let cs = smpl_celp_frame_ctx_new(
+        ana11ad_signal(960), 0)
+    let corrs = smpl_compute_perc_corrs(mut cs)
+    assert corrs.len() == 4
+    assert std.f64.abs(corrs[1][0]
+        - 54.75755559137525) < 0.000000001
+    smpl_build_ltp_buf(mut cs, corrs)
+    assert cs.ltp_buf[332] == 0.0
+    assert std.f64.abs(cs.ltp_buf[658]
+        - 1.1150826865376209) < 0.000000001
+}
+
+test "mlow analysis run celp subframes" {
+    let cs = smpl_celp_frame_ctx_new(
+        ana11ad_signal(960), 0)
+    let corrs = smpl_compute_perc_corrs(mut cs)
+    let predcoefs: Vec<Vec<f64>> = [
+        ana11ad_predcoef(), ana11ad_predcoef(),
+        ana11ad_predcoef(), ana11ad_predcoef(),
+    ]
+    let outs = smpl_run_celp_subframes(
+        mut cs, smpl_celp_tables_build(), predcoefs,
+        ana11ad_signal(320),
+        [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0],
+         [0.0, 0.0]],
+        corrs, [-0.55, -0.6], 0)
+    assert outs.len() == 4
+    assert outs[0].n_pulses[1] == 16
+    assert outs[0].gain_idx[1] == 82
+}
+
+test "mlow analysis voiced decision replay" {
+    let cs = smpl_celp_frame_ctx_new(
+        ana11ad_signal(960), 0)
+    let out = smpl_voiced_decision_for_lag(
+        0, [10, 20, 30, 40, 50, 60, 70, 80], mut cs)
+    assert out.lags8[0] == 37.0
+    assert cs.block_lags[3][1] == 72.0
+    assert out.decision.pp.gain_idx[0] == 5
+    assert out.decision.pitch.voiced
+}
+
+test "mlow analysis quantize and commit" {
+    let fe = SmplFrontEndLsf {
+        a: ana11ad_predcoef(),
+        nlsf: ana11ad_lsf(),
+        prev_lsfq: [],
+        prev_voiced: false,
+        intf: 0,
+    }
+    let q = smpl_front_end_quantize(
+        ana11ad_cb(), ana11ad_synth(), fe, 0,
+        ana11ad_lsf())
+    assert q.grid == 14
+    assert q.stage2[0] == 1
+    assert q.predcoef[0] == 1.0
+    let cand = SmplCandidate {
+        ip: smpl_internal_params_default(),
+        stage1: 0,
+        grid: q.grid,
+        qsym: q.stage2.clone(),
+        pulse_vec: ana11ad_pulses(),
+        gain_q: [0, 0, 0, 0],
+        pitch: smpl_unvoiced_pitch(),
+        silent: false,
+    }
+    let committed = smpl_commit_candidate(
+        ana11ad_synth(), move smpl_frame_synth_default(),
+        cand, ana11ad_lsf())
+    assert committed.nlsf.len() == 16
+    assert committed.out.len() == 320
+}
+
+priv fn ana11ad_pulses() -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _i in 0..320 {
+        out.push(0)
+    }
+    out[0] = 1
+    out
+}

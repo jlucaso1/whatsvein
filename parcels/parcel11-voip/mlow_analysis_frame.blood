@@ -1,0 +1,421 @@
+namespace parcel11_voip
+
+// MLow analysis frame context (slice 11ad): tier 2 of
+// analysis.rs. CelpFrameCtx over explicit state/table
+// bundles, run_celp_subframes, compute_perc_corrs,
+// build_ltp_buf, voiced decision, pitch-state replay,
+// front-end LSF quantize and candidate commit. Voiced/
+// unvoiced candidates and analyze entry points stay out.
+// Float paths ride in f64 where the oracle uses f32;
+// indices, counts and symbols are exact.
+
+pub const SMPL_ANALYSIS_PERC_RESP_LEN: u64 = 32
+pub const SMPL_ANALYSIS_FCB_TOT_SURV_MAX: i64 = 100
+pub const SMPL_ANALYSIS_MAX_PULSES_PER_SF: u64 = 40
+pub const SMPL_ANALYSIS_PERC_EMPH_PITCH: f64 = -0.82
+pub const SMPL_ANALYSIS_PITCH_RESP_LEN: u64 = 17
+pub const SMPL_ANALYSIS_PITCH_LAG_MAX: u64 = 320
+pub const SMPL_ANALYSIS_MAX_LTP_BUF_LEN: u64 = 659
+pub const SMPL_ANALYSIS_PITCH_LOOKAHEAD: u64 = 7
+
+pub struct SmplCelpFrameCtx {
+    pub celp: SmplCelpEncoder,
+    pub perc: SmplPercModelState,
+    pub perc_prev: Vec<f64>,
+    pub bitrate: SmplBitrateController,
+    pub hp_n: Vec<f64>,
+    pub intf: u64,
+    pub sp_act_prob: f64,
+    pub coded_as_active_voice: bool,
+    pub f2: Vec<f64>,
+    pub voicing_strength: f64,
+    pub vuv: SmplVuvMode,
+    pub hp_pitch_hist: Vec<f64>,
+    pub ltp_buf: Vec<f64>,
+    pub pitch_est: SmplPitchEstState,
+    pub perc_corrs: Vec<Vec<f64>>,
+    pub block_lags: Vec<Vec<f64>>,
+}
+
+pub fn smpl_celp_frame_ctx_new(
+    hp_n: Vec<f64>, intf: u64) -> SmplCelpFrameCtx {
+    let f2: Vec<f64> = []
+    for _i in 0..257 {
+        f2.push(0.0)
+    }
+    let ltp_buf: Vec<f64> = []
+    for _i in 0..SMPL_ANALYSIS_MAX_LTP_BUF_LEN {
+        ltp_buf.push(0.0)
+    }
+    SmplCelpFrameCtx {
+        celp: smpl_celp_encoder_new(false, 32, 80, 12),
+        perc: smpl_perc_model_state_new(),
+        perc_prev: [],
+        bitrate: smpl_bitrate_controller_new(),
+        hp_n: hp_n.clone(),
+        intf: intf,
+        sp_act_prob: 0.9,
+        coded_as_active_voice: true,
+        f2: f2,
+        voicing_strength: -1.0,
+        vuv: smpl_vuv_mode_default(),
+        hp_pitch_hist: [],
+        ltp_buf: ltp_buf,
+        pitch_est: smpl_pitch_est_state_default(),
+        perc_corrs: [],
+        block_lags: [
+            [0.0, 0.0], [0.0, 0.0], [0.0, 0.0],
+            [0.0, 0.0],
+        ],
+    }
+}
+
+priv fn ana_slice(
+    x: Vec<f64>, off: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        out.push(x[off + i])
+    }
+    out
+}
+
+// Per-subframe perceptual weighting + CELP excitation
+// for one internal frame; mutates CELP/bitrate state.
+pub fn smpl_run_celp_subframes(
+    mut cs: SmplCelpFrameCtx,
+    celp_tbl: SmplCelpTables,
+    predcoefs: Vec<Vec<f64>>,
+    res_lpc: Vec<f64>,
+    block_lags: Vec<Vec<f64>>,
+    perc_corrs: Vec<Vec<f64>>,
+    emph: Vec<f64>,
+    voiced: i64,
+) -> Vec<SmplCelpSubframeOut> {
+    let perc_wght = smpl_perc_corrs_to_wght(
+        perc_corrs, emph, SMPL_ANALYSIS_PERC_RESP_LEN)
+    let wnrgs: Vec<f64> = []
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let s: f64 = 0.0
+        for n in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            let v = res_lpc[sf * SMPL_ANALYSIS_SUBFR_LEN
+                + n] * 32768.0
+            s += v * v
+        }
+        wnrgs.push(s)
+    }
+    let enc = SmplBitrateControllerInputs {
+        internal_sample_rate: 16000,
+        payload_size_ms: 60,
+        fec_bit_rate: 0,
+        main_bit_rate: SMPL_ANALYSIS_MAIN_BIT_RATE,
+        complexity: SMPL_ANALYSIS_COMPLEXITY,
+        use_fec_rate_compensation: 0,
+        use_dtx: 0,
+        sub_frame_importance_factor: 1.0,
+    }
+    let outs: Vec<SmplCelpSubframeOut> = []
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        let wnrg_next = wnrgs[sf]
+        if sf + 1 < SMPL_ANALYSIS_SUBFR_COUNT {
+            wnrg_next = wnrgs[sf + 1]
+        }
+        let nonflatness: f64 = 2.0
+        if voiced != 0 {
+            nonflatness = 0.0
+        }
+        let coded: i64 = 0
+        if cs.coded_as_active_voice {
+            coded = 1
+        }
+        let ctrl = smpl_bitrate_controller_control(
+            mut cs.bitrate, enc.clone(), 0, coded,
+            cs.sp_act_prob, nonflatness,
+            cs.voicing_strength, voiced, wnrgs[sf],
+            wnrg_next, 0, 320, 80)
+        let numsurv_in: Vec<i64> = []
+        for _i in 0..SMPL_ANALYSIS_MAX_PULSES_PER_SF {
+            numsurv_in.push(1)
+        }
+        let tot_surv = 1000
+            * (SMPL_ANALYSIS_FCB_TOT_SURV_MAX * 80)
+            / (20 * 16000)
+        let numsurv = smpl_celp_distribute_fcb_surv(
+            numsurv_in, ctrl.max_pulses_per_subfr[1],
+            tot_surv)
+        let lags: Vec<f64> = [
+            block_lags[sf][0], block_lags[sf][1],
+            block_lags[sf][1],
+        ]
+        let res = ana_slice(
+            res_lpc.clone(),
+            sf * SMPL_ANALYSIS_SUBFR_LEN,
+            SMPL_ANALYSIS_SUBFR_LEN)
+        let out = smpl_celp_encode_subframe(
+            mut cs.celp, celp_tbl.clone(), res,
+            predcoefs[sf].clone(), perc_wght[sf].clone(),
+            lags, ctrl.subfr_importance.clone(),
+            ctrl.max_pulses_per_subfr.clone(), numsurv)
+        outs.push(out)
+    }
+    outs
+}
+
+// Per-subframe perceptual autocorrelation, computed
+// once per internal frame; advances perc-model state.
+pub fn smpl_compute_perc_corrs(
+    mut cs: SmplCelpFrameCtx) -> Vec<Vec<f64>> {
+    let corrs: Vec<Vec<f64>> = [[], [], [], []]
+    let sf: u64 = 1
+    while sf < SMPL_ANALYSIS_SUBFR_COUNT {
+        let start = cs.intf * SMPL_ANALYSIS_INTF_LEN
+            + (sf - 1) * SMPL_ANALYSIS_SUBFR_LEN
+        let xlen = 2 * SMPL_ANALYSIS_SUBFR_LEN + 32
+        let xsubfr: Vec<f64> = []
+        for i in 0..xlen {
+            if start + i < cs.hp_n.len() {
+                xsubfr.push(cs.hp_n[start + i])
+            } else {
+                xsubfr.push(0.0)
+            }
+        }
+        let is_last: i64 = 0
+        if cs.intf == 2
+            && sf == SMPL_ANALYSIS_SUBFR_COUNT - 1 {
+            is_last = 1
+        }
+        let r = smpl_perc_model(
+            mut cs.perc, xsubfr, xlen, 20, is_last,
+            SMPL_ANALYSIS_PERC_R_LEN)
+        let even: Vec<f64> = []
+        for i in 0..SMPL_ANALYSIS_PERC_R_LEN {
+            let prev: f64 = 0.0
+            if i < cs.perc_prev.len() {
+                prev = cs.perc_prev[i]
+            }
+            even.push(0.5 * (r[i] + prev))
+        }
+        corrs[sf - 1] = even
+        cs.perc_prev = r.clone()
+        corrs[sf] = r
+        sf += 2
+    }
+    corrs
+}
+
+priv fn ana_sample(
+    cs: SmplCelpFrameCtx, rel: i64) -> f64 {
+    let frame_start = cs.intf.to_i64() * 320 - 32
+    let idx = frame_start + rel
+    if idx >= 0 {
+        if idx.to_u64() < cs.hp_n.len() {
+            return cs.hp_n[idx.to_u64()]
+        }
+        return 0.0
+    }
+    if cs.hp_pitch_hist.len()
+        == SMPL_ANALYSIS_PITCH_LAG_MAX {
+        let k = idx + 320
+        if k >= 0 {
+            return cs.hp_pitch_hist[k.to_u64()]
+        }
+    }
+    0.0
+}
+
+// Perceptually weighted speech buffer for the pitch
+// estimator; shifts history by one internal frame.
+pub fn smpl_build_ltp_buf(
+    mut cs: SmplCelpFrameCtx,
+    perc_corrs: Vec<Vec<f64>>) {
+    let resp_pitch = smpl_perc_corrs_to_wght(
+        perc_corrs,
+        [SMPL_ANALYSIS_PERC_EMPH_PITCH,
+         SMPL_ANALYSIS_PERC_EMPH_PITCH],
+        SMPL_ANALYSIS_PITCH_RESP_LEN)
+    let max_len = SMPL_ANALYSIS_MAX_LTP_BUF_LEN
+    let look = SMPL_ANALYSIS_PITCH_LOOKAHEAD
+    let keep = max_len - SMPL_ANALYSIS_INTF_LEN - look
+    for i in 0..keep {
+        cs.ltp_buf[i] =
+            cs.ltp_buf[SMPL_ANALYSIS_INTF_LEN + i]
+    }
+    let w_origin = max_len
+        - SMPL_ANALYSIS_SUBFR_COUNT
+            * SMPL_ANALYSIS_SUBFR_LEN - look
+    for i in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        for n in 0..SMPL_ANALYSIS_SUBFR_LEN {
+            let pos = (i * SMPL_ANALYSIS_SUBFR_LEN + n)
+                .to_i64()
+            let res = ana_sample(cs.clone(), pos)
+            for j in 1..SMPL_ANALYSIS_PITCH_RESP_LEN {
+                res += resp_pitch[i][j]
+                    * ana_sample(
+                        cs.clone(), pos - j.to_i64())
+            }
+            cs.ltp_buf[w_origin
+                + i * SMPL_ANALYSIS_SUBFR_LEN + n] = res
+        }
+    }
+    for n in 0..look {
+        let pos = (SMPL_ANALYSIS_INTF_LEN + n).to_i64()
+        let res = ana_sample(cs.clone(), pos)
+        for j in 1..SMPL_ANALYSIS_PITCH_RESP_LEN {
+            res += resp_pitch[3][j]
+                * ana_sample(cs.clone(), pos - j.to_i64())
+        }
+        cs.ltp_buf[max_len - look + n] = res
+    }
+}
+
+pub struct SmplVoicedDecisionOutcome {
+    pub decision: SmplVoicedDecision,
+    pub lags8: Vec<f64>,
+}
+
+// Carry the per-block lag contour into the voiced
+// decision and the frame ctx block lags.
+pub fn smpl_voiced_decision_for_lag(
+    blockseg_idx: u64,
+    laginds: Vec<i64>,
+    mut cs: SmplCelpFrameCtx,
+) -> SmplVoicedDecisionOutcome {
+    let lags8: Vec<f64> = []
+    for b in 0..8 {
+        let lag = laginds[b].to_f64() * 0.5 + 32.0
+        if lag > 320.0 {
+            lag = 320.0
+        }
+        lags8.push(lag)
+    }
+    for sf in 0..SMPL_ANALYSIS_SUBFR_COUNT {
+        cs.block_lags[sf] = [
+            lags8[2 * sf], lags8[2 * sf + 1],
+        ]
+    }
+    let sum: f64 = 0.0
+    for b in 0..8 {
+        sum += lags8[b]
+    }
+    let mean_lag = sum / 8.0
+    SmplVoicedDecisionOutcome {
+        decision: SmplVoicedDecision {
+            pp: SmplPitchParams {
+                gain_idx: [5, 5, 5, 5],
+                filt_idx: [0, 0, 0, 0],
+                blockseg_idx: blockseg_idx,
+                laginds: laginds.clone(),
+            },
+            pitch: SmplPitchSynth {
+                voiced: true,
+                lag_subfr: [
+                    mean_lag, mean_lag, mean_lag, mean_lag,
+                ],
+                norm_gain:
+                    SMPL_ANALYSIS_VOICED_NORM_GAIN,
+            },
+        },
+        lags8: lags8,
+    }
+}
+
+// Replay committed pitch params into the LSF state
+// predictor mirror.
+pub fn smpl_replay_pitch_state(
+    mut st: SmplLsfState,
+    pitch_tbl: SmplPitchSeedTables,
+    p3: i64,
+    subfr_counts: Vec<i64>,
+    pp: SmplPitchParams) {
+    let n = p3
+    if n > 4 {
+        n = 4
+    }
+    if n > 0 {
+        for sf in 0..n.to_u64() {
+            st.prev_gain_idx = pp.gain_idx[sf]
+            if subfr_counts[sf] > 0 {
+                st.prev_filt_idx = pp.filt_idx[sf]
+            }
+        }
+    }
+    let pred = smpl_pitch_lags_predictor_after(
+        pitch_tbl, pp.blockseg_idx,
+        pp.laginds.clone())
+    st.prev_lagblk = pred[0]
+    st.prev_lagidx = pred[1]
+}
+
+pub struct SmplFrontEndQuantizeOutcome {
+    pub grid: i64,
+    pub stage2: Vec<i64>,
+    pub committed: Vec<f64>,
+    pub predcoef: Vec<f64>,
+}
+
+// LSF quantization (conditional when the previous
+// internal frame matches voicing) plus the committed
+// decoder-reconstructed envelope and predcoef.
+pub fn smpl_front_end_quantize(
+    cb: SmplLsfCbBuilt,
+    synth: SmplSynthTables,
+    fe: SmplFrontEndLsf,
+    voiced: u64,
+    prev_nlsf: Vec<f64>,
+) -> SmplFrontEndQuantizeOutcome {
+    let cond = fe.prev_voiced == (voiced != 0)
+        && fe.intf > 0
+    let res = smpl_lsf_quant(
+        cb.clone(), fe.a.clone(), fe.nlsf.clone(),
+        voiced, 0, SMPL_ANALYSIS_LSF_RDW_ADJ,
+        SMPL_ANALYSIS_LSF_SURV)
+    if cond && fe.prev_lsfq.len() == 16 {
+        res = smpl_lsf_quant_cond(
+            cb, fe.a.clone(), fe.nlsf.clone(),
+            fe.prev_lsfq.clone(), voiced, 0,
+            SMPL_ANALYSIS_LSF_RDW_ADJ,
+            SMPL_ANALYSIS_LSF_SURV)
+    }
+    let stage2: Vec<i64> = []
+    for k in 0..16 {
+        stage2.push(res.qi[1 + k])
+    }
+    let committed = smpl_reconstruct_nlsf(
+        synth, res.qi[0].to_u64(), stage2.clone(),
+        prev_nlsf)
+    let predcoef = smpl_nlsf2a(committed.clone())
+    predcoef[0] = 1.0
+    SmplFrontEndQuantizeOutcome {
+        grid: res.qi[0],
+        stage2: stage2,
+        committed: committed,
+        predcoef: predcoef,
+    }
+}
+
+// Commit a candidate to the shadow synth; returns the
+// committed NLSF for the next frame's prev envelope.
+pub fn smpl_commit_candidate(
+    synth: SmplSynthTables,
+    move st: SmplFrameSynth,
+    cand: SmplCandidate,
+    prev_nlsf: Vec<f64>,
+) -> SmplInternalFrameOutcome {
+    if cand.silent {
+        let zeros: Vec<i64> = []
+        for _i in 0..SMPL_ANALYSIS_INTF_LEN {
+            zeros.push(0)
+        }
+        return smpl_synth_internal_frame(
+            move st, synth,
+            cand.ip.lsf.grid.to_u64(),
+            cand.ip.lsf.stage2.clone(), prev_nlsf,
+            zeros, cand.gain_q.clone(), false,
+            [0.0, 0.0, 0.0, 0.0], 0.0)
+    }
+    smpl_synth_internal_frame(
+        move st, synth, cand.grid.to_u64(),
+        cand.qsym.clone(), prev_nlsf,
+        cand.pulse_vec.clone(), cand.gain_q.clone(),
+        cand.pitch.voiced, cand.pitch.lag_subfr.clone(),
+        cand.pitch.norm_gain)
+}
