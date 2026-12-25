@@ -51,7 +51,7 @@ class RangeDecoder:
             sym0 = self.rem
             self.rem = self._read_byte()
             sym = ((sym0 << 8) | self.rem) >> 1
-            self.val = ((self.val << 8) & MASK32
+            self.val = (((self.val << 8) & MASK32)
                         + (EC_SYM_MAX ^ (sym & EC_SYM_MAX))) \
                 & (EC_CODE_TOP - 1)
 
