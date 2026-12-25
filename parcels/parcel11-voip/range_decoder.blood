@@ -1,0 +1,348 @@
+namespace parcel11_voip
+
+// Opus/CELT range decoder (ec_dec, RFC 6716 section 4.1), the
+// entropy coder MLow's smpl codec reuses verbatim. Range-coded
+// symbols come from the front of the buffer, raw bits from the
+// back. State is an explicit value mutated through `mut`;
+// 32-bit fields ride in u64 masked to 32 bits, the wrapping
+// arithmetic of the oracle spelled out.
+
+pub const EC_SYM_BITS: u64 = 8
+pub const EC_CODE_BITS: u64 = 32
+pub const EC_SYM_MAX: u64 = 255
+pub const EC_CODE_TOP: u64 = 2147483648
+pub const EC_CODE_BOT: u64 = 8388608
+pub const EC_CODE_EXTRA: u64 = 7
+pub const EC_WINDOW_SIZE: u64 = 32
+pub const EC_UINT_BITS: u64 = 8
+pub const EC_CODE_SHIFT: u64 = 23
+
+priv fn ec_mask32(v: u64) -> u64 {
+    v & 4294967295
+}
+
+// EC_ILOG: floor(log2(x))+1 for x>0, 0 for x==0.
+pub fn ec_ilog(x: u64) -> i64 {
+    let n: i64 = 0
+    let v = x
+    while v > 0 {
+        n += 1
+        v = v >> 1
+    }
+    n
+}
+
+pub struct RangeDecoder {
+    pub buf: Vec<u8>,
+    pub storage: u64,
+    pub end_offs: u64,
+    pub end_window: u64,
+    pub nend_bits: i64,
+    pub nbits_total: i64,
+    pub offs: u64,
+    pub rng: u64,
+    pub val: u64,
+    pub ext: u64,
+    pub rem: i64,
+    // Sticky decode error (degenerate table or exhausted bits).
+    pub err: i64,
+}
+
+priv fn range_decoder_read_byte(mut d: RangeDecoder) -> u64 {
+    if d.offs < d.storage {
+        let b = d.buf[d.offs].to_u64()
+        d.offs += 1
+        b
+    } else {
+        0
+    }
+}
+
+priv fn range_decoder_read_byte_from_end(
+    mut d: RangeDecoder) -> u64 {
+    if d.end_offs < d.storage {
+        d.end_offs += 1
+        d.buf[d.storage - d.end_offs].to_u64()
+    } else {
+        0
+    }
+}
+
+priv fn range_decoder_normalize(mut d: RangeDecoder) {
+    while d.rng <= EC_CODE_BOT {
+        d.nbits_total += 8
+        d.rng = ec_mask32(d.rng << EC_SYM_BITS)
+        let sym0 = d.rem
+        d.rem = range_decoder_read_byte(mut d).to_i64()
+        let sym = ((sym0 << 8) | d.rem) >> 1
+        d.val = (ec_mask32(d.val << EC_SYM_BITS)
+            + (EC_SYM_MAX ^ (sym.to_u64() & EC_SYM_MAX))) & (EC_CODE_TOP - 1)
+    }
+}
+
+// RFC 6716 ec_dec_init.
+pub fn range_decoder_new(buf: [u8]) -> RangeDecoder {
+    let owned: Vec<u8> = []
+    for b in buf {
+        owned.push(b)
+    }
+    let d = RangeDecoder {
+        buf: owned,
+        storage: buf.len(),
+        end_offs: 0,
+        end_window: 0,
+        nend_bits: 0,
+        nbits_total: 9,
+        offs: 0,
+        rng: 128,
+        val: 0,
+        ext: 0,
+        rem: 0,
+        err: 0,
+    }
+    d.rem = range_decoder_read_byte(mut d).to_i64()
+    d.val = d.rng - 1 - (d.rem >> 1).to_u64()
+    range_decoder_normalize(mut d)
+    d
+}
+
+// Cumulative frequency in [0, ft) for the next symbol; the
+// caller locates the symbol and calls update.
+pub fn range_decoder_decode(mut d: RangeDecoder, ft: u64) -> u64 {
+    if ft == 0 {
+        d.err = 1
+        d.ext = 1
+        return 0
+    }
+    d.ext = d.rng / ft
+    if d.ext == 0 {
+        d.err = 1
+        d.ext = 1
+        return 0
+    }
+    let s = d.val / d.ext
+    let capped = if s + 1 < ft { s + 1 } else { ft }
+    ft - capped
+}
+
+priv fn range_decoder_decode_bin(
+    mut d: RangeDecoder, bits_n: u64) -> u64 {
+    d.ext = d.rng >> bits_n
+    if d.ext == 0 {
+        d.err = 1
+        d.ext = 1
+        return 0
+    }
+    let s = d.val / d.ext
+    let ft = 1 << bits_n
+    let capped = if s + 1 < ft { s + 1 } else { ft }
+    ft - capped
+}
+
+// Advance past the symbol with cumulative range [fl, fh) of ft.
+pub fn range_decoder_update(
+    mut d: RangeDecoder, fl: u64, fh: u64, ft: u64) {
+    let s = ec_mask32(d.ext * (ft - fh))
+    d.val = ec_mask32(d.val + 4294967296 - s)
+    if fl > 0 {
+        d.rng = ec_mask32(d.ext * (fh - fl))
+    } else {
+        d.rng = ec_mask32(d.rng + 4294967296 - s)
+    }
+    range_decoder_normalize(mut d)
+}
+
+// Uniform nbits-bit symbol off the range stream (sign coder).
+pub fn range_decoder_decode_raw_symbol(
+    mut d: RangeDecoder, nbits: u64) -> u64 {
+    let sym = range_decoder_decode_bin(mut d, nbits)
+    range_decoder_update(mut d, sym, sym + 1, 1 << nbits)
+    sym
+}
+
+// One bit with P(0) = 1/2^logp (ec_dec_bit_logp).
+pub fn range_decoder_bit_logp(
+    mut d: RangeDecoder, logp: u64) -> i64 {
+    let r = d.rng
+    let dv = d.val
+    let s = r >> logp
+    let ret: i64 = if dv < s { 1 } else { 0 }
+    if ret == 0 {
+        d.val = dv - s
+        d.rng = r - s
+    } else {
+        d.rng = s
+    }
+    range_decoder_normalize(mut d)
+    ret
+}
+
+// Symbol against an inverse-CDF table (ec_dec_icdf);
+// ftb = log2(ft).
+pub fn range_decoder_decode_icdf(
+    mut d: RangeDecoder, icdf: [u8], ftb: u64) -> i64 {
+    if icdf.len() == 0 {
+        d.err = 1
+        return 0
+    }
+    let s0 = d.rng
+    let dv = d.val
+    let r = s0 >> ftb
+    let ret: i64 = -1
+    let t: u64 = 0
+    let s = s0
+    while true {
+        t = s
+        ret += 1
+        s = ec_mask32(r * icdf[ret.to_u64()].to_u64())
+        if dv >= s || ret.to_u64() >= icdf.len() - 1 {
+            break
+        }
+    }
+    d.val = ec_mask32(dv + 4294967296 - s)
+    d.rng = ec_mask32(t + 4294967296 - s)
+    range_decoder_normalize(mut d)
+    ret
+}
+
+// Symbol against a u16 cumulative CDF table (the smpl
+// primitive), carried here as u64 entries. Effective total is
+// cdf[n-1] - cdf[0]; a non-zero base is subtracted out.
+pub fn range_decoder_decode_cdf(
+    mut d: RangeDecoder, cdf: [u64]) -> i64 {
+    let n = cdf.len()
+    if n < 2 {
+        d.err = 1
+        return 0
+    }
+    let base = cdf[0]
+    if cdf[n - 1] <= base {
+        d.err = 1
+        return 0
+    }
+    let ft = cdf[n - 1] - base
+    let fs = range_decoder_decode(mut d, ft)
+    let target = base + fs
+    let k: u64 = 0
+    while k < n - 1 {
+        if cdf[k + 1] > target {
+            break
+        }
+        k += 1
+    }
+    range_decoder_update(mut d, cdf[k] - base, cdf[k + 1] - base, ft)
+    k.to_i64()
+}
+
+// decode_cdf against a length-n window of base starting at
+// start, without materializing the window. Out-of-range
+// positions read 0.
+pub fn range_decoder_decode_cdf_window(
+    mut d: RangeDecoder, base: [u64], start: u64, n: u64) -> i64 {
+    if n < 2 {
+        d.err = 1
+        return 0
+    }
+    let window: Vec<u64> = []
+    for i in 0..n {
+        if start + i < base.len() {
+            window.push(base[start + i])
+        } else {
+            window.push(0)
+        }
+    }
+    range_decoder_decode_cdf(mut d, window)
+}
+
+// decode_cdf reading the n-entry u16 CDF directly from a
+// little-endian byte slice (bytes.len() == 2*n).
+pub fn range_decoder_decode_cdf_le16(
+    mut d: RangeDecoder, bytes: [u8]) -> i64 {
+    let n = bytes.len() / 2
+    let cdf: Vec<u64> = []
+    for i in 0..n {
+        cdf.push(bytes[2 * i].to_u64()
+            + bytes[2 * i + 1].to_u64() * 256)
+    }
+    range_decoder_decode_cdf(mut d, cdf)
+}
+
+// Raw n bits from the back of the buffer (ec_dec_bits),
+// LSB-first.
+pub fn range_decoder_bits_n(mut d: RangeDecoder, n: u64) -> u64 {
+    let window = d.end_window
+    let available = d.nend_bits
+    if available.to_u64() < n {
+        while true {
+            window = ec_mask32(window
+                | (range_decoder_read_byte_from_end(mut d)
+                    << available.to_u64()))
+            available += 8
+            if available.to_u64() > EC_WINDOW_SIZE - EC_SYM_BITS {
+                break
+            }
+        }
+    }
+    let ret = window & ((1 << n) - 1)
+    window = window >> n
+    available -= n.to_i64()
+    d.end_window = window
+    d.nend_bits = available
+    d.nbits_total += n.to_i64()
+    ret
+}
+
+// Integer uniformly distributed in [0, ft) for ft>1
+// (ec_dec_uint).
+pub fn range_decoder_decode_uint(
+    mut d: RangeDecoder, ft0: u64) -> u64 {
+    let ft = ft0 - 1
+    let ftb = ec_ilog(ft)
+    if ftb > 8 {
+        let shift = (ftb - 8).to_u64()
+        let t = (ft >> shift) + 1
+        let s = range_decoder_decode(mut d, t)
+        range_decoder_update(mut d, s, s + 1, t)
+        let v = (s << shift) | range_decoder_bits_n(mut d, shift)
+        if v <= ft {
+            return v
+        }
+        d.err = 1
+        return ft
+    }
+    let total = ft + 1
+    let s = range_decoder_decode(mut d, total)
+    range_decoder_update(mut d, s, s + 1, total)
+    s
+}
+
+// 64-symbol uniform fine-lag read.
+pub fn range_decoder_decode_64_fine_sym(
+    mut d: RangeDecoder) -> i64 {
+    d.ext = d.rng >> 6
+    if d.ext == 0 {
+        d.err = 1
+        d.ext = 1
+        return 0
+    }
+    let s = d.val / d.ext
+    let raw = 63 - s.to_i64()
+    let sym = if raw < 0 {
+        0
+    } else if raw > 64 {
+        64
+    } else {
+        raw
+    }
+    range_decoder_update(mut d, sym.to_u64(), sym.to_u64() + 1, 64)
+    sym
+}
+
+// Bits consumed so far, rounded up (ec_tell).
+pub fn range_decoder_tell(d: RangeDecoder) -> i64 {
+    d.nbits_total - ec_ilog(d.rng)
+}
+
+pub fn range_decoder_storage(d: RangeDecoder) -> u64 {
+    d.storage
+}

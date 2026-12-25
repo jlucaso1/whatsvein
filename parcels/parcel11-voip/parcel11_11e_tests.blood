@@ -1,0 +1,126 @@
+namespace parcel11_voip
+
+test "mlow toc fields and escape duration" {
+    let speech = parse_mlow_toc(80)
+    assert !speech.std_opus && speech.vad && !speech.sid
+    assert speech.sample_rate == 16000 && speech.frame_ms == 60
+    assert speech.active && !speech.fec && !speech.low_rate
+    let hangover = parse_mlow_toc(18)
+    assert hangover.active && !hangover.vad && !hangover.fec
+    let sid = parse_mlow_toc(144)
+    assert sid.sid && !sid.active
+    let escape = parse_mlow_toc(221)
+    assert escape.std_opus && escape.frame_ms == 20
+    assert mlow_encoder_toc(true, true) == 80
+    assert mlow_encoder_toc(false, true) == 18
+    assert mlow_encoder_toc(false, false) == 16
+}
+
+test "mlow framing red and multiframe" {
+    let red = depack_split_red(
+        [133, 3, 0, 170, 187, 204, 80, 17, 34, 51])
+    assert red.error.is_none() && red.frames.len() == 2
+    assert red.frames[0].time_code == 5 && !red.frames[0].is_main
+    assert red.frames[1].is_main && red.frames[1].data[0] == 80
+    assert depack_split_red([]).error
+        == Option.Some(RedError.PktSizeZero)
+    let envelope: Vec<u8> = [146, 2, 4, 80, 1, 2, 3, 80, 4, 5]
+    assert is_multiframe(envelope.clone())
+    let split = split_multiframe(envelope)
+    assert split.error.is_none() && split.frames.len() == 2
+    assert split.frames[0].len() == 4 && split.frames[1].len() == 3
+    assert !is_multiframe([146])
+}
+
+test "range coder round trips mixed script" {
+    let icdf: Vec<u8> = [255, 200, 150, 90, 30, 0]
+    let cdf: Vec<u64> = [0, 3, 7, 12, 20]
+    let e = range_encoder_new(256)
+    range_encoder_encode_icdf(mut e, 2, icdf.clone(), 8)
+    range_encoder_encode_cdf(mut e, 3, cdf.clone())
+    range_encoder_bit_logp(mut e, 1, 3)
+    range_encoder_encode_raw_symbol(mut e, 5, 4)
+    range_encoder_encode_64_fine_sym(mut e, 41)
+    range_encoder_encode_uint(mut e, 1234, 2000)
+    range_encoder_bits_n(mut e, 9, 5)
+    range_encoder_done(mut e)
+    assert range_encoder_err(e.clone()) == 0
+    let d = range_decoder_new(range_encoder_bytes(e.clone()))
+    assert range_decoder_decode_icdf(mut d, icdf.clone(), 8) == 2
+    assert range_decoder_decode_cdf(mut d, cdf.clone()) == 3
+    assert range_decoder_bit_logp(mut d, 3) == 1
+    assert range_decoder_decode_raw_symbol(mut d, 4) == 5
+    assert range_decoder_decode_64_fine_sym(mut d) == 41
+    assert range_decoder_decode_uint(mut d, 2000) == 1234
+    assert range_decoder_bits_n(mut d, 5) == 9
+    assert d.err == 0
+}
+
+test "decoder routing concealment and report" {
+    let state = mlow_decoder_new()
+    let sid = mlow_decoder_decode_plan(mut state, [144])
+    assert sid.kind == MlowDecodeKind.Sid
+    assert sid.output_samps == 960
+    assert state.report.inactive_or_sid == 1
+    let report = mlow_decoder_take_frame_report(mut state)
+    assert report.inactive_or_sid == 1
+    assert state.report.inactive_or_sid == 0
+    let empty = mlow_decoder_decode_plan(mut state, [])
+    assert empty.kind == MlowDecodeKind.EmptyConceal
+    assert mlow_conceal_samps(320) == 320
+    assert mlow_conceal_samps(99999) == 1920
+    assert mlow_endpoint_is_valid(10, 14)
+    assert !mlow_endpoint_is_valid(10, 15)
+    assert !mlow_endpoint_is_valid(10, 9)
+}
+
+test "vad hangover and encoder validation" {
+    let hangover = mlow_vad_hangover_new()
+    let first = mlow_vad_hangover_packet(
+        mut hangover, [false, false, false])
+    assert first.coded_as_active_voice && !first.speech_detected
+    assert hangover.remaining_ms == 0
+    let second = mlow_vad_hangover_packet(
+        mut hangover, [false, false, false])
+    assert !second.coded_as_active_voice
+    assert mlow_encoder_validate_frame(960).is_none()
+    assert mlow_encoder_validate_frame(10)
+        == Option.Some(MlowError.FrameLength(960, 10))
+    assert mlow_sanitize_sample(2.0) == 1.0
+    assert mlow_sample_to_vad_i16(0.5) == 16384
+}
+
+test "foreign opus config and effect" {
+    let escape = wa_opus_mlow_escape_encoder_config()
+    assert escape.application == OpusApplication.LowDelay
+    assert escape.bandwidth == OpusBandwidthSetting.Wideband
+    assert escape.bitrate == 24000 && escape.dtx
+    assert wa_opus_validate_frame(960).is_none()
+    assert opus_foreign_error(OpusAudioError.Decode)
+        == ForeignCodecError.InvalidPayload
+    assert opus_conceal_silence(3).len() == 3
+    let cell = foreign_codec_memory([7, 8], [80, 1], false, false)
+    defer std.sync.Shared.release_mutex(move cell)
+    let decoded = provide {
+        ForeignCodec.Memory(cell.share())
+    } {
+        foreign_codec_decode_run([1, 2, 3])?
+    }
+    assert decoded.len() == 2 && decoded[0] == 7
+    let refused = provide {
+        ForeignCodec.Memory(cell.share())
+    } {
+        try {
+            foreign_codec_encode_run(opus_conceal_silence(960))?
+                .len().to_i64()
+        } catch {
+            e => if e == ForeignCodecError.BadFrameSize {
+                -1
+            } else {
+                -2
+            }
+        }
+    }
+    assert refused == -1
+    assert foreign_codec_calls(cell).len() == 2
+}

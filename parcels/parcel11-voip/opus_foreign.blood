@@ -1,0 +1,273 @@
+namespace parcel11_voip
+
+// The standard-Opus configuration the oracle actually requests
+// from libopus (src/voip/audio.rs), and the seam it is reached
+// through. wacore cannot link libopus, so Opus stays a foreign
+// codec supplied by the platform, exactly as in the oracle:
+// this file pins the setup, validation and error mapping, and
+// claims no Opus encode or decode of its own. Slice 11a sealed
+// the packet shape and the MLOW escape translation.
+
+pub const WA_SAMPLE_RATE: u64 = 16000
+pub const WA_FRAME_SAMPLES: u64 = 960
+pub const WA_DECODE_MAX_SAMPLES: u64 = 1920
+pub const WA_OPUS_BITRATE: u64 = 24000
+pub const WA_OPUS_COMPLEXITY: u64 = 5
+pub const OPUS_MAX_PACKET_BYTES: u64 = 1275
+
+@derive(Copy, Eq)
+pub enum OpusApplication {
+    Voip,
+    LowDelay,
+}
+
+pub fn OpusApplication.code(app: OpusApplication) -> str {
+    match app {
+        OpusApplication.Voip => "Voip",
+        OpusApplication.LowDelay => "LowDelay",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum OpusBandwidthSetting {
+    Full,
+    Wideband,
+}
+
+pub fn OpusBandwidthSetting.code(
+    setting: OpusBandwidthSetting) -> str {
+    match setting {
+        OpusBandwidthSetting.Full => "Full",
+        OpusBandwidthSetting.Wideband => "Wideband",
+    }
+}
+
+// One encoder construction: standard RTP, or the CELT escape
+// inside the MLOW profile. The escape needs LowDelay (CELT
+// only) plus a wideband cap, or libopus would emit SILK the
+// escape cannot carry.
+@derive(Copy)
+pub struct WaOpusEncoderConfig {
+    pub sample_rate: u64,
+    pub channels: u64,
+    pub application: OpusApplication,
+    pub max_bandwidth: OpusBandwidthSetting,
+    pub bandwidth: OpusBandwidthSetting,
+    pub bitrate: u64,
+    pub complexity: u64,
+    pub dtx: bool,
+    pub frame_samples: u64,
+    pub max_packet_bytes: u64,
+    pub require_mlow_escape: bool,
+}
+
+priv fn wa_opus_config(
+    application: OpusApplication,
+    bandwidth: OpusBandwidthSetting,
+    require_mlow_escape: bool) -> WaOpusEncoderConfig {
+    WaOpusEncoderConfig {
+        sample_rate: WA_SAMPLE_RATE,
+        channels: 1,
+        application,
+        max_bandwidth: bandwidth,
+        bandwidth,
+        bitrate: WA_OPUS_BITRATE,
+        complexity: WA_OPUS_COMPLEXITY,
+        dtx: true,
+        frame_samples: WA_FRAME_SAMPLES,
+        max_packet_bytes: OPUS_MAX_PACKET_BYTES,
+        require_mlow_escape,
+    }
+}
+
+pub fn wa_opus_encoder_config() -> WaOpusEncoderConfig {
+    wa_opus_config(OpusApplication.Voip,
+        OpusBandwidthSetting.Full, false)
+}
+
+pub fn wa_opus_mlow_escape_encoder_config()
+    -> WaOpusEncoderConfig {
+    wa_opus_config(OpusApplication.LowDelay,
+        OpusBandwidthSetting.Wideband, true)
+}
+
+@derive(Copy)
+pub struct WaOpusDecoderConfig {
+    pub sample_rate: u64,
+    pub channels: u64,
+    pub max_samples: u64,
+    pub packet_scratch_bytes: u64,
+}
+
+pub fn wa_opus_decoder_config() -> WaOpusDecoderConfig {
+    WaOpusDecoderConfig {
+        sample_rate: WA_SAMPLE_RATE,
+        channels: 1,
+        max_samples: WA_DECODE_MAX_SAMPLES,
+        packet_scratch_bytes: OPUS_MAX_PACKET_BYTES,
+    }
+}
+
+// Failure while configuring or using the native Opus codec.
+// The libopus error itself is opaque at this seam; the variant
+// names the call that failed.
+@derive(Copy, Eq)
+pub enum OpusAudioError {
+    EncoderInit,
+    MlowEncoderInit,
+    MaxBandwidth,
+    Bandwidth,
+    Bitrate,
+    Complexity,
+    Dtx,
+    FrameSize(u64, u64),
+    Encode,
+    Packetize,
+    DecoderInit,
+    Decode,
+    Depacketize,
+}
+
+pub fn OpusAudioError.code(e: OpusAudioError) -> str {
+    match e {
+        OpusAudioError.EncoderInit => "EncoderInit",
+        OpusAudioError.MlowEncoderInit => "MlowEncoderInit",
+        OpusAudioError.MaxBandwidth => "MaxBandwidth",
+        OpusAudioError.Bandwidth => "Bandwidth",
+        OpusAudioError.Bitrate => "Bitrate",
+        OpusAudioError.Complexity => "Complexity",
+        OpusAudioError.Dtx => "Dtx",
+        OpusAudioError.FrameSize(_, _) => "FrameSize",
+        OpusAudioError.Encode => "Encode",
+        OpusAudioError.Packetize => "Packetize",
+        OpusAudioError.DecoderInit => "DecoderInit",
+        OpusAudioError.Decode => "Decode",
+        OpusAudioError.Depacketize => "Depacketize",
+    }
+}
+
+// Exactly one 60 ms mono frame per encode, or a typed refusal
+// before libopus is touched.
+pub fn wa_opus_validate_frame(len: u64)
+    -> Option<OpusAudioError> {
+    if len != WA_FRAME_SAMPLES {
+        Option.Some(
+            OpusAudioError.FrameSize(WA_FRAME_SAMPLES, len))
+    } else {
+        Option.None
+    }
+}
+
+// How the foreign seam reports each failure to the engine: a
+// decode refusal is an invalid payload; every encode refusal,
+// including a decoder-only instance asked to encode, is a bad
+// frame size. The engine counts and conceals either way.
+pub fn opus_foreign_error(e: OpusAudioError) -> ForeignCodecError {
+    match e {
+        OpusAudioError.Decode => ForeignCodecError.InvalidPayload,
+        OpusAudioError.Depacketize =>
+            ForeignCodecError.InvalidPayload,
+        _ => ForeignCodecError.BadFrameSize,
+    }
+}
+
+// Packet-loss concealment on the foreign path is silence of
+// exactly the requested length: libopus PLC would cost an
+// extra call per lost frame, and the engine already counts
+// the concealment.
+pub fn opus_conceal_silence(samples: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..samples {
+        out.push(0)
+    }
+    out
+}
+
+// The foreign codec as a service effect, with a memory layer
+// for tests: one instance per call (per participant in a
+// group), decoder-only instances refuse to encode.
+pub service ForeignCodec {
+    fn decode(payload: Vec<u8>) -> Vec<i64>
+        fails { ForeignCodecError };
+    fn conceal(samples: u64) -> Vec<i64>;
+    fn encode(pcm: Vec<i64>) -> Vec<u8>
+        fails { ForeignCodecError };
+}
+
+pub struct ForeignCodecScript {
+    pub calls: Vec<str>,
+    pub decoded: Vec<i64>,
+    pub encoded: Vec<u8>,
+    pub decode_fails: bool,
+    pub has_encoder: bool,
+}
+
+pub fn foreign_codec_memory(
+    decoded: Vec<i64>, encoded: Vec<u8>,
+    decode_fails: bool, has_encoder: bool)
+    -> std.sync.Shared<std.sync.Mutex<ForeignCodecScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(ForeignCodecScript {
+        calls: [], decoded: decoded.clone(),
+        encoded: encoded.clone(), decode_fails, has_encoder,
+    }))
+}
+
+pub fn foreign_codec_calls(
+    cell: std.sync.Shared<std.sync.Mutex<ForeignCodecScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub layer ForeignCodec.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<ForeignCodecScript>>,
+): ForeignCodec {
+    fn decode(payload: Vec<u8>) -> Vec<i64>
+        fails { ForeignCodecError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push("decode:${payload.len()}")
+            (script.decoded.clone(), script.decode_fails)
+        }
+        if outcome.1 {
+            fail ForeignCodecError.InvalidPayload
+        }
+        outcome.0.clone()
+    }
+
+    fn conceal(samples: u64) -> Vec<i64> {
+        cell.with_mutex { mut script =>
+            script.calls.push("conceal:${samples}")
+        }
+        opus_conceal_silence(samples)
+    }
+
+    fn encode(pcm: Vec<i64>) -> Vec<u8>
+        fails { ForeignCodecError } {
+        let outcome = cell.with_mutex { mut script =>
+            script.calls.push("encode:${pcm.len()}")
+            (script.encoded.clone(), script.has_encoder)
+        }
+        if !outcome.1 {
+            fail ForeignCodecError.BadFrameSize
+        }
+        match wa_opus_validate_frame(pcm.len()) {
+            Option.Some(_) =>
+                fail ForeignCodecError.BadFrameSize,
+            Option.None => outcome.0.clone(),
+        }
+    }
+}
+
+pub fn foreign_codec_decode_run(payload: Vec<u8>) -> Vec<i64>
+    needs { ForeignCodec } fails { ForeignCodecError } {
+    ForeignCodec.decode(payload.clone())?
+}
+
+pub fn foreign_codec_conceal_run(samples: u64) -> Vec<i64>
+    needs { ForeignCodec } {
+    ForeignCodec.conceal(samples)
+}
+
+pub fn foreign_codec_encode_run(pcm: Vec<i64>) -> Vec<u8>
+    needs { ForeignCodec } fails { ForeignCodecError } {
+    ForeignCodec.encode(pcm.clone())?
+}
