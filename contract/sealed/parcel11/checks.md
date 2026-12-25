@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an sealed checks
 
-3929 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am).
+3943 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4116,3 +4116,22 @@ Total: 3929 (appended 14 after P11-3915)
 - P11-3927 dec_captured_repeat: decoder shell captured repeat
 - P11-3928 enc_shell_repeat: encoder shell constructs repeat
 - P11-3929 dec_shell_repeat: decoder shell constructs repeat
+
+## Slice 11an
+
+Total: 3943 (appended 14 after P11-3929)
+
+- P11-3930 constants11an: mlow pcm quality constants
+- P11-3931 quality_frame0: pcm quality frame0
+- P11-3932 metrics_identity: pcm metrics identity
+- P11-3933 metrics_rms_zero: pcm rms zero
+- P11-3934 metrics_rms_const: pcm rms const
+- P11-3935 metrics_corr_neg: pcm corr negated
+- P11-3936 metrics_corr_short: pcm corr short
+- P11-3937 metrics_best_lag: pcm best lag shifted
+- P11-3938 quality_repeat: pcm quality frame0 repeat
+- P11-3939 metrics_rms_tone: pcm rms tone
+- P11-3940 metrics_corr_zero: pcm corr zero signal
+- P11-3941 metrics_identity_repeat: pcm metrics identity repeat
+- P11-3942 quality_rms_only: pcm rms band frame0
+- P11-3943 quality_corr_only: pcm corr frame0

@@ -3104,3 +3104,9 @@ thresholds:
 Declared out, honestly: sample-exact PCM (the oracle
 harness itself is correlation-based) and live-call proof.
 This slice does not close parcel 11.
+
+Parcel 11 slice 11an sealed at 14 appended checks
+(P11-3930..P11-3943; parcel 11 total 3943). Captured-frame
+PCM correlates with the reference decode above the oracle
+threshold and RMS stays in band. Sample-exact PCM and
+live proof stay out.
