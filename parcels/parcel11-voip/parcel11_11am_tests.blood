@@ -1,0 +1,44 @@
+namespace parcel11_voip
+
+priv fn ana11am_pcm(scale: f64) -> Vec<f64> {
+    let pcm: Vec<f64> = []
+    for i in 0..960 {
+        pcm.push(scale * std.f64.sin(
+            i.to_f64() * 6.283185307179586 * 220.0
+                / 16000.0))
+    }
+    pcm
+}
+
+test "mlow shell silence settles inactive" {
+    let shell = mlow_encoder_shell_new()?
+    let first = mlow_encoder_shell_encode(
+        mut shell, ana11am_pcm(0.0))
+    assert first.error == ""
+    let second = mlow_encoder_shell_encode(
+        mut shell, ana11am_pcm(0.0))
+    assert second.error == ""
+    assert second.bytes[0] == 0x10
+}
+
+test "mlow shell speech after silence" {
+    let enc = mlow_encoder_shell_new()?
+    let dec = mlow_decoder_shell_new()?
+    let quiet = mlow_encoder_shell_encode(
+        mut enc, ana11am_pcm(0.0))
+    let _ = mlow_decoder_shell_decode(
+        mut dec, quiet.bytes.clone())
+    let tone = mlow_encoder_shell_encode(
+        mut enc, ana11am_pcm(0.3))
+    assert tone.error == ""
+    let out = mlow_decoder_shell_decode(
+        mut dec, tone.bytes.clone())
+    assert out.len() == 960
+    assert dec.dec.report.decoded == 3
+    let energy: f64 = 0.0
+    for v in out {
+        energy += v * v
+    }
+    assert energy > 0.0
+}
+
