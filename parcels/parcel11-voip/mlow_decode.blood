@@ -1,0 +1,401 @@
+namespace parcel11_voip
+
+// MLow LSF and pulse decode (slice 11n): smpl_decode.rs and
+// smpl_pulse.rs complete. CDF tables are explicit inputs;
+// table generation/seeding is its own slice. The range
+// decoder is the sealed ec_dec from slice 11e.
+
+pub struct SmplLsfTables {
+    pub lsf_sel: Vec<Vec<u64>>,
+    pub match1: Vec<u64>,
+    pub match1_alt: Vec<u64>,
+    pub match0: Vec<u64>,
+    pub match0_alt: Vec<u64>,
+    pub stage2: Vec<Vec<Vec<Vec<Vec<u64>>>>>,
+    pub extra: Vec<u64>,
+}
+
+pub struct SmplLsfState {
+    pub prev_stage1: i64,
+    pub prev_match: bool,
+    pub have_prev: bool,
+    pub prev_gain_idx: i64,
+    pub prev_filt_idx: i64,
+    pub prev_lag: i64,
+    pub prev_frac_lag: i64,
+    pub prev_lag_samples: f64,
+    pub prev_lagblk: i64,
+    pub prev_lagidx: i64,
+}
+
+pub fn smpl_lsf_state_default() -> SmplLsfState {
+    SmplLsfState {
+        prev_stage1: 0,
+        prev_match: false,
+        have_prev: false,
+        prev_gain_idx: 0,
+        prev_filt_idx: 0,
+        prev_lag: 0,
+        prev_frac_lag: 0,
+        prev_lag_samples: 0.0,
+        prev_lagblk: 0,
+        prev_lagidx: 0,
+    }
+}
+
+// Advance the LSF predictor mirror for one internal frame.
+pub fn smpl_advance_lsf_state(
+    move st: SmplLsfState,
+    intf: u64,
+    stage1: i64,
+) -> SmplLsfState {
+    let m = intf != 0 && stage1 == st.prev_stage1
+    if !m {
+        st.prev_gain_idx = -1
+        st.prev_filt_idx = -1
+        st.prev_lag = -1
+        st.prev_frac_lag = -1
+        st.prev_lagblk = -1
+        st.prev_lagidx = -1
+    }
+    st.prev_stage1 = stage1
+    st.prev_match = m
+    st.have_prev = true
+    st
+}
+
+pub struct SmplLsfIndices {
+    pub state: SmplLsfState,
+    pub stage1: i64,
+    pub grid: i64,
+    pub stage2: Vec<i64>,
+    pub extra: i64,
+}
+
+// Decode the LSF block of one internal frame.
+pub fn smpl_decode_lsf(
+    mut dec: RangeDecoder,
+    tables: SmplLsfTables,
+    move st: SmplLsfState,
+    config: u64,
+    intf: u64,
+    coded_as_active_voice: bool,
+) -> SmplLsfIndices {
+    let sel: u64 = 0
+    if intf == 0 {
+        sel = 0
+    } else if st.prev_stage1 != 0 {
+        sel = 2
+    } else {
+        sel = 1
+    }
+    let stage1: i64 = 0
+    if coded_as_active_voice {
+        stage1 = range_decoder_decode_cdf(mut dec, tables.lsf_sel[sel])
+    }
+    let m = intf != 0 && stage1 == st.prev_stage1
+    if !m {
+        st.prev_gain_idx = -1
+        st.prev_filt_idx = -1
+        st.prev_lag = -1
+        st.prev_frac_lag = -1
+    }
+    st.prev_stage1 = stage1
+    let grid_cdf: Vec<u64> = []
+    if m {
+        if stage1 != 0 {
+            grid_cdf = tables.match1.clone()
+        } else {
+            grid_cdf = tables.match1_alt.clone()
+        }
+    } else if stage1 != 0 {
+        grid_cdf = tables.match0_alt.clone()
+    } else {
+        grid_cdf = tables.match0.clone()
+    }
+    let grid = range_decoder_decode_cdf(mut dec, grid_cdf)
+    st.prev_match = m
+    st.have_prev = true
+    let stage2: Vec<i64> = []
+    for k in 0..16 {
+        let cdf = tables.stage2[stage1.to_u64()][config][grid.to_u64()][k]
+        stage2.push(range_decoder_decode_cdf(mut dec, cdf.clone()))
+    }
+    let extra: i64 = 0
+    if coded_as_active_voice {
+        extra = range_decoder_decode_cdf(mut dec, tables.extra.clone())
+    }
+    SmplLsfIndices {
+        state: st,
+        stage1: stage1,
+        grid: grid,
+        stage2: stage2,
+        extra: extra,
+    }
+}
+
+pub struct SmplCcPulseTables {
+    pub n_pulse: Vec<Vec<u64>>,
+    pub split: Vec<Vec<u64>>,
+    pub runlen_max: Vec<i64>,
+    pub runlen_cmfs: Vec<Vec<Vec<u64>>>,
+}
+
+// Static pulse-count byte table at rodata 0xe8990.
+pub fn smpl_mem8_static(addr: u64) -> u64 {
+    let table: Vec<u64> = [80, 160, 160, 16, 32, 32, 0, 0]
+    if addr >= 0xe8990 && addr < 0xe8998 {
+        table[addr - 0xe8990]
+    } else {
+        0
+    }
+}
+
+priv fn pulse_split_row(
+    cc: SmplCcPulseTables,
+    total: i64,
+) -> Vec<u64> {
+    if total >= 1 && total.to_u64() <= cc.split.len() {
+        cc.split[(total - 1).to_u64()].clone()
+    } else {
+        []
+    }
+}
+
+// Split count pulses across a range (func 3537).
+pub fn smpl_split_3537(
+    mut dec: RangeDecoder,
+    cc: SmplCcPulseTables,
+    count: i64,
+    granularity: i64,
+) -> i64 {
+    let lo = if count < granularity { count } else { granularity }
+    let min_split = if count - granularity > 0 {
+        count - granularity
+    } else {
+        0
+    }
+    if lo < min_split {
+        return -1
+    }
+    if min_split == lo {
+        return min_split
+    }
+    let n = ((lo - min_split) + 2).to_u64()
+    range_decoder_decode_cdf_window(
+        mut dec,
+        pulse_split_row(cc, count),
+        min_split.to_u64(),
+        n,
+    ) + min_split
+}
+
+pub struct SmplPulseResult {
+    pub pulses: Vec<i64>,
+    pub subfr: Vec<i64>,
+    pub total: i64,
+}
+
+// Decode the pulse blocks of one internal frame.
+pub fn smpl_decode_pulses(
+    mut dec: RangeDecoder,
+    cc: SmplCcPulseTables,
+    p2: i64,
+    p3: i64,
+    p4: i64,
+    p6: i64,
+    s1: i64,
+) -> SmplPulseResult {
+    let pulses: Vec<i64> = []
+    let np = if p2 > 0 { p2.to_u64() } else { 0 }
+    for _i in 0..np {
+        pulses.push(0)
+    }
+    let subfr: Vec<i64> = [0, 0, 0, 0]
+    let idx = p4 + s1
+    let b_byte = smpl_mem8_static(
+        (0xe8990 + (p6 * 3 + idx).to_u64()) & 4294967295,
+    ).to_i64()
+    let frame_len4k = b_byte * p2 / 320
+    let subfr_len16 = frame_len4k / p3
+    let pos_per_subfr = p2 / p3
+    let total: i64 = 0
+    if p6 != 0 {
+        total = range_decoder_decode_cdf(
+            mut dec,
+            cc.n_pulse[idx.to_u64()].clone(),
+        )
+    } else {
+        let length = frame_len4k.to_u64() & 4294967295
+        let ft = pulse_tri_t(length, length)
+        if ft == 0 {
+            ft = 1
+        }
+        let val = range_decoder_decode(mut dec, ft)
+        let limit = (frame_len4k + 1).to_u64() & 4294967295
+        let prev_cum: u64 = 0
+        let k: u64 = 0
+        while true {
+            if k == limit {
+                break
+            }
+            let cum = pulse_tri_t(k, length)
+            if prev_cum <= val && val < cum {
+                range_decoder_update(mut dec, prev_cum, cum, ft)
+                break
+            }
+            prev_cum = cum
+            k = k + 1
+        }
+        total = k.to_i64()
+    }
+    let split: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    if total != 0 && p3 == 2 {
+        let s0 = smpl_split_3537(mut dec, cc.clone(), total, subfr_len16)
+        if s0 != -1 {
+            split[0] = s0
+            split[1] = total - s0
+        }
+    } else if total != 0 {
+        let sum = if total - subfr_len16 * 2 > 0 {
+            total - subfr_len16 * 2
+        } else {
+            0
+        }
+        let lo = if total - 80 > 0 { total - 80 } else { 0 }
+        if sum < lo {
+            return SmplPulseResult {
+                pulses: pulses,
+                subfr: subfr,
+                total: total,
+            }
+        }
+        let hi_bound = total - lo
+        if sum < hi_bound {
+            let n = ((hi_bound - sum) + 2).to_u64()
+            sum = sum + range_decoder_decode_cdf_window(
+                mut dec,
+                pulse_split_row(cc.clone(), total),
+                (sum - lo).to_u64(),
+                n,
+            )
+        }
+        if sum > 0 {
+            let s0 = smpl_split_3537(mut dec, cc.clone(), sum, subfr_len16)
+            split[0] = s0
+            split[1] = sum - s0
+        }
+        if sum < total {
+            let s2 = smpl_split_3537(
+                mut dec, cc.clone(), total - sum, subfr_len16,
+            )
+            split[2] = s2
+            split[3] = (total - sum) - s2
+        }
+        if split[0] == -1 || split[2] == -1 {
+            for i in 0..8 {
+                split[i] = 0
+            }
+        }
+    }
+    let take = if p3 < 0 {
+        0
+    } else if p3 > 4 {
+        4
+    } else {
+        p3.to_u64()
+    }
+    for i in 0..take {
+        subfr[i] = split[i]
+    }
+    let pos_list: Vec<i64> = []
+    let mag_list: Vec<i64> = []
+    let pulse_idx: i64 = -1
+    let sub: i64 = 0
+    while sub < p3 {
+        let cnt = split[sub.to_u64()]
+        if cnt > 0 {
+            let base_pos = pos_per_subfr * sub
+            let run_pos = base_pos
+            let pos = pos_per_subfr
+            let c = cnt
+            let k: i64 = 0
+            while k < cnt {
+                if pos < 0 {
+                    break
+                }
+                let oct = (pos + 7) / 8
+                let max_samples = cc.runlen_max[(oct - 1).to_u64()]
+                let cmf = cc.runlen_cmfs[(oct - 1).to_u64()][(c - 1).to_u64()]
+                let start = (max_samples - pos).to_u64()
+                let m = range_decoder_decode_cdf_window(
+                    mut dec,
+                    cmf.clone(),
+                    start,
+                    (pos + 1).to_u64(),
+                )
+                if m > 0 || k == 0 {
+                    pulse_idx = pulse_idx + 1
+                    run_pos = run_pos + m
+                    pos_list.push(run_pos)
+                    mag_list.push(1)
+                    pos = pos - m
+                } else if pulse_idx >= 0 {
+                    mag_list[pulse_idx.to_u64()] =
+                        mag_list[pulse_idx.to_u64()] + 1
+                }
+                c = c - 1
+                k = k + 1
+            }
+        }
+        sub = sub + 1
+    }
+    let num_pos = pulse_idx + 1
+    if num_pos > 0 {
+        let p: i64 = 0
+        while p <= pulse_idx {
+            let nbits = num_pos - p
+            if nbits >= 15 {
+                nbits = 15
+            }
+            if nbits <= 0 {
+                break
+            }
+            let sym = range_decoder_decode_raw_symbol(
+                mut dec,
+                nbits.to_u64(),
+            )
+            let bitfield = (sym << (16 - nbits).to_u64()) & 4294967295
+            let end = p + nbits
+            let q = p
+            while q < end {
+                let sign = ((bitfield >> 14) & 2).to_i64() - 1
+                mag_list[q.to_u64()] = mag_list[q.to_u64()] * sign
+                bitfield = (bitfield << 1) & 4294967295
+                q = q + 1
+            }
+            p = end
+        }
+    }
+    let i: i64 = 0
+    while i < num_pos {
+        let pp = pos_list[i.to_u64()]
+        if pp >= 0 && pp.to_u64() < pulses.len() {
+            pulses[pp.to_u64()] = mag_list[i.to_u64()]
+        }
+        i = i + 1
+    }
+    SmplPulseResult {
+        pulses: pulses,
+        subfr: subfr,
+        total: total,
+    }
+}
+
+priv fn pulse_tri_t(k: u64, length: u64) -> u64 {
+    let a = ((k + 2) & 4294967295)
+        * ((length + 1) & 4294967295) & 4294967295
+    let b = (((k + 4294967295) & 4294967295)
+        * ((k + 131070) & 4294967295) & 4294967295) >> 1
+    (a + 4294967296 - b) & 65535
+}

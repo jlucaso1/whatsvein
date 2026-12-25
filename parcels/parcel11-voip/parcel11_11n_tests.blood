@@ -1,0 +1,113 @@
+namespace parcel11_voip
+
+priv fn cdf_uniform(n: u64, step: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..n + 1 {
+        out.push(i * step)
+    }
+    out
+}
+
+priv fn lsf_test_tables() -> SmplLsfTables {
+    let stage2: Vec<Vec<Vec<Vec<Vec<u64>>>>> = []
+    for _s1 in 0..2 {
+        let by_config: Vec<Vec<Vec<Vec<u64>>>> = []
+        for _cfg in 0..2 {
+            let by_grid: Vec<Vec<Vec<u64>>> = []
+            for _g in 0..17 {
+                let by_coeff: Vec<Vec<u64>> = []
+                for _k in 0..16 {
+                    by_coeff.push(cdf_uniform(8, 4096))
+                }
+                by_grid.push(by_coeff)
+            }
+            by_config.push(by_grid)
+        }
+        stage2.push(by_config)
+    }
+    SmplLsfTables {
+        lsf_sel: [
+            cdf_uniform(2, 16384),
+            cdf_uniform(2, 8192),
+            cdf_uniform(2, 24576),
+        ],
+        match1: cdf_uniform(16, 2048),
+        match1_alt: cdf_uniform(16, 1024),
+        match0: cdf_uniform(16, 4096),
+        match0_alt: cdf_uniform(16, 512),
+        stage2: stage2,
+        extra: cdf_uniform(4, 8192),
+    }
+}
+
+priv fn cc_test_tables() -> SmplCcPulseTables {
+    let split: Vec<Vec<u64>> = []
+    for total in 1..81 {
+        split.push(cdf_uniform(total + 1, 256))
+    }
+    let runlen_max: Vec<i64> = []
+    let runlen_cmfs: Vec<Vec<Vec<u64>>> = []
+    for oct in 1..11 {
+        let max_samples = oct * 8
+        runlen_max.push(max_samples.to_i64())
+        let by_c: Vec<Vec<u64>> = []
+        for _c in 0..80 {
+            by_c.push(cdf_uniform(max_samples, 64))
+        }
+        runlen_cmfs.push(by_c)
+    }
+    SmplCcPulseTables {
+        n_pulse: [
+            cdf_uniform(40, 512),
+            cdf_uniform(40, 256),
+            cdf_uniform(40, 1024),
+        ],
+        split: split,
+        runlen_max: runlen_max,
+        runlen_cmfs: runlen_cmfs,
+    }
+}
+
+priv fn test_frame(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = seed
+    for _i in 0..64 {
+        s = (s * 1664525 + 1013904223) & 4294967295
+        out.push(((s >> 16) & 255).to_u8())
+    }
+    out
+}
+
+test "mlow lsf decode" {
+    let dec = range_decoder_new(test_frame(7))
+    let st = smpl_lsf_state_default()
+    let idx = smpl_decode_lsf(
+        mut dec, lsf_test_tables(), move st, 0, 0, true,
+    )
+    assert idx.stage2.len() == 16
+    assert idx.state.have_prev
+    let idx2 = smpl_decode_lsf(
+        mut dec, lsf_test_tables(), move idx.state, 0, 1, true,
+    )
+    assert idx2.stage2.len() == 16
+    let dec2 = range_decoder_new(test_frame(9))
+    let idx3 = smpl_decode_lsf(
+        mut dec2, lsf_test_tables(),
+        move smpl_lsf_state_default(), 1, 0, false,
+    )
+    assert idx3.stage1 == 0 && idx3.extra == 0
+}
+
+test "mlow pulse decode" {
+    assert smpl_mem8_static(0xe8990) == 80
+    assert smpl_mem8_static(0xe8998) == 0
+    let dec = range_decoder_new(test_frame(11))
+    let r = smpl_decode_pulses(mut dec, cc_test_tables(), 320, 4, 1, 0, 1)
+    assert r.pulses.len() == 320
+    assert r.subfr.len() == 4
+    let dec2 = range_decoder_new(test_frame(13))
+    let r2 = smpl_decode_pulses(mut dec2, cc_test_tables(), 320, 4, 1, 1, 0)
+    assert r2.pulses.len() == 320
+    let dec3 = range_decoder_new(test_frame(17))
+    assert smpl_split_3537(mut dec3, cc_test_tables(), 10, 1) == -1
+}
