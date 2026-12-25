@@ -1,0 +1,143 @@
+namespace parcel11_voip
+
+// MLow real-table assembly (slice 11ak): the embedded seed
+// blobs inflated, protobuf-decoded and built into the
+// encode and decode bundles with the oracle indexing.
+// Load failures ride the sealed SmplBlobError fails effect.
+
+pub fn smpl_blob_fnv1a(data: Vec<u8>) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in data {
+        h = (h ^ b.to_u64()).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+pub fn smpl_load_lsf_built()
+    -> SmplLsfBuilt fails { SmplBlobError } {
+    smpl_lsf_seed_build(
+        smpl_lsf_seed_load(smpl_lsf_seed_blob())?)
+}
+
+pub fn smpl_load_cc_tables()
+    -> SmplCcTables fails { SmplBlobError } {
+    let lr_dcmf: Vec<u8> = []
+    for v in smpl_celp_acbgains_dcmf_lr() {
+        lr_dcmf.push(v.to_u8())
+    }
+    smpl_cc_seed_build(
+        smpl_cc_seed_load(smpl_cc_seed_blob())?,
+        lr_dcmf, smpl_celp_cb_acbgains_lr_q14())
+}
+
+pub fn smpl_load_pitch_seed_tables()
+    -> SmplPitchSeedTables fails { SmplBlobError } {
+    smpl_pitch_seed_build(
+        smpl_pitch_seed_load(smpl_pitch_seed_blob())?)
+}
+
+pub fn smpl_load_mem()
+    -> SmplMem fails { SmplBlobError } {
+    smpl_build_mem(
+        smpl_pitch_seed_load(smpl_pitch_seed_blob())?)
+}
+
+pub fn smpl_lsf_tables_from_built(
+    built: SmplLsfBuilt) -> SmplLsfTables {
+    SmplLsfTables {
+        lsf_sel: built.tables.lsf_sel.clone(),
+        match1: built.tables.match1.clone(),
+        match1_alt: built.tables.match1_alt.clone(),
+        match0: built.tables.match0.clone(),
+        match0_alt: built.tables.match0_alt.clone(),
+        stage2: built.tables.lsf_stage2.clone(),
+        extra: built.tables.lsf_extra.clone(),
+    }
+}
+
+pub fn smpl_pitch_tables_from_window(
+    win: SmplContourWindow) -> SmplPitchTables {
+    let contour_map: Vec<i64> = []
+    for v in win.contour_map.clone() {
+        contour_map.push(v.to_i64())
+    }
+    let contours: Vec<SmplContour> = []
+    for c in 0..win.records_lags.len() {
+        contours.push(SmplContour {
+            lags: win.records_lags[c].clone(),
+            seglens: win.records_seglens[c].clone(),
+            seg_count: win.records_lags[c].len().to_i64(),
+        })
+    }
+    SmplPitchTables {
+        num_contours: win.records_lags.len().to_i64(),
+        lag_cdf: win.lag_cdf.clone(),
+        delta_cmfs: win.delta_cmfs.clone(),
+        delta_bounds: win.firstblock_range.clone(),
+        contour_map: contour_map,
+        contours: contours,
+        frac: win.frac_cmfs.clone(),
+    }
+}
+
+pub fn smpl_cc_gain_tables(
+    cc: SmplCcTables) -> SmplCcGainTables {
+    let hr: Vec<Vec<u64>> = []
+    let lr: Vec<Vec<u64>> = []
+    for prev in 0..17 {
+        hr.push(smpl_cc_acbgain_row(
+            cc.clone(), prev.to_i64() - 1))
+        lr.push(smpl_cc_acbgain_row_lr(
+            cc.clone(), prev.to_i64() - 1))
+    }
+    let whr: Vec<Vec<i64>> = []
+    let wlr: Vec<Vec<i64>> = []
+    for gi in 0..16 {
+        whr.push(smpl_cc_acbgain_weights(
+            cc.clone(), gi.to_i64()))
+        wlr.push(smpl_cc_acbgain_weights_lr(
+            cc.clone(), gi.to_i64()))
+    }
+    SmplCcGainTables {
+        acbgain_hr: hr,
+        acbgain_lr: lr,
+        weights_hr: whr,
+        weights_lr: wlr,
+        fcbgain_v: cc.fcbgains_v.clone(),
+        fcbgain_v_delta: cc.fcbgains_v_delta.clone(),
+    }
+}
+
+pub fn smpl_load_encode_tables()
+    -> SmplEncodeTables fails { SmplBlobError } {
+    let built = smpl_load_lsf_built()?
+    let cc = smpl_load_cc_tables()?
+    SmplEncodeTables {
+        analysis: SmplAnalysisTables {
+            synth: built.synth.clone(),
+            cb: built.cb.clone(),
+            cc: cc.clone(),
+            celp: smpl_celp_tables_build(),
+            pitch: smpl_load_pitch_seed_tables()?,
+        },
+        lsf: smpl_lsf_tables_from_built(built),
+        cc: cc,
+    }
+}
+
+pub fn smpl_load_decode_tables()
+    -> SmplDecodeTables fails { SmplBlobError } {
+    let built = smpl_load_lsf_built()?
+    let cc = smpl_load_cc_tables()?
+    let win = smpl_pitch_seed_contour_window(
+        smpl_pitch_seed_load(smpl_pitch_seed_blob())?)
+    SmplDecodeTables {
+        lsf: smpl_lsf_tables_from_built(built.clone()),
+        synth: built.synth.clone(),
+        cc: cc.clone(),
+        pitch: smpl_pitch_tables_from_window(win),
+        cc_gain: smpl_cc_gain_tables(cc),
+        cb_hr: smpl_celp_cb_acbgains_hr_q14(),
+        cb_lr: smpl_celp_cb_acbgains_lr_q14(),
+    }
+}
