@@ -1,0 +1,149 @@
+namespace parcel10_core
+
+// Durability-chaos outcomes as models: the action table,
+// failure selection for pending gates, and publish rules.
+
+// --- Chaos outcomes as models ---
+
+pub enum ChaosAction {
+    DmSend(bool),
+    GroupSend(bool),
+    DmRatchet,
+    DmCancel,
+    DeliverGroup(bool),
+    Flush,
+    FailPendingFlush,
+    CleanReload,
+    CrashReload,
+    LossyClear,
+    DeleteDm,
+    DeleteGroup,
+    DeleteGroupDurable,
+    CheckoutDuringFlush,
+    RecoverGroup,
+    ColdDmReadAcrossFlush,
+}
+
+pub fn ChaosAction.code(action: ChaosAction) -> str {
+    match action {
+        ChaosAction.DmSend(_) => "DmSend",
+        ChaosAction.GroupSend(_) => "GroupSend",
+        ChaosAction.DmRatchet => "DmRatchet",
+        ChaosAction.DmCancel => "DmCancel",
+        ChaosAction.DeliverGroup(_) => "DeliverGroup",
+        ChaosAction.Flush => "Flush",
+        ChaosAction.FailPendingFlush => "FailPendingFlush",
+        ChaosAction.CleanReload => "CleanReload",
+        ChaosAction.CrashReload => "CrashReload",
+        ChaosAction.LossyClear => "LossyClear",
+        ChaosAction.DeleteDm => "DeleteDm",
+        ChaosAction.DeleteGroup => "DeleteGroup",
+        ChaosAction.DeleteGroupDurable => "DeleteGroupDurable",
+        ChaosAction.CheckoutDuringFlush => "CheckoutDuringFlush",
+        ChaosAction.RecoverGroup => "RecoverGroup",
+        ChaosAction.ColdDmReadAcrossFlush =>
+            "ColdDmReadAcrossFlush",
+    }
+}
+
+// SplitMix64 step, wrapping as in the oracle harness.
+pub fn chaos_splitmix_next(state: u64) -> (u64, u64) {
+    let next = state.wrapping_add(11400714819323198485)
+    let value = next
+    value = (value ^ (value >> 30)).wrapping_mul(13787848793156543929)
+    value = (value ^ (value >> 27)).wrapping_mul(10723151780598845931)
+    (next, value ^ (value >> 31))
+}
+
+// The chaos action table over one draw modulo 28; the group
+// delivery newest flag is a second draw, passed explicitly.
+pub fn chaos_action_for_draw(draw: u64, newest: bool) -> ChaosAction {
+    match draw % 28 {
+        0 => ChaosAction.DmSend(true),
+        7 => ChaosAction.GroupSend(true),
+        14 => ChaosAction.DmCancel,
+        15 => ChaosAction.DeliverGroup(newest),
+        16 => ChaosAction.Flush,
+        17 => ChaosAction.FailPendingFlush,
+        18 => ChaosAction.CleanReload,
+        19 => ChaosAction.CrashReload,
+        20 => ChaosAction.LossyClear,
+        21 => ChaosAction.DeleteDm,
+        22 => ChaosAction.DeleteGroup,
+        23 => ChaosAction.CheckoutDuringFlush,
+        24 => ChaosAction.RecoverGroup,
+        25 => ChaosAction.DmRatchet,
+        26 => ChaosAction.DeleteGroupDurable,
+        27 => ChaosAction.ColdDmReadAcrossFlush,
+        _ => {
+            if draw % 28 < 7 {
+                ChaosAction.DmSend(false)
+            } else {
+                ChaosAction.GroupSend(false)
+            }
+        },
+    }
+}
+
+pub enum FlushFailureKind {
+    None,
+    Session,
+    SenderKey,
+}
+
+pub fn FlushFailureKind.code(kind: FlushFailureKind) -> str {
+    match kind {
+        FlushFailureKind.None => "None",
+        FlushFailureKind.Session => "Session",
+        FlushFailureKind.SenderKey => "SenderKey",
+    }
+}
+
+// Failure selection for a pending gate: the preferred failure
+// applies only when that lane is actually pending, otherwise
+// the pending lane fails, and nothing pending fails nothing.
+pub fn chaos_failure_for_pending_gate(
+    preferred: FlushFailureKind, session_pending: bool,
+    sender_pending: bool) -> FlushFailureKind {
+    match preferred {
+        FlushFailureKind.None => FlushFailureKind.None,
+        FlushFailureKind.Session => {
+            if session_pending {
+                FlushFailureKind.Session
+            } else if sender_pending {
+                FlushFailureKind.SenderKey
+            } else {
+                FlushFailureKind.None
+            }
+        },
+        FlushFailureKind.SenderKey => {
+            if sender_pending {
+                FlushFailureKind.SenderKey
+            } else if session_pending {
+                FlushFailureKind.Session
+            } else {
+                FlushFailureKind.None
+            }
+        },
+    }
+}
+
+// Failing the pending flush picks the session lane first.
+pub fn chaos_fail_pending_flush_choice(
+    session_pending: bool,
+    sender_pending: bool) -> FlushFailureKind {
+    if session_pending {
+        FlushFailureKind.Session
+    } else if sender_pending {
+        FlushFailureKind.SenderKey
+    } else {
+        FlushFailureKind.None
+    }
+}
+
+// A chaos send publishes only when its gate released.
+pub fn chaos_send_published(
+    fail_gate: bool, flush_succeeded: bool) -> bool {
+    !fail_gate && flush_succeeded
+}
+

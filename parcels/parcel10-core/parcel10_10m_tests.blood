@@ -1,0 +1,159 @@
+namespace parcel10_core
+
+test "topology log scoped invalidation" {
+    let topology = device_topology_record(
+        device_topology_new(),
+        member_index_from_fingerprints([11, 22]),
+        TopologyTouch.Data)
+    assert topology.generation == 1
+    assert device_topology_unchanged_for(
+        topology.clone(), 0,
+        member_index_from_fingerprints([33]))
+    assert !device_topology_unchanged_for(
+        topology.clone(), 0,
+        member_index_from_fingerprints([22]))
+    let forgotten = device_topology_record(
+        topology, member_index_from_fingerprints([44]),
+        TopologyTouch.Forget)
+    assert device_topology_touch_count_since(
+        forgotten.clone(), 0,
+        member_index_from_fingerprints([44])) == Option.Some(1)
+    let touched = match device_topology_touched_since(
+        forgotten, 0,
+        [member_index_from_fingerprints([44]),
+         member_index_from_fingerprints([11])]) {
+        Option.Some(flags) => flags,
+        Option.None => { let none_flags: Vec<bool> = [true]; none_flags },
+    }
+    assert touched == [false, true]
+}
+
+test "memo validity decisions" {
+    let topology = device_topology_record(
+        device_topology_new(),
+        member_index_from_fingerprints([99]),
+        TopologyTouch.Data)
+    let members = member_index_from_fingerprints([11, 22])
+    let restamp = group_memo_decide(
+        true, true, true, 0, topology.clone(), members.clone())
+    assert GroupMemoOutcome.code(restamp.outcome) == "Restamp"
+    assert restamp.stamp == 1
+    let bypass = dm_memo_decide(
+        true, true, true, true, 1, topology, members)
+    assert DmMemoOutcome.code(bypass.outcome) == "Bypassed"
+    assert memo_store_admitted(true)
+    assert !memo_store_admitted(false)
+}
+
+test "registry cache write decisions" {
+    let record = DeviceListRecord {
+        user: "100", devices: [device_info_new(0, Option.None)],
+        timestamp: 5, phash: Option.None, raw_id: Option.None,
+    }
+    let failed = registry_cache_try_insert(
+        registry_cache_new(false), "100", record.clone(),
+        member_index_from_fingerprints([7]), false)
+    assert !failed.confirmed
+    assert failed.cache.topology.generation == 0
+    let published = registry_cache_insert_published(
+        failed.cache, "100", record.clone(),
+        member_index_from_fingerprints([7]), false, false)
+    assert !published.confirmed
+    assert registry_cache_get(published.cache.clone(), "100")
+        .is_none()
+    assert published.cache.topology.generation == 1
+    let promoted = registry_cache_promote(
+        published.cache, "100", record)
+    assert registry_cache_get(promoted.clone(), "100").is_some()
+    assert promoted.topology.generation == 1
+}
+
+test "identity journal append replay compaction" {
+    let opened = identity_journal_changing(
+        identity_journal_with_capacity(3), [10, 20], true)
+    let journal = opened.0
+    assert identity_journal_primary_snapshot(journal.clone())
+        == Option.Some(0)
+    assert identity_journal_snapshot(journal.clone())
+        == Option.Some(0)
+    let dropped = identity_journal_drop_guard(journal, opened.1)
+    assert !identity_journal_unchanged_primary_for(
+        dropped.clone(), Option.Some(0), [10])
+    assert identity_journal_unchanged_primary_for(
+        dropped.clone(), Option.Some(0), [30])
+    let reset = identity_journal_changing(dropped, [], false)
+    assert reset.0.floor == 2
+    assert !identity_journal_unchanged_for(
+        reset.0, Option.Some(1), [30])
+    assert continuity_fingerprint(0) == 1
+    assert continuity_fingerprint(9223372036854775808) == 1
+}
+
+test "backend batch semantics" {
+    let state = backend_state_new()
+    let looped = backend_put_batch(
+        state.clone(), "sessions",
+        [("a", [1]), ("b", [2]), ("c", [3])],
+        BackendBatchMode.DefaultLoop, Option.Some(1))
+    assert looped.applied == 1
+    assert looped.error.is_some()
+    assert backend_get_batch(
+        looped.state.clone(), "sessions", ["c", "a", "x"])
+        .len() == 1
+    let atomic = backend_put_batch(
+        state, "sessions", [("a", [1]), ("b", [2])],
+        BackendBatchMode.Transactional, Option.Some(1))
+    assert atomic.applied == 0
+    assert atomic.state.sessions.is_empty()
+    let marked = backend_mark_prekeys_uploaded(
+        backend_store_prekeys_batch(
+            backend_state_new(), [(1, [9])], false,
+            BackendBatchMode.DefaultLoop, Option.None).state,
+        [1, 2])
+    assert marked.prekeys[0].2
+    assert marked.prekeys.len() == 1
+}
+
+test "chaos outcomes and gate release" {
+    assert ChaosAction.code(chaos_action_for_draw(0, false))
+        == "DmSend"
+    assert ChaosAction.code(chaos_action_for_draw(19, false))
+        == "CrashReload"
+    assert FlushFailureKind.code(chaos_failure_for_pending_gate(
+        FlushFailureKind.Session, false, true)) == "SenderKey"
+    assert GateRelease.code(backend_gate_release(false)) == "Held"
+    assert !chaos_send_published(true, true)
+}
+
+test "registry store effect durable read" {
+    let record = DeviceListRecord {
+        user: "200", devices: [device_info_new(0, Option.None)],
+        timestamp: 1, phash: Option.None, raw_id: Option.None,
+    }
+    let cell = registry_store_memory([record], Option.None)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { RegistryStore.Memory(cell.share()) } {
+        let result = registry_read_rows_run(
+            registry_cache_new(false), ["200", "300"],
+            RegistryReadKind.Single(false, true))?
+        assert result.1.len() == 1
+        assert registry_cache_get(result.0, "200").is_some()
+    }
+    assert registry_store_calls(cell) == ["get:200", "get:300"]
+}
+
+test "backend io effect roundtrip" {
+    let cell = backend_io_memory(
+        backend_state_new(), BackendBatchMode.Transactional,
+        Option.None)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { BackendIo.Memory(cell.share()) } {
+        let loaded = backend_io_roundtrip(
+            "identities", [("a", [1, 2]), ("b", [3])],
+            ["b", "x", "a"])?
+        assert loaded.len() == 2
+        assert loaded[0].0 == "b"
+    }
+    assert backend_io_calls(cell)
+        == ["put:identities:2", "get:identities:3"]
+}

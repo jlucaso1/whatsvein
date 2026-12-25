@@ -1,0 +1,526 @@
+namespace parcel10_core
+
+// Device registry storage pure model: the topology change log,
+// the member index behind the device-list memos, registry cache
+// write decisions, memo validity, and durable row reads.
+// Fingerprints are explicit inputs; the process-local hash seed
+// stays host-side, so a collision can only force a recompute.
+// Durable I/O stays behind the registry store effect; client
+// orchestration stays out.
+
+pub const TOPOLOGY_LOG_CAPACITY: u64 = 4096
+pub const MEMBER_FILTER_MIN: u64 = 64
+pub const MEMBER_FILTER_BITS_PER_MEMBER: u64 = 16
+
+// --- Member index ---
+
+// Sorted deduplicated fingerprints; a probe is a binary search
+// in the oracle and a scan here, with the same answers.
+pub struct MemberIndex {
+    pub fingerprints: Vec<u64>,
+}
+
+pub fn member_index_from_fingerprints(
+    fingerprints: Vec<u64>) -> MemberIndex {
+    let sorted = fingerprints.clone()
+    sorted.sort()
+    let out: Vec<u64> = []
+    for value in sorted {
+        if out.is_empty() || out[out.len() - 1] != value {
+            out.push(value)
+        }
+    }
+    MemberIndex { fingerprints: out }
+}
+
+pub fn member_index_len(index: MemberIndex) -> u64 {
+    index.fingerprints.len()
+}
+
+pub fn member_index_is_empty(index: MemberIndex) -> bool {
+    index.fingerprints.is_empty()
+}
+
+pub fn member_index_contains(
+    index: MemberIndex, fingerprint: u64) -> bool {
+    index.fingerprints.contains(fingerprint)
+}
+
+pub fn member_index_intersects(
+    left: MemberIndex, right: MemberIndex) -> bool {
+    for value in left.fingerprints {
+        if right.fingerprints.contains(value) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn member_index_heap_bytes(index: MemberIndex) -> u64 {
+    index.fingerprints.len() * 8
+}
+
+// The large-change filter: two bits per member in a power of
+// two word table, verified against the exact fingerprints, so
+// a filter collision never reports an intersection.
+pub struct ChangedMembers {
+    pub members: MemberIndex,
+    pub bits: Vec<u64>,
+}
+
+priv fn member_filter_probe(fingerprint: u64, word_mask: u64)
+    -> (u64, u64) {
+    let word = (fingerprint >> 32) & word_mask
+    let first = 1 << (fingerprint & 63)
+    let rotate = ((fingerprint >> 6) & 63) | 1
+    let second = (first << rotate) | (first >> (64 - rotate))
+    (word, first | second)
+}
+
+pub fn changed_members_new(members: MemberIndex) -> ChangedMembers {
+    if members.fingerprints.len() < MEMBER_FILTER_MIN {
+        return ChangedMembers { members: members.clone(), bits: [] }
+    }
+    let power: u64 = 1
+    while power < members.fingerprints.len() {
+        power *= 2
+    }
+    let words = power * MEMBER_FILTER_BITS_PER_MEMBER / 64
+    let bits: Vec<u64> = []
+    for _i in 0..words {
+        bits.push(0)
+    }
+    for fingerprint in members.fingerprints {
+        let probe = member_filter_probe(fingerprint, words - 1)
+        bits[probe.0] = bits[probe.0] | probe.1
+    }
+    ChangedMembers { members: members.clone(), bits }
+}
+
+pub fn changed_members_is_large(changed: ChangedMembers) -> bool {
+    !changed.bits.is_empty()
+}
+
+pub fn changed_members_len(changed: ChangedMembers) -> u64 {
+    changed.members.fingerprints.len()
+}
+
+pub fn changed_members_intersects(
+    changed: ChangedMembers, members: MemberIndex) -> bool {
+    if changed.bits.is_empty() {
+        return member_index_intersects(changed.members, members)
+    }
+    let word_mask = changed.bits.len() - 1
+    for fingerprint in members.fingerprints {
+        let probe = member_filter_probe(fingerprint, word_mask)
+        if changed.bits[probe.0] & probe.1 == probe.1
+            && changed.members.fingerprints.contains(fingerprint) {
+            return true
+        }
+    }
+    false
+}
+
+// --- Topology log ---
+
+pub enum TopologyTouch {
+    Data,
+    Forget,
+}
+
+pub fn TopologyTouch.code(touch: TopologyTouch) -> str {
+    match touch {
+        TopologyTouch.Data => "Data",
+        TopologyTouch.Forget => "Forget",
+    }
+}
+
+pub struct TopologyEntry {
+    pub generation: u64,
+    pub forget: bool,
+    pub touched: Vec<u64>,
+}
+
+pub struct DeviceTopology {
+    pub generation: u64,
+    pub entries: Vec<TopologyEntry>,
+    pub fingerprints: u64,
+    pub floor: u64,
+    pub capacity: u64,
+}
+
+pub fn device_topology_new() -> DeviceTopology {
+    DeviceTopology {
+        generation: 0, entries: [], fingerprints: 0, floor: 0,
+        capacity: TOPOLOGY_LOG_CAPACITY,
+    }
+}
+
+pub fn device_topology_with_capacity(
+    capacity: u64) -> DeviceTopology {
+    DeviceTopology {
+        generation: 0, entries: [], fingerprints: 0, floor: 0,
+        capacity,
+    }
+}
+
+pub fn device_topology_current(topology: DeviceTopology) -> u64 {
+    topology.generation
+}
+
+priv fn topology_evict_oldest(
+    topology: DeviceTopology) -> DeviceTopology {
+    let out = topology.clone()
+    let oldest = out.entries[0].clone()
+    out.floor = oldest.generation
+    let kept: Vec<TopologyEntry> = []
+    if oldest.forget {
+        // No snapshot can refer to only part of a forget: every
+        // alias of the same generation leaves at one floor.
+        let start: u64 = 0
+        while start < out.entries.len()
+            && out.entries[start].forget
+            && out.entries[start].generation == oldest.generation {
+            out.fingerprints -= out.entries[start].touched.len()
+            start += 1
+        }
+        for i in start..out.entries.len() {
+            kept.push(out.entries[i].clone())
+        }
+    } else {
+        out.fingerprints -= oldest.touched.len()
+        for i in 1..out.entries.len() {
+            kept.push(out.entries[i].clone())
+        }
+    }
+    out.entries = kept
+    out
+}
+
+// Record one change. An oversized change poisons the scoped
+// fast path like a global change; an empty change moves only
+// the generation. The generation publishes after the log holds
+// the users, so a reader that observes it can rule entries out.
+pub fn device_topology_record(
+    topology: DeviceTopology, touched: MemberIndex,
+    touch: TopologyTouch) -> DeviceTopology {
+    if touched.fingerprints.len() > topology.capacity {
+        return device_topology_record_global(topology)
+    }
+    let out = topology.clone()
+    let generation = out.generation + 1
+    if !touched.fingerprints.is_empty() {
+        while out.fingerprints + touched.fingerprints.len()
+            > out.capacity {
+            out = topology_evict_oldest(out)
+        }
+        out.fingerprints += touched.fingerprints.len()
+        match touch {
+            TopologyTouch.Data => out.entries.push(TopologyEntry {
+                generation, forget: false,
+                touched: touched.fingerprints.clone(),
+            }),
+            TopologyTouch.Forget => {
+                for fingerprint in touched.fingerprints {
+                    out.entries.push(TopologyEntry {
+                        generation, forget: true,
+                        touched: [fingerprint],
+                    })
+                }
+            },
+        }
+    }
+    out.generation = generation
+    out
+}
+
+// A change whose blast radius is unknown bumps and poisons the
+// scoped fast path so every memo recomputes once.
+pub fn device_topology_record_global(
+    topology: DeviceTopology) -> DeviceTopology {
+    let out = topology.clone()
+    out.generation += 1
+    out.entries = []
+    out.fingerprints = 0
+    out.floor = out.generation
+    out
+}
+
+// Whether every change after `since` only touched users outside
+// the member set. False on any doubt, so callers recompute.
+pub fn device_topology_unchanged_for(
+    topology: DeviceTopology, since: u64,
+    members: MemberIndex) -> bool {
+    if topology.floor > since {
+        return false
+    }
+    for entry in topology.entries {
+        if entry.generation > since
+            && member_index_intersects(
+                MemberIndex { fingerprints: entry.touched.clone() },
+                members.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+// Per-candidate touched flags after `since`, data entries only:
+// forget entries stale snapshots but must not reject group
+// data. None when the floor passed `since`.
+pub fn device_topology_touched_since(
+    topology: DeviceTopology, since: u64,
+    candidates: Vec<MemberIndex>) -> Option<Vec<bool>> {
+    if topology.floor > since {
+        return Option.None
+    }
+    let touched: Vec<u64> = []
+    for entry in topology.entries {
+        if entry.generation > since && !entry.forget {
+            for fingerprint in entry.touched {
+                touched.push(fingerprint)
+            }
+        }
+    }
+    let union = member_index_from_fingerprints(touched)
+    let out: Vec<bool> = []
+    for candidate in candidates {
+        out.push(member_index_intersects(candidate, union.clone()))
+    }
+    Option.Some(out)
+}
+
+// How many changes after `since` touched the members, counting
+// forget aliases individually; None when unprovable.
+pub fn device_topology_touch_count_since(
+    topology: DeviceTopology, since: u64,
+    members: MemberIndex) -> Option<u64> {
+    if topology.floor > since {
+        return Option.None
+    }
+    let count: u64 = 0
+    for entry in topology.entries {
+        if entry.generation > since
+            && member_index_intersects(
+                MemberIndex { fingerprints: entry.touched.clone() },
+                members.clone()) {
+            count += 1
+        }
+    }
+    Option.Some(count)
+}
+
+pub fn device_topology_summary(topology: DeviceTopology) -> str {
+    let out = "gen=${topology.generation};floor=${topology.floor}"
+    out.push(";fp=${topology.fingerprints};entries=")
+    for i in 0..topology.entries.len() {
+        if i != 0 {
+            out.push(",")
+        }
+        let entry = topology.entries[i].clone()
+        out.push("${entry.generation}")
+        out.push(if entry.forget { "F" } else { "D" })
+        out.push(":")
+        for j in 0..entry.touched.len() {
+            if j != 0 {
+                out.push("+")
+            }
+            out.push("${entry.touched[j]}")
+        }
+    }
+    out
+}
+
+// --- Memo validity ---
+
+pub enum GroupMemoOutcome {
+    Bypassed,
+    Hit,
+    Restamp,
+    MissAbsent,
+    MissGroupInfo,
+    MissTopology,
+}
+
+pub fn GroupMemoOutcome.code(outcome: GroupMemoOutcome) -> str {
+    match outcome {
+        GroupMemoOutcome.Bypassed => "Bypassed",
+        GroupMemoOutcome.Hit => "Hit",
+        GroupMemoOutcome.Restamp => "Restamp",
+        GroupMemoOutcome.MissAbsent => "MissAbsent",
+        GroupMemoOutcome.MissGroupInfo => "MissGroupInfo",
+        GroupMemoOutcome.MissTopology => "MissTopology",
+    }
+}
+
+pub struct GroupMemoDecision {
+    pub outcome: GroupMemoOutcome,
+    pub stamp: u64,
+}
+
+// Store-backed caches can be written by other processes, which
+// the topology tracker cannot observe, so the memo disables.
+// A stale stamp restamps only when every change since it
+// provably missed the members; restamp never lowers the stamp.
+pub fn group_memo_decide(
+    memos_enabled: bool, memo_present: bool, same_group_info: bool,
+    memo_generation: u64, topology: DeviceTopology,
+    members: MemberIndex) -> GroupMemoDecision {
+    if !memos_enabled {
+        return GroupMemoDecision {
+            outcome: GroupMemoOutcome.Bypassed,
+            stamp: memo_generation,
+        }
+    }
+    if !memo_present {
+        return GroupMemoDecision {
+            outcome: GroupMemoOutcome.MissAbsent,
+            stamp: memo_generation,
+        }
+    }
+    if !same_group_info {
+        return GroupMemoDecision {
+            outcome: GroupMemoOutcome.MissGroupInfo,
+            stamp: memo_generation,
+        }
+    }
+    if memo_generation == topology.generation {
+        return GroupMemoDecision {
+            outcome: GroupMemoOutcome.Hit, stamp: memo_generation,
+        }
+    }
+    if device_topology_unchanged_for(
+        topology.clone(), memo_generation, members) {
+        return GroupMemoDecision {
+            outcome: GroupMemoOutcome.Restamp,
+            stamp: if topology.generation > memo_generation {
+                topology.generation
+            } else {
+                memo_generation
+            },
+        }
+    }
+    GroupMemoDecision {
+        outcome: GroupMemoOutcome.MissTopology,
+        stamp: memo_generation,
+    }
+}
+
+pub enum DmMemoOutcome {
+    Bypassed,
+    Hit,
+    Restamp,
+    MissAbsent,
+    MissIdentity,
+    MissTopology,
+}
+
+pub fn DmMemoOutcome.code(outcome: DmMemoOutcome) -> str {
+    match outcome {
+        DmMemoOutcome.Bypassed => "Bypassed",
+        DmMemoOutcome.Hit => "Hit",
+        DmMemoOutcome.Restamp => "Restamp",
+        DmMemoOutcome.MissAbsent => "MissAbsent",
+        DmMemoOutcome.MissIdentity => "MissIdentity",
+        DmMemoOutcome.MissTopology => "MissTopology",
+    }
+}
+
+pub struct DmMemoDecision {
+    pub outcome: DmMemoOutcome,
+    pub stamp: u64,
+}
+
+// Refresh asks for the server truth and bypasses; the sending
+// identity is part of validity, so a re-pair misses.
+pub fn dm_memo_decide(
+    refresh: bool, memos_enabled: bool, memo_present: bool,
+    same_identity: bool, memo_generation: u64,
+    topology: DeviceTopology,
+    members: MemberIndex) -> DmMemoDecision {
+    if refresh || !memos_enabled {
+        return DmMemoDecision {
+            outcome: DmMemoOutcome.Bypassed, stamp: memo_generation,
+        }
+    }
+    if !memo_present {
+        return DmMemoDecision {
+            outcome: DmMemoOutcome.MissAbsent, stamp: memo_generation,
+        }
+    }
+    if !same_identity {
+        return DmMemoDecision {
+            outcome: DmMemoOutcome.MissIdentity,
+            stamp: memo_generation,
+        }
+    }
+    if memo_generation == topology.generation {
+        return DmMemoDecision {
+            outcome: DmMemoOutcome.Hit, stamp: memo_generation,
+        }
+    }
+    if device_topology_unchanged_for(
+        topology.clone(), memo_generation, members) {
+        return DmMemoDecision {
+            outcome: DmMemoOutcome.Restamp,
+            stamp: if topology.generation > memo_generation {
+                topology.generation
+            } else {
+                memo_generation
+            },
+        }
+    }
+    DmMemoDecision {
+        outcome: DmMemoOutcome.MissTopology, stamp: memo_generation,
+    }
+}
+
+// Only a complete resolution is stored: a partial view would
+// keep a member out of the fanout until an unrelated change.
+pub fn memo_store_admitted(complete: bool) -> bool {
+    complete
+}
+
+// Group memo members: participants in both namespaces, the own
+// user, and resolved device users. When devices are dense the
+// oracle indexes one user per run; the member set is the same.
+pub fn group_memo_members(
+    participants: Vec<u64>, counterparts: Vec<Option<u64>>,
+    own: u64, device_users: Vec<u64>) -> MemberIndex {
+    let all = participants.clone()
+    for counterpart in counterparts {
+        match counterpart {
+            Option.Some(value) => all.push(value),
+            Option.None => {},
+        }
+    }
+    all.push(own)
+    for user in device_users {
+        all.push(user)
+    }
+    member_index_from_fingerprints(all)
+}
+
+// DM memo members: recipient, own PN and LID, device users,
+// each with both mapped counterparts probed.
+pub fn dm_memo_members(
+    recipient: u64, own_pn: u64, own_lid: Option<u64>,
+    device_users: Vec<u64>,
+    counterparts: Vec<Option<u64>>) -> MemberIndex {
+    let all: Vec<u64> = [recipient, own_pn]
+    match own_lid {
+        Option.Some(value) => all.push(value),
+        Option.None => {},
+    }
+    for user in device_users {
+        all.push(user)
+    }
+    for counterpart in counterparts {
+        match counterpart {
+            Option.Some(value) => all.push(value),
+            Option.None => {},
+        }
+    }
+    member_index_from_fingerprints(all)
+}
+

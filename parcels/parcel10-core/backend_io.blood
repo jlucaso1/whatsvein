@@ -1,0 +1,722 @@
+namespace parcel10_core
+
+// Backend I/O pure model: load, save and delete batch
+// semantics over an explicit backend state, durability and
+// flush ordering decisions, and durability-chaos outcomes as
+// models. Real SQLite and every other real backend stay out;
+// batch operations also run through the backend I/O effect
+// with a memory layer and scripted failure points.
+
+pub struct BackendState {
+    pub identities: Vec<(str, Vec<u8>)>,
+    pub sessions: Vec<(str, Vec<u8>)>,
+    pub sender_keys: Vec<(str, Vec<u8>)>,
+    pub prekeys: Vec<(u32, Vec<u8>, bool)>,
+    pub signed_prekeys: Vec<(u32, Vec<u8>)>,
+    pub device_lists: Vec<DeviceListRecord>,
+    pub account_types: Vec<(str, AdvEncryptionType)>,
+    pub group_metadata: Vec<(str, Vec<u8>)>,
+    pub supports_account_types: bool,
+    pub supports_enumeration: bool,
+    pub supports_atomic_kyber: bool,
+}
+
+pub fn backend_state_new() -> BackendState {
+    BackendState {
+        identities: [], sessions: [], sender_keys: [], prekeys: [],
+        signed_prekeys: [], device_lists: [], account_types: [],
+        group_metadata: [], supports_account_types: false,
+        supports_enumeration: false, supports_atomic_kyber: false,
+    }
+}
+
+priv fn backend_kv_get(
+    rows: Vec<(str, Vec<u8>)>, key: str) -> Option<Vec<u8>> {
+    for row in rows {
+        if row.0 == key {
+            return Option.Some(row.1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn backend_kv_put(
+    rows: Vec<(str, Vec<u8>)>, key: str,
+    value: Vec<u8>) -> Vec<(str, Vec<u8>)> {
+    let out = rows.clone()
+    for i in 0..out.len() {
+        if out[i].0 == key {
+            out[i] = (key.clone(), value.clone())
+            return out
+        }
+    }
+    out.push((key.clone(), value.clone()))
+    out
+}
+
+priv fn backend_kv_delete(
+    rows: Vec<(str, Vec<u8>)>, key: str) -> Vec<(str, Vec<u8>)> {
+    let out: Vec<(str, Vec<u8>)> = []
+    for row in rows {
+        if row.0 != key {
+            out.push(row.clone())
+        }
+    }
+    out
+}
+
+// --- Batch semantics ---
+
+// How a batch write lands: the trait default loops per item,
+// so a failure stops the loop with earlier writes kept; a
+// transactional override lands all or nothing.
+pub enum BackendBatchMode {
+    DefaultLoop,
+    Transactional,
+}
+
+pub fn BackendBatchMode.code(mode: BackendBatchMode) -> str {
+    match mode {
+        BackendBatchMode.DefaultLoop => "DefaultLoop",
+        BackendBatchMode.Transactional => "Transactional",
+    }
+}
+
+pub struct BackendBatchOutcome {
+    pub state: BackendState,
+    pub applied: u64,
+    pub error: Option<str>,
+}
+
+priv fn backend_table_rows(
+    state: BackendState, table: str) -> Vec<(str, Vec<u8>)> {
+    match table {
+        "identities" => state.identities.clone(),
+        "sessions" => state.sessions.clone(),
+        "sender_keys" => state.sender_keys.clone(),
+        _ => state.group_metadata.clone(),
+    }
+}
+
+priv fn backend_with_table(
+    state: BackendState, table: str,
+    rows: Vec<(str, Vec<u8>)>) -> BackendState {
+    let out = state.clone()
+    match table {
+        "identities" => out.identities = rows.clone(),
+        "sessions" => out.sessions = rows.clone(),
+        "sender_keys" => out.sender_keys = rows.clone(),
+        _ => out.group_metadata = rows.clone(),
+    }
+    out
+}
+
+// Save a batch into one table. `fail_at` is the item index
+// whose write fails, when scripted. Duplicate keys in one
+// batch apply in order, so the last write wins.
+pub fn backend_put_batch(
+    state: BackendState, table: str,
+    items: Vec<(str, Vec<u8>)>, mode: BackendBatchMode,
+    fail_at: Option<u64>) -> BackendBatchOutcome {
+    let rows = backend_table_rows(state.clone(), table.clone())
+    let applied: u64 = 0
+    for i in 0..items.len() {
+        let fails = match fail_at {
+            Option.Some(at) => at == i,
+            Option.None => false,
+        }
+        if fails {
+            match mode {
+                BackendBatchMode.DefaultLoop => {
+                    return BackendBatchOutcome {
+                        state: backend_with_table(state, table, rows),
+                        applied,
+                        error: Option.Some("database"),
+                    }
+                },
+                BackendBatchMode.Transactional => {
+                    return BackendBatchOutcome {
+                        state: state.clone(), applied: 0,
+                        error: Option.Some("database"),
+                    }
+                },
+            }
+        }
+        rows = backend_kv_put(
+            rows, items[i].0.clone(), items[i].1.clone())
+        applied += 1
+    }
+    BackendBatchOutcome {
+        state: backend_with_table(state, table, rows),
+        applied, error: Option.None,
+    }
+}
+
+// Delete a batch from one table, same failure semantics.
+// Deleting an absent key is not an error.
+pub fn backend_delete_batch(
+    state: BackendState, table: str, keys: Vec<str>,
+    mode: BackendBatchMode,
+    fail_at: Option<u64>) -> BackendBatchOutcome {
+    let rows = backend_table_rows(state.clone(), table.clone())
+    let applied: u64 = 0
+    for i in 0..keys.len() {
+        let fails = match fail_at {
+            Option.Some(at) => at == i,
+            Option.None => false,
+        }
+        if fails {
+            match mode {
+                BackendBatchMode.DefaultLoop => {
+                    return BackendBatchOutcome {
+                        state: backend_with_table(state, table, rows),
+                        applied,
+                        error: Option.Some("database"),
+                    }
+                },
+                BackendBatchMode.Transactional => {
+                    return BackendBatchOutcome {
+                        state: state.clone(), applied: 0,
+                        error: Option.Some("database"),
+                    }
+                },
+            }
+        }
+        rows = backend_kv_delete(rows, keys[i].clone())
+        applied += 1
+    }
+    BackendBatchOutcome {
+        state: backend_with_table(state, table, rows),
+        applied, error: Option.None,
+    }
+}
+
+// Load a batch: only present rows return, in request order,
+// duplicates included as asked.
+pub fn backend_get_batch(
+    state: BackendState, table: str,
+    keys: Vec<str>) -> Vec<(str, Vec<u8>)> {
+    let rows = backend_table_rows(state, table)
+    let out: Vec<(str, Vec<u8>)> = []
+    for key in keys {
+        match backend_kv_get(rows.clone(), key.clone()) {
+            Option.Some(value) => out.push((key.clone(), value)),
+            Option.None => {},
+        }
+    }
+    out
+}
+
+// Aligned load: one slot per key, absent where no row exists.
+// Account types and TC tokens read this way.
+pub fn backend_get_batch_aligned(
+    state: BackendState, table: str,
+    keys: Vec<str>) -> Vec<Option<Vec<u8>>> {
+    let rows = backend_table_rows(state, table)
+    let out: Vec<Option<Vec<u8>>> = []
+    for key in keys {
+        out.push(backend_kv_get(rows.clone(), key.clone()))
+    }
+    out
+}
+
+pub fn backend_has_session(
+    state: BackendState, address: str) -> bool {
+    backend_kv_get(state.sessions, address).is_some()
+}
+
+// The conservative default: a backend without the probe keeps
+// the caller's full per-device scan.
+pub fn backend_default_has_signal_state_for_user(
+    _user: str) -> bool {
+    true
+}
+
+// Enumeration fails closed on a backend that does not
+// implement it, rather than retaining orphaned state.
+pub fn backend_default_signal_addresses_for_user(
+    _user: str) -> Vec<str> fails { StoreError } {
+    fail StoreError.Io(
+        "backend cannot enumerate orphaned device state for hosted identity recovery")
+}
+
+// --- Prekeys ---
+
+pub fn backend_store_prekeys_batch(
+    state: BackendState, keys: Vec<(u32, Vec<u8>)>,
+    uploaded: bool, mode: BackendBatchMode,
+    fail_at: Option<u64>) -> BackendBatchOutcome {
+    let out = state.clone()
+    let applied: u64 = 0
+    for i in 0..keys.len() {
+        let fails = match fail_at {
+            Option.Some(at) => at == i,
+            Option.None => false,
+        }
+        if fails {
+            match mode {
+                BackendBatchMode.DefaultLoop => {
+                    return BackendBatchOutcome {
+                        state: out, applied,
+                        error: Option.Some("database"),
+                    }
+                },
+                BackendBatchMode.Transactional => {
+                    return BackendBatchOutcome {
+                        state: state.clone(), applied: 0,
+                        error: Option.Some("database"),
+                    }
+                },
+            }
+        }
+        let replaced = false
+        for j in 0..out.prekeys.len() {
+            if out.prekeys[j].0 == keys[i].0 {
+                out.prekeys[j] = (
+                    keys[i].0, keys[i].1.clone(), uploaded)
+                replaced = true
+            }
+        }
+        if !replaced {
+            out.prekeys.push((keys[i].0, keys[i].1.clone(), uploaded))
+        }
+        applied += 1
+    }
+    BackendBatchOutcome { state: out, applied, error: Option.None }
+}
+
+pub fn backend_load_prekeys_batch(
+    state: BackendState, ids: Vec<u32>) -> Vec<(u32, Vec<u8>)> {
+    let out: Vec<(u32, Vec<u8>)> = []
+    for id in ids {
+        for row in state.prekeys {
+            if row.0 == id {
+                out.push((id, row.1.clone()))
+            }
+        }
+    }
+    out
+}
+
+// Mark uploaded is update-only: a key consumed between the
+// upload snapshot and this call stays deleted.
+pub fn backend_mark_prekeys_uploaded(
+    state: BackendState, ids: Vec<u32>) -> BackendState {
+    let out = state.clone()
+    for i in 0..out.prekeys.len() {
+        if ids.contains(out.prekeys[i].0) {
+            out.prekeys[i] = (
+                out.prekeys[i].0, out.prekeys[i].1.clone(), true)
+        }
+    }
+    out
+}
+
+pub fn backend_remove_prekeys_batch(
+    state: BackendState, ids: Vec<u32>) -> BackendState {
+    let out = state.clone()
+    let kept: Vec<(u32, Vec<u8>, bool)> = []
+    for row in out.prekeys {
+        if !ids.contains(row.0) {
+            kept.push(row.clone())
+        }
+    }
+    out.prekeys = kept
+    out
+}
+
+// Maximum stored prekey id, or zero when none exist.
+pub fn backend_max_prekey_id(state: BackendState) -> u32 {
+    let best: u32 = 0
+    for row in state.prekeys {
+        if row.0 > best {
+            best = row.0
+        }
+    }
+    best
+}
+
+pub fn backend_load_all_signed_prekeys(
+    state: BackendState) -> Vec<(u32, Vec<u8>)> {
+    state.signed_prekeys.clone()
+}
+
+// Sessions publish and consumed Kyber keys retire in one
+// durable operation only on a supporting backend; the default
+// refuses a non-empty retirement set.
+pub fn backend_put_sessions_and_retire(
+    state: BackendState, sessions: Vec<(str, Vec<u8>)>,
+    consumed: Vec<u32>, mode: BackendBatchMode,
+    fail_at: Option<u64>) -> BackendBatchOutcome {
+    if !state.supports_atomic_kyber && !consumed.is_empty() {
+        return BackendBatchOutcome {
+            state: state.clone(), applied: 0,
+            error: Option.Some("kyber unsupported"),
+        }
+    }
+    let outcome = backend_put_batch(
+        state, "sessions", sessions, mode, fail_at)
+    match outcome.error {
+        Option.Some(_) => outcome.clone(),
+        Option.None => BackendBatchOutcome {
+            state: outcome.state.clone(),
+            applied: outcome.applied, error: Option.None,
+        },
+    }
+}
+
+// --- Device lists and account types ---
+
+priv fn backend_device_list_index(
+    state: BackendState, user: str) -> Option<u64> {
+    for i in 0..state.device_lists.len() {
+        if state.device_lists[i].user == user {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+pub fn backend_get_devices(
+    state: BackendState, user: str) -> Option<DeviceListRecord> {
+    match backend_device_list_index(state.clone(), user) {
+        Option.Some(index) => Option.Some(
+            state.device_lists[index].clone()),
+        Option.None => Option.None,
+    }
+}
+
+// Batched device read: records under any of the users, absent
+// users left out, request order in the default loop.
+pub fn backend_get_devices_batch(
+    state: BackendState,
+    users: Vec<str>) -> Vec<DeviceListRecord> {
+    let out: Vec<DeviceListRecord> = []
+    for user in users {
+        match backend_get_devices(state.clone(), user.clone()) {
+            Option.Some(record) => out.push(record.clone()),
+            Option.None => {},
+        }
+    }
+    out
+}
+
+// Unknown is never observed E2EE: without support every read
+// is unknown, and a legacy row reads unknown too.
+pub fn backend_get_account_type(
+    state: BackendState,
+    user: str) -> Option<AdvEncryptionType> {
+    if !state.supports_account_types {
+        return Option.None
+    }
+    for row in state.account_types {
+        if row.0 == user {
+            return Option.Some(row.1.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn backend_get_account_types(
+    state: BackendState,
+    users: Vec<str>) -> Vec<Option<AdvEncryptionType>> {
+    let out: Vec<Option<AdvEncryptionType>> = []
+    for user in users {
+        out.push(backend_get_account_type(state.clone(), user.clone()))
+    }
+    out
+}
+
+priv fn backend_apply_account_type(
+    state: BackendState, user: str,
+    update: DeviceAccountTypeUpdate) -> BackendState {
+    if !state.supports_account_types {
+        return state.clone()
+    }
+    let out = state.clone()
+    match update {
+        DeviceAccountTypeUpdate.Preserve => {},
+        DeviceAccountTypeUpdate.Clear => {
+            let kept: Vec<(str, AdvEncryptionType)> = []
+            for row in out.account_types {
+                if row.0 != user {
+                    kept.push(row.clone())
+                }
+            }
+            out.account_types = kept
+        },
+        DeviceAccountTypeUpdate.Store(kind) => {
+            let replaced = false
+            for i in 0..out.account_types.len() {
+                if out.account_types[i].0 == user {
+                    out.account_types[i] = (user.clone(), kind.clone())
+                    replaced = true
+                }
+            }
+            if !replaced {
+                out.account_types.push((user.clone(), kind.clone()))
+            }
+        },
+    }
+    out
+}
+
+priv fn backend_upsert_device_list(
+    state: BackendState,
+    record: DeviceListRecord) -> BackendState {
+    let out = state.clone()
+    match backend_device_list_index(out.clone(), record.user.clone()) {
+        Option.Some(index) => out.device_lists[index] = record.clone(),
+        Option.None => out.device_lists.push(record.clone()),
+    }
+    out
+}
+
+// A plain rewrite preserves the stored account type; the typed
+// write applies record and type treatment in one operation.
+pub fn backend_update_device_list(
+    state: BackendState,
+    record: DeviceListRecord) -> BackendState {
+    backend_upsert_device_list(state, record)
+}
+
+pub fn backend_update_device_list_typed(
+    state: BackendState, record: DeviceListRecord,
+    update: DeviceAccountTypeUpdate) -> BackendState {
+    let out = backend_upsert_device_list(state, record.clone())
+    backend_apply_account_type(out, record.user.clone(), update)
+}
+
+// Typed batch: a length mismatch is a validation error before
+// any write; otherwise records and updates align by position.
+pub fn backend_update_device_lists_typed(
+    state: BackendState, records: Vec<DeviceListRecord>,
+    updates: Vec<DeviceAccountTypeUpdate>,
+    mode: BackendBatchMode,
+    fail_at: Option<u64>) -> BackendBatchOutcome {
+    if records.len() != updates.len() {
+        return BackendBatchOutcome {
+            state: state.clone(), applied: 0,
+            error: Option.Some(
+                "device list and account type counts differ (records: ${records.len()}, updates: ${updates.len()})"),
+        }
+    }
+    let out = state.clone()
+    let applied: u64 = 0
+    for i in 0..records.len() {
+        let fails = match fail_at {
+            Option.Some(at) => at == i,
+            Option.None => false,
+        }
+        if fails {
+            match mode {
+                BackendBatchMode.DefaultLoop => {
+                    return BackendBatchOutcome {
+                        state: out, applied,
+                        error: Option.Some("database"),
+                    }
+                },
+                BackendBatchMode.Transactional => {
+                    return BackendBatchOutcome {
+                        state: state.clone(), applied: 0,
+                        error: Option.Some("database"),
+                    }
+                },
+            }
+        }
+        out = backend_update_device_list_typed(
+            out, records[i].clone(), updates[i].clone())
+        applied += 1
+    }
+    BackendBatchOutcome { state: out, applied, error: Option.None }
+}
+
+// Deleting the row clears its account type with it.
+pub fn backend_delete_devices(
+    state: BackendState, user: str) -> BackendState {
+    let out = state.clone()
+    let kept: Vec<DeviceListRecord> = []
+    for record in out.device_lists {
+        if record.user != user {
+            kept.push(record.clone())
+        }
+    }
+    out.device_lists = kept
+    backend_apply_account_type(
+        out, user, DeviceAccountTypeUpdate.Clear)
+}
+
+pub fn backend_group_metadata_supported(
+    state: BackendState) -> bool {
+    !state.group_metadata.is_empty()
+}
+
+pub fn backend_state_summary(state: BackendState) -> str {
+    let out = "id=${state.identities.len()}"
+    out.push(";sess=${state.sessions.len()}")
+    out.push(";sk=${state.sender_keys.len()}")
+    out.push(";pk=${state.prekeys.len()}")
+    out.push(";spk=${state.signed_prekeys.len()}")
+    out.push(";dev=${state.device_lists.len()}")
+    out.push(";types=${state.account_types.len()}")
+    out.push(";meta=${state.group_metadata.len()}")
+    out
+}
+
+// --- Durability and flush ordering ---
+
+// Flush phases land in this order; consumed prekeys retire
+// only after their sessions are durable.
+pub fn backend_flush_order() -> Vec<str> {
+    ["Sessions", "Identities", "SenderKeys", "PrekeyRetirement"]
+}
+
+pub enum GateRelease {
+    Released,
+    Held,
+}
+
+pub fn GateRelease.code(release: GateRelease) -> str {
+    match release {
+        GateRelease.Released => "Released",
+        GateRelease.Held => "Held",
+    }
+}
+
+// A failed pre-wire flush does not release its gate; the wire
+// send waits for durability.
+pub fn backend_gate_release(flush_succeeded: bool) -> GateRelease {
+    if flush_succeeded {
+        GateRelease.Released
+    } else {
+        GateRelease.Held
+    }
+}
+
+// Crash reload keeps durable rows only: cached dirty state is
+// gone, so the reloaded backend is the durable snapshot.
+pub fn backend_crash_reload(
+    durable: BackendState,
+    _cached_dirty: BackendState) -> BackendState {
+    durable.clone()
+}
+
+// Whether a phase may start: every earlier phase durable.
+pub fn backend_flush_phase_admitted(
+    phase_index: u64, durable_phases: Vec<bool>) -> bool {
+    for i in 0..phase_index {
+        if i >= durable_phases.len() || !durable_phases[i] {
+            return false
+        }
+    }
+    true
+}
+
+// Busy contention retries; other failures surface. The busy
+// rule itself lives with the store error taxonomy.
+pub fn backend_retry_decision(error: StoreError) -> str {
+    if store_error_is_busy(error) {
+        "Retry"
+    } else {
+        "Surface"
+    }
+}
+
+// --- Backend I/O effect ---
+
+pub service BackendIo {
+    fn put_batch(table: str, items: Vec<(str, Vec<u8>)>)
+        fails { StoreError };
+    fn delete_batch(table: str, keys: Vec<str>)
+        fails { StoreError };
+    fn get_batch(table: str, keys: Vec<str>)
+        -> Vec<(str, Vec<u8>)> fails { StoreError };
+}
+
+pub struct BackendIoScript {
+    pub state: BackendState,
+    pub mode: BackendBatchMode,
+    pub fail_at: Option<u64>,
+    pub calls: Vec<str>,
+}
+
+pub fn backend_io_memory(
+    state: BackendState, mode: BackendBatchMode,
+    fail_at: Option<u64>)
+    -> std.sync.Shared<std.sync.Mutex<BackendIoScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(BackendIoScript {
+        state: state.clone(), mode: mode.clone(),
+        fail_at: fail_at.clone(), calls: [],
+    }))
+}
+
+pub fn backend_io_calls(
+    cell: std.sync.Shared<std.sync.Mutex<BackendIoScript>>)
+    -> Vec<str> {
+    cell.with_mutex { mut script => script.calls.clone() }
+}
+
+pub fn backend_io_state(
+    cell: std.sync.Shared<std.sync.Mutex<BackendIoScript>>)
+    -> BackendState {
+    cell.with_mutex { mut script => script.state.clone() }
+}
+
+pub layer BackendIo.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<BackendIoScript>>,
+): BackendIo {
+    fn put_batch(table: str, items: Vec<(str, Vec<u8>)>)
+        fails { StoreError } {
+        let error = cell.with_mutex { mut script =>
+            script.calls.push("put:${table}:${items.len()}")
+            let outcome = backend_put_batch(
+                script.state.clone(), table.clone(), items.clone(),
+                script.mode.clone(), script.fail_at.clone())
+            script.state = outcome.state.clone()
+            outcome.error.clone()
+        }
+        match error {
+            Option.Some(message) => {
+                fail StoreError.Database(message.clone())
+            },
+            Option.None => {},
+        }
+    }
+
+    fn delete_batch(table: str, keys: Vec<str>)
+        fails { StoreError } {
+        let error = cell.with_mutex { mut script =>
+            script.calls.push("delete:${table}:${keys.len()}")
+            let outcome = backend_delete_batch(
+                script.state.clone(), table.clone(), keys.clone(),
+                script.mode.clone(), script.fail_at.clone())
+            script.state = outcome.state.clone()
+            outcome.error.clone()
+        }
+        match error {
+            Option.Some(message) => {
+                fail StoreError.Database(message.clone())
+            },
+            Option.None => {},
+        }
+    }
+
+    fn get_batch(table: str, keys: Vec<str>)
+        -> Vec<(str, Vec<u8>)> fails { StoreError } {
+        cell.with_mutex { mut script =>
+            script.calls.push("get:${table}:${keys.len()}")
+            backend_get_batch(
+                script.state.clone(), table.clone(), keys.clone())
+        }
+    }
+}
+
+// Save then load through the effect: the roundtrip a flush
+// depends on, with the failure surfacing as a store error.
+pub fn backend_io_roundtrip(
+    table: str, items: Vec<(str, Vec<u8>)>,
+    keys: Vec<str>) -> Vec<(str, Vec<u8>)>
+    needs { BackendIo } fails { StoreError } {
+    BackendIo.put_batch(table.clone(), items)?
+    BackendIo.get_batch(table, keys)?
+}

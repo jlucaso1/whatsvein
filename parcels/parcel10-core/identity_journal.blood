@@ -1,0 +1,423 @@
+namespace parcel10_core
+
+// Identity continuity journal pure model: the process-local
+// account-change journal behind historical sends. Append runs
+// through the changing guards, replay is the unchanged check,
+// and compaction at the capacity bound folds evicted entries
+// into the floor. Fingerprints are explicit inputs; the
+// process-local hash seed stays host-side, so a collision can
+// only exclude an extra account, exactly as in the oracle.
+
+pub const IDENTITY_JOURNAL_CAPACITY: u64 = 1024
+pub const IDENTITY_PRIMARY_CHANGE: u64 = 9223372036854775808
+pub const IDENTITY_ACTIVE_PRIMARY: u64 = 9223372036854775808
+
+// Zero fingerprints are reserved for journal metadata and the
+// top bit is the primary class, so a raw hash is masked and
+// raised to at least one.
+pub fn continuity_fingerprint(hash: u64) -> u64 {
+    let masked = hash & 9223372036854775807
+    if masked == 0 {
+        1
+    } else {
+        masked
+    }
+}
+
+pub struct IdentityJournal {
+    pub generation: u64,
+    pub floor: u64,
+    pub active: u64,
+    pub active_since: u64,
+    pub users: Vec<(u64, u64)>,
+    pub capacity: u64,
+}
+
+pub fn identity_journal_new() -> IdentityJournal {
+    IdentityJournal {
+        generation: 0, floor: 0, active: 0, active_since: 0,
+        users: [], capacity: IDENTITY_JOURNAL_CAPACITY,
+    }
+}
+
+pub fn identity_journal_with_capacity(capacity: u64) -> IdentityJournal {
+    IdentityJournal {
+        generation: 0, floor: 0, active: 0, active_since: 0,
+        users: [], capacity,
+    }
+}
+
+// Unavailable continuity reports a constant maximum generation.
+pub fn identity_journal_unavailable() -> IdentityJournal {
+    IdentityJournal {
+        generation: 18446744073709551615, floor: 0, active: 0,
+        active_since: 0, users: [],
+        capacity: IDENTITY_JOURNAL_CAPACITY,
+    }
+}
+
+pub fn identity_journal_write_generation(
+    journal: IdentityJournal) -> u64 {
+    journal.generation
+}
+
+// A send starting during a mutation pins to before the first
+// overlapping mutation instead of copying an active set.
+pub fn identity_journal_snapshot(
+    journal: IdentityJournal) -> Option<u64> {
+    if journal.generation == 18446744073709551615 {
+        return Option.None
+    }
+    if journal.active == 0 {
+        Option.Some(journal.generation)
+    } else {
+        Option.Some(journal.active_since)
+    }
+}
+
+// Primary authentication includes active primary mutations,
+// independently of an unrelated companion guard.
+pub fn identity_journal_primary_snapshot(
+    journal: IdentityJournal) -> Option<u64> {
+    if journal.generation == 18446744073709551615 {
+        return Option.None
+    }
+    for entry in journal.users {
+        if entry.1 == IDENTITY_ACTIVE_PRIMARY {
+            if entry.0 == 0 {
+                return Option.Some(0)
+            }
+            return Option.Some(entry.0 - 1)
+        }
+    }
+    Option.Some(journal.generation)
+}
+
+priv fn identity_journal_primary_floor(
+    journal: IdentityJournal) -> u64 {
+    if journal.users.is_empty() {
+        return journal.floor
+    }
+    if journal.users[0].1 == 0 {
+        return journal.users[0].0
+    }
+    0
+}
+
+pub fn identity_journal_primary_floor_value(
+    journal: IdentityJournal) -> u64 {
+    identity_journal_primary_floor(journal)
+}
+
+// Replay: whether no journal entry after the snapshot touched
+// any of the given fingerprints. Primary-only replay ignores
+// ordinary companion entries; metadata and active-primary tags
+// never revoke by themselves. A snapshot below the floor, past
+// the generation, or absent fails closed.
+pub fn identity_journal_unchanged(
+    journal: IdentityJournal, snapshot: Option<u64>,
+    fingerprints: Vec<u64>, primary_only: bool) -> bool {
+    let since = match snapshot {
+        Option.Some(value) => value,
+        Option.None => return false,
+    }
+    let floor = if primary_only {
+        identity_journal_primary_floor(journal.clone())
+    } else {
+        journal.floor
+    }
+    if since < floor || since > journal.generation
+        || journal.generation == 18446744073709551615 {
+        return false
+    }
+    for hash in fingerprints {
+        let fingerprint = continuity_fingerprint(hash)
+        let i = journal.users.len()
+        while i > 0 {
+            i -= 1
+            let entry = journal.users[i].clone()
+            if entry.0 <= since {
+                i = 0
+            } else {
+                let changed = entry.1
+                let harmless = changed == 0
+                    || changed == IDENTITY_ACTIVE_PRIMARY
+                    || (primary_only
+                        && changed & IDENTITY_PRIMARY_CHANGE == 0)
+                    || changed & 9223372036854775807 != fingerprint
+                if !harmless {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn identity_journal_unchanged_for(
+    journal: IdentityJournal, snapshot: Option<u64>,
+    fingerprints: Vec<u64>) -> bool {
+    identity_journal_unchanged(journal, snapshot, fingerprints, false)
+}
+
+pub fn identity_journal_unchanged_primary_for(
+    journal: IdentityJournal, snapshot: Option<u64>,
+    fingerprints: Vec<u64>) -> bool {
+    identity_journal_unchanged(journal, snapshot, fingerprints, true)
+}
+
+// Append one entry, compacting oldest entries into the floor
+// while the journal is at capacity. Active primary guards
+// survive compaction; when nothing can be evicted the journal
+// poisons itself to the maximum generation.
+priv fn identity_journal_record(
+    journal: IdentityJournal, generation: u64,
+    fingerprint: u64) -> IdentityJournal {
+    let out = journal.clone()
+    if fingerprint != IDENTITY_ACTIVE_PRIMARY
+        && fingerprint & IDENTITY_PRIMARY_CHANGE != 0 {
+        let i = out.users.len()
+        while i > 0 {
+            i -= 1
+            if out.users[i].0 != generation {
+                i = 0
+            } else if out.users[i].1 == fingerprint {
+                return out
+            }
+        }
+    }
+    if out.users.is_empty() && out.floor != 0 {
+        // Preserve a global reset before the next scoped event.
+        out.users.push((out.floor, 0))
+    }
+    while out.users.len() >= out.capacity {
+        let index: Option<u64> = Option.None
+        for i in 0..out.users.len() {
+            if index.is_none() && out.users[i].1 != 0
+                && out.users[i].1 != IDENTITY_ACTIVE_PRIMARY {
+                index = Option.Some(i)
+            }
+        }
+        let at = match index {
+            Option.Some(value) => value,
+            Option.None => {
+                out.generation = 18446744073709551615
+                return out
+            },
+        }
+        let evicted = out.users[at].clone()
+        let kept: Vec<(u64, u64)> = []
+        for i in 0..out.users.len() {
+            if i != at {
+                kept.push(out.users[i].clone())
+            }
+        }
+        out.users = kept
+        let lost = if evicted.0 == 18446744073709551615 {
+            evicted.0
+        } else {
+            evicted.0 + 1
+        }
+        if lost > out.floor {
+            out.floor = lost
+        }
+        if evicted.1 & IDENTITY_PRIMARY_CHANGE != 0 {
+            if !out.users.is_empty() && out.users[0].1 == 0 {
+                if lost > out.users[0].0 {
+                    out.users[0] = (lost, 0)
+                }
+            } else {
+                // The next loop makes room for metadata and event;
+                // no insertion exceeds the existing journal bound.
+                let shifted: Vec<(u64, u64)> = [(lost, 0)]
+                for entry in out.users {
+                    shifted.push(entry.clone())
+                }
+                out.users = shifted
+            }
+        }
+    }
+    out.users.push((generation, fingerprint))
+    out
+}
+
+pub struct IdentityChangeGuard {
+    pub primary_generation: Option<u64>,
+}
+
+// Hold the guard through the entire mutation. An empty
+// fingerprint set means unknown scope, such as a reset: the
+// floor jumps to the new generation and only active primary
+// entries survive.
+pub fn identity_journal_changing(
+    journal: IdentityJournal, fingerprints: Vec<u64>,
+    primary: bool) -> (IdentityJournal, IdentityChangeGuard) {
+    let out = journal.clone()
+    if out.active == 0 {
+        out.active_since = out.generation
+    }
+    out.generation = if out.generation == 18446744073709551615 {
+        out.generation
+    } else {
+        out.generation + 1
+    }
+    out.active += 1
+    let generation = out.generation
+    let guard = IdentityChangeGuard {
+        primary_generation: if primary {
+            Option.Some(generation)
+        } else {
+            Option.None
+        },
+    }
+    if generation == 18446744073709551615 {
+        return (out, guard)
+    }
+    if primary {
+        out = identity_journal_record(
+            out, generation, IDENTITY_ACTIVE_PRIMARY)
+    }
+    for hash in fingerprints {
+        let fingerprint = continuity_fingerprint(hash)
+            | if primary { IDENTITY_PRIMARY_CHANGE } else { 0 }
+        out = identity_journal_record(out, generation, fingerprint)
+    }
+    if fingerprints.is_empty() {
+        out.floor = generation
+        let kept: Vec<(u64, u64)> = []
+        for entry in out.users {
+            if entry.1 == IDENTITY_ACTIVE_PRIMARY {
+                kept.push(entry.clone())
+            }
+        }
+        out.users = kept
+        if out.users.len() >= out.capacity {
+            out.generation = 18446744073709551615
+        } else if !out.users.is_empty() {
+            let shifted: Vec<(u64, u64)> = [(generation, 0)]
+            for entry in out.users {
+                shifted.push(entry.clone())
+            }
+            out.users = shifted
+        }
+    }
+    (out, guard)
+}
+
+// Guard drop removes its active-primary entry and releases the
+// active count; ordinary entries stay for replay.
+pub fn identity_journal_drop_guard(
+    journal: IdentityJournal,
+    guard: IdentityChangeGuard) -> IdentityJournal {
+    let out = journal.clone()
+    match guard.primary_generation {
+        Option.Some(generation) => {
+            let index: Option<u64> = Option.None
+            for i in 0..out.users.len() {
+                if index.is_none() && out.users[i].0 == generation
+                    && out.users[i].1 == IDENTITY_ACTIVE_PRIMARY {
+                    index = Option.Some(i)
+                }
+            }
+            match index {
+                Option.Some(at) => {
+                    let kept: Vec<(u64, u64)> = []
+                    for i in 0..out.users.len() {
+                        if i != at {
+                            kept.push(out.users[i].clone())
+                        }
+                    }
+                    out.users = kept
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    if out.active > 0 {
+        out.active -= 1
+    }
+    out
+}
+
+pub struct CheckedPrimaryChange {
+    pub journal: IdentityJournal,
+    pub guard: Option<IdentityChangeGuard>,
+    pub generation: u64,
+    pub accepted: bool,
+}
+
+// Validate external authentication and exclude only this
+// writer's own retirement, atomically. A rejected epoch or a
+// poisoned generation accepts nothing.
+pub fn identity_journal_checked_primary_change(
+    journal: IdentityJournal, epoch: Option<u64>,
+    subjects: Vec<u64>, changed: Vec<u64>) -> CheckedPrimaryChange {
+    if !identity_journal_unchanged_primary_for(
+        journal.clone(), epoch, subjects) {
+        return CheckedPrimaryChange {
+            journal: journal.clone(), guard: Option.None,
+            generation: journal.generation, accepted: false,
+        }
+    }
+    if changed.is_empty() {
+        return CheckedPrimaryChange {
+            journal: journal.clone(), guard: Option.None,
+            generation: journal.generation,
+            accepted: journal.generation != 18446744073709551615,
+        }
+    }
+    let opened = identity_journal_changing(journal, changed, true)
+    if opened.0.generation == 18446744073709551615 {
+        let dropped = identity_journal_drop_guard(opened.0, opened.1)
+        return CheckedPrimaryChange {
+            journal: dropped, guard: Option.None,
+            generation: 18446744073709551615, accepted: false,
+        }
+    }
+    CheckedPrimaryChange {
+        journal: opened.0.clone(), guard: Option.Some(opened.1),
+        generation: opened.0.generation, accepted: true,
+    }
+}
+
+// One first-contact anchor in a batch bootstrap persist: the
+// primary fingerprint, the alias fingerprint when it differs,
+// and the identity epoch authentication started in.
+pub struct BootstrapIdentityEpoch {
+    pub address: u64,
+    pub alias: Option<u64>,
+    pub epoch: Option<u64>,
+}
+
+pub fn bootstrap_identity_epoch_unchanged(
+    journal: IdentityJournal,
+    write: BootstrapIdentityEpoch) -> bool {
+    let fingerprints: Vec<u64> = [write.address]
+    match write.alias {
+        Option.Some(alias) => fingerprints.push(alias),
+        Option.None => {},
+    }
+    identity_journal_unchanged_primary_for(
+        journal, write.epoch, fingerprints)
+}
+
+// Retained journal bytes: one generation and tag pair per
+// entry. The oracle charges vector capacity; the model charges
+// live entries.
+pub fn identity_journal_heap_bytes(journal: IdentityJournal) -> u64 {
+    journal.users.len() * 16
+}
+
+pub fn identity_journal_summary(journal: IdentityJournal) -> str {
+    let out = "gen=${journal.generation};floor=${journal.floor}"
+    out.push(";active=${journal.active}")
+    out.push(";since=${journal.active_since};users=")
+    for i in 0..journal.users.len() {
+        if i != 0 {
+            out.push(",")
+        }
+        out.push("${journal.users[i].0}:${journal.users[i].1}")
+    }
+    out
+}

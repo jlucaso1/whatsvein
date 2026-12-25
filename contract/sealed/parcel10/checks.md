@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m sealed checks
 
-3406 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+3686 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -3408,3 +3408,283 @@
 - P10-3404 10l.flush_effect None: signal flush effect runs
 - P10-3405 invariant.10l.terminal_finished None: terminal states always report Finished
 - P10-3406 invariant.10l.builder_first_failure None: builder validation reports the earliest failure
+- P10-3407 10m.constants None: registry journal backend constants
+- P10-3408 10m.member 0: member index probe
+- P10-3409 10m.member 1: member index probe
+- P10-3410 10m.member 2: member index probe
+- P10-3411 10m.member 3: member index probe
+- P10-3412 10m.member 4: member index probe
+- P10-3413 10m.member 5: member index probe
+- P10-3414 10m.member 6: member index probe
+- P10-3415 10m.member 7: member index probe
+- P10-3416 10m.member 8: member index probe
+- P10-3417 10m.member 9: member index probe
+- P10-3418 10m.member 10: member index probe
+- P10-3419 10m.member 11: member index probe
+- P10-3420 10m.member 12: member index probe
+- P10-3421 10m.member 13: member index probe
+- P10-3422 10m.member 14: member index probe
+- P10-3423 10m.member 15: member index probe
+- P10-3424 10m.member 16: member index probe
+- P10-3425 10m.member 17: member index probe
+- P10-3426 10m.member 18: member index probe
+- P10-3427 10m.member 19: member index probe
+- P10-3428 10m.member 20: member index probe
+- P10-3429 10m.member 21: member index probe
+- P10-3430 10m.member 22: member index probe
+- P10-3431 10m.member 23: member index probe
+- P10-3432 10m.member 24: member index probe
+- P10-3433 10m.member 25: member index probe
+- P10-3434 10m.member 26: member index probe
+- P10-3435 10m.member 27: member index probe
+- P10-3436 10m.member 28: member index probe
+- P10-3437 10m.member 29: member index probe
+- P10-3438 10m.member 30: member index probe
+- P10-3439 10m.member 31: member index probe
+- P10-3440 10m.member 32: member index probe
+- P10-3441 10m.member 33: member index probe
+- P10-3442 10m.member 34: member index probe
+- P10-3443 10m.member 35: member index probe
+- P10-3444 10m.member 36: member index probe
+- P10-3445 10m.member 37: member index probe
+- P10-3446 10m.member 38: member index probe
+- P10-3447 10m.member 39: member index probe
+- P10-3448 10m.changed 0: changed members filter
+- P10-3449 10m.changed 1: changed members filter
+- P10-3450 10m.changed 2: changed members filter
+- P10-3451 10m.changed 3: changed members filter
+- P10-3452 10m.changed 4: changed members filter
+- P10-3453 10m.changed 5: changed members filter
+- P10-3454 10m.changed 6: changed members filter
+- P10-3455 10m.changed 7: changed members filter
+- P10-3456 10m.changed 8: changed members filter
+- P10-3457 10m.changed 9: changed members filter
+- P10-3458 10m.changed 10: changed members filter
+- P10-3459 10m.changed 11: changed members filter
+- P10-3460 10m.topology 0: topology log scenario
+- P10-3461 10m.topology 1: topology log scenario
+- P10-3462 10m.topology 2: topology log scenario
+- P10-3463 10m.topology 3: topology log scenario
+- P10-3464 10m.topology 4: topology log scenario
+- P10-3465 10m.topology 5: topology log scenario
+- P10-3466 10m.topology 6: topology log scenario
+- P10-3467 10m.topology 7: topology log scenario
+- P10-3468 10m.topology 8: topology log scenario
+- P10-3469 10m.topology 9: topology log scenario
+- P10-3470 10m.topology 10: topology log scenario
+- P10-3471 10m.topology 11: topology log scenario
+- P10-3472 10m.memo 0: memo validity decision
+- P10-3473 10m.memo 1: memo validity decision
+- P10-3474 10m.memo 2: memo validity decision
+- P10-3475 10m.memo 3: memo validity decision
+- P10-3476 10m.memo 4: memo validity decision
+- P10-3477 10m.memo 5: memo validity decision
+- P10-3478 10m.memo 6: memo validity decision
+- P10-3479 10m.memo 7: memo validity decision
+- P10-3480 10m.memo 8: memo validity decision
+- P10-3481 10m.memo 9: memo validity decision
+- P10-3482 10m.memo 10: memo validity decision
+- P10-3483 10m.memo 11: memo validity decision
+- P10-3484 10m.memo 12: memo validity decision
+- P10-3485 10m.memo 13: memo validity decision
+- P10-3486 10m.memo 14: memo validity decision
+- P10-3487 10m.memo 15: memo validity decision
+- P10-3488 10m.memo 16: memo validity decision
+- P10-3489 10m.memo 17: memo validity decision
+- P10-3490 10m.memo 18: memo validity decision
+- P10-3491 10m.memo 19: memo validity decision
+- P10-3492 10m.memo 20: memo validity decision
+- P10-3493 10m.memo 21: memo validity decision
+- P10-3494 10m.memo 22: memo validity decision
+- P10-3495 10m.memo 23: memo validity decision
+- P10-3496 10m.memo 24: memo validity decision
+- P10-3497 10m.memo 25: memo validity decision
+- P10-3498 10m.memo 26: memo validity decision
+- P10-3499 10m.memo 27: memo validity decision
+- P10-3500 10m.memo 28: memo validity decision
+- P10-3501 10m.memo 29: memo validity decision
+- P10-3502 10m.memo 30: memo validity decision
+- P10-3503 10m.memo 31: memo validity decision
+- P10-3504 10m.memo 32: memo validity decision
+- P10-3505 10m.memo 33: memo validity decision
+- P10-3506 10m.registry 0: registry cache scenario
+- P10-3507 10m.registry 1: registry cache scenario
+- P10-3508 10m.registry 2: registry cache scenario
+- P10-3509 10m.registry 3: registry cache scenario
+- P10-3510 10m.registry 4: registry cache scenario
+- P10-3511 10m.registry 5: registry cache scenario
+- P10-3512 10m.registry 6: registry cache scenario
+- P10-3513 10m.registry 7: registry cache scenario
+- P10-3514 10m.registry 8: registry cache scenario
+- P10-3515 10m.registry 9: registry cache scenario
+- P10-3516 10m.registry 10: registry cache scenario
+- P10-3517 10m.registry 11: registry cache scenario
+- P10-3518 10m.registry 12: registry cache scenario
+- P10-3519 10m.registry 13: registry cache scenario
+- P10-3520 10m.registry 14: registry cache scenario
+- P10-3521 10m.registry 15: registry cache scenario
+- P10-3522 10m.registry 16: registry cache scenario
+- P10-3523 10m.registry 17: registry cache scenario
+- P10-3524 10m.durable 0: durable row read selection
+- P10-3525 10m.durable 1: durable row read selection
+- P10-3526 10m.durable 2: durable row read selection
+- P10-3527 10m.durable 3: durable row read selection
+- P10-3528 10m.durable 4: durable row read selection
+- P10-3529 10m.durable 5: durable row read selection
+- P10-3530 10m.durable 6: durable row read selection
+- P10-3531 10m.durable 7: durable row read selection
+- P10-3532 10m.durable 8: durable row read selection
+- P10-3533 10m.durable 9: durable row read selection
+- P10-3534 10m.durable 10: durable row read selection
+- P10-3535 10m.durable 11: durable row read selection
+- P10-3536 10m.durable 12: durable row read selection
+- P10-3537 10m.classification 0: backend error classification
+- P10-3538 10m.classification 1: backend error classification
+- P10-3539 10m.classification 2: backend error classification
+- P10-3540 10m.classification 3: backend error classification
+- P10-3541 10m.classification 4: backend error classification
+- P10-3542 10m.classification 5: backend error classification
+- P10-3543 10m.classification 6: backend error classification
+- P10-3544 10m.classification 7: backend error classification
+- P10-3545 10m.classification 8: backend error classification
+- P10-3546 10m.classification 9: backend error classification
+- P10-3547 10m.classification 10: backend error classification
+- P10-3548 10m.has_device 0: registry has device
+- P10-3549 10m.has_device 1: registry has device
+- P10-3550 10m.has_device 2: registry has device
+- P10-3551 10m.has_device 3: registry has device
+- P10-3552 10m.has_device 4: registry has device
+- P10-3553 10m.has_device 5: registry has device
+- P10-3554 10m.has_device 6: registry has device
+- P10-3555 10m.has_device 7: registry has device
+- P10-3556 10m.has_device 8: registry has device
+- P10-3557 10m.has_device 9: registry has device
+- P10-3558 10m.has_device 10: registry has device
+- P10-3559 10m.has_device 11: registry has device
+- P10-3560 10m.has_device 12: registry has device
+- P10-3561 10m.has_device 13: registry has device
+- P10-3562 10m.has_device 14: registry has device
+- P10-3563 10m.has_device 15: registry has device
+- P10-3564 10m.journal 0: identity journal scenario
+- P10-3565 10m.journal 1: identity journal scenario
+- P10-3566 10m.journal 2: identity journal scenario
+- P10-3567 10m.journal 3: identity journal scenario
+- P10-3568 10m.journal 4: identity journal scenario
+- P10-3569 10m.journal 5: identity journal scenario
+- P10-3570 10m.journal 6: identity journal scenario
+- P10-3571 10m.journal 7: identity journal scenario
+- P10-3572 10m.journal 8: identity journal scenario
+- P10-3573 10m.journal 9: identity journal scenario
+- P10-3574 10m.journal 10: identity journal scenario
+- P10-3575 10m.journal 11: identity journal scenario
+- P10-3576 10m.journal 12: identity journal scenario
+- P10-3577 10m.journal 13: identity journal scenario
+- P10-3578 10m.journal 14: identity journal scenario
+- P10-3579 10m.fingerprint 0: continuity fingerprint
+- P10-3580 10m.fingerprint 1: continuity fingerprint
+- P10-3581 10m.fingerprint 2: continuity fingerprint
+- P10-3582 10m.fingerprint 3: continuity fingerprint
+- P10-3583 10m.fingerprint 4: continuity fingerprint
+- P10-3584 10m.fingerprint 5: continuity fingerprint
+- P10-3585 10m.bootstrap 0: bootstrap epoch unchanged
+- P10-3586 10m.bootstrap 1: bootstrap epoch unchanged
+- P10-3587 10m.bootstrap 2: bootstrap epoch unchanged
+- P10-3588 10m.bootstrap 3: bootstrap epoch unchanged
+- P10-3589 10m.bootstrap 4: bootstrap epoch unchanged
+- P10-3590 10m.bootstrap 5: bootstrap epoch unchanged
+- P10-3591 10m.bootstrap 6: bootstrap epoch unchanged
+- P10-3592 10m.bootstrap 7: bootstrap epoch unchanged
+- P10-3593 10m.bootstrap 8: bootstrap epoch unchanged
+- P10-3594 10m.backend 0: backend batch scenario
+- P10-3595 10m.backend 1: backend batch scenario
+- P10-3596 10m.backend 2: backend batch scenario
+- P10-3597 10m.backend 3: backend batch scenario
+- P10-3598 10m.backend 4: backend batch scenario
+- P10-3599 10m.backend 5: backend batch scenario
+- P10-3600 10m.backend 6: backend batch scenario
+- P10-3601 10m.backend 7: backend batch scenario
+- P10-3602 10m.backend 8: backend batch scenario
+- P10-3603 10m.backend 9: backend batch scenario
+- P10-3604 10m.backend 10: backend batch scenario
+- P10-3605 10m.backend 11: backend batch scenario
+- P10-3606 10m.backend 12: backend batch scenario
+- P10-3607 10m.backend 13: backend batch scenario
+- P10-3608 10m.backend 14: backend batch scenario
+- P10-3609 10m.backend 15: backend batch scenario
+- P10-3610 10m.chaos 0: chaos action table
+- P10-3611 10m.chaos 1: chaos action table
+- P10-3612 10m.chaos 2: chaos action table
+- P10-3613 10m.chaos 3: chaos action table
+- P10-3614 10m.chaos 4: chaos action table
+- P10-3615 10m.chaos 5: chaos action table
+- P10-3616 10m.chaos 6: chaos action table
+- P10-3617 10m.chaos 7: chaos action table
+- P10-3618 10m.chaos 8: chaos action table
+- P10-3619 10m.chaos 9: chaos action table
+- P10-3620 10m.chaos 10: chaos action table
+- P10-3621 10m.chaos 11: chaos action table
+- P10-3622 10m.chaos 12: chaos action table
+- P10-3623 10m.chaos 13: chaos action table
+- P10-3624 10m.chaos 14: chaos action table
+- P10-3625 10m.chaos 15: chaos action table
+- P10-3626 10m.chaos 16: chaos action table
+- P10-3627 10m.chaos 17: chaos action table
+- P10-3628 10m.chaos 18: chaos action table
+- P10-3629 10m.chaos 19: chaos action table
+- P10-3630 10m.chaos 20: chaos action table
+- P10-3631 10m.chaos 21: chaos action table
+- P10-3632 10m.chaos 22: chaos action table
+- P10-3633 10m.chaos 23: chaos action table
+- P10-3634 10m.chaos 24: chaos action table
+- P10-3635 10m.chaos 25: chaos action table
+- P10-3636 10m.chaos 26: chaos action table
+- P10-3637 10m.chaos 27: chaos action table
+- P10-3638 10m.chaos 28: chaos action table
+- P10-3639 10m.chaos 29: chaos action table
+- P10-3640 10m.chaos 30: chaos action table
+- P10-3641 10m.chaos 31: chaos action table
+- P10-3642 10m.chaos 32: chaos action table
+- P10-3643 10m.chaos 33: chaos action table
+- P10-3644 10m.chaos 34: chaos action table
+- P10-3645 10m.chaos 35: chaos action table
+- P10-3646 10m.chaos 36: chaos action table
+- P10-3647 10m.chaos 37: chaos action table
+- P10-3648 10m.chaos 38: chaos action table
+- P10-3649 10m.chaos 39: chaos action table
+- P10-3650 10m.chaos 40: chaos action table
+- P10-3651 10m.chaos 41: chaos action table
+- P10-3652 10m.chaos 42: chaos action table
+- P10-3653 10m.chaos 43: chaos action table
+- P10-3654 10m.chaos 44: chaos action table
+- P10-3655 10m.chaos 45: chaos action table
+- P10-3656 10m.chaos 46: chaos action table
+- P10-3657 10m.chaos 47: chaos action table
+- P10-3658 10m.chaos 48: chaos action table
+- P10-3659 10m.chaos 49: chaos action table
+- P10-3660 10m.chaos 50: chaos action table
+- P10-3661 10m.chaos 51: chaos action table
+- P10-3662 10m.chaos 52: chaos action table
+- P10-3663 10m.chaos 53: chaos action table
+- P10-3664 10m.chaos 54: chaos action table
+- P10-3665 10m.chaos 55: chaos action table
+- P10-3666 10m.chaos_failure 0: chaos failure selection
+- P10-3667 10m.chaos_failure 1: chaos failure selection
+- P10-3668 10m.chaos_failure 2: chaos failure selection
+- P10-3669 10m.chaos_failure 3: chaos failure selection
+- P10-3670 10m.chaos_failure 4: chaos failure selection
+- P10-3671 10m.chaos_failure 5: chaos failure selection
+- P10-3672 10m.chaos_failure 6: chaos failure selection
+- P10-3673 10m.chaos_failure 7: chaos failure selection
+- P10-3674 10m.chaos_failure 8: chaos failure selection
+- P10-3675 10m.chaos_failure 9: chaos failure selection
+- P10-3676 10m.chaos_failure 10: chaos failure selection
+- P10-3677 10m.chaos_failure 11: chaos failure selection
+- P10-3678 10m.splitmix 0: chaos splitmix step
+- P10-3679 10m.splitmix 1: chaos splitmix step
+- P10-3680 10m.splitmix 2: chaos splitmix step
+- P10-3681 10m.splitmix 3: chaos splitmix step
+- P10-3682 10m.registry_effect None: registry store effect run
+- P10-3683 10m.backend_effect None: backend io effect run
+- P10-3684 invariant.10m.topology_restamp None: topology restamp invariant
+- P10-3685 invariant.10m.journal_replay None: journal replay invariant
+- P10-3686 invariant.10m.backend_roundtrip None: backend batch roundtrip invariant
