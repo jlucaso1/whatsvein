@@ -1764,3 +1764,19 @@ over the official Blood `pkg/bsqlite` carries the batch
 semantics transactionally on oracle-shaped tables. Sockets,
 tasks, timers, handler bodies, socket reuse and the full
 SQLite store stay host-side.
+
+## Slice 10o: SQLite prekey store
+
+The real SQLite layer gains the oracle `prekeys` and
+`signed_prekeys` tables, `(id, device_id)` primary keys,
+`uploaded` boolean defaulting false. Prekey batch store is
+transactional with duplicate ids last-wins and the uploaded
+flag landing with the record; empty batches never touch the
+file. Loads are present-only in request order with
+duplicates as asked. Mark-uploaded is update-only and never
+resurrects a consumed row. Max prekey id reads the wrapped
+`u32 as i32` column, zero when empty. Signed prekeys store,
+load, load-all ordered by the stored id, and remove, all
+device-scoped. A support reader exposes the uploaded flag.
+The remaining store tables, migrations, reader pool, WAL
+and packed prekeys stay out.

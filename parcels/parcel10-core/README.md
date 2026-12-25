@@ -217,3 +217,12 @@ the official `pkg/bsqlite`, oracle-shaped tables,
 transactional batches). Sockets, tasks, timers, handler
 bodies, the full SQLite store and socket reuse stay
 host-side.
+
+Slice 10o adds the real SQLite prekey store to
+`sqlite_backend.blood`: oracle-shaped `prekeys` and
+`signed_prekeys` tables, transactional batch store with the
+uploaded flag, present-only batch load, update-only
+mark-uploaded, batch remove, wrapped-i32 max id, and signed
+prekey store/load/load-all/remove, all device-scoped. The
+remaining store tables, migrations, reader pool and WAL
+stay out.

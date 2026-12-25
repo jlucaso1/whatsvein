@@ -2212,3 +2212,21 @@ settings), migrations over historical databases,
 reader pool and WAL management, packed prekeys, and
 live socket reuse and client orchestration tasks.
 This slice does not close parcel 10.
+
+## 2026-12-25 Parcel 10 slice 10o sealed: 26 checks appended
+
+Slice 10o is sealed append-only after P10-4422: 26 checks
+(P10-4423..P10-4448, parcel total 4448), computed by
+`contract/sealed/parcel10/oracle/seal_10o.py` from an
+independent Python model of the oracle prekey store; the
+first 4422 check entries are byte-identical to the 10n
+seal. Delivered: real `prekeys` and `signed_prekeys`
+tables in the SQLite backend file, transactional batch
+store with the uploaded flag, present-only batch load,
+update-only mark-uploaded, batch remove, wrapped-i32 max
+id, signed store/load/load-all/remove, device scoping,
+and a support reader for the uploaded flag, proven
+against a real database file in the live sealed cases.
+Declared out: remaining store tables, migrations, reader
+pool, WAL, packed prekeys, live socket reuse and client
+orchestration tasks, named in the sealed coverage.

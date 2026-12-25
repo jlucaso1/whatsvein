@@ -334,3 +334,19 @@ migrations, and omits the device foreign key.
 Slice 10n out, declared: real sockets/tasks/timers for
 client orchestration, handler bodies, VoIP (parcel 11),
 the full SQLite store surface, proxies, HTTP/2.
+
+## Slice 10o covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: real `prekeys` and `signed_prekeys` tables in the `BackendIo.Sqlite` file over official `pkg/bsqlite`, oracle-shaped DDL, transactional batch store with uploaded flag, present-only batch load, update-only mark-uploaded, batch remove, wrapped-i32 max id, signed store/load/load-all/remove, all device-scoped. Remaining store tables, migrations, reader pool, WAL and packed prekeys stay out. |
+Slice 10o divergences: batch load keeps request order with
+duplicates where the oracle `IN` query leaves order
+unspecified; load-all orders by the stored wrapped id where
+the oracle leaves order unspecified; the uploaded flag gains
+a support reader the oracle does not expose for regular
+prekeys; SQLite still opens per operation with schema
+creation instead of pooled connections and migrations.
+Slice 10o out, declared: remaining SQLite store tables,
+historical-database migrations, reader pool, WAL
+management, packed prekeys, live socket reuse and client
+orchestration tasks.

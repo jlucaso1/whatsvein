@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o sealed checks
 
-4422 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4448 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4424,3 +4424,29 @@
 - P10-4420 invariant.10n.pool_caps None: pool caps invariant
 - P10-4421 invariant.10n.queue_lossless_close None: callback queue lossless close invariant
 - P10-4422 invariant.10n.collection_algebra None: collection set algebra invariant
+- P10-4423 10o.wrap 0: prekey id i32 wrap
+- P10-4424 10o.wrap 1: prekey id i32 wrap
+- P10-4425 10o.wrap 2: prekey id i32 wrap
+- P10-4426 10o.wrap 3: prekey id i32 wrap
+- P10-4427 10o.wrap 4: prekey id i32 wrap
+- P10-4428 10o.wrap 5: prekey id i32 wrap
+- P10-4429 10o.wrap 6: prekey id i32 wrap
+- P10-4430 10o.wrap 7: prekey id i32 wrap
+- P10-4431 10o.wrap 8: prekey id i32 wrap
+- P10-4432 10o.schema 0: prekey table DDL
+- P10-4433 10o.schema 1: prekey table DDL
+- P10-4434 10o.live_case 0: real sqlite prekey store case
+- P10-4435 10o.live_case 1: real sqlite prekey store case
+- P10-4436 10o.live_case 2: real sqlite prekey store case
+- P10-4437 10o.live_case 3: real sqlite prekey store case
+- P10-4438 10o.live_case 4: real sqlite prekey store case
+- P10-4439 10o.live_case 5: real sqlite prekey store case
+- P10-4440 10o.live_case 6: real sqlite prekey store case
+- P10-4441 10o.live_case 7: real sqlite prekey store case
+- P10-4442 10o.live_case 8: real sqlite prekey store case
+- P10-4443 10o.live_case 9: real sqlite prekey store case
+- P10-4444 10o.live_case 10: real sqlite prekey store case
+- P10-4445 10o.live_case 11: real sqlite prekey store case
+- P10-4446 invariant.10o.wrap_roundtrip None: prekey id wrap roundtrip invariant
+- P10-4447 invariant.10o.mark_never_resurrects None: mark uploaded never resurrects invariant
+- P10-4448 invariant.10o.device_isolation None: prekey device isolation invariant
