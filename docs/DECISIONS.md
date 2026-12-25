@@ -1745,3 +1745,37 @@ frames) and libopus, which is platform-supplied in the oracle
 too. The sealed coverage names the remaining oracle lines by
 file (MLow tree 24,288 lines including tests and generated
 tables; the uncovered body is the bulk of it).
+
+## 2026-12-25 Parcel 11 slice 11f declared: MLow LPC/LSF fixed-point, gains arithmetic, params
+
+Slice 11f appends to parcel 11 after the integrated
+11a+11b+11c+11d+11e seal (2332 checks, P11-0001..P11-2332),
+against oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`,
+read not executed. Blood 0.0.22, zero dependencies, std only,
+every file under 800 lines. This starts the MLow
+analysis/synthesis body declared out in 11e with its
+integer-exact parts first, because Blood has f64 but no f32:
+- Fixed-point A2NLSF (`smpl_lpc.rs` silk_A2NLSF block plus
+  `silk_lsf_cos_tab.rs`): rshift-round, SMLAWW, bwexpander_32,
+  trans/eval/init poly and the root search, bit-exact in i64
+  with i32 wrapping emulated. The Q15 NLSF output is the
+  sealed contract; the f32 radians scale stays a declared
+  f64 divergence.
+- LPC stability and LSF interpolation weights
+  (`smpl_lpc.rs`): the Schur stability test (f64 inside in
+  the oracle too) and the interpol_4 rows with per-subframe
+  interpolated LSF. The FFT/autocorrelation analysis front
+  end and nlsf2a stay out.
+- Gains arithmetic (`smpl_gains.rs`): the two-subframe
+  reconstruction codebook, energy steps, gain_q
+  reconstruction, nrgres bucket and gain clamp/min-offset.
+  The CDF tables it reads (`smpl_cc_tables.rs`) stay out;
+  decoded symbols are explicit inputs.
+- Frame parameter shapes (`params.rs`): LSF/pulse/pitch/gain
+  parameter structs with zero defaults.
+
+Declared out, honestly: the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization, generated tables, analysis front end) and
+bit-exact MLow encode/decode of real frames. This slice does
+not close parcel 11.
