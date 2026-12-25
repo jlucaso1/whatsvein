@@ -499,3 +499,31 @@ MLow encode/decode of real frames.
 - Fixtures are computed by `oracle/seal_11n.py` from
   `oracle/models_11n.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11o coverage (appended after P11-3584)
+
+13 checks appended (P11-3585..P11-3597); parcel 11 total
+3597. This continues the MLow body with `smpl_pitch.rs`
+complete.
+
+| Area | Coverage |
+|---|---|
+| Pitch decode | C: ACB/FCB gain indices HR and LR, primary lag absolute and delta forms across frame sequences, contour-map search, fine lag, fractional per-segment loop, per-subframe and per-block lag tables, and predictor state carry. Contour and gain tables are explicit inputs. |
+
+## Out, declared
+
+Pitch seed and contour window construction, CDF table
+generation, the rest of the MLow body (CELP
+excitation/synthesis, pitch estimation, perceptual model,
+LSF quantization, analysis front end) and bit-exact MLow
+encode/decode of real frames.
+
+## Divergences
+
+- The contour heap window is an explicit logical table
+  value instead of absolute-address regions; all checks
+  are exact integer comparisons over the sealed range
+  decoder.
+- Fixtures are computed by `oracle/seal_11o.py` from
+  `oracle/models_11o.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

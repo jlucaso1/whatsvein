@@ -2169,3 +2169,13 @@ body (CELP excitation/synthesis, pitch estimation,
 perceptual model, LSF quantization, analysis front end)
 and bit-exact MLow encode/decode of real frames. This
 slice does not close parcel 11.
+
+## 2026-12-25 Parcel 11 slice 11o sealed: 13 checks appended
+
+Slice 11o sealed append-only after P11-3584: 13 checks
+(P11-3585..P11-3597), parcel 11 total 3597, overall sealed
+total 13821. Pitch decode (`smpl_pitch.rs`) is sealed exact
+against the independent model in `oracle/models_11o.py`;
+contour and gain tables are explicit inputs. Seed
+construction, the rest of the MLow body and live-call proof
+stay declared out. Parcel 11 remains open.

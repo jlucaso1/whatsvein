@@ -191,3 +191,9 @@ Table generation and the rest of the MLow body stay out;
 the sealed coverage names it.
 - `mlow_decode.blood` - LSF indices, predictor state,
   pulse count/split/magnitude/sign decode.
+
+VoIP codec body, slice 11o: MLow pitch/LTP decode. Seed
+construction and the rest of the MLow body stay out; the
+sealed coverage names it.
+- `mlow_pitch.blood` - gain indices, lag/contour decode,
+  fine and fractional segment lags.

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o sealed checks
 
-3584 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 45 in 11m, 26 in 11n).
+3597 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 26 in 11n, 13 in 11o).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -3641,3 +3641,21 @@ Total: 3584 (appended 26 after P11-3558)
 - P11-3582 split_3537: split 20 16
 - P11-3583 split_3537: split 40 20
 - P11-3584 split_3537: split 3 80
+
+## Slice 11o
+
+Total: 3597 (appended 13 after P11-3584)
+
+- P11-3585 constants11o: mlow pitch constants
+- P11-3586 pitch_decode: pitch hr then lr
+- P11-3587 pitch_decode: pitch seed sweep
+- P11-3588 pitch_decode: pitch lr only
+- P11-3589 pitch_decode: pitch zero counts
+- P11-3590 pitch_decode: pitch seed 1
+- P11-3591 pitch_decode: pitch seed 2
+- P11-3592 pitch_decode: pitch seed 3
+- P11-3593 pitch_decode: pitch seed 17
+- P11-3594 pitch_decode: pitch seed 123
+- P11-3595 pitch_decode: pitch seed 777
+- P11-3596 pitch_decode: pitch seed 31337
+- P11-3597 pitch_decode: pitch seed 271828
