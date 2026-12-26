@@ -4523,3 +4523,78 @@ framed clean exchange over loopback with socket reuse
 and timeout failure. Message, notification and call
 bodies, pair IQ and post-authentication orchestration
 stay out.
+
+## 2026-12-26 Parcel 9 slice 9h declared: directory contents
+
+Slice 9h appends to parcel 9 after the 9g seal (608
+checks, P9-1..P9-608), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Earlier slices carried the business
+directory as opaque bytes through the store commit; this
+slice closes the directory contents themselves, from
+`features/assignments.rs`, as typed values the caller owns.
+
+Scope:
+
+- Directory model: agents, chat entries with sequence and
+  the live-order tag, the sequence counter, the flat
+  pending comparison and the never-serialized previous
+  comparison. Sorted agents/chats, keys for an agent,
+  current owner across an alias pair, forget, and
+  announced-owner rank refresh with reciprocal-alias
+  retirement.
+- Announced merge (`merge_announced`): changed agents
+  overlay, a live empty entry never displaces a comparison
+  entry, same-owner positions stand, derived entries move
+  after surviving comparison entries renumbered into one
+  counter space with tags preserved, and a derived clear
+  earns the delivery tag only for clears dispatched in
+  this process.
+- Durable JSON shape, byte-exact: `agents`, `chats`,
+  `order`, `sequence`, `pending` in that order, sorted map
+  keys, serde_json string escaping, previous never
+  written. Strict decode: required `agents`/`chats`,
+  defaulted `order`/`sequence`/`pending`, duplicate
+  struct fields refused, unknown fields ignored, map
+  duplicates last-wins, order rows without a chat dropped,
+  chats without an order row at sequence 0, agent fields
+  all required with `device_id` nullable, wrong types and
+  trailing bytes refused.
+- Mutation parse: exactly two index parts and a non-empty
+  key; `deviceAgent` remove deletes without an action,
+  other operations need a present agent action (name and
+  deleted default, device id keeps presence); only SET
+  `agentChatAssignment` with an `@` key that parses as a
+  JID with a non-empty user, normalized to non-AD form,
+  empty device agent id reads as a clear. Action fields
+  decode from the SyncActionValue bytes (agent action
+  field 27, chat assignment field 35).
+- Change application as a pure verdict: agent insert and
+  hard removal (comparisons lose the agent too), new-agent
+  announcement of stored chats with currency and
+  reciprocal-alias retirement, chat assignment and clear
+  with verified-alternate retirement, dispatched-clear
+  tagged tombstones in comparisons, stored-clear
+  comparison forgetting, tombstone retention only for
+  lid/pn-family chats without an alternate, sequence
+  advance, pending-agent skip, rank refresh only on
+  dispatched owner announcements, and the emitted
+  DeviceAgentUpdate / ChatAssignmentUpdate events.
+- Reads and write: describe (primary push name, is_me),
+  sorted agent roster, assigned agent through the alias
+  pair, assigned chats with currency, assign refusal for
+  a blank agent id, and the exact write mutation (regular,
+  version 7, SET, non-AD chat index, chat assignment
+  action bytes with caller timestamp).
+
+Declared out, honestly: live sockets and TLS for
+appstate sync (parcel 10 host transport), snapshot
+recovery transport, media-conn refresh, peer-message
+encryption of the key share, the guarded labels rebuild
+orchestration, sqlite persistence of the projection
+(parcel 10), alias cache resolution itself (reciprocal
+proofs are explicit inputs), preparation/publication/
+finalization orchestration and leases, and readiness
+gating over the live slot. This slice does not close
+parcel 9.
