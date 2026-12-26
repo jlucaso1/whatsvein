@@ -4311,3 +4311,49 @@ missing with partial commit on conflict, and
 delete-batch-if declined/mixed/applied, all live against
 real SQLite. Device row, wasa transitions, label views
 and handler bodies stay out.
+
+## 2026-12-26 Parcel 10 slice 10ac declared: wasa root transitions and history JSON in SQLite
+
+Slice 10ac appends to parcel 10 after the 10ab seal (4728
+checks, P10-001..P10-4728), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the wasa root state
+transition and history JSON persistence earlier SQLite
+slices declared out, on the oracle `wasa_active_roots`
+rows of slice 10z. The pure transition and label
+materialization sealed in parcel 9 slice 9f are not
+re-sealed here; parcel 10 carries the store-side state
+types its SQLite surface needs, and the checks pin the
+persistence coupling:
+
+- History JSON at the oracle serde shape: `known` map and
+  `retired` set in sorted order, `last_app_state` omitted
+  when absent, revision progress as `"Complete"` or
+  `{"Mutation": index}`. Decode is strict where serde is:
+  missing `known`/`retired`, duplicate struct fields,
+  wrong value types and malformed JSON are serialization
+  errors with the oracle prefix; unknown fields are
+  ignored, duplicate map keys keep the last value, and
+  retired duplicates collapse.
+- Apply one update in one immediate transaction: load and
+  decode the row (a partial active pair or bad history
+  JSON fails before any write), run the shared transition,
+  and on rejection write nothing and hydrate the existing
+  state (default when no row) with its stored active
+  secret. On acceptance, retire secret rows first, upsert
+  listed secrets under the bot chat with zero expiry and
+  the caller timestamp under the msg-secret merge rule,
+  then upsert the root row with the encoded history.
+- Hydrate the active root with its secret: no row reads
+  as none, a selected root without a secret row hydrates
+  with no secret, and a stored secret that is not 32
+  bytes is the oracle serialization error. The SQLite
+  backend reports wasa support, unlike the trait default.
+
+Declared out, honestly: chat label views and app-state
+commit coupling (the view read needs the hash-state wire
+decode), device row provisioning and serialization,
+message, notification, call and ib handler bodies, and
+retry machinery itself. This slice does not close
+parcel 10.
