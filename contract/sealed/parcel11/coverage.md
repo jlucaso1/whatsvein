@@ -1378,3 +1378,35 @@ executes the real socket path.
 - Fixtures are computed by `oracle/seal_11at.py` from
   `oracle/models_11at.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11au
+
+14 checks appended (P11-4028..P11-4041); parcel 11 total
+4041. PCM diff budget after the low-rate pitch-sharpening
+coefficient correction (0.9881 to the shipped-measured
+0.945) and f32 state rounding, tighter than 11as.
+
+| Area | Coverage |
+|---|---|
+| Low-rate | C: max < 3900, mean < 36, rms < 68 LSB. |
+| 120 ms | C: max < 220, mean < 53, rms < 65 LSB. |
+| Switch | C: max < 1200, mean < 31, rms < 48 LSB. |
+| Exact | C: exact fraction > 0.01..0.08 by stream. |
+| Switch low | C: low segment mean < 32 LSB. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Measured mean error
+is 32.9 LSB low-rate, 48.1 LSB at 120 ms and 27.6 LSB
+on rate-switch; f32 state rounding alone moved 57 of
+105600 low-rate samples, so the remaining budget is
+excitation fine structure, not float width.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11au.py` from
+  `oracle/models_11au.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
+- The pitch-sharpening coefficient diverges from the
+  oracle pin (0.945 against its 0.9881) on shipped-engine
+  reference evidence recorded in `docs/DECISIONS.md`.

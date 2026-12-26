@@ -500,3 +500,14 @@ live-call proof stay out; see `coverage.md`.
 - `checks/run_11at.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11as and 11at.
+# Sealed contract parcel 11 slice 11au
+
+Append-only after P11-4027. MLow PCM diff budget after
+the low-rate pitch-sharpening coefficient correction.
+Sample-exact PCM and live-call proof stay out; see
+`coverage.md`.
+- `fixtures/voip11au.json` - appended cases computed by
+  `oracle/seal_11au.py` from `oracle/models_11au.py`.
+- `checks/run_11au.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11at and 11au.

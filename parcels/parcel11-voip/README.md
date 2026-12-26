@@ -385,3 +385,7 @@ VoIP transport body, slice 11at: DTLS/ICE/TURN/SCTP
 loopback interop over real UDP sockets.
 - `interop_loopback.blood` - handshake pump, app data,
   datagram echo.
+VoIP codec body, slice 11au: MLow PCM diff reduction,
+low-rate pitch-sharpening coefficient and f32 state
+rounding. Sample-exact PCM stays out.
+- `mlow_capture.blood` - per-segment diff window.
