@@ -390,6 +390,36 @@ priv fn peer_client_socket(
     outcome
 }
 
+
+// Receive one application record, skipping other epoch-1
+// records an independent peer may send first (a session
+// ticket after its Finished, coalesced or separate).
+priv fn peer_recv_app(
+    fd: u64, move ep: DtlsEndpoint,
+) -> (DtlsOutcome, u64)
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let endpoint = ep.clone()
+    for _round in 0..8 {
+        let data = udp_recv(fd, RELAY_DATAGRAM_BUF)?
+        let records = dtls_records_parse(data)
+        for i in 0..records.len() {
+            if records[i].content_type
+                == DTLS_CONTENT_APPLICATION_DATA {
+                let got = dtls_endpoint_recv_app(
+                    move endpoint,
+                    dtls_record_encode(
+                        records[i].clone()))
+                return (got, _round + 1)
+            }
+        }
+    }
+    (DtlsOutcome {
+        endpoint, flight: [],
+        error: "unexpected_message", app_data: [],
+    }, 8)
+}
+
 // DTLS handshake as client against an independent peer at
 // `peer_addr`, over a connected UDP socket bound to
 // `bind_addr`. The socket closes before returning; use the
@@ -439,14 +469,12 @@ pub fn dtls_peer_client_exchange(
                 }
             } else {
                 udp_send(fd, sent.flight)?
-                let data = udp_recv(
-                    fd, RELAY_DATAGRAM_BUF)?
-                let got = dtls_endpoint_recv_app(
-                    move sent.endpoint, data)
+                let (got, extra) = peer_recv_app(
+                    fd, move sent.endpoint)?
                 DtlsPeerOutcome {
                     endpoint: got.endpoint,
                     app_data: got.app_data.clone(),
-                    datagrams: done.datagrams + 2,
+                    datagrams: done.datagrams + 1 + extra,
                     error: got.error.clone(),
                     peer_addr: peer_addr.clone(),
                 }
@@ -507,13 +535,12 @@ pub fn dtls_peer_server_exchange(
             done.peer_addr = first.1.clone()
             done
         } else {
-            let data = udp_recv(fd, RELAY_DATAGRAM_BUF)?
-            let got = dtls_endpoint_recv_app(
-                move done.endpoint, data)
+            let (got, extra) = peer_recv_app(
+                fd, move done.endpoint)?
             if got.error != "" {
                 DtlsPeerOutcome {
                     endpoint: got.endpoint, app_data: [],
-                    datagrams: done.datagrams + 1,
+                    datagrams: done.datagrams + extra,
                     error: got.error.clone(),
                     peer_addr: first.1.clone(),
                 }
@@ -526,7 +553,7 @@ pub fn dtls_peer_server_exchange(
                 DtlsPeerOutcome {
                     endpoint: sent.endpoint,
                     app_data: got.app_data.clone(),
-                    datagrams: done.datagrams + 2,
+                    datagrams: done.datagrams + extra + 1,
                     error: sent.error.clone(),
                     peer_addr: first.1.clone(),
                 }
