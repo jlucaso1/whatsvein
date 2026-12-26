@@ -480,3 +480,13 @@ proof stay out; see `coverage.md`.
 - `checks/run_11ar.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11aq and 11ar.
+# Sealed contract parcel 11 slice 11as
+
+Append-only after P11-3999. MLow PCM diff budget against
+shipped-engine references. Sample-exact PCM and live-call
+proof stay out; see `coverage.md`.
+- `fixtures/voip11as.json` - appended cases computed by
+  `oracle/seal_11as.py` from `oracle/models_11as.py`.
+- `checks/run_11as.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ar and 11as.

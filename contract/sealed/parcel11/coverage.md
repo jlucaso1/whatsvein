@@ -1327,3 +1327,29 @@ Sample-exact PCM, live-call proof.
 - Fixtures are computed by `oracle/seal_11ar.py` from
   `oracle/models_11ar.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11as
+
+14 checks appended (P11-4000..P11-4013); parcel 11 total
+4013. Per-sample PCM diff budget in s16 LSB.
+
+| Area | Coverage |
+|---|---|
+| Low-rate | C: max < 4000, mean < 60, rms < 95 LSB. |
+| 120 ms | C: max < 220, mean < 55, rms < 66 LSB. |
+| Switch | C: max < 1200, mean < 40, rms < 64 LSB. |
+| Exact | C: exact fraction > 0.01..0.08 by stream. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Measured mean error
+is tens of LSB and the exact-sample fraction is under a
+tenth: correlation above 0.999 does not imply sample
+closeness, and this slice seals that budget instead of
+claiming exactness.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11as.py` from
+  `oracle/models_11as.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -378,3 +378,6 @@ the sealed coverage names it.
 VoIP codec body, slice 11ar: MLow stream quality for
 low-rate, 120 ms and rate-switch sequences.
 - `mlow_capture.blood` - window corr/level, s16le PCM.
+VoIP codec body, slice 11as: MLow PCM diff budget in
+s16 LSB for low-rate, 120 ms and rate-switch sequences.
+- `mlow_capture.blood` - per-sample diff stats.
