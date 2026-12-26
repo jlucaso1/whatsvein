@@ -238,3 +238,7 @@ bodies embedded in `sqlite_migrations_sql.blood`, ledger
 setup/read and transactional run_pending in
 `sqlite_migrate.blood`, wired into store open. Down
 migrations and a real reader pool stay out.
+
+Slice 10r adds packed prekeys in SQLite and the singular
+prekey store/remove in `sqlite_packed.blood`. Down
+migrations, a real reader pool and kyber rows stay out.

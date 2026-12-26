@@ -378,3 +378,11 @@ per operation instead of pooled connections.
 Slice 10q out, declared: down migrations, real reader
 pool, packed prekeys, live socket reuse and client
 orchestration tasks.
+
+## Slice 10r covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: store_packed_prekeys expanding present records at their ids (removed slots skipped) into the transactional upsert with uploaded flag, singular store_prekey/remove_prekey device-scoped with wrapped-i32 ids. |
+Slice 10r out, declared: down migrations, real reader
+pool, kyber prekey rows, live socket reuse and client
+orchestration tasks.
