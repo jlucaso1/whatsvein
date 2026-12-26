@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import shutil
 import socket
 import subprocess
@@ -160,7 +161,7 @@ BODIES = {
         assert done.error == ""
         assert done.endpoint.established
         assert done.app_data
-            == std.bytes.of_str("lsnepo-olleh")
+            == std.bytes.of_str("pong-openssl\\n")
     }
 """,
     "openssl_client_no_cr": """    provide { std.sys.Net.Live } {
@@ -172,7 +173,7 @@ BODIES = {
         assert done.error == ""
         assert done.endpoint.established
         assert done.app_data
-            == std.bytes.of_str("lsnepo-olleh")
+            == std.bytes.of_str("pong-openssl\\n")
     }
 """,
     "openssl_server_established": """    provide { std.sys.Net.Live } {
@@ -477,31 +478,55 @@ def gen(case, port) -> str:
 class Peer:
     """One OpenSSL process with captured output."""
 
-    def __init__(self, argv):
+    def __init__(self, argv, use_pty=False):
         self.argv = argv
+        self.use_pty = use_pty
         self.proc = None
+        self.master = None
         self.lines = []
         self.fed = False
 
     def start(self):
-        self.proc = subprocess.Popen(
-            self.argv, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, bufsize=1)
+        if self.use_pty:
+            self.master, slave = pty.openpty()
+            self.proc = subprocess.Popen(
+                self.argv, stdin=slave, stdout=slave,
+                stderr=subprocess.STDOUT, close_fds=True)
+            os.close(slave)
+        else:
+            self.proc = subprocess.Popen(
+                self.argv, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True,
+                bufsize=1)
         threading.Thread(
             target=self._read, daemon=True).start()
 
     def _read(self):
-        for line in self.proc.stdout:
-            self.lines.append(line)
+        if self.use_pty:
+            while True:
+                try:
+                    chunk = os.read(self.master, 4096)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                self.lines.append(
+                    chunk.decode(errors="replace"))
+        else:
+            for line in self.proc.stdout:
+                self.lines.append(line)
 
     def feed_once(self, text):
         if self.proc is None:
             return
         self.fed = True
         try:
-            self.proc.stdin.write(text)
-            self.proc.stdin.flush()
+            if self.use_pty:
+                os.write(self.master, text.encode())
+            else:
+                self.proc.stdin.write(text)
+                self.proc.stdin.flush()
         except (BrokenPipeError, OSError):
             pass
 
@@ -583,15 +608,12 @@ def main() -> int:
                      "openssl_client_no_cr"):
             if kind not in ports:
                 continue
-            # -rev echoes application data reversed, so
-            # the client exchange needs no stdin feeding.
             argv = [openssl, "s_server", "-accept",
                     str(ports[kind]), "-cert", cert,
-                    "-key", key, "-naccept", "1",
-                    "-rev"] + common
+                    "-key", key, "-naccept", "1"] + common
             if kind != "openssl_client_no_cr":
                 argv += ["-Verify", "1"]
-            peer = Peer(argv)
+            peer = Peer(argv, use_pty=True)
             peer.start()
             peers[kind] = peer
         env = dict(os.environ)
@@ -604,6 +626,7 @@ def main() -> int:
         # Clients once the harness server socket is bound;
         # feed lines once the peer output shows progress.
         deadline = time.time() + 1500
+        last_feed = {}
         while blood_proc.poll() is None:
             if time.time() > deadline:
                 blood_proc.kill()
@@ -628,6 +651,14 @@ def main() -> int:
                 peer = Peer(argv)
                 peer.start()
                 peers[kind] = peer
+            for kind in ("openssl_client_app",
+                         "openssl_client_no_cr"):
+                peer = peers.get(kind)
+                if peer and "hello-openssl" in peer.output() \
+                        and time.time() - last_feed.get(
+                            kind, 0) > 2:
+                    last_feed[kind] = time.time()
+                    peer.feed_once("pong-openssl\n")
             for kind in ("openssl_server_app",
                          "openssl_server_no_cert"):
                 peer = peers.get(kind)
