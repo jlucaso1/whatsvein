@@ -3779,3 +3779,37 @@ with head-only ack and flaky redelivery, atomic in-memory
 persistence, retry budget/backoff and scope/disposition
 gates. Label/WASA contents, downloads and live transport
 stay out.
+## 2026-12-26 Parcel 11 slice 11aw declared: live TURN/STUN relay
+
+Slice 11aw appends to parcel 11 after the 11av seal (4055
+checks, P11-0001..P11-4055), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies in the repo, std
+only, every file under 800 lines. Slice 11i landed the pure
+TURN client codec and 11av the external DTLS peer; this
+slice proves the TURN/STUN client live over UDP against an
+independent server instead of Blood-to-Blood loopback:
+
+- A live TURN client driver over a connected UDP socket:
+  STUN Binding, Allocate with the 401 long-term-credential
+  challenge and a 438 stale-nonce retry, CreatePermission,
+  ChannelBind, Send/Data indications, ChannelData relay
+  both ways, Refresh, Refresh(0) delete and the 437 after
+  delete, verifying MESSAGE-INTEGRITY and FINGERPRINT on
+  server responses.
+- Allocation expiry over the wire: a one-second grant, a
+  real wait, then Refresh answered 437.
+- The sealed runner hosts a minimal independent TURN/STUN
+  server (RFC 5389/8656, Python stdlib, test oracle only,
+  never a repo dependency) with a separate peer socket:
+  it checks long-term credentials and MESSAGE-INTEGRITY,
+  drops peer data arriving before a permission exists
+  (consent gate), relays indication and channel data to
+  the peer and back, and enforces allocation lifetime.
+  If the oracle cannot start the runner fails rather
+  than skipping.
+
+Declared out, honestly: SCTP against an external stack,
+browser/rtc-dtls interop, PCM sample-exactness, Opus
+foreign codec and live-call proof. This slice does not
+close parcel 11.
