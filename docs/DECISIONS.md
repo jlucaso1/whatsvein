@@ -3567,3 +3567,42 @@ Parcel 10 slice 10w sealed at 6 appended checks
 and the remaining protocol, message and app tables over
 the migrated schema. Wasa roots, chat labels and down
 migrations stay out.
+
+## 2026-12-26 Parcel 11 slice 11au declared: MLow PCM diff reduction
+
+Slice 11au appends to parcel 11 after the 11at seal (4027
+checks, P11-0001..P11-4027), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed, and the shipped-engine reference PCM of slice
+11as. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is reducing the per-sample
+PCM error budget sealed in 11as, attacking its measured
+cause instead of relaxing bounds:
+
+- The error is rate-dependent: high-rate segments decode
+  at level 1.000 with mean error ~27 s16 LSB, low-rate
+  segments at level 1.017 with mean error 53.5 LSB. The
+  low-rate-only pitch sharpening reuses the oracle
+  encoder coefficient 0.9881 and over-sharpens against
+  the shipped decoder; the coefficient measured on the
+  reference streams is 0.945 (0.94 and 0.95 measure
+  worse), taking low-rate level to 1.002 and mean error
+  to 32.9 LSB, switch mean error 36.5 to 27.6 LSB.
+- Rounding synthesis state to the f32 precision the
+  oracle stores was measured first: alone it moves 57
+  of 105600 low-rate samples by ~1 LSB, so
+  f64-versus-f32 arithmetic is not the cause of the
+  remaining budget. It is kept only at the decoder
+  excitation and output boundary; internal f64 paths
+  pinned by earlier sealed checks stay as sealed.
+- The diff budget is resealed tighter than 11as on the
+  streams the correction touches, plus the switch
+  low-rate segment mean as its own check.
+
+Declared out, honestly: sample-exact PCM itself (mean
+error stays tens of LSB from excitation fine structure
+the oracle algorithm does not reproduce against the
+shipped engine; max error 3676 LSB on the low-rate
+stream) and live-call proof. This slice does not close
+parcel 11.
+
