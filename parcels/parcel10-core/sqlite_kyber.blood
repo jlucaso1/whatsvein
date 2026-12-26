@@ -1,0 +1,423 @@
+namespace parcel10_core
+
+// Kyber prekeys in SQLite (slice 10s): rows over
+// kyber_prekeys and id reservation, set plan and the
+// pq-migrated flag over kyber_state, oracle shapes.
+
+pub fn sqlite_supports_kyber_prekeys() -> bool {
+    true
+}
+
+priv fn sqlite_kyber_row(
+    id: Option<view bsqlite.OwnedVal>,
+    record: Option<view bsqlite.OwnedVal>,
+    last_resort: Option<view bsqlite.OwnedVal>,
+    uploaded: Option<view bsqlite.OwnedVal>,
+    created: Option<view bsqlite.OwnedVal>)
+    -> KyberPreKeyRow {
+    KyberPreKeyRow {
+        id: match id {
+            Option.Some(cell) => match cell.as_i64() {
+                Option.Some(value) => value.to_u32(),
+                Option.None => 0,
+            },
+            Option.None => 0,
+        },
+        record: match sqlite_blob_cell(record) {
+            Option.Some(bytes) => bytes.clone(),
+            Option.None => [],
+        },
+        last_resort: match last_resort {
+            Option.Some(cell) => cell.as_bool() ?? false,
+            Option.None => false,
+        },
+        uploaded: match uploaded {
+            Option.Some(cell) => cell.as_bool() ?? false,
+            Option.None => false,
+        },
+        created_at_ms: match created {
+            Option.Some(cell) => cell.as_i64() ?? 0,
+            Option.None => 0,
+        },
+    }
+}
+
+priv const SQLITE_KYBER_SELECT: str =
+    "SELECT id, record, last_resort, uploaded, created_at FROM kyber_prekeys"
+
+// One row inside the store transaction.
+priv fn sqlite_store_kyber_one(
+    mut db: bsqlite.Database, key: KyberPreKeyRow,
+    device_id: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        db.query_params(
+            "SELECT record FROM kyber_prekeys WHERE id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.Int(key.id.to_i64()),
+             bsqlite.OwnedVal.Int(device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        try {
+            let _ = db.exec_params(
+                "INSERT INTO kyber_prekeys (id, record, last_resort, uploaded, created_at, device_id) VALUES (?, ?, ?, 0, ?, ?)",
+                [bsqlite.OwnedVal.Int(key.id.to_i64()),
+                 bsqlite.OwnedVal.blob(key.record.clone()),
+                 bsqlite.OwnedVal.Int(
+                     if key.last_resort { 1 } else { 0 }),
+                 bsqlite.OwnedVal.Int(key.created_at_ms),
+                 bsqlite.OwnedVal.Int(device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+    } else {
+        match sqlite_blob_cell(rows.cell(0, 0)) {
+            Option.Some(existing) => {
+                if existing != key.record {
+                    fail StoreError.InvalidConfig(
+                        "kyber prekey id ${key.id} is still in use")
+                }
+            },
+            Option.None => {},
+        }
+    }
+}
+
+// Store rows in one transaction: insert-or-nothing, a
+// resent identical record is a no-op, a different record
+// under an in-use id refuses the whole batch. The
+// uploaded flag always lands false.
+pub fn sqlite_store_kyber_prekeys(
+    config: SqliteConfig, keys: Vec<KyberPreKeyRow>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if keys.is_empty() {
+        return
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for key in keys {
+        if failure.is_none() {
+            failure = try {
+                sqlite_store_kyber_one(
+                    mut db, key.clone(), config.device_id)?
+                Option.None
+            } catch {
+                e => Option.Some(e)
+            }
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+
+pub fn sqlite_load_kyber_prekey(
+    config: SqliteConfig, id: u32)
+    -> Option<KyberPreKeyRow>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "${SQLITE_KYBER_SELECT} WHERE id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.Int(id.to_i64()),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(sqlite_kyber_row(
+            rows.cell(0, 0), rows.cell(0, 1), rows.cell(0, 2),
+            rows.cell(0, 3), rows.cell(0, 4)))
+    }
+}
+
+pub fn sqlite_mark_kyber_prekeys_uploaded(
+    config: SqliteConfig, ids: Vec<u32>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if ids.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for id in ids {
+        rows.push([
+            bsqlite.OwnedVal.Int(id.to_i64()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "UPDATE kyber_prekeys SET uploaded = 1 WHERE id = ? AND device_id = ?",
+        rows)?
+}
+
+pub fn sqlite_remove_kyber_prekeys(
+    config: SqliteConfig, ids: Vec<u32>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if ids.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for id in ids {
+        rows.push([
+            bsqlite.OwnedVal.Int(id.to_i64()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "DELETE FROM kyber_prekeys WHERE id = ? AND device_id = ?",
+        rows)?
+}
+
+// Latest last-resort row for the uploaded filter, newest
+// created_at first, id breaking ties, oracle order.
+pub fn sqlite_load_latest_kyber_last_resort(
+    config: SqliteConfig, uploaded: bool)
+    -> Option<KyberPreKeyRow>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "${SQLITE_KYBER_SELECT} WHERE device_id = ? AND last_resort AND uploaded = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            [bsqlite.OwnedVal.Int(config.device_id),
+             bsqlite.OwnedVal.Int(if uploaded { 1 } else { 0 })])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(sqlite_kyber_row(
+            rows.cell(0, 0), rows.cell(0, 1), rows.cell(0, 2),
+            rows.cell(0, 3), rows.cell(0, 4)))
+    }
+}
+
+// Reserve a kyber id range: start is the stored next id
+// (1 when absent or non-positive), the stored next wraps
+// at the id limit. Size 0 or at the limit refuses.
+pub fn sqlite_reserve_kyber_prekey_ids(
+    config: SqliteConfig, count: u32) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    if count == 0 || count >= KYBER_PRE_KEY_ID_LIMIT {
+        fail StoreError.InvalidConfig(
+            "invalid kyber prekey reservation size ${count}")
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let outcome: Result<u32, StoreError> = try {
+        let rows = try {
+            db.query_params(
+                "SELECT next_key_id FROM kyber_state WHERE device_id = ?",
+                [bsqlite.OwnedVal.Int(config.device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        let next = if rows.rows.is_empty() {
+            0
+        } else {
+            match rows.cell(0, 0) {
+                Option.Some(cell) => cell.as_i64() ?? 0,
+                Option.None => 0,
+            }
+        }
+        let start: u32 = if next > 0 { next.to_u32() } else { 1 }
+        let advanced =
+            (start + count) % KYBER_PRE_KEY_ID_LIMIT
+        try {
+            let _ = db.exec_params(
+                "INSERT INTO kyber_state (device_id, next_key_id, migrated) VALUES (?, ?, 0) ON CONFLICT(device_id) DO UPDATE SET next_key_id = excluded.next_key_id",
+                [bsqlite.OwnedVal.Int(config.device_id),
+                 bsqlite.OwnedVal.Int(advanced.to_i64())])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        Result.Ok(start)
+    } catch {
+        e => Result.Err(e)
+    }
+    match outcome {
+        Result.Ok(start) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            start
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+    }
+}
+
+pub fn sqlite_load_kyber_set_plan(
+    config: SqliteConfig) -> Option<KyberSetPlan>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT set_start, set_max_keys, set_batch FROM kyber_state WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    let start: Option<i64> = match rows.cell(0, 0) {
+        Option.Some(cell) => cell.as_i64(),
+        Option.None => Option.None,
+    }
+    let max_keys: Option<i64> = match rows.cell(0, 1) {
+        Option.Some(cell) => cell.as_i64(),
+        Option.None => Option.None,
+    }
+    let batch: Option<i64> = match rows.cell(0, 2) {
+        Option.Some(cell) => cell.as_i64(),
+        Option.None => Option.None,
+    }
+    match (start, max_keys, batch) {
+        (Option.Some(s), Option.Some(m), Option.Some(b)) => {
+            if s >= 0 && m > 0 && b > 0 {
+                Option.Some(KyberSetPlan {
+                    start: s.to_u32(), max_keys: m.to_u32(),
+                    batch: b.to_u32(),
+                })
+            } else {
+                Option.None
+            }
+        },
+        _ => Option.None,
+    }
+}
+
+// Store or clear the set plan. Storing a plan without a
+// state row (no reservation yet) fails, oracle NotFound
+// shape; clearing without a row is a no-op.
+pub fn sqlite_set_kyber_set_plan(
+    config: SqliteConfig, plan: Option<KyberSetPlan>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT device_id FROM kyber_state WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    match plan {
+        Option.Some(value) => {
+            if rows.rows.is_empty() {
+                fail StoreError.Database(
+                    "kyber set plan without state row")
+            }
+            try {
+                let _ = db.exec_params(
+                    "UPDATE kyber_state SET set_start = ?, set_max_keys = ?, set_batch = ? WHERE device_id = ?",
+                    [bsqlite.OwnedVal.Int(value.start.to_i64()),
+                     bsqlite.OwnedVal.Int(
+                         value.max_keys.to_i64()),
+                     bsqlite.OwnedVal.Int(value.batch.to_i64()),
+                     bsqlite.OwnedVal.Int(config.device_id)])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+        Option.None => {
+            try {
+                let _ = db.exec_params(
+                    "UPDATE kyber_state SET set_start = NULL, set_max_keys = NULL, set_batch = NULL WHERE device_id = ?",
+                    [bsqlite.OwnedVal.Int(config.device_id)])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+
+pub fn sqlite_load_pq_migrated(
+    config: SqliteConfig) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT migrated FROM kyber_state WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        false
+    } else {
+        match rows.cell(0, 0) {
+            Option.Some(cell) => cell.as_bool() ?? false,
+            Option.None => false,
+        }
+    }
+}
+
+// Set or clear pq-migrated. Clearing also drops the set
+// plan and writes nothing without a state row; setting
+// creates the row at next id 1 when absent.
+pub fn sqlite_set_pq_migrated(
+    config: SqliteConfig, migrated: bool)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    if migrated {
+        try {
+            let _ = db.exec_params(
+                "INSERT INTO kyber_state (device_id, next_key_id, migrated) VALUES (?, 1, 1) ON CONFLICT(device_id) DO UPDATE SET migrated = 1, set_start = NULL, set_max_keys = NULL, set_batch = NULL",
+                [bsqlite.OwnedVal.Int(config.device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+    } else {
+        try {
+            let _ = db.exec_params(
+                "UPDATE kyber_state SET migrated = 0, set_start = NULL, set_max_keys = NULL, set_batch = NULL WHERE device_id = ?",
+                [bsqlite.OwnedVal.Int(config.device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+    }
+}
