@@ -389,3 +389,12 @@ VoIP codec body, slice 11au: MLow PCM diff reduction,
 low-rate pitch-sharpening coefficient and f32 state
 rounding. Sample-exact PCM stays out.
 - `mlow_capture.blood` - per-segment diff window.
+VoIP transport, slice 11av: external DTLS peer interop
+against OpenSSL over connected UDP, flight accumulation
+and handshake fragment reassembly, server flight without
+CertificateRequest, client flight with empty Certificate.
+Browser/rtc-dtls and live relay stay out.
+- `interop_peer.blood` - flight accumulator, peer pump,
+  client/server handshake and app-data exchange.
+- `parcel11_11av_tests.blood` - split/fragmented flights,
+  external shapes, RFC 5769 STUN vectors, CRC-32c.

@@ -1410,3 +1410,32 @@ excitation fine structure, not float width.
 - The pitch-sharpening coefficient diverges from the
   oracle pin (0.945 against its 0.9881) on shipped-engine
   reference evidence recorded in `docs/DECISIONS.md`.
+
+## Slice 11av
+
+14 checks appended (P11-4042..P11-4055); parcel 11 total
+4055. External DTLS peer interop against OpenSSL.
+
+| Area | Coverage |
+|---|---|
+| DTLS client | C: handshake + app data vs OpenSSL s_server, with and without CertificateRequest. |
+| DTLS server | C: handshake + app data vs OpenSSL s_client, with and without a client certificate. |
+| Flights | C: split over datagrams, fragmented Certificate reassembled, size cap, alert completion. |
+| STUN/SCTP | C: RFC 5769 sample request/response, CRC-32c check value. |
+
+## Out, declared
+
+Browser/rtc-dtls interop, live TURN/STUN server or relay,
+SCTP against an external stack, live-call proof. OpenSSL
+is a test oracle only, never a repo dependency; the
+sealed runner fails if it is absent rather than skipping.
+The renegotiation_info extension now carries the empty
+initial-handshake shape an external peer requires, and
+record unprotect AAD is epoch||sequence rather than the
+explicit nonce.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11av.py` from
+  `oracle/models_11av.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -511,3 +511,13 @@ Sample-exact PCM and live-call proof stay out; see
 - `checks/run_11au.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11at and 11au.
+# Sealed contract parcel 11 slice 11av
+
+Append-only after P11-4041. External DTLS peer interop
+against OpenSSL. Browser/rtc-dtls, live relay and
+live-call proof stay out; see `coverage.md`.
+- `fixtures/voip11av.json` - appended cases computed by
+  `oracle/seal_11av.py` from `oracle/models_11av.py`.
+- `checks/run_11av.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11au and 11av.
