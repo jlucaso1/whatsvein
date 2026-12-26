@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10r.
+"""Sealed-check runner for parcel 10 slices 10a through 10s.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -33,6 +33,7 @@ from gen_10o import gen_10o  # noqa: E402
 from gen_10p import gen_10p  # noqa: E402
 from gen_10q import gen_10q  # noqa: E402
 from gen_10r import gen_10r  # noqa: E402
+from gen_10s import gen_10s  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -322,6 +323,7 @@ class Fixtures:
         self.wal = json.loads((contract / "fixtures/sqlite_wal.json").read_text())
         self.migrate = json.loads((contract / "fixtures/sqlite_migrate.json").read_text())
         self.packed = json.loads((contract / "fixtures/sqlite_packed.json").read_text())
+        self.kyber = json.loads((contract / "fixtures/sqlite_kyber.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -375,6 +377,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10q(fx.migrate, check)
     if kind.startswith(("10r.", "invariant.10r.")):
         return gen_10r(fx.packed, check)
+    if kind.startswith(("10s.", "invariant.10s.")):
+        return gen_10s(fx.kyber, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

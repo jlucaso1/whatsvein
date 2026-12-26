@@ -242,3 +242,8 @@ migrations and a real reader pool stay out.
 Slice 10r adds packed prekeys in SQLite and the singular
 prekey store/remove in `sqlite_packed.blood`. Down
 migrations, a real reader pool and kyber rows stay out.
+
+Slice 10s adds kyber prekeys in SQLite: rows, latest
+last-resort, id reservation, set plan and pq-migrated in
+`sqlite_kyber.blood`. Down migrations and a real reader
+pool stay out.

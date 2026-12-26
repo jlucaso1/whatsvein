@@ -386,3 +386,13 @@ orchestration tasks.
 Slice 10r out, declared: down migrations, real reader
 pool, kyber prekey rows, live socket reuse and client
 orchestration tasks.
+
+## Slice 10s covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: kyber row store insert-or-nothing with identical-resend no-op and different-record InvalidConfig rollback, load, mark uploaded, remove, latest last-resort order, id reservation wrapping at 2^24-1, set plan and pq-migrated over kyber_state. |
+Slice 10s divergences: set-plan without a state row
+surfaces as a Database store error where the oracle
+propagates diesel NotFound.
+Slice 10s out, declared: down migrations, real reader
+pool, live socket reuse and client orchestration tasks.
