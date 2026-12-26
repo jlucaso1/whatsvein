@@ -411,3 +411,14 @@ VoIP codec body, slice 11ax: MLow PCM diff reduction II,
 decoder HP lag arithmetic mean and low-rate voiced
 excitation tilt. Sample-exact PCM stays out.
 - `parcel11_11ax_tests.blood` - tilt and HP lag helpers.
+VoIP transport, slice 11ay: live SCTP client over
+connected UDP against an independent stack: four-way
+handshake with state cookie, DATA/SACK with gap and
+duplicate reporting, ordered/unordered/multi-stream
+delivery, fragmentation, DCEP, RTO retransmission,
+heartbeat, shutdown from either side, ABORT rules and
+FORWARD-TSN. usrsctp/kernel/browser interop and live-call
+proof stay out.
+- `sctp_live.blood` - live SCTP session driver.
+- `parcel11_11ay_tests.blood` - constants, tags, delivery
+  and gap-block helpers.

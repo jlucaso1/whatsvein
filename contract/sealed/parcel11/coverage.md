@@ -1512,3 +1512,40 @@ float width or scalar tuning.
   from the oracle pin on shipped-engine reference
   evidence recorded in `docs/DECISIONS.md`; the shared
   synthesis path keeps the oracle coefficients.
+
+## Slice 11ay
+
+21 checks appended (P11-4086..P11-4106); parcel 11 total
+4106. Live SCTP association against an independent stack.
+
+| Area | Coverage |
+|---|---|
+| Handshake | C: INIT tag 0 with supported extensions, INIT-ACK CRC/tag/port/stream negotiation (8 of 16), 36-byte HMAC state cookie echoed verbatim, COOKIE-ACK, Established; tampered cookie refused with ABORT, bad-CRC INIT-ACK rejected and recovered. |
+| Data | C: DATA/SACK echo exact with cumulative SACKs, DCEP open/ack, string and empty PPIs, pipelined ordered, multiple streams, unordered, 8000-byte message fragmented and reassembled both ways. |
+| Reliability | C: dropped INIT, COOKIE-ECHO and DATA retransmitted on RTO; duplicate echo deduped with duplicate-TSN SACK; reordered echo gap-SACKed and delivered in stream order; FORWARD-TSN skips a permanently dropped DATA. |
+| Teardown | C: HEARTBEAT-ACK exact information, graceful shutdown by client and by server, wrong verification tag answered with ABORT T bit and reflected tag. |
+
+## Out, declared
+
+usrsctp/kernel/browser SCTP interop (kernel SCTP is not
+supported in this environment or on CI, and no usrsctp is
+reachable), SCTP over the live DTLS association in one
+flow, multihoming, live congestion-window behavior
+(modeled in 11i), RECONFIG stream reset, PCM
+sample-exactness, Opus foreign codec and live-call proof.
+The external peer is an independent SCTP stack written
+from RFC 4960/8831/8832 (`oracle/sctp_server_11ay.py`,
+Python stdlib), a test oracle only, never a repo
+dependency; the sealed runner fails if it cannot start
+rather than skipping, and asserts oracle-side stats so
+checks cannot pass on candidate claims alone.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11ay.py` from
+  `oracle/models_11ay.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
+- The association rides plain connected UDP, the
+  encapsulation the oracle's data-channel payload uses
+  inside DTLS; the DTLS layer itself was proven against
+  OpenSSL in 11av and is not re-proven here.

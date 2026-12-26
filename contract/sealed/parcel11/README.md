@@ -545,3 +545,16 @@ Sample-exact PCM and live-call proof stay out; see
 - `checks/run_11ax.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11aw and 11ax.
+# Sealed contract parcel 11 slice 11ay
+
+Append-only after P11-4085. Live SCTP association against
+an independent stack oracle. usrsctp/kernel/browser
+interop, PCM sample-exactness and live-call proof stay
+out; see `coverage.md`.
+- `fixtures/voip11ay.json` - appended cases computed by
+  `oracle/seal_11ay.py` from `oracle/models_11ay.py`.
+- `oracle/sctp_server_11ay.py` - independent SCTP stack
+  (test oracle only).
+- `checks/run_11ay.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11ax and 11ay.
