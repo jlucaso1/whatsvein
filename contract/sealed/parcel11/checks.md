@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar sealed checks
 
-3985 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq).
+3999 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4192,3 +4192,22 @@ Total: 3985 (appended 14 after P11-3971)
 - P11-3983 metrics_band: band tone
 - P11-3984 metrics_packet_rms: packet rms
 - P11-3985 capture_repeat: capture repeat rms
+
+## Slice 11ar
+
+Total: 3999 (appended 14 after P11-3985)
+
+- P11-3986 constants11ar: mlow stream constants
+- P11-3987 low_len: low-rate decode length
+- P11-3988 low_corr: low-rate correlation
+- P11-3989 low_level: low-rate level
+- P11-3990 ms120_corr: 120ms correlation
+- P11-3991 ms120_level: 120ms level
+- P11-3992 switch_len: rate-switch decode length
+- P11-3993 switch_corr: rate-switch correlation
+- P11-3994 switch_level: rate-switch level
+- P11-3995 switch_window_hl: switch window high low
+- P11-3996 switch_window_lh: switch window low high
+- P11-3997 low_toc: low-rate toc bits
+- P11-3998 ms120_toc: 120ms toc bytes
+- P11-3999 switch_toc: rate-switch toc pattern

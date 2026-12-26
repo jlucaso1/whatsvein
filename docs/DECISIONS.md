@@ -3199,3 +3199,9 @@ decoded as sequences through one decoder shell:
 
 Declared out, honestly: sample-exact PCM and live-call
 proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11ar sealed at 14 appended checks
+(P11-3986..P11-3999; parcel 11 total 3999). Low-rate
+and rate-switch streams correlate above 0.999 with
+level in band; 120 ms above 0.95. Sample-exact PCM
+and live proof stay out.

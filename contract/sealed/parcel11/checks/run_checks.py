@@ -14,7 +14,7 @@ def main() -> int:
     contract = Path(os.environ.get("CONTRACT_DIR", here.parent))
     data = json.loads((contract / "checks.json").read_text())
     checks = data["checks"]
-    assert len(checks) == 3985, len(checks)
+    assert len(checks) == 3999, len(checks)
     with tempfile.TemporaryDirectory() as tmp:
         view = Path(tmp) / "parcel11"
         shutil.copytree(contract, view)
@@ -24,11 +24,11 @@ def main() -> int:
         r = subprocess.run([sys.executable, str(here / "run_11a.py")], env=env)
         if r.returncode != 0:
             return r.returncode
-    for runner in ("run_11b.py", "run_11c.py", "run_11d.py", "run_11e.py", "run_11f.py", "run_11g.py", "run_11h.py", "run_11i.py", "run_11j.py", "run_11k.py", "run_11l.py", "run_11m.py", "run_11n.py", "run_11o.py", "run_11p.py", "run_11q.py", "run_11r.py", "run_11s.py", "run_11t.py", "run_11u.py", "run_11v.py", "run_11w.py", "run_11x.py", "run_11y.py", "run_11z.py", "run_11aa.py", "run_11ab.py", "run_11ac.py", "run_11ad.py", "run_11ae.py", "run_11af.py", "run_11tb.py", "run_11ag.py", "run_11ah.py", "run_11ai.py", "run_11aj.py", "run_11ak.py", "run_11al.py", "run_11am.py", "run_11an.py", "run_11ao.py", "run_11ap.py", "run_11aq.py"):
+    for runner in ("run_11b.py", "run_11c.py", "run_11d.py", "run_11e.py", "run_11f.py", "run_11g.py", "run_11h.py", "run_11i.py", "run_11j.py", "run_11k.py", "run_11l.py", "run_11m.py", "run_11n.py", "run_11o.py", "run_11p.py", "run_11q.py", "run_11r.py", "run_11s.py", "run_11t.py", "run_11u.py", "run_11v.py", "run_11w.py", "run_11x.py", "run_11y.py", "run_11z.py", "run_11aa.py", "run_11ab.py", "run_11ac.py", "run_11ad.py", "run_11ae.py", "run_11af.py", "run_11tb.py", "run_11ag.py", "run_11ah.py", "run_11ai.py", "run_11aj.py", "run_11ak.py", "run_11al.py", "run_11am.py", "run_11an.py", "run_11ao.py", "run_11ap.py", "run_11aq.py", "run_11ar.py"):
         r = subprocess.run([sys.executable, str(here / runner)], env=dict(os.environ))
         if r.returncode != 0:
             return r.returncode
-    print("sealed parcel11 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq: 3985 checks passed")
+    print("sealed parcel11 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar: 3999 checks passed")
     return 0
 
 if __name__ == "__main__":
