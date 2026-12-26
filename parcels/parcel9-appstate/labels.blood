@@ -1,0 +1,779 @@
+namespace parcel9_appstate
+
+// Chat label materialization from the regular collection:
+// extraction of label definitions and memberships from
+// validated mutations, commit application onto the
+// projection, ordering, and consistent view assembly.
+
+pub const LABEL_LIST_TYPE_NONE: i64 = 0
+pub const LABEL_LIST_TYPE_CUSTOM: i64 = 5
+pub const META_AI_LIST_ID: str = "__meta_ai_list__"
+
+pub struct LabelJid {
+    pub user: str,
+    pub server: str,
+    pub device: u64,
+    pub agent: u64,
+}
+
+priv fn label_server_rank(server: str) -> Option<u64> {
+    match server {
+        "s.whatsapp.net" => Option.Some(0),
+        "c.us" => Option.Some(0),
+        "lid" => Option.Some(1),
+        "g.us" => Option.Some(2),
+        "broadcast" => Option.Some(3),
+        "newsletter" => Option.Some(4),
+        "hosted" => Option.Some(5),
+        "hosted.lid" => Option.Some(6),
+        "msgr" => Option.Some(7),
+        "interop" => Option.Some(8),
+        "bot" => Option.Some(9),
+        "call" => Option.Some(11),
+        _ => Option.None,
+    }
+}
+
+priv fn label_server_name(server: str) -> str {
+    if server == "c.us" {
+        "s.whatsapp.net"
+    } else {
+        server.clone()
+    }
+}
+
+priv fn label_parse_u64(raw: str) -> Option<u64> {
+    if raw.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0
+    for i in 0..raw.len() {
+        let byte = raw.byte(i)
+        if byte < 48 || byte > 57 {
+            return Option.None
+        }
+        value = value * 10 + (byte - 48).to_u64()
+        if value > 65535 {
+            return Option.None
+        }
+    }
+    Option.Some(value)
+}
+
+/// Parse a JID the way the oracle does for membership and
+/// bot indexes: user[:device][.agent]@server, LID user
+/// dots kept, unknown server with an empty user refused,
+/// agent over 255 refused.
+pub fn label_parse_jid(raw: str) -> Option<LabelJid> {
+    let at: Option<u64> = try { Option.Some(raw.find("@")?) } catch { _ => Option.None }
+    let user_part = match at {
+        Option.Some(pos) => raw[0..pos].clone(),
+        Option.None => "",
+    }
+    let server_raw = match at {
+        Option.Some(pos) => raw[pos + 1..raw.len()].clone(),
+        Option.None => raw.clone(),
+    }
+    if label_server_rank(server_raw.clone()).is_none() {
+        return Option.None
+    }
+    let server = label_server_name(server_raw.clone())
+    if server == "lid" {
+        let colon = label_last_byte(user_part.clone(), 58)
+        match colon {
+            Option.Some(pos) => {
+                match label_parse_u64(user_part[pos + 1..user_part.len()]) {
+                    Option.Some(value) => Option.Some(LabelJid {
+                        user: user_part[0..pos].clone(),
+                        server,
+                        device: value,
+                        agent: 0,
+                    }),
+                    Option.None => Option.None,
+                }
+            }
+            Option.None => Option.Some(LabelJid {
+                user: user_part.clone(),
+                server,
+                device: 0,
+                agent: 0,
+            }),
+        }
+    } else {
+        let user = user_part.clone()
+        let device: u64 = 0
+        let agent: u64 = 0
+        match label_last_byte(user.clone(), 58) {
+            Option.Some(pos) => {
+                match label_parse_u64(user[pos + 1..user.len()]) {
+                    Option.Some(value) => {
+                        device = value
+                        user = user[0..pos].clone()
+                    }
+                    Option.None => return Option.None,
+                }
+            }
+            Option.None => {}
+        }
+        match label_last_byte(user.clone(), 46) {
+            Option.Some(pos) => {
+                match label_parse_u64(user[pos + 1..user.len()]) {
+                    Option.Some(value) => {
+                        if value > 255 {
+                            return Option.None
+                        }
+                        agent = value
+                        user = user[0..pos].clone()
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+        Option.Some(LabelJid { user, server, device, agent })
+    }
+}
+
+priv fn label_last_byte(raw: str, byte: u8) -> Option<u64> {
+    let found: u64 = 0
+    let seen = false
+    for i in 0..raw.len() {
+        if raw.byte(i) == byte {
+            found = i
+            seen = true
+        }
+    }
+    if seen {
+        Option.Some(found)
+    } else {
+        Option.None
+    }
+}
+
+pub fn LabelJid.render(jid: LabelJid) -> str {
+    let out = jid.user.clone()
+    let renders_agent = jid.server != "s.whatsapp.net"
+        && jid.server != "lid" && jid.server != "hosted"
+        && jid.server != "hosted.lid"
+    if renders_agent && jid.agent != 0 {
+        out.push(".${jid.agent}")
+    }
+    if jid.device != 0 {
+        out.push(":${jid.device}")
+    }
+    out.push("@${jid.server}")
+    out
+}
+
+pub struct ChatLabel {
+    pub id: str,
+    pub name: str,
+    pub color: Option<i64>,
+    pub predefined_id: Option<i64>,
+    pub order_index: Option<i64>,
+    pub is_active: Option<bool>,
+    pub list_type: Option<i64>,
+    pub is_immutable: Option<bool>,
+    pub mute_end_time_ms: Option<i64>,
+    pub action_timestamp_ms: Option<i64>,
+}
+
+pub fn chat_label_new(id: str, name: str) -> ChatLabel {
+    ChatLabel {
+        id: id.clone(),
+        name: name.clone(),
+        color: Option.None,
+        predefined_id: Option.None,
+        order_index: Option.None,
+        is_active: Option.None,
+        list_type: Option.None,
+        is_immutable: Option.None,
+        mute_end_time_ms: Option.None,
+        action_timestamp_ms: Option.None,
+    }
+}
+
+/// An active custom list with a caller-supplied id; the id
+/// is neither allocated nor validated here.
+pub fn chat_label_custom(id: str, name: str) -> ChatLabel {
+    let label = chat_label_new(id.clone(), name.clone())
+    label.list_type = Option.Some(LABEL_LIST_TYPE_CUSTOM)
+    label.is_active = Option.Some(true)
+    label
+}
+
+/// Custom means modern CUSTOM type, or legacy omission of
+/// type and predefined id; the Meta AI list never is.
+pub fn ChatLabel.is_custom(label: ChatLabel) -> bool {
+    if label.id == META_AI_LIST_ID {
+        return false
+    }
+    match label.list_type {
+        Option.Some(value) => {
+            if value == LABEL_LIST_TYPE_CUSTOM {
+                true
+            } else if value == LABEL_LIST_TYPE_NONE {
+                label.predefined_id.is_none()
+            } else {
+                false
+            }
+        }
+        Option.None => label.predefined_id.is_none(),
+    }
+}
+
+pub struct ChatLabelMembership {
+    pub label_id: str,
+    pub chat_jid: LabelJid,
+    pub action_timestamp_ms: Option<i64>,
+}
+
+pub enum ChatLabelsSyncState {
+    Uninitialized,
+    Partial { version: u64 },
+    Synced { version: u64 },
+}
+
+pub struct ChatLabelsView {
+    pub sync_state: ChatLabelsSyncState,
+    pub labels: Vec<ChatLabel>,
+    pub memberships: Vec<ChatLabelMembership>,
+}
+
+pub fn chat_labels_uninitialized() -> ChatLabelsView {
+    ChatLabelsView {
+        sync_state: ChatLabelsSyncState.Uninitialized,
+        labels: [],
+        memberships: [],
+    }
+}
+
+pub fn ChatLabelsView.is_synced(view: ChatLabelsView) -> bool {
+    match view.sync_state {
+        ChatLabelsSyncState.Synced { version: _ } => true,
+        _ => false,
+    }
+}
+
+pub fn ChatLabelsView.verified_version(view: ChatLabelsView) -> Option<u64> {
+    match view.sync_state {
+        ChatLabelsSyncState.Synced { version } => Option.Some(version),
+        _ => Option.None,
+    }
+}
+
+pub fn ChatLabelsView.version(view: ChatLabelsView) -> Option<u64> {
+    match view.sync_state {
+        ChatLabelsSyncState.Synced { version } => Option.Some(version),
+        ChatLabelsSyncState.Partial { version } => Option.Some(version),
+        ChatLabelsSyncState.Uninitialized => Option.None,
+    }
+}
+
+/// A confirmed empty collection, distinct from an
+/// uninitialized or incomplete rebuild.
+pub fn ChatLabelsView.is_complete_empty(view: ChatLabelsView) -> bool {
+    view.is_synced() && view.labels.is_empty()
+        && view.memberships.is_empty()
+}
+
+pub fn ChatLabelsView.label(
+    view: ChatLabelsView,
+    label_id: str,
+) -> Option<ChatLabel> {
+    for label in view.labels {
+        if label.id == label_id {
+            return Option.Some(label.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn ChatLabelsView.chats_for_label(
+    view: ChatLabelsView,
+    label_id: str,
+) -> Vec<LabelJid> {
+    let out: Vec<LabelJid> = []
+    for membership in view.memberships {
+        if membership.label_id == label_id {
+            out.push(membership.chat_jid.clone())
+        }
+    }
+    out
+}
+
+pub fn ChatLabelsView.labels_for_chat(
+    view: ChatLabelsView,
+    chat_jid: LabelJid,
+) -> Vec<ChatLabel> {
+    let out: Vec<ChatLabel> = []
+    for membership in view.memberships {
+        if membership.chat_jid.user == chat_jid.user
+            && membership.chat_jid.server == chat_jid.server
+            && membership.chat_jid.device == chat_jid.device
+            && membership.chat_jid.agent == chat_jid.agent {
+            match view.label(membership.label_id.clone()) {
+                Option.Some(label) => out.push(label.clone()),
+                Option.None => {}
+            }
+        }
+    }
+    out
+}
+
+pub enum LabelMutationOp {
+    UpsertLabel { label: ChatLabel },
+    DeleteLabel { label_id: str },
+    UpsertMembership { membership: ChatLabelMembership },
+    RemoveMembership { label_id: str, chat_jid: LabelJid },
+}
+
+/// One validated mutation as extraction reads it: index
+/// parts, SET or not, and the two label actions decoded.
+pub struct LabelEditFields {
+    pub name: Option<str>,
+    pub color: Option<i64>,
+    pub predefined_id: Option<i64>,
+    pub deleted: Option<bool>,
+    pub order_index: Option<i64>,
+    pub is_active: Option<bool>,
+    pub list_type: Option<i64>,
+    pub is_immutable: Option<bool>,
+    pub mute_end_time_ms: Option<i64>,
+}
+
+pub struct LabelMutationRef {
+    pub index: Vec<str>,
+    pub operation_set: bool,
+    pub timestamp_ms: Option<i64>,
+    pub edit: Option<LabelEditFields>,
+    pub labeled: Option<bool>,
+    pub association_present: bool,
+}
+
+/// Ordered ops from validated regular mutations. Only SET
+/// counts; label_edit deletes on the deleted flag and
+/// upserts otherwise, label_jid adds or removes membership
+/// on the labeled flag; missing actions, empty label ids
+/// and unparsable chat JIDs are skipped.
+pub fn extract_label_ops(
+    mutations: Vec<LabelMutationRef>,
+) -> Vec<LabelMutationOp> {
+    let ops: Vec<LabelMutationOp> = []
+    for mutation in mutations {
+        if !mutation.operation_set {
+            continue
+        }
+        if mutation.index.len() == 2
+            && mutation.index[0] == "label_edit"
+            && !mutation.index[1].is_empty() {
+            match mutation.edit {
+                Option.Some(action) => {
+                    let label_id = mutation.index[1].clone()
+                    if action.deleted == Option.Some(true) {
+                        ops.push(LabelMutationOp.DeleteLabel { label_id })
+                    } else {
+                        let label = chat_label_new(label_id.clone(),
+                            match action.name {
+                                Option.Some(name) => name.clone(),
+                                Option.None => "",
+                            })
+                        label.color = action.color
+                        label.predefined_id = action.predefined_id
+                        label.order_index = action.order_index
+                        label.is_active = action.is_active
+                        label.list_type = action.list_type
+                        label.is_immutable = action.is_immutable
+                        label.mute_end_time_ms = action.mute_end_time_ms
+                        label.action_timestamp_ms = mutation.timestamp_ms
+                        ops.push(LabelMutationOp.UpsertLabel { label })
+                    }
+                }
+                Option.None => {}
+            }
+        } else if mutation.index.len() == 3
+            && mutation.index[0] == "label_jid"
+            && !mutation.index[1].is_empty() {
+            match label_parse_jid(mutation.index[2].clone()) {
+                Option.Some(chat_jid) => {
+                    if mutation.association_present {
+                        let label_id = mutation.index[1].clone()
+                        if mutation.labeled == Option.Some(true) {
+                            ops.push(LabelMutationOp.UpsertMembership {
+                                membership: ChatLabelMembership {
+                                    label_id,
+                                    chat_jid,
+                                    action_timestamp_ms:
+                                        mutation.timestamp_ms,
+                                },
+                            })
+                        } else {
+                            ops.push(LabelMutationOp.RemoveMembership {
+                                label_id,
+                                chat_jid,
+                            })
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+        }
+    }
+    ops
+}
+
+/// The persisted projection: label rows, membership rows
+/// keyed by rendered chat JID, and completeness metadata.
+pub struct LabelMembershipRow {
+    pub label_id: str,
+    pub chat_jid: str,
+    pub action_timestamp_ms: Option<i64>,
+}
+
+pub struct LabelProjection {
+    pub labels: Vec<ChatLabel>,
+    pub memberships: Vec<LabelMembershipRow>,
+    pub sync_state: Option<(u64, bool)>,
+    pub present: bool,
+}
+
+pub fn label_projection_empty() -> LabelProjection {
+    LabelProjection {
+        labels: [],
+        memberships: [],
+        sync_state: Option.None,
+        present: false,
+    }
+}
+
+pub struct LabelHashState {
+    pub version: u64,
+    pub bootstrapped: bool,
+    pub mac_mismatch_fatal: bool,
+    pub genesis: bool,
+}
+
+/// Apply one label commit atomically with a regular write.
+/// Replace or fresh genesis clears first; a projection
+/// whose version does not match the previous hash version
+/// is cleared and the commit dropped. An upsert omitting
+/// order_index keeps the stored one; delete cascades.
+pub fn label_apply_commit(
+    projection: LabelProjection,
+    collection: str,
+    replace: bool,
+    ops: Vec<LabelMutationOp>,
+    state: LabelHashState,
+    prev_version: Option<u64>,
+    prev_genesis: bool,
+) -> LabelProjection {
+    if collection != "regular" {
+        return projection.clone()
+    }
+    let next = projection.clone()
+    let fresh_genesis = match prev_version {
+        Option.None => true,
+        Option.Some(version) => version == 0 && prev_genesis,
+    }
+    if replace || fresh_genesis {
+        if next.present {
+            next.labels = []
+            next.memberships = []
+            next.sync_state = Option.None
+        }
+    } else {
+        let projected: Option<u64> = match next.sync_state {
+            Option.Some(pair) => Option.Some(pair.0),
+            Option.None => Option.None,
+        }
+        if projected != prev_version {
+            next.labels = []
+            next.memberships = []
+            next.sync_state = Option.None
+            next.present = false
+            return next
+        }
+    }
+    next.present = true
+    for op in ops {
+        match op {
+            LabelMutationOp.UpsertLabel { label } => {
+                let merged = label.clone()
+                if merged.order_index.is_none() {
+                    for stored in next.labels {
+                        if stored.id == merged.id {
+                            merged.order_index = stored.order_index
+                        }
+                    }
+                }
+                let replaced = false
+                for i in 0..next.labels.len() {
+                    if next.labels[i].id == merged.id {
+                        next.labels[i] = merged.clone()
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    next.labels.push(merged.clone())
+                }
+            }
+            LabelMutationOp.DeleteLabel { label_id } => {
+                let kept_labels: Vec<ChatLabel> = []
+                for stored in next.labels {
+                    if stored.id != label_id {
+                        kept_labels.push(stored.clone())
+                    }
+                }
+                next.labels = kept_labels
+                let kept_rows: Vec<LabelMembershipRow> = []
+                for row in next.memberships {
+                    if row.label_id != label_id {
+                        kept_rows.push(row.clone())
+                    }
+                }
+                next.memberships = kept_rows
+            }
+            LabelMutationOp.UpsertMembership { membership } => {
+                let rendered = membership.chat_jid.render()
+                let replaced = false
+                for i in 0..next.memberships.len() {
+                    if next.memberships[i].label_id == membership.label_id
+                        && next.memberships[i].chat_jid == rendered {
+                        next.memberships[i].action_timestamp_ms =
+                            membership.action_timestamp_ms
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    next.memberships.push(LabelMembershipRow {
+                        label_id: membership.label_id.clone(),
+                        chat_jid: rendered,
+                        action_timestamp_ms:
+                            membership.action_timestamp_ms,
+                    })
+                }
+            }
+            LabelMutationOp.RemoveMembership { label_id, chat_jid } => {
+                let rendered = chat_jid.render()
+                let kept_rows: Vec<LabelMembershipRow> = []
+                for row in next.memberships {
+                    if row.label_id != label_id
+                        || row.chat_jid != rendered {
+                        kept_rows.push(row.clone())
+                    }
+                }
+                next.memberships = kept_rows
+            }
+        }
+    }
+    next.sync_state = Option.Some((
+        state.version,
+        state.bootstrapped && !state.mac_mismatch_fatal,
+    ))
+    next
+}
+
+priv fn label_parse_i64(raw: str) -> Option<i64> {
+    if raw.is_empty() {
+        return Option.None
+    }
+    let negative = raw.starts_with("-") || raw.starts_with("+")
+    let digits = if negative { raw[1..raw.len()].clone() } else { raw.clone() }
+    match label_parse_u64(digits.clone()) {
+        Option.Some(value) => {
+            if raw.starts_with("-") {
+                Option.Some(0 - value.to_i64())
+            } else {
+                Option.Some(value.to_i64())
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+priv fn label_cmp(a: ChatLabel, b: ChatLabel) -> i64 {
+    match a.order_index {
+        Option.Some(x) => match b.order_index {
+            Option.Some(y) => {
+                if x != y {
+                    return if x < y { -1 } else { 1 }
+                }
+            }
+            Option.None => return -1,
+        },
+        Option.None => match b.order_index {
+            Option.Some(y) => return 1,
+            Option.None => {}
+        },
+    }
+    match label_parse_i64(a.id.clone()) {
+        Option.Some(x) => match label_parse_i64(b.id.clone()) {
+            Option.Some(y) => {
+                if x != y {
+                    if x < y { -1 } else { 1 }
+                } else if a.id == b.id {
+                    0
+                } else if a.id < b.id {
+                    -1
+                } else {
+                    1
+                }
+            }
+            Option.None => -1,
+        },
+        Option.None => match label_parse_i64(b.id.clone()) {
+            Option.Some(y) => 1,
+            Option.None => {
+                if a.id == b.id {
+                    0
+                } else if a.id < b.id {
+                    -1
+                } else {
+                    1
+                }
+            }
+        },
+    }
+}
+
+/// Order by order_index (none last), numeric ids before
+/// non-numeric, lexical tie-break.
+pub fn sort_chat_labels(labels: Vec<ChatLabel>) -> Vec<ChatLabel> {
+    let out = labels.clone()
+    let n = out.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if label_cmp(out[j].clone(), out[j + 1].clone()) > 0 {
+                let tmp = out[j].clone()
+                out[j] = out[j + 1].clone()
+                out[j + 1] = tmp
+            }
+        }
+    }
+    out
+}
+
+priv fn membership_cmp(
+    a: ChatLabelMembership,
+    b: ChatLabelMembership,
+) -> i64 {
+    if a.label_id != b.label_id {
+        return if a.label_id < b.label_id { -1 } else { 1 }
+    }
+    if a.chat_jid.user != b.chat_jid.user {
+        return if a.chat_jid.user < b.chat_jid.user { -1 } else { 1 }
+    }
+    let rank_a = match label_server_rank(a.chat_jid.server.clone()) {
+        Option.Some(value) => value,
+        Option.None => 99,
+    }
+    let rank_b = match label_server_rank(b.chat_jid.server.clone()) {
+        Option.Some(value) => value,
+        Option.None => 99,
+    }
+    if rank_a != rank_b {
+        return if rank_a < rank_b { -1 } else { 1 }
+    }
+    if a.chat_jid.agent != b.chat_jid.agent {
+        return if a.chat_jid.agent < b.chat_jid.agent { -1 } else { 1 }
+    }
+    if a.chat_jid.device != b.chat_jid.device {
+        return if a.chat_jid.device < b.chat_jid.device { -1 } else { 1 }
+    }
+    0
+}
+
+priv fn assemble_labels_view(
+    hash_state: Option<LabelHashState>,
+    label_state: Option<(u64, bool)>,
+    raw_labels: Vec<ChatLabel>,
+    raw_memberships: Vec<LabelMembershipRow>,
+    custom_only: bool,
+) -> ChatLabelsView {
+    let hash = match hash_state {
+        Option.Some(value) => value.clone(),
+        Option.None => return chat_labels_uninitialized(),
+    }
+    let label_pair = match label_state {
+        Option.Some(value) => value,
+        Option.None => return chat_labels_uninitialized(),
+    }
+    if hash.version != label_pair.0 {
+        return chat_labels_uninitialized()
+    }
+    let labels: Vec<ChatLabel> = []
+    for label in raw_labels {
+        if !custom_only || label.is_custom() {
+            labels.push(label.clone())
+        }
+    }
+    let sorted_labels = sort_chat_labels(labels.clone())
+    let memberships: Vec<ChatLabelMembership> = []
+    for row in raw_memberships {
+        if custom_only {
+            let known = false
+            for label in sorted_labels {
+                if label.id == row.label_id {
+                    known = true
+                }
+            }
+            if !known {
+                continue
+            }
+        }
+        match label_parse_jid(row.chat_jid.clone()) {
+            Option.Some(chat_jid) => memberships.push(ChatLabelMembership {
+                label_id: row.label_id.clone(),
+                chat_jid,
+                action_timestamp_ms: row.action_timestamp_ms,
+            }),
+            Option.None => {}
+        }
+    }
+    let n = memberships.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if membership_cmp(memberships[j].clone(),
+                memberships[j + 1].clone()) > 0 {
+                let tmp = memberships[j].clone()
+                memberships[j] = memberships[j + 1].clone()
+                memberships[j + 1] = tmp
+            }
+        }
+    }
+    let sync_state = if !hash.mac_mismatch_fatal
+        && hash.bootstrapped && label_pair.1 {
+        ChatLabelsSyncState.Synced { version: hash.version }
+    } else {
+        ChatLabelsSyncState.Partial { version: hash.version }
+    }
+    ChatLabelsView {
+        sync_state,
+        labels: sorted_labels,
+        memberships,
+    }
+}
+
+/// Consistent custom-label view from persisted hash state,
+/// completeness metadata and raw rows.
+pub fn build_chat_labels_view(
+    hash_state: Option<LabelHashState>,
+    label_state: Option<(u64, bool)>,
+    raw_labels: Vec<ChatLabel>,
+    raw_memberships: Vec<LabelMembershipRow>,
+) -> ChatLabelsView {
+    assemble_labels_view(hash_state.clone(), label_state,
+        raw_labels.clone(), raw_memberships.clone(), true)
+}
+
+/// Same view with every persisted definition and
+/// membership, predefined and system lists included.
+pub fn build_all_chat_labels_view(
+    hash_state: Option<LabelHashState>,
+    label_state: Option<(u64, bool)>,
+    raw_labels: Vec<ChatLabel>,
+    raw_memberships: Vec<LabelMembershipRow>,
+) -> ChatLabelsView {
+    assemble_labels_view(hash_state.clone(), label_state,
+        raw_labels.clone(), raw_memberships.clone(), false)
+}

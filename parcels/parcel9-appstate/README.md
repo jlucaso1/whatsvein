@@ -22,6 +22,11 @@ defaults), `sync_memory` (atomic in-memory backend),
 `sync_engine` (scope, outcome, retry budget/backoff,
 disposition, recovery gates) and `sync_dispatch` (ordered
 dispatch queue, ack, ordered multi-collection run).
+Slice 9f adds `wasa_root` (WASA root selection and
+ordering transitions, entry validation, ordered revisions),
+`wasa_manager` (per-bot cache, resync claim, pending replay,
+resolution refusals) and `labels` (label_edit/label_jid
+extraction, commit application, ordering, view assembly).
 Slice 9e adds `blob_download` (validated external blob plan,
 signed pinned URLs, integrity before plaintext), `blob_fetch`
 (verified-plaintext cache, budgeted host-walking driver,

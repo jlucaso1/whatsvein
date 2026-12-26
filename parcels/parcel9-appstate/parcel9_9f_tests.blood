@@ -1,0 +1,357 @@
+namespace parcel9_appstate
+
+priv fn secret9f(byte: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..32 {
+        out.push(byte)
+    }
+    out
+}
+
+priv fn entry9f(id: str, epoch: i64, active: bool) -> WasaEntry {
+    WasaEntry { id: id.clone(), secret: secret9f(7), epoch, is_active: active }
+}
+
+test "9f wasa appstate selects highest epoch, first wins ties" {
+    let outcome = wasa_apply_transition(Option.None,
+        WasaUpdate.AppState {
+            revision: wasa_revision_complete(3),
+            sender_jid: "123@lid",
+            entries: [entry9f("a", 5, true), entry9f("b", 5, true),
+                entry9f("c", 9, false), entry9f("", 99, true),
+                entry9f("a", 99, true)],
+        })
+    assert outcome.accepted
+    let state = match outcome.new_state {
+        Option.Some(value) => value.clone(),
+        Option.None => wasa_state_empty(),
+    }
+    match state.active {
+        Option.Some(active) => assert active.root_id == "a"
+            && active.sender_jid == "123@lid",
+        Option.None => assert false,
+    }
+    assert state.epoch == Option.Some(99)
+    assert state.history.known.len() == 3
+    assert outcome.upserts.len() == 3
+    assert outcome.active_secret == Option.Some(secret9f(7))
+}
+
+test "9f wasa replay and stale epoch rejected, omission retires" {
+    let first = wasa_apply_transition(Option.None,
+        WasaUpdate.AppState {
+            revision: wasa_revision_mutation(3, 1),
+            sender_jid: "123@lid",
+            entries: [entry9f("a", 5, true), entry9f("b", 4, false)],
+        })
+    let state = match first.new_state {
+        Option.Some(value) => value.clone(),
+        Option.None => wasa_state_empty(),
+    }
+    let replay = wasa_apply_transition(Option.Some(state.clone()),
+        WasaUpdate.AppState {
+            revision: wasa_revision_mutation(3, 1),
+            sender_jid: "123@lid",
+            entries: [entry9f("a", 5, true)],
+        })
+    assert !replay.accepted
+    let stale = wasa_apply_transition(Option.Some(state.clone()),
+        WasaUpdate.AppState {
+            revision: wasa_revision_complete(4),
+            sender_jid: "123@lid",
+            entries: [entry9f("a", 4, true)],
+        })
+    assert !stale.accepted
+    let next = wasa_apply_transition(Option.Some(state.clone()),
+        WasaUpdate.AppState {
+            revision: wasa_revision_complete(3),
+            sender_jid: "999@lid",
+            entries: [entry9f("a", 5, false)],
+        })
+    assert next.accepted
+    let next_state = match next.new_state {
+        Option.Some(value) => value.clone(),
+        Option.None => wasa_state_empty(),
+    }
+    assert next_state.active.is_none()
+    assert next_state.history.retired == ["b"]
+    assert next.retires.len() == 2
+    assert next_state.epoch == Option.Some(5)
+}
+
+test "9f wasa live ordering, retired and inactive refused" {
+    let live = wasa_apply_transition(Option.None,
+        WasaUpdate.Live { root_id: "a", sender_jid: "1@lid",
+            secret: secret9f(1), live_ts: 10 })
+    assert live.accepted
+    let state = match live.new_state {
+        Option.Some(value) => value.clone(),
+        Option.None => wasa_state_empty(),
+    }
+    let older = wasa_apply_transition(Option.Some(state.clone()),
+        WasaUpdate.Live { root_id: "b", sender_jid: "1@lid",
+            secret: secret9f(2), live_ts: 10 })
+    assert !older.accepted
+    let again = wasa_apply_transition(Option.Some(state.clone()),
+        WasaUpdate.Live { root_id: "a", sender_jid: "2@lid",
+            secret: secret9f(3), live_ts: 11 })
+    assert again.accepted
+    assert again.retires.len() == 1
+    assert again.retires[0].sender_jid == "1@lid"
+    let empty = wasa_apply_transition(Option.None,
+        WasaUpdate.Live { root_id: "", sender_jid: "1@lid",
+            secret: secret9f(1), live_ts: 1 })
+    assert !empty.accepted
+}
+
+test "9f wasa entries, extraction, ordering, merges, identity" {
+    let entries = wasa_entries_from_action([
+        WasaRawEntry { id: Option.Some("a"),
+            secret: Option.Some(secret9f(1)), epoch: Option.None,
+            status: Option.Some(1) },
+        WasaRawEntry { id: Option.Some(""),
+            secret: Option.Some(secret9f(1)), epoch: Option.Some(2),
+            status: Option.Some(1) },
+        WasaRawEntry { id: Option.Some("b"),
+            secret: Option.Some([1, 2]), epoch: Option.Some(2),
+            status: Option.Some(1) },
+        WasaRawEntry { id: Option.None,
+            secret: Option.Some(secret9f(1)), epoch: Option.None,
+            status: Option.None },
+    ])
+    assert entries.len() == 1
+    assert entries[0].epoch == 0 && entries[0].is_active
+    let ordered = wasa_ordered_mutations([
+        WasaMutationRef { index: ["wasa_root_secret", "7:2@bot"],
+            operation_set: true, action_present: true },
+        WasaMutationRef { index: ["other", "7@bot"],
+            operation_set: true, action_present: true },
+        WasaMutationRef { index: ["wasa_root_secret", "7@bot"],
+            operation_set: true, action_present: true },
+        WasaMutationRef { index: ["wasa_root_secret", "8@s.whatsapp.net"],
+            operation_set: true, action_present: true },
+    ], 9)
+    assert ordered.len() == 2
+    assert ordered[0].bot == "7@bot"
+    assert wasa_revision_cmp(ordered[0].revision.clone(),
+        wasa_revision_mutation(9, 0)) == 0
+    assert wasa_revision_cmp(ordered[1].revision.clone(),
+        wasa_revision_complete(9)) == 0
+    assert merge_msg_secret_expiry(0, 5) == 0
+    assert merge_msg_secret_expiry(3, 5) == 5
+    assert merge_msg_secret_message_ts(0, 5) == 5
+    assert is_muse_bot_jid(MUSE_BOT_USER, "bot")
+    assert !is_muse_bot_jid(MUSE_BOT_USER, "s.whatsapp.net")
+}
+
+test "9f wasa manager claim, pending replay, resolve refusals" {
+    let manager = wasa_manager_new()
+    let claimed = wasa_claim_resync(manager.clone())
+    assert claimed.1
+    let second = wasa_claim_resync(claimed.0.clone())
+    assert !second.1
+    let released = wasa_release_resync(second.0.clone())
+    assert wasa_claim_resync(released.clone()).1
+    let update = WasaUpdate.Live { root_id: "a", sender_jid: "1@lid",
+        secret: secret9f(1), live_ts: 10 }
+    let failed = wasa_manager_apply(manager.clone(), "7@bot",
+        update.clone(), 10, true, true, false, Option.None, Option.None)
+    assert match failed.1 { WasaApplyStep.WriteFailed => true, _ => false }
+    assert failed.0.db_failures == 1
+    assert wasa_cached(failed.0.clone(), "7@bot").is_none()
+    let newer = WasaUpdate.Live { root_id: "b", sender_jid: "1@lid",
+        secret: secret9f(2), live_ts: 11 }
+    let replayed = wasa_manager_apply(failed.0.clone(), "7@bot",
+        newer.clone(), 11, true, true, true, Option.None, Option.None)
+    assert match replayed.1 { WasaApplyStep.Committed => true, _ => false }
+    let cached = wasa_cached(replayed.0.clone(), "7@bot")
+    assert cached.is_some()
+    let resolved = wasa_resolve_for_send(replayed.0.clone(), "7@bot",
+        true, Option.None, false)
+    assert resolved.error.is_none()
+    match resolved.root {
+        Option.Some(root) => assert root.root_id == "b",
+        Option.None => assert false,
+    }
+    let absent = wasa_resolve_for_send(manager.clone(), "7@bot",
+        true, Option.None, false)
+    assert match absent.error { Option.Some(e) => e.code() == "WasaRootNotSynced", Option.None => false }
+    let unsupported = wasa_resolve_for_send(manager.clone(), "7@bot",
+        false, Option.None, false)
+    assert match unsupported.error { Option.Some(e) => e.code() == "WasaRootNotSynced", Option.None => false }
+    let cache_only = wasa_manager_apply(manager.clone(), "7@bot",
+        update.clone(), 10, false, true, true, Option.None, Option.None)
+    assert match cache_only.1 { WasaApplyStep.CacheOnly => true, _ => false }
+    assert wasa_cached(cache_only.0.clone(), "7@bot").is_some()
+}
+
+priv fn edit9f(deleted: bool, order: Option<i64>) -> LabelEditFields {
+    LabelEditFields {
+        name: Option.Some("Work"), color: Option.Some(2),
+        predefined_id: Option.None, deleted: Option.Some(deleted),
+        order_index: order, is_active: Option.Some(true),
+        list_type: Option.Some(5), is_immutable: Option.None,
+        mute_end_time_ms: Option.None,
+    }
+}
+
+test "9f label extraction skips and deletes" {
+    let ops = extract_label_ops([
+        LabelMutationRef { index: ["label_edit", "5"],
+            operation_set: true, timestamp_ms: Option.Some(42),
+            edit: Option.Some(edit9f(false, Option.Some(1))),
+            labeled: Option.None, association_present: false },
+        LabelMutationRef { index: ["label_jid", "5",
+            "12025550111@s.whatsapp.net"],
+            operation_set: true, timestamp_ms: Option.Some(43),
+            edit: Option.None, labeled: Option.Some(true),
+            association_present: true },
+        LabelMutationRef { index: ["label_jid", "5", "bad@nope"],
+            operation_set: true, timestamp_ms: Option.None,
+            edit: Option.None, labeled: Option.Some(true),
+            association_present: true },
+        LabelMutationRef { index: ["label_edit", "6"],
+            operation_set: false, timestamp_ms: Option.None,
+            edit: Option.Some(edit9f(false, Option.None)),
+            labeled: Option.None, association_present: false },
+        LabelMutationRef { index: ["label_edit", "5"],
+            operation_set: true, timestamp_ms: Option.None,
+            edit: Option.Some(edit9f(true, Option.None)),
+            labeled: Option.None, association_present: false },
+    ])
+    assert ops.len() == 3
+    match ops[0] {
+        LabelMutationOp.UpsertLabel { label } => {
+            assert label.name == "Work" && label.is_custom()
+            assert label.action_timestamp_ms == Option.Some(42)
+        }
+        _ => assert false,
+    }
+    match ops[2] {
+        LabelMutationOp.DeleteLabel { label_id } =>
+            assert label_id == "5",
+        _ => assert false,
+    }
+}
+
+test "9f label commit replace, mismatch, order preserved, cascade" {
+    let hash = LabelHashState { version: 7, bootstrapped: true,
+        mac_mismatch_fatal: false, genesis: false }
+    let ops = extract_label_ops([
+        LabelMutationRef { index: ["label_edit", "5"],
+            operation_set: true, timestamp_ms: Option.None,
+            edit: Option.Some(edit9f(false, Option.Some(3))),
+            labeled: Option.None, association_present: false },
+        LabelMutationRef { index: ["label_jid", "5",
+            "12025550111@s.whatsapp.net"],
+            operation_set: true, timestamp_ms: Option.None,
+            edit: Option.None, labeled: Option.Some(true),
+            association_present: true },
+    ])
+    let proj = label_apply_commit(label_projection_empty(), "regular",
+        true, ops.clone(), hash.clone(), Option.None, false)
+    assert proj.labels.len() == 1 && proj.memberships.len() == 1
+    assert proj.sync_state == Option.Some((7, true))
+    let rename = extract_label_ops([
+        LabelMutationRef { index: ["label_edit", "5"],
+            operation_set: true, timestamp_ms: Option.None,
+            edit: Option.Some(edit9f(false, Option.None)),
+            labeled: Option.None, association_present: false },
+    ])
+    let hash8 = LabelHashState { version: 8, bootstrapped: true,
+        mac_mismatch_fatal: false, genesis: false }
+    let proj2 = label_apply_commit(proj.clone(), "regular", false,
+        rename.clone(), hash8.clone(), Option.Some(7), false)
+    assert proj2.labels[0].order_index == Option.Some(3)
+    let mismatch = label_apply_commit(proj2.clone(), "regular", false,
+        rename.clone(), hash8.clone(), Option.Some(6), false)
+    assert mismatch.labels.is_empty() && !mismatch.present
+    let deleted = label_apply_commit(proj.clone(), "regular", false,
+        [LabelMutationOp.DeleteLabel { label_id: "5" }],
+        hash8.clone(), Option.Some(7), false)
+    assert deleted.labels.is_empty() && deleted.memberships.is_empty()
+    let other = label_apply_commit(proj.clone(), "regular_high", true,
+        [], hash8.clone(), Option.Some(7), false)
+    assert other.labels.len() == 1
+}
+
+test "9f label view assembly, ordering, custom filter, lookups" {
+    let custom = chat_label_custom("5", "Work")
+    custom.order_index = Option.Some(3)
+    let predefined = chat_label_new("1", "New")
+    predefined.predefined_id = Option.Some(1)
+    predefined.list_type = Option.Some(2)
+    predefined.order_index = Option.Some(1)
+    let legacy = chat_label_new("2", "Pending")
+    legacy.predefined_id = Option.Some(2)
+    legacy.order_index = Option.Some(2)
+    let favorites = chat_label_new("3", "Favorites")
+    favorites.list_type = Option.Some(3)
+    favorites.order_index = Option.Some(0)
+    let meta = chat_label_new(META_AI_LIST_ID, "Meta AI")
+    let hash = LabelHashState { version: 9, bootstrapped: true,
+        mac_mismatch_fatal: false, genesis: false }
+    let rows: Vec<LabelMembershipRow> = [
+        LabelMembershipRow { label_id: "5",
+            chat_jid: "12025550111@s.whatsapp.net",
+            action_timestamp_ms: Option.Some(10) },
+        LabelMembershipRow { label_id: "1",
+            chat_jid: "12025550111@s.whatsapp.net",
+            action_timestamp_ms: Option.Some(20) },
+        LabelMembershipRow { label_id: "99",
+            chat_jid: "bad@nope", action_timestamp_ms: Option.None },
+    ]
+    let labels: Vec<ChatLabel> = [custom.clone(), predefined.clone(), legacy.clone(),
+        favorites.clone(), meta.clone()]
+    let view = build_chat_labels_view(Option.Some(hash.clone()),
+        Option.Some((9, true)), labels.clone(), rows.clone())
+    assert view.is_synced() && view.verified_version() == Option.Some(9)
+    assert view.labels.len() == 1 && view.labels[0].id == "5"
+    assert view.memberships.len() == 1
+    assert view.chats_for_label("5").len() == 1
+    let all = build_all_chat_labels_view(Option.Some(hash.clone()),
+        Option.Some((9, true)), labels.clone(), rows.clone())
+    assert all.labels.len() == 5
+    assert all.labels[0].id == "3" && all.labels[4].id == META_AI_LIST_ID
+    assert all.memberships.len() == 2
+    let chat = label_parse_jid("12025550111@s.whatsapp.net")
+    match chat {
+        Option.Some(jid) =>
+            assert all.labels_for_chat(jid.clone()).len() == 2,
+        Option.None => assert false,
+    }
+    let mismatch = build_all_chat_labels_view(Option.Some(hash.clone()),
+        Option.Some((8, true)), labels.clone(), rows.clone())
+    assert match mismatch.sync_state {
+        ChatLabelsSyncState.Uninitialized => true, _ => false }
+    let fatal = LabelHashState { version: 9, bootstrapped: true,
+        mac_mismatch_fatal: true, genesis: false }
+    let partial = build_chat_labels_view(Option.Some(fatal.clone()),
+        Option.Some((9, true)), labels.clone(), rows.clone())
+    assert match partial.sync_state {
+        ChatLabelsSyncState.Partial { version } => version == 9,
+        _ => false }
+    assert !partial.is_synced() && partial.version() == Option.Some(9)
+    let empty = build_chat_labels_view(Option.Some(hash.clone()),
+        Option.Some((9, true)), [], [])
+    assert empty.is_complete_empty()
+}
+
+test "9f label ordering numeric before lexical, none last" {
+    let two = chat_label_custom("2", "Two")
+    two.order_index = Option.Some(1)
+    let ten = chat_label_custom("10", "Ten")
+    ten.order_index = Option.Some(1)
+    let alpha = chat_label_custom("1a", "Alpha")
+    alpha.order_index = Option.Some(1)
+    let unordered = chat_label_custom("1", "First")
+    let sorted = sort_chat_labels(
+        [alpha.clone(), unordered.clone(), ten.clone(), two.clone()])
+    assert sorted[0].id == "2" && sorted[1].id == "10"
+    assert sorted[2].id == "1a" && sorted[3].id == "1"
+    assert chat_label_custom("42", "Work").is_custom()
+    let legacy = chat_label_new("7", "Legacy")
+    assert legacy.is_custom()
+    legacy.predefined_id = Option.Some(1)
+    assert !legacy.is_custom()
+}

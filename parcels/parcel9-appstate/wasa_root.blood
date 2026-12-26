@@ -1,0 +1,566 @@
+namespace parcel9_appstate
+
+// WASA root-secret materialization: the pure selection and
+// ordering state the regular_high collection and live root
+// distribution materialize into, plus the per-bot cache
+// manager rules. State is one typed value the caller
+// threads; persistence stays with the backend.
+
+pub const MUSE_BOT_USER: str = "1807055946647697"
+pub const WASA_SECRET_LEN: u64 = 32
+pub const WASA_STATUS_INACTIVE: i64 = 0
+pub const WASA_STATUS_ACTIVE: i64 = 1
+
+pub fn is_muse_bot_jid(user: str, server: str) -> bool {
+    server == "bot" && user == MUSE_BOT_USER
+}
+
+/// Merge two expiry deadlines: 0 ("never") wins, otherwise
+/// the later deadline is kept so windows never shrink.
+pub fn merge_msg_secret_expiry(existing: i64, incoming: i64) -> i64 {
+    if existing == 0 || incoming == 0 {
+        0
+    } else if existing > incoming {
+        existing
+    } else {
+        incoming
+    }
+}
+
+/// Merge two parent message timestamps: the later value
+/// wins, so 0 ("unknown") never clobbers a known time.
+pub fn merge_msg_secret_message_ts(existing: i64, incoming: i64) -> i64 {
+    if existing > incoming {
+        existing
+    } else {
+        incoming
+    }
+}
+
+pub struct WasaSelectedRoot {
+    pub root_id: str,
+    pub sender_jid: str,
+}
+
+pub enum WasaProgress {
+    Mutation { index: u64 },
+    Complete,
+}
+
+/// Verified collection version plus per-bot progress.
+/// Mutation indexes order before Complete at one version.
+pub struct WasaRevision {
+    pub version: u64,
+    pub progress: WasaProgress,
+}
+
+pub fn wasa_revision_mutation(version: u64, index: u64) -> WasaRevision {
+    WasaRevision {
+        version,
+        progress: WasaProgress.Mutation { index },
+    }
+}
+
+pub fn wasa_revision_complete(version: u64) -> WasaRevision {
+    WasaRevision { version, progress: WasaProgress.Complete }
+}
+
+/// -1, 0 or 1 as `a` orders before, equal to, or after `b`.
+pub fn wasa_revision_cmp(a: WasaRevision, b: WasaRevision) -> i64 {
+    if a.version != b.version {
+        if a.version < b.version { -1 } else { 1 }
+    } else {
+        match a.progress {
+            WasaProgress.Mutation { index } => match b.progress {
+                WasaProgress.Mutation { index: other } => {
+                    if index == other {
+                        0
+                    } else if index < other {
+                        -1
+                    } else {
+                        1
+                    }
+                }
+                WasaProgress.Complete => -1,
+            },
+            WasaProgress.Complete => match b.progress {
+                WasaProgress.Mutation { index: _ } => 1,
+                WasaProgress.Complete => 0,
+            },
+        }
+    }
+}
+
+pub struct WasaKnown {
+    pub id: str,
+    pub sender: str,
+}
+
+/// Retained root ids with their secret-row senders, sorted
+/// by id; retired ids sorted, revoked until relisted.
+pub struct WasaHistory {
+    pub known: Vec<WasaKnown>,
+    pub retired: Vec<str>,
+    pub last_app_state: Option<WasaRevision>,
+}
+
+pub fn wasa_history_empty() -> WasaHistory {
+    WasaHistory {
+        known: [],
+        retired: [],
+        last_app_state: Option.None,
+    }
+}
+
+pub struct WasaRootState {
+    pub active: Option<WasaSelectedRoot>,
+    pub epoch: Option<i64>,
+    pub live_ts: Option<i64>,
+    pub history: WasaHistory,
+}
+
+pub fn wasa_state_empty() -> WasaRootState {
+    WasaRootState {
+        active: Option.None,
+        epoch: Option.None,
+        live_ts: Option.None,
+        history: wasa_history_empty(),
+    }
+}
+
+pub struct WasaEntry {
+    pub id: str,
+    pub secret: Vec<u8>,
+    pub epoch: i64,
+    pub is_active: bool,
+}
+
+/// One wire entry before validation; absent fields stay
+/// absent so the skip rules see the same shape.
+pub struct WasaRawEntry {
+    pub id: Option<str>,
+    pub secret: Option<Vec<u8>>,
+    pub epoch: Option<i64>,
+    pub status: Option<i64>,
+}
+
+/// Entries missing an id or secret, with an empty id, or
+/// with a secret that is not 32 bytes are skipped; epoch
+/// defaults to 0 and only status ACTIVE selects.
+pub fn wasa_entries_from_action(raw: Vec<WasaRawEntry>) -> Vec<WasaEntry> {
+    let out: Vec<WasaEntry> = []
+    for entry in raw {
+        let id = match entry.id {
+            Option.Some(value) => value.clone(),
+            Option.None => continue,
+        }
+        if id.is_empty() {
+            continue
+        }
+        let secret = match entry.secret {
+            Option.Some(value) => value.clone(),
+            Option.None => continue,
+        }
+        if secret.len() != WASA_SECRET_LEN {
+            continue
+        }
+        out.push(WasaEntry {
+            id,
+            secret,
+            epoch: match entry.epoch {
+                Option.Some(value) => value,
+                Option.None => 0,
+            },
+            is_active: match entry.status {
+                Option.Some(value) => value == WASA_STATUS_ACTIVE,
+                Option.None => false,
+            },
+        })
+    }
+    out
+}
+
+pub enum WasaUpdate {
+    AppState {
+        revision: WasaRevision,
+        sender_jid: str,
+        entries: Vec<WasaEntry>,
+    },
+    Live {
+        root_id: str,
+        sender_jid: str,
+        secret: Vec<u8>,
+        live_ts: i64,
+    },
+}
+
+pub struct WasaSecretUpsert {
+    pub sender_jid: str,
+    pub root_id: str,
+    pub secret: Vec<u8>,
+}
+
+pub struct WasaSecretRetire {
+    pub sender_jid: str,
+    pub root_id: str,
+}
+
+pub struct WasaOutcome {
+    pub accepted: bool,
+    pub new_state: Option<WasaRootState>,
+    pub upserts: Vec<WasaSecretUpsert>,
+    pub retires: Vec<WasaSecretRetire>,
+    pub active_secret: Option<Vec<u8>>,
+}
+
+priv fn wasa_rejected() -> WasaOutcome {
+    WasaOutcome {
+        accepted: false,
+        new_state: Option.None,
+        upserts: [],
+        retires: [],
+        active_secret: Option.None,
+    }
+}
+
+priv fn wasa_known_sender(known: Vec<WasaKnown>, id: str) -> Option<str> {
+    for entry in known {
+        if entry.id == id {
+            return Option.Some(entry.sender.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn wasa_sort_known(known: Vec<WasaKnown>) -> Vec<WasaKnown> {
+    let out = known.clone()
+    let n = out.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if out[j].id > out[j + 1].id {
+                let tmp = out[j].clone()
+                out[j] = out[j + 1].clone()
+                out[j + 1] = tmp
+            }
+        }
+    }
+    out
+}
+
+priv fn wasa_sort_strs(values: Vec<str>) -> Vec<str> {
+    let out = values.clone()
+    out.sort()
+    out
+}
+
+/// Single shared transition for AppState sync and live
+/// distribution. AppState selects only explicit ACTIVE
+/// entries, rejects empty ids, chooses the first entry on
+/// equal epoch, retains inactive listed entries, and
+/// retires ids omitted from the previous authoritative
+/// list. Epoch and live timestamp order independently.
+pub fn wasa_apply_transition(
+    existing: Option<WasaRootState>,
+    update: WasaUpdate,
+) -> WasaOutcome {
+    match update {
+        WasaUpdate.AppState { revision, sender_jid, entries } => {
+            let action_max_epoch: Option<i64> = Option.None
+            for entry in entries {
+                if !entry.id.is_empty() {
+                    match action_max_epoch {
+                        Option.None => action_max_epoch = Option.Some(entry.epoch),
+                        Option.Some(best) => {
+                            if entry.epoch > best {
+                                action_max_epoch = Option.Some(entry.epoch)
+                            }
+                        }
+                    }
+                }
+            }
+            let replayed = match existing {
+                Option.Some(state) => match state.history.last_app_state {
+                    Option.Some(applied) =>
+                        wasa_revision_cmp(revision.clone(), applied.clone()) <= 0,
+                    Option.None => false,
+                },
+                Option.None => false,
+            }
+            let stale_epoch = match existing {
+                Option.Some(state) => match state.epoch {
+                    Option.Some(current) => match action_max_epoch {
+                        Option.Some(incoming) => incoming < current,
+                        Option.None => false,
+                    },
+                    Option.None => false,
+                },
+                Option.None => false,
+            }
+            if replayed || stale_epoch {
+                return wasa_rejected()
+            }
+            let selected_id: Option<str> = Option.None
+            let selected_epoch: i64 = 0
+            let selected_secret: Option<Vec<u8>> = Option.None
+            let upserts: Vec<WasaSecretUpsert> = []
+            let known: Vec<WasaKnown> = []
+            let retired: Vec<str> = match existing {
+                Option.Some(state) => state.history.retired.clone(),
+                Option.None => [],
+            }
+            for entry in entries {
+                if entry.id.is_empty()
+                    || wasa_known_sender(known.clone(), entry.id.clone()).is_some() {
+                    continue
+                }
+                known.push(WasaKnown {
+                    id: entry.id.clone(),
+                    sender: sender_jid.clone(),
+                })
+                let kept: Vec<str> = []
+                for id in retired {
+                    if id != entry.id {
+                        kept.push(id.clone())
+                    }
+                }
+                retired = kept
+                upserts.push(WasaSecretUpsert {
+                    sender_jid: sender_jid.clone(),
+                    root_id: entry.id.clone(),
+                    secret: entry.secret.clone(),
+                })
+                if entry.is_active
+                    && (selected_id.is_none() || entry.epoch > selected_epoch) {
+                    selected_id = Option.Some(entry.id.clone())
+                    selected_epoch = entry.epoch
+                    selected_secret = Option.Some(entry.secret.clone())
+                }
+            }
+            let retires: Vec<WasaSecretRetire> = []
+            match existing {
+                Option.Some(state) => {
+                    for old in state.history.known {
+                        match wasa_known_sender(known.clone(), old.id.clone()) {
+                            Option.None => {
+                                if !retired.contains(old.id.clone()) {
+                                    retired.push(old.id.clone())
+                                }
+                                retires.push(WasaSecretRetire {
+                                    sender_jid: old.sender.clone(),
+                                    root_id: old.id.clone(),
+                                })
+                            }
+                            Option.Some(current_sender) => {
+                                if current_sender != old.sender {
+                                    retires.push(WasaSecretRetire {
+                                        sender_jid: old.sender.clone(),
+                                        root_id: old.id.clone(),
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                Option.None => {}
+            }
+            let next_epoch: Option<i64> = match existing {
+                Option.Some(state) => match state.epoch {
+                    Option.Some(current) => match action_max_epoch {
+                        Option.Some(incoming) => Option.Some(
+                            if current > incoming { current } else { incoming }),
+                        Option.None => Option.Some(current),
+                    },
+                    Option.None => action_max_epoch,
+                },
+                Option.None => action_max_epoch,
+            }
+            let active: Option<WasaSelectedRoot> = match selected_id {
+                Option.Some(id) => Option.Some(WasaSelectedRoot {
+                    root_id: id.clone(),
+                    sender_jid: sender_jid.clone(),
+                }),
+                Option.None => Option.None,
+            }
+            WasaOutcome {
+                accepted: true,
+                new_state: Option.Some(WasaRootState {
+                    active,
+                    epoch: next_epoch,
+                    live_ts: match existing {
+                        Option.Some(state) => state.live_ts,
+                        Option.None => Option.None,
+                    },
+                    history: WasaHistory {
+                        known: wasa_sort_known(known.clone()),
+                        retired: wasa_sort_strs(retired.clone()),
+                        last_app_state: Option.Some(revision.clone()),
+                    },
+                }),
+                upserts,
+                retires,
+                active_secret: selected_secret,
+            }
+        }
+        WasaUpdate.Live { root_id, sender_jid, secret, live_ts } => {
+            if root_id.is_empty() {
+                return wasa_rejected()
+            }
+            match existing {
+                Option.Some(state) => {
+                    let stale = match state.live_ts {
+                        Option.Some(current) => live_ts <= current,
+                        Option.None => false,
+                    }
+                    if stale {
+                        return wasa_rejected()
+                    }
+                    let known = wasa_known_sender(
+                        state.history.known.clone(), root_id.clone()).is_some()
+                    let is_active = match state.active {
+                        Option.Some(active) => active.root_id == root_id,
+                        Option.None => false,
+                    }
+                    if state.history.retired.contains(root_id.clone())
+                        || (known && !is_active) {
+                        return wasa_rejected()
+                    }
+                }
+                Option.None => {}
+            }
+            let history = match existing {
+                Option.Some(state) => state.history.clone(),
+                Option.None => wasa_history_empty(),
+            }
+            let previous = wasa_known_sender(history.known.clone(), root_id.clone())
+            let retires: Vec<WasaSecretRetire> = []
+            match previous {
+                Option.Some(sender) => {
+                    if sender != sender_jid {
+                        retires.push(WasaSecretRetire {
+                            sender_jid: sender.clone(),
+                            root_id: root_id.clone(),
+                        })
+                    }
+                }
+                Option.None => {}
+            }
+            let known: Vec<WasaKnown> = []
+            let replaced = false
+            for entry in history.known {
+                if entry.id == root_id {
+                    known.push(WasaKnown {
+                        id: entry.id.clone(),
+                        sender: sender_jid.clone(),
+                    })
+                    replaced = true
+                } else {
+                    known.push(entry.clone())
+                }
+            }
+            if !replaced {
+                known.push(WasaKnown {
+                    id: root_id.clone(),
+                    sender: sender_jid.clone(),
+                })
+            }
+            WasaOutcome {
+                accepted: true,
+                new_state: Option.Some(WasaRootState {
+                    active: Option.Some(WasaSelectedRoot {
+                        root_id: root_id.clone(),
+                        sender_jid: sender_jid.clone(),
+                    }),
+                    epoch: match existing {
+                        Option.Some(state) => state.epoch,
+                        Option.None => Option.None,
+                    },
+                    live_ts: Option.Some(live_ts),
+                    history: WasaHistory {
+                        known: wasa_sort_known(known.clone()),
+                        retired: history.retired.clone(),
+                        last_app_state: history.last_app_state,
+                    },
+                }),
+                upserts: [WasaSecretUpsert {
+                    sender_jid: sender_jid.clone(),
+                    root_id: root_id.clone(),
+                    secret: secret.clone(),
+                }],
+                retires,
+                active_secret: Option.Some(secret.clone()),
+            }
+        }
+    }
+}
+
+/// One validated mutation index plus action presence, the
+/// shape extraction reads before entries are validated.
+pub struct WasaMutationRef {
+    pub index: Vec<str>,
+    pub operation_set: bool,
+    pub action_present: bool,
+}
+
+pub struct WasaOrderedMutation {
+    pub bot: str,
+    pub revision: WasaRevision,
+    pub position: u64,
+}
+
+/// Extract the bot a `wasa_root_secret` SET targets: index
+/// is exactly [command, bot], bot server, non-empty user,
+/// device stripped. None for anything else.
+pub fn wasa_root_secret_bot(mutation: WasaMutationRef) -> Option<str> {
+    if !mutation.operation_set || !mutation.action_present {
+        return Option.None
+    }
+    if mutation.index.len() != 2 || mutation.index[0] != "wasa_root_secret" {
+        return Option.None
+    }
+    let parsed = label_parse_jid(mutation.index[1].clone())
+    match parsed {
+        Option.Some(jid) => {
+            if jid.server != "bot" || jid.user.is_empty() {
+                Option.None
+            } else {
+                Option.Some("${jid.user}@bot")
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Ordered per-bot revisions: the last mutation for a bot
+/// completes the version, earlier aliases of the same bot
+/// keep their mutation index so a mid-patch write failure
+/// still orders them.
+pub fn wasa_ordered_mutations(
+    mutations: Vec<WasaMutationRef>,
+    version: u64,
+) -> Vec<WasaOrderedMutation> {
+    let bots: Vec<str> = []
+    let reversed: Vec<WasaOrderedMutation> = []
+    let n = mutations.len()
+    for back in 0..n {
+        let position = n - 1 - back
+        match wasa_root_secret_bot(mutations[position].clone()) {
+            Option.Some(bot) => {
+                let revision = if bots.contains(bot.clone()) {
+                    wasa_revision_mutation(version, position)
+                } else {
+                    bots.push(bot.clone())
+                    wasa_revision_complete(version)
+                }
+                reversed.push(WasaOrderedMutation { bot, revision, position })
+            }
+            Option.None => {}
+        }
+    }
+    let out: Vec<WasaOrderedMutation> = []
+    let m = reversed.len()
+    for back in 0..m {
+        out.push(reversed[m - 1 - back].clone())
+    }
+    out
+}
+

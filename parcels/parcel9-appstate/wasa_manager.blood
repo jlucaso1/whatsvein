@@ -1,0 +1,394 @@
+namespace parcel9_appstate
+
+// WASA root cache manager: per-bot ready/pending cache,
+// single resync claim, pending-write replay, cache-only
+// fallback and active-root resolution refusals.
+
+pub struct WasaHydrated {
+    pub state: WasaRootState,
+    pub active_secret: Option<Vec<u8>>,
+}
+
+pub enum WasaCacheEntry {
+    Ready { hydrated: WasaHydrated },
+    Pending { update: WasaUpdate, received_at: i64 },
+}
+
+pub struct WasaBotCache {
+    pub bot: str,
+    pub entry: WasaCacheEntry,
+}
+
+/// Per-bot cache plus the single resync claim and the DB
+/// failure counter, threaded as one value.
+pub struct WasaManager {
+    pub caches: Vec<WasaBotCache>,
+    pub resync_attempted: bool,
+    pub db_failures: u64,
+}
+
+pub fn wasa_manager_new() -> WasaManager {
+    WasaManager { caches: [], resync_attempted: false, db_failures: 0 }
+}
+
+/// Claim the single replay this client may run; a second
+/// claim is refused until the first is released.
+pub fn wasa_claim_resync(manager: WasaManager) -> (WasaManager, bool) {
+    let next = manager.clone()
+    if next.resync_attempted {
+        (next, false)
+    } else {
+        next.resync_attempted = true
+        (next, true)
+    }
+}
+
+/// Return an unspent claim: a replay that made no progress
+/// releases it, a completed replay keeps it spent.
+pub fn wasa_release_resync(manager: WasaManager) -> WasaManager {
+    let next = manager.clone()
+    next.resync_attempted = false
+    next
+}
+
+pub fn wasa_cached(manager: WasaManager, bot: str) -> Option<WasaHydrated> {
+    for cache in manager.caches {
+        if cache.bot == bot {
+            match cache.entry {
+                WasaCacheEntry.Ready { hydrated } =>
+                    return Option.Some(hydrated.clone()),
+                WasaCacheEntry.Pending { update: _, received_at: _ } =>
+                    return Option.None,
+            }
+        }
+    }
+    Option.None
+}
+
+priv fn wasa_set_cache(
+    manager: WasaManager,
+    bot: str,
+    entry: WasaCacheEntry,
+) -> WasaManager {
+    let next = manager.clone()
+    let replaced = false
+    for i in 0..next.caches.len() {
+        if next.caches[i].bot == bot {
+            next.caches[i].entry = entry.clone()
+            replaced = true
+        }
+    }
+    if !replaced {
+        next.caches.push(WasaBotCache { bot: bot.clone(), entry: entry.clone() })
+    }
+    next
+}
+
+priv fn wasa_pending(
+    manager: WasaManager,
+    bot: str,
+) -> Option<(WasaUpdate, i64)> {
+    for cache in manager.caches {
+        if cache.bot == bot {
+            match cache.entry {
+                WasaCacheEntry.Pending { update, received_at } =>
+                    return Option.Some((update.clone(), received_at)),
+                WasaCacheEntry.Ready { hydrated: _ } => return Option.None,
+            }
+        }
+    }
+    Option.None
+}
+
+pub enum WasaApplyStep {
+    /// Backend write committed; cache holds the result.
+    Committed,
+    /// Backend write failed; the pending update is kept
+    /// for replay and the failure counted.
+    WriteFailed,
+    /// The update was already pending and its replay
+    /// committed; nothing newer was applied.
+    ReplayedPending,
+    /// Backend cannot persist roots; cache-only transition.
+    CacheOnly,
+}
+
+/// Apply one update. `backend_supports` false keeps
+/// cache-only state so sync proceeds. Otherwise a pending
+/// write replays before any newer update: `pending_write_ok`
+/// is the replay result and `write_ok` the new write
+/// result, both supplied by the caller's backend. A failed
+/// write keeps exactly one pending update, the oldest.
+pub fn wasa_manager_apply(
+    manager: WasaManager,
+    bot: str,
+    update: WasaUpdate,
+    now: i64,
+    backend_supports: bool,
+    pending_write_ok: bool,
+    write_ok: bool,
+    backend_state: Option<WasaRootState>,
+    backend_secret: Option<Vec<u8>>,
+) -> (WasaManager, WasaApplyStep) {
+    if !backend_supports {
+        let existing = wasa_cached(manager.clone(), bot.clone())
+        let outcome = wasa_apply_transition(
+            match existing {
+                Option.Some(hydrated) => Option.Some(hydrated.state.clone()),
+                Option.None => Option.None,
+            },
+            update.clone(),
+        )
+        let hydrated = if outcome.accepted {
+            WasaHydrated {
+                state: match outcome.new_state {
+                    Option.Some(state) => state.clone(),
+                    Option.None => wasa_state_empty(),
+                },
+                active_secret: outcome.active_secret.clone(),
+            }
+        } else {
+            match existing {
+                Option.Some(hydrated) => hydrated.clone(),
+                Option.None => WasaHydrated {
+                    state: wasa_state_empty(),
+                    active_secret: Option.None,
+                },
+            }
+        }
+        return (
+            wasa_set_cache(manager.clone(), bot.clone(),
+                WasaCacheEntry.Ready { hydrated }),
+            WasaApplyStep.CacheOnly,
+        )
+    }
+    let next = manager.clone()
+    let pending = wasa_pending(next.clone(), bot.clone())
+    let replaying = match pending {
+        Option.Some(pair) => wasa_update_eq(pair.0.clone(), update.clone()),
+        Option.None => false,
+    }
+    match pending {
+        Option.Some(pair) => {
+            if !pending_write_ok {
+                next.db_failures = next.db_failures + 1
+                return (next, WasaApplyStep.WriteFailed)
+            }
+            let outcome = wasa_apply_transition(
+                backend_state.clone(), pair.0.clone())
+            next = wasa_set_cache(next.clone(), bot.clone(),
+                WasaCacheEntry.Ready { hydrated: WasaHydrated {
+                    state: match outcome.new_state {
+                        Option.Some(state) => state.clone(),
+                        Option.None => match backend_state {
+                            Option.Some(state) => state.clone(),
+                            Option.None => wasa_state_empty(),
+                        },
+                    },
+                    active_secret: outcome.active_secret.clone(),
+                } })
+            if replaying {
+                return (next, WasaApplyStep.ReplayedPending)
+            }
+        }
+        Option.None => {}
+    }
+    next = wasa_set_cache(next.clone(), bot.clone(),
+        WasaCacheEntry.Pending { update: update.clone(), received_at: now })
+    if !write_ok {
+        next.db_failures = next.db_failures + 1
+        return (next, WasaApplyStep.WriteFailed)
+    }
+    let outcome = wasa_apply_transition(backend_state.clone(), update.clone())
+    next = wasa_set_cache(next.clone(), bot.clone(),
+        WasaCacheEntry.Ready { hydrated: WasaHydrated {
+            state: match outcome.new_state {
+                Option.Some(state) => state.clone(),
+                Option.None => match backend_state {
+                    Option.Some(state) => state.clone(),
+                    Option.None => wasa_state_empty(),
+                },
+            },
+            active_secret: match outcome.active_secret {
+                Option.Some(secret) => Option.Some(secret.clone()),
+                Option.None => backend_secret.clone(),
+            },
+        } })
+    (next, WasaApplyStep.Committed)
+}
+
+pub fn wasa_update_eq(a: WasaUpdate, b: WasaUpdate) -> bool {
+    match a {
+        WasaUpdate.Live { root_id, sender_jid, secret, live_ts } =>
+            match b {
+                WasaUpdate.Live {
+                    root_id: other_id,
+                    sender_jid: other_sender,
+                    secret: other_secret,
+                    live_ts: other_ts,
+                } => root_id == other_id && sender_jid == other_sender
+                    && secret == other_secret && live_ts == other_ts,
+                WasaUpdate.AppState {
+                    revision: _, sender_jid: _, entries: _,
+                } => false,
+            },
+        WasaUpdate.AppState { revision, sender_jid, entries } =>
+            match b {
+                WasaUpdate.AppState {
+                    revision: other_revision,
+                    sender_jid: other_sender,
+                    entries: other_entries,
+                } => {
+                    if wasa_revision_cmp(revision.clone(),
+                        other_revision.clone()) != 0
+                        || sender_jid != other_sender
+                        || entries.len() != other_entries.len() {
+                        return false
+                    }
+                    for i in 0..entries.len() {
+                        if entries[i].id != other_entries[i].id
+                            || entries[i].secret != other_entries[i].secret
+                            || entries[i].epoch != other_entries[i].epoch
+                            || entries[i].is_active
+                                != other_entries[i].is_active {
+                            return false
+                        }
+                    }
+                    true
+                }
+                WasaUpdate.Live {
+                    root_id: _, sender_jid: _, secret: _, live_ts: _,
+                } => false,
+            },
+    }
+}
+
+pub enum WasaResolveError {
+    NotSynced,
+    SecretNotFound,
+    MissingSecret,
+    BackendError,
+}
+
+pub fn WasaResolveError.code(e: WasaResolveError) -> str {
+    match e {
+        WasaResolveError.NotSynced => "WasaRootNotSynced",
+        WasaResolveError.SecretNotFound => "WasaRootSecretNotFound",
+        WasaResolveError.MissingSecret => "MissingWasaRootSecret",
+        WasaResolveError.BackendError => "BackendError",
+    }
+}
+
+/// Resolve the active root for outbound encryption from a
+/// hydrated state: active plus secret, active without
+/// secret, or no active root are three distinct verdicts.
+pub fn wasa_selected_root(
+    hydrated: WasaHydrated,
+) -> (WasaSelectedRoot, Vec<u8>) fails { WasaResolveError } {
+    match hydrated.state.active {
+        Option.Some(active) => match hydrated.active_secret {
+            Option.Some(secret) => (active.clone(), secret.clone()),
+            Option.None => fail WasaResolveError.SecretNotFound,
+        },
+        Option.None => fail WasaResolveError.MissingSecret,
+    }
+}
+
+/// Cold-send resolution outcome: manager after the step,
+/// the selected root and secret when resolved, else the
+/// refusal. A backend error counts and never revives
+/// stale cache.
+pub struct WasaResolveOutcome {
+    pub manager: WasaManager,
+    pub root: Option<WasaSelectedRoot>,
+    pub secret: Option<Vec<u8>>,
+    pub error: Option<WasaResolveError>,
+}
+
+priv fn wasa_resolve_refused(
+    manager: WasaManager,
+    error: WasaResolveError,
+) -> WasaResolveOutcome {
+    WasaResolveOutcome {
+        manager: manager.clone(),
+        root: Option.None,
+        secret: Option.None,
+        error: Option.Some(error.clone()),
+    }
+}
+
+pub fn wasa_resolve_for_send(
+    manager: WasaManager,
+    bot: str,
+    backend_supports: bool,
+    backend_row: Option<WasaHydrated>,
+    backend_error: bool,
+) -> WasaResolveOutcome {
+    match wasa_cached(manager.clone(), bot.clone()) {
+        Option.Some(hydrated) => {
+            let resolved = try {
+                let pair = wasa_selected_root(hydrated.clone())?
+                WasaResolveOutcome {
+                    manager: manager.clone(),
+                    root: Option.Some(pair.0),
+                    secret: Option.Some(pair.1),
+                    error: Option.None,
+                }
+            } catch {
+                e => wasa_resolve_refused(manager.clone(), e)
+            }
+            return resolved
+        }
+        Option.None => {}
+    }
+    if !backend_supports {
+        return wasa_resolve_refused(manager.clone(),
+            WasaResolveError.NotSynced)
+    }
+    if backend_error {
+        let next = manager.clone()
+        next.db_failures = next.db_failures + 1
+        return wasa_resolve_refused(next, WasaResolveError.BackendError)
+    }
+    match backend_row {
+        Option.None => wasa_resolve_refused(manager.clone(),
+            WasaResolveError.NotSynced),
+        Option.Some(hydrated) => {
+            let next = wasa_set_cache(manager.clone(), bot.clone(),
+                WasaCacheEntry.Ready { hydrated: hydrated.clone() })
+            try {
+                let pair = wasa_selected_root(hydrated.clone())?
+                WasaResolveOutcome {
+                    manager: next.clone(),
+                    root: Option.Some(pair.0),
+                    secret: Option.Some(pair.1),
+                    error: Option.None,
+                }
+            } catch {
+                e => wasa_resolve_refused(next.clone(), e)
+            }
+        }
+    }
+}
+
+/// (roots, pending, history entries, locks) memory counts;
+/// locks are caller-owned and reported as given.
+pub fn wasa_memory_counts(
+    manager: WasaManager,
+    locks: u64,
+) -> (u64, u64, u64, u64) {
+    let pending: u64 = 0
+    let history: u64 = 0
+    for cache in manager.caches {
+        match cache.entry {
+            WasaCacheEntry.Ready { hydrated } => {
+                history = history + hydrated.state.history.known.len()
+                    + hydrated.state.history.retired.len()
+            }
+            WasaCacheEntry.Pending { update: _, received_at: _ } => {
+                pending = pending + 1
+            }
+        }
+    }
+    (manager.caches.len(), pending, history, locks)
+}
