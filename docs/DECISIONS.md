@@ -3254,3 +3254,10 @@ Declared out, honestly: interop against an external peer
 and live-call proof. Loopback proves the candidate stack
 against real sockets, not against a third party. This
 slice does not close parcel 11.
+
+Parcel 11 slice 11at sealed at 14 appended checks
+(P11-4014..P11-4027; parcel 11 total 4027). DTLS
+handshake and app data, ICE, TURN and SCTP over real
+UDP loopback sockets; bind-refusing hosts report
+blocked, CI runs the real path. External-peer interop
+and live proof stay out.

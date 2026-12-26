@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at sealed checks
 
-4013 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as).
+4027 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4230,3 +4230,22 @@ Total: 4013 (appended 14 after P11-3999)
 - P11-4011 switch_rms: switch rms lsb
 - P11-4012 switch_exact: switch exact fraction
 - P11-4013 switch_within1: switch within1 fraction
+
+## Slice 11at
+
+Total: 4027 (appended 14 after P11-4013)
+
+- P11-4014 constants11at: transport loopback constants
+- P11-4015 dtls_established: dtls loopback established
+- P11-4016 dtls_flights: dtls loopback flight count
+- P11-4017 dtls_srtp_keys: dtls loopback srtp keys match
+- P11-4018 dtls_app_cs: dtls app data client to server
+- P11-4019 dtls_app_sc: dtls app data server to client
+- P11-4020 ice_request_echo: ice binding request echo
+- P11-4021 ice_request_integrity: ice request integrity
+- P11-4022 ice_success_mapped: ice success xor mapped
+- P11-4023 turn_channel_echo: turn channel data echo
+- P11-4024 turn_channel_parse: turn channel data parse
+- P11-4025 sctp_echo_checksum: sctp packet echo checksum
+- P11-4026 sctp_parse: sctp packet parse after echo
+- P11-4027 udp_echo_large: udp echo 4000 byte datagram
