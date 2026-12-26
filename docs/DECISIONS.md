@@ -3720,3 +3720,55 @@ streaming chunks, pooled reuse both ways, cap-as-EOF,
 error truncation, close-delimited, stale retry, interim
 head and method gate over loopback; TLS streaming in
 candidate tests. Down migrations stay out.
+
+## 2026-12-26 Parcel 9 slice 9d declared: async sync, persistence, dispatch
+
+Slice 9d appends to parcel 9 after the 9c seal (546 checks,
+P9-001..P9-546), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std only, every file under 800
+lines. Scope is the layer `coverage.md` declared out of
+parcel 9, disjoint from parcels 10 and 11:
+
+- `AppSyncStore` as a Blood service effect (`needs` /
+  `fails { SyncStoreError }`): sync keys with latest-id
+  tracking, collection version as `Option` (absent means
+  bootstrap, version 0 with a record means synced empty),
+  mutation MAC put/get/batch/delete/clear, atomic
+  `commit_patch` (removals before additions),
+  `commit_snapshot` (clear then insert), version commits,
+  and the oracle defaults as derived helpers (batch MAC
+  lookup stopping on first error, directory commit
+  delegating and dropping directory bytes for backends
+  without directory storage, label-commit defaults
+  delegating to the plain commits). Directory bytes are
+  opaque here: read, compare-and-replace, and atomic
+  write with the cursor commit.
+- An in-memory backend layer over one shared mutex cell,
+  so each commit is one atomic unit, mirroring the
+  oracle in-memory semantics.
+- The sync-engine state machines: scope admission
+  (generation, deadline), batched outcome accounting,
+  critical retry plan, retry backoff and budget
+  (1s doubling to 1h, 8 attempts, 32 rounds), key-request
+  retry timing, bootstrap word, collection retry state
+  with rebind/absorb, collection disposition from sync
+  errors, snapshot-recovery admission and rollout gate,
+  pagination cap, reservation wait, unaccounted answers.
+- Ordered dispatch: committed segments queue in commit
+  order, dispatch drains head-first through a
+  `MutationDispatch` effect, a segment is acked only
+  after its dispatch succeeds, a failure stops the drain
+  with the head still queued for retry (at-least-once,
+  never reordered), and an ordered multi-collection run
+  that fails after committing a prefix reports that
+  prefix as still owed dispatch, mirroring
+  `CommittedMutationsError` / `CommittedPatchListsError`.
+
+Declared out, honestly: label and WASA materialization
+and business-directory contents (parcel 10), external
+blob downloads, key-request IQ transport, live sockets,
+and snapshot recovery transport. Crypto patch processing
+stays the sealed 9c processor; this slice persists and
+dispatches its processed segments. This slice does not
+close parcel 9's transport gaps.
