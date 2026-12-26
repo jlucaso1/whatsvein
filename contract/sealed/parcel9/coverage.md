@@ -52,3 +52,15 @@ not executed; expectations transcribed from its rules.
 Still out: label/WASA materialization and directory contents
 (parcel 10), external blob downloads, key-request IQ, live
 sockets, snapshot recovery transport.
+
+Slice 9e (appended after P9-560): external blob downloads
+(validated plan, signed pinned URLs, budgeted host walk,
+integrity before plaintext, verified-plaintext cache) and
+key-request IQ transport (typed construction, peer
+finalization, dedup, correlation, timeout, delivery,
+rotation) over scripted loopback layers. Oracle read, not
+executed; expectations transcribed from its rules, slice
+policy declared in `docs/DECISIONS.md`. Still out: live
+sockets/TLS, media-conn refresh itself, peer-message
+encryption of the key share, label/WASA contents and
+snapshot recovery transport.

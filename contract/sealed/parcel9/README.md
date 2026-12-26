@@ -11,7 +11,10 @@ and runs it in the verifier overlay.
 
 Slices: 9a schemas, 9b validation, 9c patches, 9d async
 sync/persistence/dispatch (`fixtures/sync.json`, sealed by
-`oracle/seal_9d.py`, bodies in `checks/gen_9d.py`). Inventory and declared
+`oracle/seal_9d.py`, bodies in `checks/gen_9d.py`), 9e external
+blob download and key-request IQ transport
+(`fixtures/transport.json`, sealed by `oracle/seal_9e.py`,
+bodies in `checks/gen_9e.py`). Inventory and declared
 gaps are in `coverage.md`.
 
 ## Files
