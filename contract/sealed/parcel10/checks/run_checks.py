@@ -801,7 +801,13 @@ priv fn fx10ad_timeout_client(
         std.sys.Net.close_quiet(move outcome.0)
         "accepted=${{outcome.1.accepted}}"
     }} catch {{
-        e => parcel10_core.HostError.code(e),
+        parcel10_core.HostError.Timeout => "Timeout",
+        parcel10_core.HostError.Handler {{ .. }} => "Handler",
+        parcel10_core.HostError.Transport {{ .. }} =>
+            "Transport",
+        parcel10_core.HostError.FrameTooLarge {{ .. }} =>
+            "FrameTooLarge",
+        std.sync.ChannelClosed {{ .. }} => "ChannelClosed",
     }}
 }}
 
