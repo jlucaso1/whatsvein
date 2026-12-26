@@ -282,10 +282,10 @@ def gen_check_9e(case, expect):
             "    } catch {\n"
             "        e => e.code()\n"
             "    }\n"
-            '    assert "${node.tag}:${node_attr(node.clone(), "xmlns") ?? ""}'
-            ':${node_attr(node.clone(), "type") ?? ""}'
-            ':${node_attr(node.clone(), "to") ?? ""}'
-            ':${node_children(node.clone()).len()}'
+            '    assert "${node.tag}:${parcel9_appstate.node_attr(node.clone(), "xmlns") ?? ""}'
+            ':${parcel9_appstate.node_attr(node.clone(), "type") ?? ""}'
+            ':${parcel9_appstate.node_attr(node.clone(), "to") ?? ""}'
+            ':${parcel9_appstate.node_children(node.clone()).len()}'
             ':${request.key_ids.len()}:${request.deadline_ms}'
             ':${empty}:${no_peers}" == '
             + expect
