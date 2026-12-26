@@ -496,7 +496,7 @@ class Peer:
             self.lines.append(line)
 
     def feed_once(self, text):
-        if self.fed or self.proc is None:
+        if self.proc is None:
             return
         self.fed = True
         try:
@@ -601,6 +601,7 @@ def main() -> int:
         # Clients once the harness server socket is bound;
         # feed lines once the peer output shows progress.
         deadline = time.time() + 1500
+        last_feed = {}
         while blood_proc.poll() is None:
             if time.time() > deadline:
                 blood_proc.kill()
@@ -628,7 +629,13 @@ def main() -> int:
             for kind in ("openssl_client_app",
                          "openssl_client_no_cr"):
                 peer = peers.get(kind)
-                if peer and "hello-openssl" in peer.output():
+                # Re-feed on a throttle: one stdin line can
+                # be consumed before the peer is ready to
+                # send application data.
+                if peer and "hello-openssl" in peer.output() \
+                        and time.time() - last_feed.get(
+                            kind, 0) > 2:
+                    last_feed[kind] = time.time()
                     peer.feed_once("pong-openssl\n")
             for kind in ("openssl_server_app",
                          "openssl_server_no_cert"):
