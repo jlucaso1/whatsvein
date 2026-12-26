@@ -371,3 +371,7 @@ VoIP codec body, slice 11ap: MLow wire parameter decode
 against the shipped-wasm records. Sample-exact PCM stays
 out; the sealed coverage names it.
 - `mlow_wire.blood` - per-frame wire parameter snapshot.
+VoIP codec body, slice 11aq: MLow capture quality over
+the full inbound sequence. Sample-exact PCM stays out;
+the sealed coverage names it.
+- `mlow_capture.blood` - sequence decode, gap/band/envelope.

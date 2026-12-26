@@ -1283,3 +1283,26 @@ FCB where pulses exist.
 - Fixtures are computed by `oracle/seal_11ap.py` from
   `oracle/models_11ap.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11aq
+
+14 checks appended (P11-3972..P11-3985); parcel 11 total
+3985. Full-capture decode quality as one sequence.
+
+| Area | Coverage |
+|---|---|
+| Sequence | C: 110 packets, 105600 samples exact. |
+| Quality | C: RMS/gap/band ratios in oracle bands. |
+| Envelope | C: per-packet RMS corr > 0.8, quiet packet. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Full-capture
+correlation stays with the first-segment check of
+slice 11an; this slice seals envelope and bands.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11aq.py` from
+  `oracle/models_11aq.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
