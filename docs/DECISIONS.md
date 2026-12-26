@@ -4160,3 +4160,12 @@ live DTLS association in one flow, multihoming, live
 congestion-window behavior (modeled in 11i), RECONFIG
 stream reset, PCM sample-exactness, Opus foreign codec
 and live-call proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11ay sealed at 21 appended checks
+(P11-4086..P11-4106; parcel 11 total 4106). Live SCTP
+association against the independent stack oracle:
+handshake with HMAC state cookie, DATA/SACK/DCEP,
+fragmentation, RTO retransmission, duplicate/reorder
+handling, heartbeat, shutdown both ways, ABORT rules,
+FORWARD-TSN. usrsctp/kernel/browser interop, PCM
+sample-exactness and live-call proof stay out.

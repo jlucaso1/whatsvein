@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au+11av+11aw+11ax sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au+11av+11aw+11ax+11ay sealed checks
 
-4085 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au, 14 in 11av, 16 in 11aw, 14 in 11ax).
+4106 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au, 14 in 11av, 16 in 11aw, 14 in 11ax, 21 in 11ay).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4327,3 +4327,29 @@ Total: 4085 (appended 14 after P11-4071)
 - P11-4083 switch_rms: switch rms lsb
 - P11-4084 switch_exact: switch exact fraction
 - P11-4085 switch_lowseg_mean: switch low segment mean abs lsb
+
+## Slice 11ay
+
+Total: 4106 (appended 21 after P11-4085)
+
+- P11-4086 constants11ay: live sctp constants
+- P11-4087 handshake_established: sctp four way handshake established
+- P11-4088 data_echo_exact: sctp data echo and sack exact
+- P11-4089 dcep_open_ack: sctp dcep open ack
+- P11-4090 string_and_empty: sctp string and empty ppi echo
+- P11-4091 pipelined_ordered: sctp pipelined ordered messages
+- P11-4092 multi_stream: sctp multiple streams echo
+- P11-4093 unordered_delivery: sctp unordered delivery
+- P11-4094 large_fragmented: sctp large message fragmented both ways
+- P11-4095 heartbeat_ack: sctp heartbeat ack exact info
+- P11-4096 shutdown_client: sctp graceful shutdown by client
+- P11-4097 shutdown_server: sctp graceful shutdown by server
+- P11-4098 retransmit_init: sctp dropped init retransmitted
+- P11-4099 retransmit_cookie: sctp dropped cookie echo retransmitted
+- P11-4100 retransmit_data: sctp dropped data retransmitted
+- P11-4101 duplicate_echo_dedup: sctp duplicate echo deduped and reported
+- P11-4102 reorder_gap_sack: sctp reordered echo gap sack ordered delivery
+- P11-4103 bad_checksum_rejected: sctp bad crc init ack rejected and recovered
+- P11-4104 wrong_vtag_abort: sctp wrong verification tag abort reflected
+- P11-4105 bad_cookie_abort: sctp tampered state cookie refused with abort
+- P11-4106 forward_tsn_skip: sctp forward tsn skips dropped data
