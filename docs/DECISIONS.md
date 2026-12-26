@@ -3520,3 +3520,44 @@ Declared out, honestly: the noise handshake and session
 engines, stanza handler bodies, keepalive ping
 scheduling, down migrations, and a real reader pool.
 This slice does not close parcel 10.
+
+## 2026-12-26 Parcel 10 slice 10w declared: remaining store tables and reader pool
+
+Slice 10w appends to parcel 10 after the 10v seal (4559
+checks, P10-001..P10-4559), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Tc tokens (10t), msg secrets
+(10u) and lid-pn/base keys (10v) landed in parallel;
+this slice covers what remains of the store tables plus
+the real reader pool:
+- Reader pool: reader connections beside the writer
+  under WAL, the 10p decline decision applied at open,
+  bounded checkouts with round-robin slots, reads
+  through readers, writes routed to readers refused,
+  and the size-zero fallback to the writer path.
+- Protocol tables: sender_key_devices get/set/clear/
+  delete rows, group_retirement_intents put/get/
+  token-clear, and device_registry update (preserve and
+  typed account type), get, batch, account types and
+  delete over the oracle devices_json shape.
+- Message tables: sent_messages store, scheduled store,
+  get, atomic take and expired sweep; pending_inbound
+  store, get, delete, batch store/delete and expired
+  sweep.
+- App tables: app_state_keys, app_state_versions and
+  app_state_mutation_macs at the blob level,
+  link_preview_settings load/save, and the business
+  directory blob on the device row with
+  replace-if-match.
+
+Declared out, honestly: wasa_active_roots, chat label
+entries, the device row provisioning and serialization,
+pending-inbound bounded/CAS reads, app-state wire
+encode/decode and label/directory commit coupling, down
+migrations, live socket reuse and client orchestration
+tasks. Reader connections open per checkout like every
+candidate store operation; they are not retained between
+checkouts, and pkg/bsqlite rejects PRAGMA query_only, so
+write refusal is enforced at the reader API layer. This
+slice does not close parcel 10.
