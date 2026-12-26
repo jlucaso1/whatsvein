@@ -1,0 +1,108 @@
+namespace parcel11_voip
+
+// MLow wire parameter decode (slice 11ap): every wire
+// parameter of a packet stream, three internal frames
+// per packet with LSF state threaded and inactive
+// packets included. Config is the oracle wire-match
+// config 0; coded-as-active follows the TOC. Indices,
+// pulses and range state are exact integers.
+
+pub struct MlowWireParam {
+    pub packet: u64,
+    pub frame: u64,
+    pub voiced: bool,
+    pub active: bool,
+    pub lsf: Vec<i64>,
+    pub interp: i64,
+    pub pulses: Vec<i64>,
+    pub sf_pulses: Vec<i64>,
+    pub acbg: Vec<i64>,
+    pub energy_q14: Vec<i64>,
+    pub fcbg: Vec<i64>,
+    pub lags: Vec<i64>,
+    pub contour: i64,
+    pub range_state: Vec<u64>,
+}
+
+pub fn range_decoder_oracle_state(
+    d: RangeDecoder) -> Vec<u64> {
+    [
+        d.storage, d.end_offs, d.end_window,
+        d.nend_bits.to_u64(), d.nbits_total.to_u64(),
+        d.offs, d.rng, d.val, d.ext,
+        d.rem.to_u64(), d.err.to_u64(),
+    ]
+}
+
+pub fn mlow_wire_decode_params(
+    tbl: SmplDecodeTables,
+    frames: Vec<Vec<u8>>) -> Vec<MlowWireParam> {
+    let out: Vec<MlowWireParam> = []
+    let state = smpl_lsf_state_default()
+    let pulse_tables = diag_pulse_tables(tbl.cc.clone())
+    for packet in 0..frames.len() {
+        let frame = frames[packet].clone()
+        if frame.len() == 0 {
+            continue
+        }
+        let toc = parse_mlow_toc(frame[0])
+        let body: Vec<u8> = []
+        for i in 1..frame.len() {
+            body.push(frame[i])
+        }
+        let rd = range_decoder_new(body)
+        for f in 0..3 {
+            let lsf = smpl_decode_lsf(
+                mut rd, tbl.lsf.clone(),
+                move state, 0, f, toc.active)
+            state = lsf.state
+            let coded: i64 = 0
+            if toc.active {
+                coded = 1
+            }
+            let pulses = smpl_decode_pulses(
+                mut rd, pulse_tables.clone(), 320, 4,
+                coded, 0, lsf.stage1)
+            let rec = MlowWireParam {
+                packet: packet,
+                frame: f,
+                voiced: lsf.stage1 == 1,
+                active: toc.active,
+                lsf: [lsf.grid],
+                interp: lsf.extra,
+                pulses: pulses.pulses.clone(),
+                sf_pulses: pulses.subfr.clone(),
+                acbg: [0, 0, 0, 0],
+                energy_q14: [0, 0, 0, 0],
+                fcbg: [0, 0, 0, 0],
+                lags: [0, 0, 0, 0, 0, 0, 0, 0],
+                contour: 0,
+                range_state: [],
+            }
+            for v in lsf.stage2.clone() {
+                rec.lsf.push(v)
+            }
+            if lsf.stage1 == 1 {
+                let pr = smpl_decode_pitch(
+                    mut rd, tbl.pitch.clone(),
+                    tbl.cc_gain.clone(), move state,
+                    4, 0, pulses.subfr.clone())
+                state = pr.state
+                rec.acbg = pr.gain_idx.clone()
+                rec.fcbg = pr.filt_idx.clone()
+                rec.lags = pr.block_lags.clone()
+                rec.contour = pr.contour
+            } else {
+                let g = smpl_decode_smpl_gains(
+                    mut rd, tbl.cc.clone(), 4,
+                    pulses.subfr.clone())
+                rec.energy_q14 = g.gain_q.clone()
+                rec.fcbg = g.nrg_res.clone()
+            }
+            rec.range_state =
+                range_decoder_oracle_state(rd.clone())
+            out.push(rec)
+        }
+    }
+    out
+}
