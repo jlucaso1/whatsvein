@@ -226,3 +226,9 @@ mark-uploaded, batch remove, wrapped-i32 max id, and signed
 prekey store/load/load-all/remove, all device-scoped. The
 remaining store tables, migrations, reader pool and WAL
 stay out.
+
+Slice 10p adds SQLite WAL and the migration registry:
+oracle pragma order, journal_mode WAL on open, reader-pool
+decline decision, and the 42-migration registry with
+pending computation in `sqlite_wal.blood`. Applying
+migration SQL and a real reader pool stay out.

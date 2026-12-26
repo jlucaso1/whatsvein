@@ -350,3 +350,17 @@ Slice 10o out, declared: remaining SQLite store tables,
 historical-database migrations, reader pool, WAL
 management, packed prekeys, live socket reuse and client
 orchestration tasks.
+
+## Slice 10p covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: pragma set and order, journal_mode WAL on open read back from a real file, reader-pool decline decision with oracle reasons, 42-migration registry with pending filter. Applying migration SQL, remaining tables and a real reader pool stay out. |
+Slice 10p divergences: pkg/bsqlite rejects temp_store and
+journal_size_limit as unsupported, so the applied pragma
+set skips exactly those two while the oracle list stays
+sealed as the model; SQLite still opens per operation
+instead of pooled connections.
+Slice 10p out, declared: applying migration SQL bodies
+over historical databases, remaining SQLite store tables,
+real reader pool, packed prekeys, live socket reuse and
+client orchestration tasks.
