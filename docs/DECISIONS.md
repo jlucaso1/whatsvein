@@ -3951,3 +3951,52 @@ stanza handler bodies (router, presence, chatstate, iq
 pong, connect failure, stream-error extraction, success
 admission, typed dispatch through the sink effect).
 Message, notification, call and ib bodies stay delegated.
+## 2026-12-26 Parcel 11 slice 11ax declared: MLow PCM diff reduction II
+
+Slice 11ax appends to parcel 11 after the 11aw seal (4071
+checks, P11-0001..P11-4071), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed, and the shipped-engine reference PCM of slices
+11as/11au. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is auditing the remaining
+per-sample PCM error budget and correcting its measured
+class, not relaxing bounds:
+
+- Audit first, by sensitivity measurement on the sealed
+  streams: f32 rounding inside the recursive synthesis
+  (AR(16), ACB, NLSF-to-LPC) moves no s16 sample; scalar
+  ACB/FCB/noise gains, ACB high-boost, harmonic strength
+  0.713 and feedback 0.4, pitch sharpening 0.945, lag
+  offset and LPC bandwidth all sit at sharp optima, so
+  float width and scalar tuning are not the cause. The
+  error is fundamental-dominated (150 Hz on the 120 ms
+  stream) at ~1.3% relative, plus an unvoiced-onset first
+  subframe overshoot that drives the max error.
+- The decoder HP postfilter lag aggregation is the class
+  that moves every stream: the oracle energy-weighted
+  mean of the 8 block lags (sum of squares over sum)
+  measures worse than the plain arithmetic mean on all
+  three streams (mean error low 32.9 to 32.7, 120 ms
+  48.1 to 47.5, switch 27.6 to 27.4 LSB).
+- The voiced excitation tilt is rate-dependent in the
+  shipped decoder: low-rate smoothing 0.84/0.16 measures
+  over-smoothed (0.86/0.14 better on low and switch) and
+  the high-rate path carries a small sharpening tilt
+  (x + 0.01*(x - prev)) instead of none (120 ms mean
+  47.5 to 46.6 LSB combined). Both stay decoder-gated
+  like the 11au pitch sharpening; the shared synthesis
+  path keeps the oracle coefficients.
+- Combined measured budget: low mean 32.9 to 32.2, rms
+  62.2 to 61.1, exact 7.07% to 7.08%; 120 ms mean 48.1
+  to 46.6, rms 59.9 to 58.3, exact 1.09% to 1.07%;
+  switch mean 27.6 to 27.1, rms 43.7 to 42.9, exact
+  8.63% to 8.65%, low segment mean 28.8 to 28.3 LSB.
+  The diff budget is resealed tighter than 11au.
+
+Declared out, honestly: sample-exact PCM itself (mean
+error stays tens of LSB, exact under 9%, max 3678 LSB on
+the low-rate stream from the unvoiced-onset first
+subframe; the remaining budget is excitation fine
+structure the oracle algorithm does not reproduce
+against the shipped engine) and live-call proof. This
+slice does not close parcel 11.
