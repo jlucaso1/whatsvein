@@ -36,12 +36,13 @@ def put(entries, cfg="cfg.clone()"):
     return lines
 
 
-def get_byte(msg_id, cfg="cfg.clone()", chat=CHAT,
+def get_byte(msg_id, byte, cfg="cfg.clone()", chat=CHAT,
              sender=SENDER):
     return [
         f"    match {P}.sqlite_get_stored_msg_secret("
         f"{cfg}, \"{chat}\", \"{sender}\", \"{msg_id}\")? {{",
-        "        Option.Some(value) => %s,",
+        f"        Option.Some(value) => assert"
+        f" value.secret.bytes[0] == {byte},",
         "        Option.None => assert false,",
         "    }",
     ]
@@ -57,8 +58,7 @@ def live(fx, case: int) -> list[str]:
         ]
         lines += put([entry("m1", 1, 100, 50),
                       entry("m2", 2, 0, 0)])
-        lines += [line % "assert value.secret.bytes[0] == 1"
-                  for line in get_byte("m1")]
+        lines += get_byte("m1", 1)
         lines += [
             f"    match {P}.sqlite_get_stored_msg_secret("
             f"cfg.clone(), \"{CHAT}\", \"{SENDER}\", \"m1\")? {{",
@@ -76,16 +76,14 @@ def live(fx, case: int) -> list[str]:
         # Replay: secret replaces, expiry/message_ts advance
         # only, so the row survives cutoff 90 and goes at 100.
         lines += put([entry("m1", 9, 80, 40)])
-        lines += [line % "assert value.secret.bytes[0] == 9"
-                  for line in get_byte("m1")]
+        lines += get_byte("m1", 9)
         lines += [
             f"    assert {P}.sqlite_delete_expired_msg_secrets("
             "cfg.clone(), 90)? == 0",
             f"    assert {P}.sqlite_delete_expired_msg_secrets("
             "cfg.clone(), 100)? == 1",
         ]
-        lines += [line % "assert value.secret.bytes[0] == 2"
-                  for line in get_byte("m2", cfg="cfg")]
+        lines += get_byte("m2", 2, cfg="cfg")
     elif case == 1:
         lines += put([entry("m1", 1, 100, 50)])
         lines += put([entry("m1", 2, 0, 60)])
@@ -98,8 +96,7 @@ def live(fx, case: int) -> list[str]:
             f"    assert {P}.sqlite_delete_expired_msg_secrets("
             "cfg.clone(), 100000)? == 0",
         ]
-        lines += [line % "assert value.secret.bytes[0] == 3"
-                  for line in get_byte("m1", cfg="cfg")]
+        lines += get_byte("m1", 3, cfg="cfg")
     elif case == 2:
         for row in fx["expired_rows"]:
             lines += put([entry(row["msg_id"], 1,
@@ -110,8 +107,7 @@ def live(fx, case: int) -> list[str]:
             f" == {fx['deleted']}",
         ]
         for msg_id in fx["kept_ids"]:
-            lines += [line % "assert value.secret.bytes[0] == 1"
-                      for line in get_byte(msg_id)]
+            lines += get_byte(msg_id, 1)
         for msg_id in fx["gone_ids"]:
             lines += [
                 f"    assert {P}.sqlite_get_stored_msg_secret("
@@ -136,8 +132,7 @@ def live(fx, case: int) -> list[str]:
             f"    assert {P}.sqlite_delete_expired_msg_secrets("
             "cfg2.clone(), 100000)? == 0",
         ]
-        lines += [line % "assert value.secret.bytes[0] == 1"
-                  for line in get_byte("m1", cfg="cfg")]
+        lines += get_byte("m1", 1, cfg="cfg")
     lines.append("}")
     return lines
 
