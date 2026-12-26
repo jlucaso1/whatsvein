@@ -1,0 +1,557 @@
+namespace parcel10_core
+
+// Live streaming download over the pooled transport:
+// body bytes drain from the decoder as they arrive in
+// bounded chunks, and the shared body cap reads as EOF
+// with truncation instead of growing a sink unbounded.
+// The connection returns to the shared idle pool only
+// after a fully consumed length, chunked or no-body
+// response with no close token, no truncation and no
+// leftover bytes.
+
+priv enum HttpStreamLiveFlow {
+    Moved(u64),
+    Blocked,
+    Ended,
+    Failed(HttpError),
+}
+
+priv fn http_stream_live_write(
+    move conn: HttpLiveConn, data: Vec<u8>,
+) -> (HttpLiveConn, HttpStreamLiveFlow) needs { std.sys.Net } {
+    match conn {
+        HttpLiveConn.Plain(fd) => {
+            let outgoing = std.bytes.Bytes.new()
+            outgoing.push_bytes(data)
+            let flow = try {
+                let moved = std.sys.Net.send_from(
+                    fd, outgoing, 0)?
+                if moved == 0 {
+                    HttpStreamLiveFlow.Blocked
+                } else {
+                    HttpStreamLiveFlow.Moved(moved)
+                }
+            } catch {
+                e => {
+                    if http_io_kind_name(e.kind) == "WouldBlock" {
+                        HttpStreamLiveFlow.Blocked
+                    } else {
+                        HttpStreamLiveFlow.Failed(
+                            http_io_error("write", e))
+                    }
+                }
+            }
+            (HttpLiveConn.Plain(move fd), flow)
+        },
+        HttpLiveConn.Tls(stream) => {
+            let (next, flow) = tls.io.Stream.write(
+                move stream, data)
+            let mapped = match flow {
+                tls.io.Flow.Moved { n } =>
+                    HttpStreamLiveFlow.Moved(n),
+                tls.io.Flow.Blocked => HttpStreamLiveFlow.Blocked,
+                tls.io.Flow.Ended => HttpStreamLiveFlow.Ended,
+                tls.io.Flow.Failed { error } =>
+                    HttpStreamLiveFlow.Failed(
+                        http_tls_error("write", error)),
+            }
+            (HttpLiveConn.Tls(move next), mapped)
+        },
+    }
+}
+
+priv fn http_stream_live_read(
+    move conn: HttpLiveConn, mut incoming: std.bytes.Bytes,
+) -> (HttpLiveConn, HttpStreamLiveFlow) needs { std.sys.Net } {
+    match conn {
+        HttpLiveConn.Plain(fd) => {
+            let flow = try {
+                let received = std.sys.Net.recv_upto(
+                    fd, mut incoming, 65536)?
+                if received == 0 {
+                    HttpStreamLiveFlow.Ended
+                } else {
+                    HttpStreamLiveFlow.Moved(received)
+                }
+            } catch {
+                e => {
+                    if http_io_kind_name(e.kind) == "WouldBlock" {
+                        HttpStreamLiveFlow.Blocked
+                    } else {
+                        HttpStreamLiveFlow.Failed(
+                            http_io_error("read", e))
+                    }
+                }
+            }
+            (HttpLiveConn.Plain(move fd), flow)
+        },
+        HttpLiveConn.Tls(stream) => {
+            let (next, flow) = tls.io.Stream.read(
+                move stream, mut incoming)
+            let mapped = match flow {
+                tls.io.Flow.Moved { n } =>
+                    HttpStreamLiveFlow.Moved(n),
+                tls.io.Flow.Blocked => HttpStreamLiveFlow.Blocked,
+                tls.io.Flow.Ended => HttpStreamLiveFlow.Ended,
+                tls.io.Flow.Failed { error } =>
+                    HttpStreamLiveFlow.Failed(
+                        http_tls_error("read", error)),
+            }
+            (HttpLiveConn.Tls(move next), mapped)
+        },
+    }
+}
+
+priv fn http_stream_live_wait(
+    conn: HttpLiveConn, writable: bool, deadline_ms: u64,
+    what: str,
+) needs { std.sys.Poll, std.sys.Clock } fails { HttpError } {
+    let fd = match conn {
+        HttpLiveConn.Plain(fd) => std.os.Fd.borrow(fd),
+        HttpLiveConn.Tls(stream) =>
+            tls.io.Stream.borrow_fd(stream),
+    }
+    let wants_write = match conn {
+        HttpLiveConn.Plain(_) => false,
+        HttpLiveConn.Tls(stream) =>
+            tls.io.Stream.wants_write(stream),
+    }
+    http_wait_ready(
+        fd, writable || wants_write, deadline_ms, what)?
+}
+
+// Response persistence: HTTP/1.1 persists unless a close
+// token arrives; HTTP/1.0 persists only with an explicit
+// keep-alive token and no close token.
+pub fn http_head_reusable(
+    head: HttpResponseHead, minor: u64,
+) -> bool {
+    let values: Vec<str> = []
+    for header in head.headers {
+        if http_eq_ignore_case(header.name, "connection") {
+            values.push(header.value.clone())
+        }
+    }
+    if http_connection_close_token(values.clone()) {
+        return false
+    }
+    if minor >= 1 {
+        return true
+    }
+    for value in values {
+        for element in value.split(",") {
+            if http_eq_ignore_case(
+                element.trim(), "keep-alive") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn http_stream_live_decoder_new(
+    head: HttpResponseHead, config: HttpTransportConfig,
+) -> HttpBodyDecoder fails { HttpError } {
+    let decoder = http_body_decoder_new(head, config)?
+    decoder.truncate = true
+    decoder.clone()
+}
+
+priv fn http_stream_live_truncated(
+    decoder: HttpBodyDecoder, eof: bool,
+) -> bool {
+    if !decoder.done || eof {
+        return false
+    }
+    match decoder.framing {
+        HttpBodyFraming.Length(_) => decoder.remaining > 0,
+        HttpBodyFraming.Chunked =>
+            decoder.state != HTTP_CHUNK_TRAILER,
+        HttpBodyFraming.Close => true,
+        HttpBodyFraming.NoBody => false,
+    }
+}
+
+priv fn http_stream_live_owned(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for byte in data {
+        out.push(byte)
+    }
+    out.clone()
+}
+
+priv struct HttpStreamLiveOutcome {
+    chunks: Vec<Vec<u8>>,
+    reusable: bool,
+    saw_head: bool,
+    error: Option<HttpError>,
+}
+
+priv fn http_stream_live_failed(
+    move error: HttpError, saw_head: bool,
+) -> HttpStreamLiveOutcome {
+    HttpStreamLiveOutcome {
+        chunks: [], reusable: false, saw_head,
+        error: Option.Some(error),
+    }
+}
+
+// One streaming exchange on an owned connection. The
+// connection comes back only when the outcome is
+// reusable; every other path closes it here.
+priv fn http_stream_live_exchange(
+    move conn: HttpLiveConn, outgoing: Vec<u8>,
+    config: HttpTransportConfig, chunk_size: u64,
+) -> (Option<HttpLiveConn>, HttpStreamLiveOutcome) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    let deadline = http_deadline_after(config.io_timeout_ms)
+    let sent: u64 = 0
+    while sent < outgoing.len() {
+        let (next, flow) = http_stream_live_write(
+            move conn, outgoing.slice(sent, outgoing.len()))
+        conn = next
+        match flow {
+            HttpStreamLiveFlow.Moved(n) => sent += n,
+            HttpStreamLiveFlow.Blocked => {
+                let waited = try {
+                    http_stream_live_wait(
+                        conn, true, deadline, "write")?
+                    true
+                } catch {
+                    e => {
+                        http_live_conn_close(move conn)
+                        return (Option.None,
+                            http_stream_live_failed(e, false))
+                    }
+                }
+                let _ = waited
+            },
+            HttpStreamLiveFlow.Ended => {
+                http_live_conn_close(move conn)
+                return (Option.None, http_stream_live_failed(
+                    HttpError.Adapter(
+                        "connection ended during write"),
+                    false))
+            },
+            HttpStreamLiveFlow.Failed(error) => {
+                http_live_conn_close(move conn)
+                return (Option.None,
+                    http_stream_live_failed(error, false))
+            },
+        }
+    }
+    let head_buffer: Vec<u8> = []
+    let head: Option<HttpResponseHead> = Option.None
+    let minor: u64 = 1
+    let decoder: Option<HttpBodyDecoder> = Option.None
+    let chunks: Vec<Vec<u8>> = []
+    let delivered: u64 = 0
+    let cap_total: u64 = 0
+    let leftover: u64 = 0
+    let eof = false
+    while true {
+        let done = match decoder {
+            Option.Some(found) => found.done,
+            Option.None => false,
+        }
+        if done {
+            break
+        }
+        let incoming = std.bytes.Bytes.new()
+        let (next, flow) = http_stream_live_read(
+            move conn, mut incoming)
+        conn = next
+        match flow {
+            HttpStreamLiveFlow.Moved(_) => {
+                let data = incoming.view_of().clone()
+                let rest = data.clone()
+                let need_more = false
+                if head.is_none() {
+                    for byte in data {
+                        head_buffer.push(byte)
+                    }
+                    while head.is_none() {
+                        let parsed = try {
+                            http_response_head_parse(
+                                head_buffer)?
+                        } catch {
+                            e => {
+                                http_live_conn_close(move conn)
+                                return (Option.None,
+                                    http_stream_live_failed(
+                                        e, false))
+                            }
+                        }
+                        match parsed {
+                            HttpHeadOutcome.NeedMore => {
+                                need_more = true
+                                break
+                            },
+                            HttpHeadOutcome.Head {
+                                head: found, consumed,
+                            } => {
+                                rest = head_buffer.slice(
+                                    consumed,
+                                    head_buffer.len())
+                                if http_status_is_interim(
+                                    found.status_code) {
+                                    head_buffer =
+                                        http_stream_live_owned(rest)
+                                } else {
+                                    minor = if head_buffer.len()
+                                        > 7
+                                        && head_buffer[7] >= 48
+                                        && head_buffer[7] <= 57 {
+                                        (head_buffer[7] - 48)
+                                            .to_u64()
+                                    } else {
+                                        1
+                                    }
+                                    head_buffer = []
+                                    head = Option.Some(
+                                        found.clone())
+                                    let made = try {
+                                        http_stream_live_decoder_new(
+                                            found, config)?
+                                    } catch {
+                                        e => {
+                                            http_live_conn_close(move conn)
+                                            return (Option.None, http_stream_live_failed(e, true))
+                                        }
+                                    }
+                                    cap_total = made.cap
+                                    decoder = Option.Some(made)
+                                }
+                            },
+                        }
+                    }
+                }
+                if need_more {
+                    continue
+                }
+                match decoder {
+                    Option.Some(found) => {
+                        let active = found.clone()
+                        active.cap = if cap_total > delivered {
+                            cap_total - delivered
+                        } else {
+                            0
+                        }
+                        let consumed = try {
+                            http_body_decoder_feed(
+                                mut active, rest)?
+                        } catch {
+                            e => {
+                                http_live_conn_close(move conn)
+                                return (Option.None,
+                                    http_stream_live_failed(e, true))
+                            }
+                        }
+                        if active.done
+                            && consumed < rest.len() {
+                            leftover += rest.len() - consumed
+                        }
+                        let drained = active.body.clone()
+                        active.body = []
+                        delivered += drained.len()
+                        let at: u64 = 0
+                        while at < drained.len() {
+                            let take = if drained.len() - at
+                                > chunk_size {
+                                chunk_size
+                            } else {
+                                drained.len() - at
+                            }
+                            chunks.push(drained.slice(
+                                at, at + take))
+                            at += take
+                        }
+                        decoder = Option.Some(active.clone())
+                    },
+                    Option.None => {},
+                }
+            },
+            HttpStreamLiveFlow.Blocked => {
+                let waited = try {
+                    http_stream_live_wait(
+                        conn, false, deadline, "read")?
+                    true
+                } catch {
+                    e => {
+                        http_live_conn_close(move conn)
+                        return (Option.None,
+                            http_stream_live_failed(
+                                e, head.is_some()))
+                    }
+                }
+                let _ = waited
+            },
+            HttpStreamLiveFlow.Ended => {
+                eof = true
+                break
+            },
+            HttpStreamLiveFlow.Failed(error) => {
+                http_live_conn_close(move conn)
+                return (Option.None, http_stream_live_failed(
+                    error, head.is_some()))
+            },
+        }
+    }
+    let final_head = match head {
+        Option.Some(found) => found.clone(),
+        Option.None => {
+            http_live_conn_close(move conn)
+            return (Option.None, http_stream_live_failed(
+                HttpError.Adapter(
+                    "connection closed before response head"),
+                false))
+        },
+    }
+    let final_decoder = match decoder {
+        Option.Some(found) => found.clone(),
+        Option.None => {
+            http_live_conn_close(move conn)
+            return (Option.None, http_stream_live_failed(
+                HttpError.Adapter(
+                    "connection closed before response head"),
+                false))
+        },
+    }
+    if eof && !final_decoder.done {
+        let closed = try {
+            http_body_decoder_eof(mut final_decoder)?
+            true
+        } catch {
+            e => {
+                http_live_conn_close(move conn)
+                return (Option.None,
+                    http_stream_live_failed(e, true))
+            }
+        }
+        let _ = closed
+        // Drain bytes the EOF completion left buffered.
+        let drained = final_decoder.body.clone()
+        let at: u64 = 0
+        while at < drained.len() {
+            let take = if drained.len() - at > chunk_size {
+                chunk_size
+            } else {
+                drained.len() - at
+            }
+            chunks.push(drained.slice(at, at + take))
+            at += take
+        }
+    }
+    let truncated = http_stream_live_truncated(
+        final_decoder, eof)
+    let reusable = !eof && leftover == 0 && !truncated
+        && final_decoder.done
+        && http_head_reusable(final_head.clone(), minor)
+        && match final_decoder.framing {
+            HttpBodyFraming.Close => false,
+            _ => true,
+        }
+    let outcome = HttpStreamLiveOutcome {
+        chunks: chunks.clone(), reusable, saw_head: true,
+        error: Option.None,
+    }
+    if reusable {
+        (Option.Some(conn), outcome)
+    } else {
+        http_live_conn_close(move conn)
+        (Option.None, outcome)
+    }
+}
+
+priv fn http_stream_live_run(
+    config: HttpTransportConfig,
+    cell: std.sync.Shared<
+        std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+    request: HttpRequest, chunk_size: u64,
+) -> Vec<Vec<u8>> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { HttpError } {
+    let url = http_url_parse(request.url)?
+    let outgoing = http_wire_encode_mode(
+        request.clone(), Option.None, 0, true)?
+    let key = http_pool_live_key(url.clone())
+    let attempt: u64 = 0
+    while true {
+        let now_ms = std.sys.Clock.now() / 1000000
+        let reused = http_pool_live_checkout(
+            cell, key.clone(), now_ms)
+        let was_reused = reused.is_some()
+        let conn = match reused {
+            Option.Some(found) => move found,
+            Option.None => http_pooled_dial(config, url)?,
+        }
+        let (back, outcome) = http_stream_live_exchange(
+            move conn, outgoing.clone(), config, chunk_size)
+        let parts = match outcome {
+            HttpStreamLiveOutcome {
+                chunks, reusable, saw_head, error,
+            } => (chunks, reusable, saw_head, error),
+        }
+        match parts.3 {
+            Option.Some(error) => {
+                match move back {
+                    Option.Some(conn) =>
+                        http_live_conn_close(move conn),
+                    Option.None => {},
+                }
+                // A pooled connection the peer closed
+                // while idle fails before any response
+                // head; the GET retries once fresh.
+                if was_reused && !parts.2 && attempt == 0 {
+                    attempt += 1
+                    continue
+                }
+                fail error
+            },
+            Option.None => {},
+        }
+        match move back {
+            Option.Some(found) => {
+                if parts.1 {
+                    http_pool_live_checkin(
+                        cell, key.clone(), move found,
+                        std.sys.Clock.now() / 1000000)
+                } else {
+                    http_live_conn_close(move found)
+                }
+            },
+            Option.None => {},
+        }
+        return parts.0.clone()
+    }
+    fail HttpError.Adapter("streaming exchange unreachable")
+}
+
+pub layer HttpStream.Live(
+    move config: HttpTransportConfig,
+    move cell: std.sync.Shared<
+        std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+): HttpStream needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} {
+    defer http_pool_live_release(move cell)
+    fn download(request: HttpRequest, chunk_size: u64)
+        -> Vec<Vec<u8>> fails { HttpError } {
+        let gate = http_streaming_method_gate(
+            request.method.clone())
+        if gate != "Ok" {
+            fail HttpError.Adapter(
+                http_streaming_error_message(
+                    request.method.clone()))
+        }
+        let chunk = if chunk_size == 0 {
+            HTTP_INPUT_BUFFER_BYTES
+        } else {
+            chunk_size
+        }
+        http_stream_live_run(config, cell, request, chunk)?
+    }
+}
