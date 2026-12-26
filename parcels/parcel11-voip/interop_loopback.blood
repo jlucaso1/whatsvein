@@ -1,0 +1,169 @@
+namespace parcel11_voip
+
+// Transport loopback interop (slice 11at): the DTLS,
+// ICE, TURN and SCTP wire paths over real UDP sockets on
+// 127.0.0.1, one datagram per flight, instead of
+// in-memory byte passing. This proves the candidate stack
+// against real sockets; an external peer (rtc-dtls, a
+// browser, a live relay) stays out.
+
+pub struct DtlsLoopback {
+    pub client: DtlsEndpoint,
+    pub server: DtlsEndpoint,
+    pub flights: u64,
+    pub error: str,
+}
+
+// Pump one flight over the socket pair and hand the
+// received datagram to the peer endpoint. Returns the
+// peer outcome; an empty flight ends the pump.
+priv fn dtls_loopback_step(
+    move peer: DtlsEndpoint, flight: Vec<u8>,
+    sender_fd: std.os.Fd, peer_port: u64,
+    receiver_fd: std.os.Fd, now_ms: u64)
+    -> DtlsOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    udp_send_to(
+        sender_fd, "127.0.0.1:${peer_port}",
+        flight.clone())?
+    let received = udp_recv_from(
+        receiver_fd, RELAY_DATAGRAM_BUF)?.0
+    dtls_endpoint_handle(move peer, received, now_ms)
+}
+
+// Full DTLS handshake over a UDP loopback socket pair:
+// client start, then alternate flights until both
+// endpoints establish or a flight comes back empty or in
+// error. The flight cap keeps a desync from spinning.
+pub fn dtls_loopback_handshake(
+    move client: DtlsEndpoint,
+    move server: DtlsEndpoint, now_ms: u64)
+    -> DtlsLoopback
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let (client_fd, client_port) = udp_bind("127.0.0.1:0")?
+    let (server_fd, server_port) = try {
+        udp_bind("127.0.0.1:0")?
+    } catch {
+        e => {
+            udp_close(move client_fd)
+            fail e
+        },
+    }
+    let outcome = try {
+        dtls_loopback_pump(
+            move client, move server, now_ms,
+            client_fd, client_port,
+            server_fd, server_port)?
+    } catch {
+        e => {
+            udp_close(move client_fd)
+            udp_close(move server_fd)
+            fail e
+        },
+    }
+    udp_close(move client_fd)
+    udp_close(move server_fd)
+    outcome
+}
+
+priv fn dtls_loopback_pump(
+    move client: DtlsEndpoint,
+    move server: DtlsEndpoint, now_ms: u64,
+    client_fd: std.os.Fd, client_port: u64,
+    server_fd: std.os.Fd, server_port: u64)
+    -> DtlsLoopback
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let flights: u64 = 0
+    let out = dtls_client_start(move client, now_ms)
+    client = out.endpoint
+    let flight = out.flight.clone()
+    let error = out.error.clone()
+    while error == "" && !flight.is_empty()
+        && flights < 16 {
+        flights += 1
+        let out = dtls_loopback_step(
+            move server, flight.clone(),
+            client_fd, server_port, server_fd, now_ms)?
+        server = out.endpoint
+        flight = out.flight.clone()
+        error = out.error.clone()
+        if error != "" || flight.is_empty() {
+            break
+        }
+        flights += 1
+        let out = dtls_loopback_step(
+            move client, flight.clone(),
+            server_fd, client_port, client_fd, now_ms)?
+        client = out.endpoint
+        flight = out.flight.clone()
+        error = out.error.clone()
+    }
+    DtlsLoopback {
+        client: client,
+        server: server,
+        flights: flights,
+        error: error,
+    }
+}
+
+// Application data over a fresh UDP loopback pair: the
+// sender protects, the datagram crosses a real socket,
+// the receiver unprotects. Returns both endpoints and the
+// receiver outcome app_data/error.
+pub fn dtls_loopback_app_data(
+    move sender: DtlsEndpoint,
+    move receiver: DtlsEndpoint, plaintext: [u8])
+    -> (DtlsEndpoint, DtlsEndpoint, Vec<u8>, str)
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let out = dtls_endpoint_send_app(move sender, plaintext)
+    sender = out.endpoint
+    if out.error != "" {
+        return (sender, receiver, [], out.error.clone())
+    }
+    let wire = udp_loopback_exchange(out.flight.clone())?
+    let out = dtls_endpoint_recv_app(move receiver, wire)
+    receiver = out.endpoint
+    (sender, receiver, out.app_data.clone(),
+        out.error.clone())
+}
+
+// One datagram echoed whole over a UDP loopback pair:
+// send, receive, send back, receive. The ICE, TURN and
+// SCTP wire checks ride this so each protocol packet
+// crosses real sockets in both directions.
+pub fn udp_loopback_echo(payload: Vec<u8>) -> Vec<u8>
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let (a_fd, a_port) = udp_bind("127.0.0.1:0")?
+    let (b_fd, b_port) = try {
+        udp_bind("127.0.0.1:0")?
+    } catch {
+        e => {
+            udp_close(move a_fd)
+            fail e
+        },
+    }
+    let outcome = try {
+        udp_send_to(
+            a_fd, "127.0.0.1:${b_port}",
+            payload.clone())?
+        let got = udp_recv_from(
+            b_fd, RELAY_DATAGRAM_BUF)?.0
+        udp_send_to(
+            b_fd, "127.0.0.1:${a_port}", got)?
+        udp_recv_from(a_fd, RELAY_DATAGRAM_BUF)?.0
+    } catch {
+        e => {
+            udp_close(move a_fd)
+            udp_close(move b_fd)
+            fail e
+        },
+    }
+    udp_close(move a_fd)
+    udp_close(move b_fd)
+    outcome
+}

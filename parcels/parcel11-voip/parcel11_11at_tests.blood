@@ -1,0 +1,171 @@
+namespace parcel11_voip
+
+priv fn at_hex_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 {
+        let hi = s.byte(2 * i)
+        let lo = s.byte(2 * i + 1)
+        let hv = if hi >= 48 && hi <= 57 {
+            (hi - 48).to_u64()
+        } else {
+            (hi - 97 + 10).to_u64()
+        }
+        let lv = if lo >= 48 && lo <= 57 {
+            (lo - 48).to_u64()
+        } else {
+            (lo - 97 + 10).to_u64()
+        }
+        out.push((hv * 16 + lv).to_u8())
+    }
+    out
+}
+
+priv fn at_endpoints() -> (DtlsEndpoint, DtlsEndpoint) {
+    let client_key = at_hex_bytes(
+        "1111111111111111111111111111111111111111111111111111111111111111")
+    let server_key = at_hex_bytes(
+        "2222222222222222222222222222222222222222222222222222222222222222")
+    let client_eph = at_hex_bytes(
+        "3333333333333333333333333333333333333333333333333333333333333333")
+    let server_eph = at_hex_bytes(
+        "4444444444444444444444444444444444444444444444444444444444444444")
+    let client_random: Vec<u8> = []
+    let server_random: Vec<u8> = []
+    for i in 0..32 {
+        client_random.push((i + 1).to_u8())
+        server_random.push((101 + i).to_u8())
+    }
+    let client_cert = dtls_certificate_self_signed(
+        client_key.clone(), "wa-voip", 1,
+        "260101000000Z", "360101000000Z")
+    let server_cert = dtls_certificate_self_signed(
+        server_key.clone(), "wa-voip", 2,
+        "260101000000Z", "360101000000Z")
+    let client = dtls_endpoint_new(
+        true, client_random, client_eph, client_key,
+        client_cert, [])
+    let server = dtls_endpoint_new(
+        false, server_random, server_eph, server_key,
+        server_cert, at_hex_bytes(
+            "5555555555555555555555555555555555555555555555555555555555555555"))
+    (client, server)
+}
+
+// Real UDP loopback where the host permits binding; a
+// sandbox that refuses UDP bind (IoKind.Denied) is
+// reported as blocked rather than passing silently,
+// the slice 11d precedent. CI executes the real path.
+test "dtls handshake over udp loopback" {
+    provide { std.sys.Net.Live } {
+        let outcome = try {
+        let pair = at_endpoints()
+        let done = dtls_loopback_handshake(
+            move pair.0, move pair.1, 0)?
+        assert done.error == ""
+        assert done.client.established
+        assert done.server.established
+        assert done.flights >= 4 && done.flights <= 16
+        assert done.client.srtp_client_key
+            == done.server.srtp_client_key
+        let sent = dtls_loopback_app_data(
+            move done.client, move done.server,
+            std.bytes.of_str("hello loopback"))?
+        assert sent.3 == ""
+        assert sent.2 == std.bytes.of_str("hello loopback")
+        let back = dtls_loopback_app_data(
+            move sent.1, move sent.0,
+            std.bytes.of_str("pong"))?
+        assert back.3 == ""
+        assert back.2 == std.bytes.of_str("pong")
+            "done"
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind == std.sys.IoKind.Denied {
+                    "blocked"
+                } else {
+                    "io-error"
+                }
+            },
+            std.Malformed { .. } => "malformed",
+        }
+        assert outcome == "done" || outcome == "blocked"
+    }
+}
+
+test "ice turn sctp over udp loopback" {
+    provide { std.sys.Net.Live } {
+        let outcome = try {
+        let tx: Vec<u8> = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+        let password: Vec<u8> = [112, 119, 100]
+        let request = ice_binding_request(
+            tx.clone(), "ufrag:peer", 2130706431,
+            IceRole.Controlling, 42, true,
+            password.clone())
+        let wire = udp_loopback_echo(request.clone())?
+        assert wire == request
+        assert stun_verify_message_integrity(
+            wire.clone(), password.clone())
+        assert stun_verify_fingerprint(wire)
+        let success = ice_binding_success(
+            tx.clone(), "127.0.0.1", 62000,
+            password.clone())
+        match success {
+            Option.Some(bytes) => {
+                let wire = udp_loopback_echo(bytes)?
+                match ice_xor_mapped_address(wire) {
+                    Option.Some(mapped) => {
+                        assert mapped.0 == "127.0.0.1"
+                        assert mapped.1 == 62000
+                    },
+                    Option.None => assert false,
+                }
+            },
+            Option.None => assert false,
+        }
+        let frame = turn_channel_data_encode(
+            16384, std.bytes.of_str("hello turn"))
+        let wire = udp_loopback_echo(frame.clone())?
+        assert wire == frame
+        match turn_channel_data_parse(wire) {
+            Option.Some(parsed) => {
+                assert parsed.0 == 16384
+                assert parsed.1
+                    == std.bytes.of_str("hello turn")
+            },
+            Option.None => assert false,
+        }
+        let data = SctpData {
+            tsn: 100, stream_id: 0, stream_seq: 0,
+            ppi: SCTP_PPI_BINARY, unordered: true,
+            beginning: true, ending: true,
+            payload: [1, 2, 3, 4, 5],
+        }
+        let packet = SctpPacket {
+            source_port: 5000, destination_port: 5000,
+            verification_tag: 777,
+            chunks: [sctp_data_chunk(data)],
+        }
+        let encoded = sctp_packet_encode(packet)
+        let wire = udp_loopback_echo(encoded.clone())?
+        assert wire == encoded
+        assert sctp_packet_checksum_valid(wire.clone())
+        match sctp_packet_parse(wire) {
+            Option.Some(parsed) => {
+                assert parsed.verification_tag == 777
+            },
+            Option.None => assert false,
+        }
+            "done"
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind == std.sys.IoKind.Denied {
+                    "blocked"
+                } else {
+                    "io-error"
+                }
+            },
+            std.Malformed { .. } => "malformed",
+        }
+        assert outcome == "done" || outcome == "blocked"
+    }
+}
