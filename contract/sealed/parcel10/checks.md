@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w sealed checks
 
-4559 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4565 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4561,3 +4561,9 @@
 - P10-4557 10v.live 1: base key save has delete expired
 - P10-4558 10v.live 2: lid base device scope
 - P10-4559 invariant.10v.cutoff_wrap None: base key cutoff i32 wrap invariant
+- P10-4560 10w.live 0: reader pool reads refuses writes declines
+- P10-4561 10w.live 1: sender key devices and retirement intent
+- P10-4562 10w.live 1: device registry typed lifecycle
+- P10-4563 10w.live 1: sent and pending messages
+- P10-4564 10w.live 1: app tables link preview business directory
+- P10-4565 invariant.10w.devices_json None: devices_json oracle shape invariant

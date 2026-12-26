@@ -3561,3 +3561,9 @@ candidate store operation; they are not retained between
 checkouts, and pkg/bsqlite rejects PRAGMA query_only, so
 write refusal is enforced at the reader API layer. This
 slice does not close parcel 10.
+
+Parcel 10 slice 10w sealed at 6 appended checks
+(P10-4560..P10-4565; parcel 10 total 4565). Reader pool
+and the remaining protocol, message and app tables over
+the migrated schema. Wasa roots, chat labels and down
+migrations stay out.
