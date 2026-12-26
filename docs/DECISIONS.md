@@ -4357,3 +4357,75 @@ decode), device row provisioning and serialization,
 message, notification, call and ib handler bodies, and
 retry machinery itself. This slice does not close
 parcel 10.
+
+## 2026-12-26 Parcel 10 slice 10ad declared: ib handler body and dirty batch
+
+Slice 10ad appends to parcel 10 after the 10ab seal (4728
+checks, P10-001..P10-4728; check numbering taken from the
+latest parcel 10 total at seal time, since slice 10ac was
+claimed in parallel by the wasa and history front),
+against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the `<ib>` handler
+body earlier slices left delegated, plus the dirty-batch
+decision core it spawns and a live loopback proof over
+the slice 10x host pump framing:
+
+- The info-bulletin child vocabulary with unknown
+  fallback, dirty type and bit parsing (invalid timestamp
+  refused, unknown types kept verbatim), and the clean
+  dirty-bits IQ node (namespace, server address, one
+  `clean` child per bit, timestamp only when present;
+  an empty batch sends nothing).
+- The bulletin body as a typed outcome: dirty children
+  missing `type` or with an unusable timestamp are
+  skipped with a warning, the dirty-state event is gated
+  on a registered handler, groups and newsletter bits
+  wait for offline delivery while the rest clean
+  immediately, and both batches spawn after the child
+  loop, immediate first.
+- Edge routing stored only from a non-empty
+  `routing_info` child; offline preview counts as
+  wrapping i32 with absent or unparseable reading zero,
+  the preview event always dispatched and the first
+  offline batch spawned only for a positive total;
+  offline completion with the two-second device-sync
+  flush unless shutdown wins.
+- Client expiration: absent `t` is a withdrawal, a
+  present unusable `t` is ignored and never clears, the
+  sealed decide rule drives command and event, a clear
+  with nothing held is silent, and a clear of another
+  build's record is silent too.
+- Priority-offline-complete is a no-op, thread metadata
+  is ignored, tos and recovery-nonce warn once per
+  client lifetime through a warned bitmask (the nonce
+  value never enters any outcome), unknown children
+  warn and are skipped. The handler always claims the
+  stanza.
+- The dirty-batch decision core: admission on the
+  captured sync scope and shutdown signal after the
+  offline wait, the timed-out waiting split (newsletter
+  cleans now, groups wait for actual completion), groups
+  refresh withholding only groups bits on failure, the
+  bound clean, and the syncd resync owed after the
+  clean with scope rebind, quiet retention when the
+  attempt connection retired, and no work for a terminal
+  client. Host effects run through a typed `IbHost`
+  service with a memory layer; typed dispatch routes
+  `ib` to this body instead of delegating.
+- Live proof: an independent loopback peer exchanges
+  framed clean-dirty IQ and result frames with the
+  candidate over a real socket; a peer that never
+  answers is a failure, never a skip.
+
+Scope, generation, shutdown, handler presence, held
+expiration, version, wall time and batch observations
+are explicit inputs, like earlier slices. Declared out,
+honestly: message, notification and call handler bodies,
+pair IQ and post-authentication orchestration, the
+binary stanza codec (parcel 1) under the live frames,
+real server or account proof, and the app-state resync
+execution itself (parcel 9), whose owed collections and
+retention decision are sealed here. This slice does not
+close parcel 10.
