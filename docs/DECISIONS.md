@@ -4242,3 +4242,12 @@ labels rebuild orchestration and label write-back
 mutations (`features/labels.rs` send path), and
 directory contents. This slice does not close parcel
 9's live-transport gap.
+
+Parcel 9 slice 9f sealed at 16 appended checks
+(P9-577..P9-592; parcel 9 total 592). WASA selection,
+replay/stale rejection, retirement, live refusals, entry
+validation, ordered revisions, manager claim/pending/
+resolve, label extraction, commit, mismatch, custom/all
+views, view states, ordering and JID parsing. Live
+sockets, snapshot recovery transport and label write-back
+stay out.
