@@ -1,0 +1,277 @@
+namespace parcel10_core
+
+// Wasa root apply and hydration in SQLite (slice 10ac):
+// one immediate transaction loads and decodes the root
+// row, runs the shared transition, retires and upserts
+// secret rows, and persists the selection with its
+// history JSON. Rejection writes nothing and hydrates
+// the existing state. Chat label views stay out.
+
+pub const SQLITE_WASA_LOAD_SQL: str =
+    "SELECT root_id, sender_jid, epoch, live_ts, root_history FROM wasa_active_roots WHERE device_id = ? AND bot_jid = ?"
+
+pub const SQLITE_WASA_UPSERT_SQL: str =
+    "INSERT INTO wasa_active_roots (device_id, bot_jid, root_id, sender_jid, epoch, live_ts, root_history) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, bot_jid) DO UPDATE SET root_id = excluded.root_id, sender_jid = excluded.sender_jid, epoch = excluded.epoch, live_ts = excluded.live_ts, root_history = excluded.root_history"
+
+pub const SQLITE_WASA_SECRET_UPSERT_SQL: str =
+    "INSERT INTO msg_secrets (device_id, chat, sender, msg_id, secret, expires_at, message_ts) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (chat, sender, msg_id, device_id) DO UPDATE SET secret = excluded.secret, expires_at = CASE WHEN msg_secrets.expires_at = 0 OR excluded.expires_at = 0 THEN 0 ELSE MAX(msg_secrets.expires_at, excluded.expires_at) END, message_ts = MAX(msg_secrets.message_ts, excluded.message_ts)"
+
+pub const SQLITE_WASA_SECRET_DELETE_SQL: str =
+    "DELETE FROM msg_secrets WHERE device_id = ? AND chat = ? AND sender = ? AND msg_id = ?"
+
+pub const SQLITE_WASA_SECRET_LOAD_SQL: str =
+    "SELECT secret, message_ts FROM msg_secrets WHERE chat = ? AND sender = ? AND msg_id = ? AND device_id = ?"
+
+// The SQLite backend persists wasa roots, unlike the
+// trait default.
+pub fn sqlite_supports_wasa_active_root() -> bool {
+    true
+}
+
+priv fn sqlite_wasa_exec(
+    mut db: bsqlite.Database, sql: str,
+    params: Vec<bsqlite.OwnedVal>)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn sqlite_wasa_query(
+    mut db: bsqlite.Database, sql: str,
+    params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        db.query_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// Decode one root row: bad history JSON fails with the
+// oracle prefix, a partial active pair is inconsistent.
+priv fn sqlite_wasa_decode_row(
+    rows: bsqlite.RowSet) -> Option<WasaRootState>
+    fails { StoreError } {
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    let history = wasa_history_from_json(
+        sqlite_text_cell(rows.cell(0, 4)))?
+    let root_id = sqlite_opt_text_cell(rows.cell(0, 0))
+    let sender_jid = sqlite_opt_text_cell(rows.cell(0, 1))
+    if root_id.is_some() != sender_jid.is_some() {
+        fail StoreError.Serialization(
+            "inconsistent partial active root columns in wasa_active_roots")
+    }
+    let active: Option<WasaSelectedRoot> =
+        match root_id.clone() {
+        Option.Some(id) => Option.Some(WasaSelectedRoot {
+            root_id: id.clone(),
+            sender_jid: match sender_jid.clone() {
+                Option.Some(sender) => sender.clone(),
+                Option.None => "",
+            },
+        }),
+        Option.None => Option.None,
+    }
+    Option.Some(WasaRootState {
+        active: active.clone(),
+        epoch: sqlite_int_cell(rows.cell(0, 2)),
+        live_ts: sqlite_int_cell(rows.cell(0, 3)),
+        history: history.clone(),
+    })
+}
+
+priv fn sqlite_wasa_load_state(
+    mut db: bsqlite.Database, device_id: i64,
+    bot_jid: str) -> Option<WasaRootState>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_wasa_query(
+        mut db, SQLITE_WASA_LOAD_SQL.clone(),
+        [bsqlite.OwnedVal.Int(device_id),
+         bsqlite.OwnedVal.text(bot_jid.clone())])?
+    sqlite_wasa_decode_row(rows.clone())?
+}
+
+// The stored active secret, validated to 32 bytes. No
+// active root or no secret row hydrates with no secret.
+priv fn sqlite_wasa_load_secret(
+    mut db: bsqlite.Database, device_id: i64,
+    bot_jid: str, state: WasaRootState)
+    -> Option<MessageSecret>
+    needs { std.sys.Fs } fails { StoreError } {
+    let active = match state.active.clone() {
+        Option.Some(active) => active.clone(),
+        Option.None => return Option.None,
+    }
+    let rows = sqlite_wasa_query(
+        mut db, SQLITE_WASA_SECRET_LOAD_SQL.clone(),
+        [bsqlite.OwnedVal.text(bot_jid.clone()),
+         bsqlite.OwnedVal.text(active.sender_jid.clone()),
+         bsqlite.OwnedVal.text(active.root_id.clone()),
+         bsqlite.OwnedVal.Int(device_id)])?
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    let bytes = match sqlite_blob_cell(rows.cell(0, 0)) {
+        Option.Some(bytes) => bytes.clone(),
+        Option.None => [],
+    }
+    let secret = try {
+        message_secret_try_from(bytes.clone())?
+    } catch {
+        e => fail StoreError.Serialization(
+            "invalid stored WASA messageSecret: ${e.message()}")
+    }
+    Option.Some(secret.clone())
+}
+
+// Hydrate the persisted state with its active secret.
+// No row reads as none.
+pub fn sqlite_get_wasa_active_root_with_secret(
+    config: SqliteConfig, bot_jid: str)
+    -> Option<WasaHydratedRoot>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    match sqlite_wasa_load_state(
+        mut db, config.device_id, bot_jid.clone())? {
+        Option.Some(state) => {
+            let secret = sqlite_wasa_load_secret(
+                mut db, config.device_id, bot_jid.clone(),
+                state.clone())?
+            Option.Some(WasaHydratedRoot {
+                state: state.clone(),
+                active_secret: secret.clone(),
+            })
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn sqlite_wasa_apply_db(
+    mut db: bsqlite.Database, device_id: i64,
+    bot_jid: str, update: WasaRootUpdate, now: i64)
+    -> WasaApplyResult
+    needs { std.sys.Fs } fails { StoreError } {
+    let existing = sqlite_wasa_load_state(
+        mut db, device_id, bot_jid.clone())?
+    let outcome = wasa_apply_transition(
+        existing.clone(), update.clone())
+    if !outcome.accepted {
+        let state = match existing.clone() {
+            Option.Some(state) => state.clone(),
+            Option.None => wasa_root_state_default(),
+        }
+        let secret = sqlite_wasa_load_secret(
+            mut db, device_id, bot_jid.clone(),
+            state.clone())?
+        return WasaApplyResult {
+            accepted: false,
+            hydrated: WasaHydratedRoot {
+                state: state.clone(),
+                active_secret: secret.clone(),
+            },
+        }
+    }
+    let new_state = match outcome.new_state.clone() {
+        Option.Some(state) => state.clone(),
+        Option.None => wasa_root_state_default(),
+    }
+    for pair in outcome.retire_secrets {
+        sqlite_wasa_exec(
+            mut db, SQLITE_WASA_SECRET_DELETE_SQL.clone(),
+            [bsqlite.OwnedVal.Int(device_id),
+             bsqlite.OwnedVal.text(bot_jid.clone()),
+             bsqlite.OwnedVal.text(pair.0.clone()),
+             bsqlite.OwnedVal.text(pair.1.clone())])?
+    }
+    for triple in outcome.upsert_secrets {
+        let secret: Vec<u8> = []
+        for i in 0..32 {
+            secret.push(triple.2.bytes[i])
+        }
+        sqlite_wasa_exec(
+            mut db, SQLITE_WASA_SECRET_UPSERT_SQL.clone(),
+            [bsqlite.OwnedVal.Int(device_id),
+             bsqlite.OwnedVal.text(bot_jid.clone()),
+             bsqlite.OwnedVal.text(triple.0.clone()),
+             bsqlite.OwnedVal.text(triple.1.clone()),
+             bsqlite.OwnedVal.blob(secret.clone()),
+             bsqlite.OwnedVal.Int(0),
+             bsqlite.OwnedVal.Int(now)])?
+    }
+    let root_id: Option<str> =
+        match new_state.active.clone() {
+        Option.Some(active) =>
+            Option.Some(active.root_id.clone()),
+        Option.None => Option.None,
+    }
+    let sender_jid: Option<str> =
+        match new_state.active.clone() {
+        Option.Some(active) =>
+            Option.Some(active.sender_jid.clone()),
+        Option.None => Option.None,
+    }
+    sqlite_wasa_exec(
+        mut db, SQLITE_WASA_UPSERT_SQL.clone(),
+        [bsqlite.OwnedVal.Int(device_id),
+         bsqlite.OwnedVal.text(bot_jid.clone()),
+         sqlite_opt_text_param(root_id.clone()),
+         sqlite_opt_text_param(sender_jid.clone()),
+         sqlite_opt_int_param(new_state.epoch),
+         sqlite_opt_int_param(new_state.live_ts),
+         bsqlite.OwnedVal.text(wasa_history_to_json(
+             new_state.history.clone()))])?
+    WasaApplyResult {
+        accepted: true,
+        hydrated: WasaHydratedRoot {
+            state: new_state.clone(),
+            active_secret: outcome.active_secret.clone(),
+        },
+    }
+}
+
+// Apply one update atomically: decode, transition,
+// retire, upsert secrets under the bot chat with zero
+// expiry and the caller timestamp, persist the root row.
+// The caller ensures the device row first, like the
+// slice 10z row surface.
+pub fn sqlite_apply_wasa_root_update(
+    config: SqliteConfig, bot_jid: str,
+    update: WasaRootUpdate, now: i64)
+    -> WasaApplyResult
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<WasaApplyResult, StoreError> =
+        try {
+            Result.Ok(sqlite_wasa_apply_db(
+                mut db, config.device_id, bot_jid.clone(),
+                update.clone(), now)?)
+        } catch {
+            e => Result.Err(e)
+        }
+    match outcome {
+        Result.Ok(value) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            value.clone()
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}

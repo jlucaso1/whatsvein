@@ -1,0 +1,738 @@
+namespace parcel10_core
+
+// Wasa root selection state for the store surface
+// (slice 10ac): the persisted selection and ordering
+// state per bot, the shared AppState/live transition the
+// SQLite apply runs, and the history JSON shape stored in
+// wasa_active_roots.root_history. AppState extraction and
+// the cache manager stay with parcel 9; this is the
+// store-side state the backend persists.
+
+pub struct WasaSelectedRoot {
+    pub root_id: str,
+    pub sender_jid: str,
+}
+
+pub enum WasaAppStateProgress {
+    Mutation(u64),
+    Complete,
+}
+
+// Verified collection version plus per-bot progress.
+// Mutation indexes order before Complete at one version.
+pub struct WasaAppStateRevision {
+    pub version: u64,
+    pub progress: WasaAppStateProgress,
+}
+
+pub fn wasa_revision_mutation(
+    version: u64, index: u64) -> WasaAppStateRevision {
+    WasaAppStateRevision {
+        version,
+        progress: WasaAppStateProgress.Mutation(index),
+    }
+}
+
+pub fn wasa_revision_complete(
+    version: u64) -> WasaAppStateRevision {
+    WasaAppStateRevision {
+        version,
+        progress: WasaAppStateProgress.Complete,
+    }
+}
+
+// -1, 0 or 1 as a orders before, equal to, or after b.
+pub fn wasa_revision_cmp(
+    a: WasaAppStateRevision,
+    b: WasaAppStateRevision) -> i64 {
+    if a.version != b.version {
+        return if a.version < b.version { -1 } else { 1 }
+    }
+    match a.progress {
+        WasaAppStateProgress.Mutation(index_a) =>
+            match b.progress {
+                WasaAppStateProgress.Mutation(index_b) =>
+                    if index_a == index_b {
+                        0
+                    } else if index_a < index_b {
+                        -1
+                    } else {
+                        1
+                    },
+                WasaAppStateProgress.Complete => -1,
+            },
+        WasaAppStateProgress.Complete =>
+            match b.progress {
+                WasaAppStateProgress.Mutation(_) => 1,
+                WasaAppStateProgress.Complete => 0,
+            },
+    }
+}
+
+pub fn wasa_revision_eq(
+    a: WasaAppStateRevision,
+    b: WasaAppStateRevision) -> bool {
+    wasa_revision_cmp(a.clone(), b.clone()) == 0
+}
+
+// Retained root ids with their secret-row senders, sorted
+// by id; retired ids sorted, revoked until relisted.
+pub struct WasaRootHistory {
+    pub known: Vec<(str, str)>,
+    pub retired: Vec<str>,
+    pub last_app_state: Option<WasaAppStateRevision>,
+}
+
+pub fn wasa_history_default() -> WasaRootHistory {
+    WasaRootHistory {
+        known: [],
+        retired: [],
+        last_app_state: Option.None,
+    }
+}
+
+pub struct WasaRootState {
+    pub active: Option<WasaSelectedRoot>,
+    pub epoch: Option<i64>,
+    pub live_ts: Option<i64>,
+    pub history: WasaRootHistory,
+}
+
+pub fn wasa_root_state_default() -> WasaRootState {
+    WasaRootState {
+        active: Option.None,
+        epoch: Option.None,
+        live_ts: Option.None,
+        history: wasa_history_default(),
+    }
+}
+
+// One validated entry from an AppState root-secret action.
+pub struct WasaAppStateRootEntry {
+    pub id: str,
+    pub secret: MessageSecret,
+    pub epoch: i64,
+    pub is_active: bool,
+}
+
+pub enum WasaRootUpdate {
+    AppState {
+        revision: WasaAppStateRevision,
+        sender_jid: str,
+        entries: Vec<WasaAppStateRootEntry>,
+    },
+    Live {
+        root_id: str,
+        sender_jid: str,
+        secret: MessageSecret,
+        live_ts: i64,
+    },
+}
+
+pub struct WasaTransitionOutcome {
+    pub accepted: bool,
+    pub new_state: Option<WasaRootState>,
+    pub upsert_secrets: Vec<(str, str, MessageSecret)>,
+    pub retire_secrets: Vec<(str, str)>,
+    pub active_secret: Option<MessageSecret>,
+}
+
+pub struct WasaHydratedRoot {
+    pub state: WasaRootState,
+    pub active_secret: Option<MessageSecret>,
+}
+
+pub struct WasaApplyResult {
+    pub accepted: bool,
+    pub hydrated: WasaHydratedRoot,
+}
+
+priv fn wasa_rejected() -> WasaTransitionOutcome {
+    WasaTransitionOutcome {
+        accepted: false,
+        new_state: Option.None,
+        upsert_secrets: [],
+        retire_secrets: [],
+        active_secret: Option.None,
+    }
+}
+
+priv fn wasa_known_sender(
+    known: Vec<(str, str)>, id: str) -> Option<str> {
+    for entry in known {
+        if entry.0 == id {
+            return Option.Some(entry.1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn wasa_sort_known(
+    known: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out = known.clone()
+    let n = out.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if out[j].0 > out[j + 1].0 {
+                let tmp = out[j].clone()
+                out[j] = out[j + 1].clone()
+                out[j + 1] = tmp.clone()
+            }
+        }
+    }
+    out.clone()
+}
+
+priv fn wasa_sort_retired(
+    retired: Vec<str>) -> Vec<str> {
+    let out = retired.clone()
+    out.sort()
+    let deduped: Vec<str> = []
+    for id in out {
+        if !deduped.contains(id.clone()) {
+            deduped.push(id.clone())
+        }
+    }
+    deduped.clone()
+}
+
+// Single shared transition for AppState sync and live
+// distribution. AppState selects only explicit active
+// entries, rejects empty ids, chooses the first entry on
+// equal epoch, retains inactive listed entries, and
+// retires ids omitted from the previous authoritative
+// list. Epoch and live timestamp order independently.
+pub fn wasa_apply_transition(
+    existing: Option<WasaRootState>,
+    update: WasaRootUpdate) -> WasaTransitionOutcome {
+    match update {
+        WasaRootUpdate.AppState {
+            revision, sender_jid, entries } => {
+            let action_max_epoch: Option<i64> = Option.None
+            for entry in entries {
+                if !entry.id.is_empty() {
+                    action_max_epoch = match action_max_epoch {
+                        Option.Some(current) =>
+                            Option.Some(
+                                if entry.epoch > current {
+                                    entry.epoch
+                                } else {
+                                    current
+                                }),
+                        Option.None =>
+                            Option.Some(entry.epoch),
+                    }
+                }
+            }
+            let replayed = match existing.clone() {
+                Option.Some(state) =>
+                    match state.history.last_app_state {
+                        Option.Some(applied) =>
+                            wasa_revision_cmp(
+                                revision.clone(),
+                                applied.clone()) <= 0,
+                        Option.None => false,
+                    },
+                Option.None => false,
+            }
+            let stale_epoch = match existing.clone() {
+                Option.Some(state) =>
+                    match state.epoch {
+                        Option.Some(current) =>
+                            match action_max_epoch {
+                                Option.Some(incoming) =>
+                                    incoming < current,
+                                Option.None => false,
+                            },
+                        Option.None => false,
+                    },
+                Option.None => false,
+            }
+            if replayed || stale_epoch {
+                return wasa_rejected()
+            }
+            let selected_id: Option<str> = Option.None
+            let selected_epoch: i64 = 0
+            let selected_secret: Option<MessageSecret> =
+                Option.None
+            let upsert_secrets:
+                Vec<(str, str, MessageSecret)> = []
+            let known: Vec<(str, str)> = []
+            let retired: Vec<str> = match existing.clone() {
+                Option.Some(state) =>
+                    state.history.retired.clone(),
+                Option.None => [],
+            }
+            for entry in entries {
+                if entry.id.is_empty()
+                    || wasa_known_sender(
+                        known.clone(), entry.id.clone())
+                        .is_some() {
+                    continue
+                }
+                known.push((entry.id.clone(),
+                    sender_jid.clone()))
+                let kept: Vec<str> = []
+                for id in retired {
+                    if id != entry.id {
+                        kept.push(id.clone())
+                    }
+                }
+                retired = kept.clone()
+                upsert_secrets.push((sender_jid.clone(),
+                    entry.id.clone(),
+                    entry.secret.clone()))
+                if entry.is_active
+                    && (selected_id.is_none()
+                        || entry.epoch > selected_epoch) {
+                    selected_id = Option.Some(
+                        entry.id.clone())
+                    selected_epoch = entry.epoch
+                    selected_secret = Option.Some(
+                        entry.secret.clone())
+                }
+            }
+            let retire_secrets: Vec<(str, str)> = []
+            match existing.clone() {
+                Option.Some(state) => {
+                    for pair in state.history.known {
+                        match wasa_known_sender(
+                            known.clone(), pair.0.clone()) {
+                            Option.None => {
+                                retired.push(pair.0.clone())
+                                retire_secrets.push((
+                                    pair.1.clone(),
+                                    pair.0.clone()))
+                            },
+                            Option.Some(current_sender) => {
+                                if current_sender != pair.1 {
+                                    retire_secrets.push((
+                                        pair.1.clone(),
+                                        pair.0.clone()))
+                                }
+                            },
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+            let next_epoch = match existing.clone() {
+                Option.Some(state) =>
+                    match state.epoch {
+                        Option.Some(current) =>
+                            match action_max_epoch {
+                                Option.Some(incoming) =>
+                                    Option.Some(
+                                        if incoming > current {
+                                            incoming
+                                        } else {
+                                            current
+                                        }),
+                                Option.None =>
+                                    Option.Some(current),
+                            },
+                        Option.None => action_max_epoch,
+                    },
+                Option.None => action_max_epoch,
+            }
+            let active: Option<WasaSelectedRoot> =
+                match selected_id.clone() {
+                Option.Some(id) => Option.Some(
+                    WasaSelectedRoot {
+                        root_id: id.clone(),
+                        sender_jid: sender_jid.clone(),
+                    }),
+                Option.None => Option.None,
+            }
+            let live_ts: Option<i64> =
+                match existing.clone() {
+                Option.Some(state) => state.live_ts,
+                Option.None => Option.None,
+            }
+            WasaTransitionOutcome {
+                accepted: true,
+                new_state: Option.Some(WasaRootState {
+                    active: active.clone(),
+                    epoch: next_epoch,
+                    live_ts,
+                    history: WasaRootHistory {
+                        known: wasa_sort_known(
+                            known.clone()),
+                        retired: wasa_sort_retired(
+                            retired.clone()),
+                        last_app_state: Option.Some(
+                            revision.clone()),
+                    },
+                }),
+                upsert_secrets: upsert_secrets.clone(),
+                retire_secrets: retire_secrets.clone(),
+                active_secret: selected_secret.clone(),
+            }
+        },
+        WasaRootUpdate.Live {
+            root_id, sender_jid, secret, live_ts } => {
+            if root_id.is_empty() {
+                return wasa_rejected()
+            }
+            match existing.clone() {
+                Option.Some(state) => {
+                    match state.live_ts {
+                        Option.Some(current_ts) => {
+                            if live_ts <= current_ts {
+                                return wasa_rejected()
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    if state.history.retired
+                        .contains(root_id.clone()) {
+                        return wasa_rejected()
+                    }
+                    if wasa_known_sender(
+                        state.history.known.clone(),
+                        root_id.clone()).is_some() {
+                        let is_active_root =
+                            match state.active.clone() {
+                                Option.Some(active) =>
+                                    active.root_id
+                                        == root_id,
+                                Option.None => false,
+                            }
+                        if !is_active_root {
+                            return wasa_rejected()
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+            let history = match existing.clone() {
+                Option.Some(state) =>
+                    state.history.clone(),
+                Option.None => wasa_history_default(),
+            }
+            let previous_sender = wasa_known_sender(
+                history.known.clone(), root_id.clone())
+            let known: Vec<(str, str)> = []
+            for pair in history.known {
+                if pair.0 != root_id {
+                    known.push(pair.clone())
+                }
+            }
+            known.push((root_id.clone(),
+                sender_jid.clone()))
+            history.known = wasa_sort_known(known.clone())
+            let retire_secrets: Vec<(str, str)> = []
+            match previous_sender {
+                Option.Some(sender) => {
+                    if sender != sender_jid {
+                        retire_secrets.push((
+                            sender.clone(),
+                            root_id.clone()))
+                    }
+                },
+                Option.None => {},
+            }
+            let epoch: Option<i64> =
+                match existing.clone() {
+                Option.Some(state) => state.epoch,
+                Option.None => Option.None,
+            }
+            WasaTransitionOutcome {
+                accepted: true,
+                new_state: Option.Some(WasaRootState {
+                    active: Option.Some(WasaSelectedRoot {
+                        root_id: root_id.clone(),
+                        sender_jid: sender_jid.clone(),
+                    }),
+                    epoch,
+                    live_ts: Option.Some(live_ts),
+                    history: history.clone(),
+                }),
+                upsert_secrets: [(sender_jid.clone(),
+                    root_id.clone(), secret.clone())],
+                retire_secrets: retire_secrets.clone(),
+                active_secret: Option.Some(secret.clone()),
+            }
+        },
+    }
+}
+
+pub fn wasa_history_eq(
+    a: WasaRootHistory, b: WasaRootHistory) -> bool {
+    if a.known.len() != b.known.len()
+        || a.retired.len() != b.retired.len() {
+        return false
+    }
+    for i in 0..a.known.len() {
+        if a.known[i].0 != b.known[i].0
+            || a.known[i].1 != b.known[i].1 {
+            return false
+        }
+    }
+    for i in 0..a.retired.len() {
+        if a.retired[i] != b.retired[i] {
+            return false
+        }
+    }
+    match a.last_app_state.clone() {
+        Option.Some(revision_a) =>
+            match b.last_app_state.clone() {
+                Option.Some(revision_b) =>
+                    wasa_revision_eq(
+                        revision_a.clone(),
+                        revision_b.clone()),
+                Option.None => false,
+            },
+        Option.None => b.last_app_state.is_none(),
+    }
+}
+
+pub fn wasa_root_state_eq(
+    a: WasaRootState, b: WasaRootState) -> bool {
+    let active_eq = match a.active.clone() {
+        Option.Some(active_a) =>
+            match b.active.clone() {
+                Option.Some(active_b) =>
+                    active_a.root_id == active_b.root_id
+                    && active_a.sender_jid
+                        == active_b.sender_jid,
+                Option.None => false,
+            },
+        Option.None => b.active.is_none(),
+    }
+    active_eq && a.epoch == b.epoch
+        && a.live_ts == b.live_ts
+        && wasa_history_eq(
+            a.history.clone(), b.history.clone())
+}
+
+// --- history JSON ---
+
+// The oracle serde shape: known map and retired set in
+// sorted order, last_app_state omitted when absent,
+// progress as "Complete" or {"Mutation": index}.
+pub fn wasa_history_to_json(
+    history: WasaRootHistory) -> str {
+    let known_entries: Vec<(str, JsonValue)> = []
+    for pair in wasa_sort_known(history.known.clone()) {
+        known_entries.push((pair.0.clone(),
+            JsonValue.String(pair.1.clone())))
+    }
+    let retired_items: Vec<JsonValue> = []
+    for id in wasa_sort_retired(history.retired.clone()) {
+        retired_items.push(JsonValue.String(id.clone()))
+    }
+    let entries: Vec<(str, JsonValue)> = [
+        ("known", JsonValue.Object(known_entries.clone())),
+        ("retired", JsonValue.Array(retired_items.clone())),
+    ]
+    match history.last_app_state.clone() {
+        Option.Some(revision) => {
+            let progress = match revision.progress {
+                WasaAppStateProgress.Mutation(index) =>
+                    JsonValue.Object([("Mutation",
+                        JsonValue.Number("${index}"))]),
+                WasaAppStateProgress.Complete =>
+                    JsonValue.String("Complete"),
+            }
+            entries.push(("last_app_state",
+                JsonValue.Object([
+                    ("version", JsonValue.Number(
+                        "${revision.version}")),
+                    ("progress", progress.clone()),
+                ])))
+        },
+        Option.None => {},
+    }
+    json_render(JsonValue.Object(entries.clone()))
+}
+
+priv fn wasa_history_json_error(
+    reason: str) -> StoreError {
+    StoreError.Serialization(
+        "invalid wasa_active_roots.root_history JSON: ${reason}")
+}
+
+priv fn wasa_revision_from_json(
+    value: JsonValue) -> WasaAppStateRevision
+    fails { StoreError } {
+    let entries = match value.clone() {
+        JsonValue.Object(entries) => entries.clone(),
+        _ => fail wasa_history_json_error(
+            "last_app_state is not an object"),
+    }
+    let version: Option<u64> = Option.None
+    let progress: Option<WasaAppStateProgress> =
+        Option.None
+    for entry in entries {
+        if entry.0 == "version" {
+            if version.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `version`")
+            }
+            version = match json_number_as_u64(
+                entry.1.clone()) {
+                Option.Some(number) =>
+                    Option.Some(number),
+                Option.None => fail wasa_history_json_error(
+                    "version is not an unsigned integer"),
+            }
+        } else if entry.0 == "progress" {
+            if progress.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `progress`")
+            }
+            progress = Option.Some(
+                match entry.1.clone() {
+                    JsonValue.String(name) => {
+                        if name == "Complete" {
+                            WasaAppStateProgress.Complete
+                        } else {
+                            fail wasa_history_json_error(
+                                "unknown progress variant")
+                        }
+                    },
+                    JsonValue.Object(variants) => {
+                        if variants.len() != 1
+                            || variants[0].0 != "Mutation" {
+                            fail wasa_history_json_error(
+                                "unknown progress variant")
+                        }
+                        match json_number_as_u64(
+                            variants[0].1.clone()) {
+                            Option.Some(index) =>
+                                WasaAppStateProgress.Mutation(index),
+                            Option.None =>
+                                fail wasa_history_json_error(
+                                    "Mutation index is not an unsigned integer"),
+                        }
+                    },
+                    _ => fail wasa_history_json_error(
+                        "progress is not a variant"),
+                })
+        }
+    }
+    match version {
+        Option.Some(number) =>
+            match progress.clone() {
+                Option.Some(value) =>
+                    WasaAppStateRevision {
+                        version: number,
+                        progress: value.clone(),
+                    },
+                Option.None => fail wasa_history_json_error(
+                    "missing field `progress`"),
+            },
+        Option.None => fail wasa_history_json_error(
+            "missing field `version`"),
+    }
+}
+
+// Decode the stored history. Strict where serde is:
+// missing known/retired, duplicate struct fields, wrong
+// value types and malformed JSON fail; unknown fields
+// are ignored, duplicate map keys keep the last value,
+// and retired duplicates collapse.
+pub fn wasa_history_from_json(text: str)
+    -> WasaRootHistory fails { StoreError } {
+    let value = try {
+        json_parse(std.bytes.of_str(text.clone()))?
+    } catch {
+        _ => fail wasa_history_json_error("malformed JSON")
+    }
+    let entries = match value.clone() {
+        JsonValue.Object(entries) => entries.clone(),
+        _ => fail wasa_history_json_error(
+            "history is not an object"),
+    }
+    let known: Option<Vec<(str, str)>> = Option.None
+    let retired: Option<Vec<str>> = Option.None
+    let last_app_state: Option<WasaAppStateRevision> =
+        Option.None
+    let seen_last = false
+    for entry in entries {
+        if entry.0 == "known" {
+            if known.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `known`")
+            }
+            let pairs = match entry.1.clone() {
+                JsonValue.Object(pairs) => pairs.clone(),
+                _ => fail wasa_history_json_error(
+                    "known is not an object"),
+            }
+            let collected: Vec<(str, str)> = []
+            for pair in pairs {
+                let sender = match json_as_str(
+                    pair.1.clone()) {
+                    Option.Some(sender) => sender.clone(),
+                    Option.None =>
+                        fail wasa_history_json_error(
+                            "known value is not a string"),
+                }
+                let kept: Vec<(str, str)> = []
+                for existing in collected {
+                    if existing.0 != pair.0 {
+                        kept.push(existing.clone())
+                    }
+                }
+                kept.push((pair.0.clone(), sender.clone()))
+                collected = kept.clone()
+            }
+            known = Option.Some(wasa_sort_known(
+                collected.clone()))
+        } else if entry.0 == "retired" {
+            if retired.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `retired`")
+            }
+            let items = match entry.1.clone() {
+                JsonValue.Array(items) => items.clone(),
+                _ => fail wasa_history_json_error(
+                    "retired is not an array"),
+            }
+            let collected: Vec<str> = []
+            for item in items {
+                match json_as_str(item.clone()) {
+                    Option.Some(id) =>
+                        collected.push(id.clone()),
+                    Option.None =>
+                        fail wasa_history_json_error(
+                            "retired entry is not a string"),
+                }
+            }
+            retired = Option.Some(wasa_sort_retired(
+                collected.clone()))
+        } else if entry.0 == "last_app_state" {
+            if seen_last {
+                fail wasa_history_json_error(
+                    "duplicate field `last_app_state`")
+            }
+            seen_last = true
+            match entry.1.clone() {
+                JsonValue.Null => {},
+                _ => {
+                    last_app_state = Option.Some(
+                        wasa_revision_from_json(
+                            entry.1.clone())?)
+                },
+            }
+        }
+    }
+    match known.clone() {
+        Option.Some(known_value) =>
+            match retired.clone() {
+                Option.Some(retired_value) =>
+                    WasaRootHistory {
+                        known: known_value.clone(),
+                        retired: retired_value.clone(),
+                        last_app_state:
+                            last_app_state.clone(),
+                    },
+                Option.None => fail wasa_history_json_error(
+                    "missing field `retired`"),
+            },
+        Option.None => fail wasa_history_json_error(
+            "missing field `known`"),
+    }
+}
