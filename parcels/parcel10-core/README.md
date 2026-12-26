@@ -253,3 +253,8 @@ request order, put, delete, all jids, delete-expired,
 store-received guard and touch-sender advance-only in
 `sqlite_tc.blood`. Down migrations and a real reader
 pool stay out.
+
+Slice 10u adds msg secrets in SQLite: batch put with
+conflict merge, get stored and delete-expired in
+`sqlite_msg_secret.blood`. Down migrations and a real
+reader pool stay out.

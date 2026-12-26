@@ -408,3 +408,14 @@ ordered by jid where the oracle leaves order unspecified.
 Slice 10t out, declared: down migrations, real reader
 pool, remaining store tables, live socket reuse and
 client orchestration tasks.
+
+## Slice 10u covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: msg_secrets batch put with stored count and conflict merge (secret replaces, zero expiry forever, later deadline wins, message_ts advance-only), get stored with message_ts 0 as absent, delete-expired with count, device-scoped. |
+Slice 10u divergences: duplicate keys in one batch apply
+in order per row where the oracle writes one multi-row
+statement per chunk; same merged result.
+Slice 10u out, declared: down migrations, real reader
+pool, remaining store tables, live socket reuse and
+client orchestration tasks.
