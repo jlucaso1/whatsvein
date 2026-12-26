@@ -2,12 +2,14 @@ namespace parcel10_core
 
 // Typed stanza dispatch: every tag routes to exactly one
 // handler kind, self-contained bodies run here and their
-// events go through the sink effect, subsystem bodies
-// (message, notification, call, ib, ack, receipt) return
-// a typed delegation, and unmodeled tags stay unhandled
-// with the nack gate evaluated. The deferred-ack
-// cancellation flag passes through untouched: none of
-// these bodies cancels it.
+// events go through the sink effect, the ib body runs
+// here and its typed outcome rides the dispatch outcome
+// for the host to apply, subsystem bodies (message,
+// notification, call, ack, receipt) return a typed
+// delegation, and unmodeled tags stay unhandled with the
+// nack gate evaluated. The deferred-ack cancellation
+// flag passes through untouched: none of these bodies
+// cancels it.
 
 pub service StanzaEventSink {
     fn dispatch(summary: str);
@@ -44,6 +46,7 @@ pub struct StanzaDispatchInputs {
     pub claimed_generation: Option<u64>,
     pub local_secs: i64,
     pub cancelled_ack: bool,
+    pub ib: IbInputs,
 }
 
 pub fn stanza_dispatch_inputs_default()
@@ -57,6 +60,7 @@ pub fn stanza_dispatch_inputs_default()
         claimed_generation: Option.None,
         local_secs: 0,
         cancelled_ack: false,
+        ib: ib_inputs_default(),
     }
 }
 
@@ -67,6 +71,7 @@ pub struct StanzaDispatchOutcome {
     pub event: Option<str>,
     pub summary: str,
     pub nack: bool,
+    pub ib: Option<IbOutcome>,
 }
 
 priv fn dispatch_outcome(
@@ -80,6 +85,7 @@ priv fn dispatch_outcome(
         event: event.clone(),
         summary: summary.clone(),
         nack: false,
+        ib: Option.None,
     }
 }
 
@@ -102,6 +108,7 @@ pub fn stanza_dispatch(
                 event: Option.None,
                 summary: "Unhandled:${node.tag}",
                 nack: nack_unrecognized(has_id, has_from),
+                ib: Option.None,
             }
         },
     }
@@ -209,6 +216,27 @@ pub fn stanza_dispatch(
             dispatch_outcome(
                 handler, true, inputs.cancelled_ack,
                 event, summary)
+        },
+        HandlerKind.InfoBanner => {
+            let outcome = handle_ib_stanza(
+                node.clone(), inputs.ib.clone())
+            let summary = "Ib:${outcome.summary()}"
+            let event: Option<str> =
+                if outcome.actions.is_empty() {
+                    Option.None
+                } else {
+                    Option.Some(summary.clone())
+                }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            let dispatched = dispatch_outcome(
+                handler, outcome.handled,
+                inputs.cancelled_ack, event, summary)
+            dispatched.ib = Option.Some(outcome.clone())
+            dispatched
         },
         _ => {
             let summary = "Delegated:${kind.code()}"

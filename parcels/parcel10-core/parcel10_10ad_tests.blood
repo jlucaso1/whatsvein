@@ -1,0 +1,383 @@
+namespace parcel10_core
+
+priv fn p10ad_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+priv fn p10ad_child(
+    tag: str, attrs: Vec<StanzaAttr>) -> StanzaNode {
+    stanza_empty_node(tag.clone(), attrs.clone())
+}
+
+priv fn p10ad_ib(children: Vec<StanzaNode>) -> StanzaNode {
+    stanza_node("ib", [], children.clone())
+}
+
+test "bulletin vocabulary falls back to unknown" {
+    assert info_bulletin_type_parse("dirty")
+        == InfoBulletinType.Dirty
+    assert info_bulletin_type_parse("edge_routing").wire()
+        == "edge_routing"
+    assert info_bulletin_type_parse("future_kind")
+        == InfoBulletinType.Unknown
+    assert InfoBulletinType.Unknown.wire() == "unknown"
+    assert info_bulletin_type_parse("unknown")
+        == InfoBulletinType.Unknown
+}
+
+test "dirty bits parse and clean node builds" {
+    let bit = dirty_bit_from_raw(
+        "groups", Option.Some("1234567890"))?
+    assert bit.code() == "groups@1234567890"
+    assert bit.dirty_type.waits_for_offline()
+    let other = dirty_bit_from_raw("future", Option.None)?
+    assert other.code() == "future@-"
+    assert !other.dirty_type.waits_for_offline()
+    let refused = try {
+        let _bit = dirty_bit_from_raw(
+            "account_sync", Option.Some("not_a_number"))?
+        "ok"
+    } catch {
+        e => e.message()
+    }
+    assert refused
+        == "invalid timestamp 'not_a_number': invalid digit found in string"
+    assert clean_dirty_bits_node([], "1").is_none()
+    let node = match clean_dirty_bits_node([bit], "42") {
+        Option.Some(found) => found,
+        Option.None => stanza_empty_node("none", []),
+    }
+    assert stanza_render(node)
+        == "<iq id=\"42\" xmlns=\"urn:xmpp:whatsapp:dirty\" type=\"set\" to=\"s.whatsapp.net\"><clean type=\"groups\" timestamp=\"1234567890\"/></iq>"
+}
+
+test "bulletin dirty children split by barrier" {
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("dirty", [
+            p10ad_attr("type", "groups"),
+            p10ad_attr("timestamp", "7"),
+        ]),
+        p10ad_child("dirty", [
+            p10ad_attr("type", "account_sync"),
+        ]),
+        p10ad_child("dirty", []),
+        p10ad_child("dirty", [
+            p10ad_attr("type", "syncd_app_state"),
+            p10ad_attr("timestamp", "bad"),
+        ]),
+        p10ad_child("dirty", [
+            p10ad_attr("type", "newsletter_metadata"),
+        ]),
+    ]), ib_inputs_default())
+    assert outcome.handled
+    assert outcome.summary()
+        == "DirtyState:groups@7;DirtyState:account_sync@-;Warn:Dirty notification missing 'type' attribute;Warn:Invalid dirty notification: invalid timestamp 'bad': invalid digit found in string;DirtyState:newsletter_metadata@-;SpawnDirtyBatch:wait=false:[account_sync@-];SpawnDirtyBatch:wait=true:[groups@7,newsletter_metadata@-]"
+    let quiet = ib_inputs_default()
+    quiet.has_dirty_handler = false
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("dirty", [
+            p10ad_attr("type", "account_sync"),
+        ]),
+    ]), quiet)
+    assert outcome.summary()
+        == "SpawnDirtyBatch:wait=false:[account_sync@-]"
+}
+
+test "bulletin offline preview wraps and gates spawn" {
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("offline_preview", [
+            p10ad_attr("count", "4294967297"),
+            p10ad_attr("message", "2147483648"),
+            p10ad_attr("notification", "bad"),
+        ]),
+        p10ad_child("offline", [
+            p10ad_attr("count", "5"),
+        ]),
+    ]), ib_inputs_default())
+    assert outcome.summary()
+        == "OfflinePreview:total=1,appdata=0,message=-2147483648,notification=0,receipt=0,call=0,status=0;SpawnFirstOfflineBatch:1;OfflineComplete:5;ScheduleDeviceSyncFlush:2000"
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("offline_preview", [
+            p10ad_attr("count", "0"),
+        ]),
+    ]), ib_inputs_default())
+    assert outcome.summary()
+        == "OfflinePreview:total=0,appdata=0,message=0,notification=0,receipt=0,call=0,status=0"
+    assert ib_device_sync_flush_due(true, false)
+    assert !ib_device_sync_flush_due(true, true)
+    assert !ib_device_sync_flush_due(false, false)
+}
+
+test "bulletin edge routing and warn once" {
+    let routing = stanza_node("edge_routing", [], [
+        stanza_bytes_node("routing_info", [], [1, 2, 3]),
+    ])
+    let empty = stanza_node("edge_routing", [], [
+        stanza_bytes_node("routing_info", [], []),
+    ])
+    let outcome = handle_ib_stanza(p10ad_ib([
+        routing, empty,
+        p10ad_child("tos", []),
+        p10ad_child("tos", []),
+        p10ad_child("recovery_nonce", [
+            p10ad_attr("nonce", "secret-value"),
+        ]),
+        p10ad_child("priority_offline_complete", []),
+        p10ad_child("thread_metadata", []),
+        p10ad_child("future_kind", []),
+    ]), ib_inputs_default())
+    assert outcome.warned == 3
+    assert !outcome.summary().contains("secret-value")
+    assert outcome.summary().starts_with(
+        "StoreEdgeRouting:3;Warn:Known ib child <tos>")
+    let again = ib_inputs_default()
+    again.warned = outcome.warned
+    let outcome = handle_ib_stanza(
+        p10ad_ib([p10ad_child("tos", [])]), again)
+    assert outcome.summary().starts_with("Debug:Known ib")
+}
+
+test "bulletin client expiration rules" {
+    let inputs = ib_inputs_default()
+    inputs.now_secs = 1000
+    inputs.version = app_version(2, 3000, 1)
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("client_expiration", [
+            p10ad_attr("t", "999999999"),
+        ]),
+    ]), inputs.clone())
+    assert outcome.summary()
+        == "SetClientExpiration:999999999@2.3000.1;ClientExpirationChanged:999999999@2.3000.1:withdrawn=false"
+    // Unusable t never clears a held deadline.
+    inputs.held_expiration = Option.Some(
+        ServerClientExpiration {
+            expires_at: 999999999,
+            version: app_version(2, 3000, 1),
+        })
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("client_expiration", [
+            p10ad_attr("t", "-5"),
+        ]),
+    ]), inputs.clone())
+    assert outcome.summary().starts_with("Warn:")
+    // Absent t withdraws an applied deadline with event.
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("client_expiration", []),
+    ]), inputs.clone())
+    assert outcome.summary()
+        == "SetClientExpiration:none;ClientExpirationChanged:none@2.3000.1:withdrawn=true"
+    // Another build's record clears silently.
+    inputs.held_expiration = Option.Some(
+        ServerClientExpiration {
+            expires_at: 999999999,
+            version: app_version(2, 3000, 2),
+        })
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("client_expiration", []),
+    ]), inputs.clone())
+    assert outcome.summary() == "SetClientExpiration:none"
+    // Nothing held, nothing happens.
+    inputs.held_expiration = Option.None
+    let outcome = handle_ib_stanza(p10ad_ib([
+        p10ad_child("client_expiration", []),
+    ]), inputs)
+    assert outcome.summary() == "none"
+}
+
+test "dirty batch admission and refresh withholding" {
+    let bits: Vec<DirtyBit> = [
+        dirty_bit_new(DirtyType.Groups),
+        dirty_bit_new(DirtyType.NewsletterMetadata),
+    ]
+    let outcome = dirty_batch_decide(
+        dirty_batch_inputs_default(bits.clone(), true))
+    assert outcome.summary()
+        == "stage=Cleaned;newsletter=[]:warned=false;final=[groups@-,newsletter_metadata@-]:warned=false;withheld=false;resync=NoResync"
+    let inputs = dirty_batch_inputs_default(bits.clone(), true)
+    inputs.groups_refresh_ok = false
+    let outcome = dirty_batch_decide(inputs)
+    assert outcome.withheld_groups
+    assert dirty_bits_code(outcome.final_clean_bits)
+        == "newsletter_metadata@-"
+    let inputs = dirty_batch_inputs_default(bits.clone(), true)
+    inputs.shutting_down = true
+    assert dirty_batch_decide(inputs).stage
+        == "StopShuttingDown"
+    let inputs = dirty_batch_inputs_default(bits, true)
+    inputs.generation = 9
+    assert dirty_batch_decide(inputs).stage
+        == "StopScopeLost:Retired"
+}
+
+test "dirty batch timed out wait splits newsletter" {
+    let bits: Vec<DirtyBit> = [
+        dirty_bit_new(DirtyType.Groups),
+        dirty_bit_new(DirtyType.NewsletterMetadata),
+        dirty_bit_new(DirtyType.SyncdAppState),
+    ]
+    let inputs = dirty_batch_inputs_default(bits.clone(), true)
+    inputs.offline_completed = false
+    let outcome = dirty_batch_decide(inputs)
+    assert dirty_bits_code(outcome.newsletter_clean_bits)
+        == "newsletter_metadata@-,syncd_app_state@-"
+    assert dirty_bits_code(outcome.final_clean_bits)
+        == "groups@-"
+    assert outcome.resync.code() == "Attempt:0"
+    let inputs = dirty_batch_inputs_default(bits, true)
+    inputs.offline_completed = false
+    inputs.completion_wait_ok = false
+    let outcome = dirty_batch_decide(inputs)
+    assert outcome.stage == "StopCompletionWait"
+    assert dirty_bits_code(outcome.newsletter_clean_bits)
+        == "newsletter_metadata@-,syncd_app_state@-"
+}
+
+test "dirty resync retention decisions" {
+    let scope = SyncScope {
+        generation: 3, deadline_ms: Option.None,
+    }
+    assert dirty_resync_decision(
+        true, scope.clone(), 4, true, false, false).code()
+        == "RetainQuietly:4"
+    assert dirty_resync_decision(
+        true, scope.clone(), 4, true, false, true).code()
+        == "TerminalSkip"
+    assert dirty_resync_decision(
+        false, scope.clone(), 4, false, false, false).code()
+        == "NoResync"
+    assert dirty_resync_settlement(
+        scope.clone(), 4, false, false).code()
+        == "RetainQuietly:4"
+    assert dirty_resync_settlement(
+        scope, 3, false, false).code() == "Report:3"
+    assert dirty_resync_collections().len() == 5
+}
+
+test "ib dispatch and host effect apply" {
+    let sink = stanza_event_sink_memory()
+    defer std.sync.Shared.release_mutex(move sink)
+    let host = ib_host_memory()
+    defer std.sync.Shared.release_mutex(move host)
+    provide {
+        StanzaEventSink.Memory(sink.share()),
+        IbHost.Memory(host.share()),
+    } {
+        let outcome = stanza_dispatch(p10ad_ib([
+            p10ad_child("dirty", [
+                p10ad_attr("type", "account_sync"),
+            ]),
+        ]), stanza_dispatch_inputs_default())
+        assert outcome.handled
+        assert outcome.handler
+            == Option.Some(HandlerKind.InfoBanner)
+        assert outcome.summary.starts_with("Ib:DirtyState:")
+        match outcome.ib.clone() {
+            Option.Some(ib) => ib_apply_outcome(ib),
+            Option.None => assert false,
+        }
+    }
+    assert ib_host_summaries(host) == [
+        "DirtyState:account_sync@-",
+        "SpawnDirtyBatch:wait=false:[account_sync@-]",
+    ]
+    assert stanza_event_sink_calls(sink).len() == 1
+}
+
+priv fn p10ad_clean_peer(
+    channel: std.sync.Channel<str>,
+) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let incoming = std.bytes.Bytes.new()
+    let seen: Vec<u8> = []
+    let frame_len: u64 = 0
+    while frame_len == 0 || seen.len() < 3 + frame_len {
+        incoming.clear()
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {
+            break
+        }
+        for byte in incoming.view_of() {
+            seen.push(byte)
+        }
+        if seen.len() >= 3 {
+            frame_len = (seen[0].to_u64() << 16)
+                | (seen[1].to_u64() << 8)
+                | seen[2].to_u64()
+        }
+    }
+    let reply = try {
+        host_frame_encode(bytes_of_str(
+            "<iq id=\"clean-1\" type=\"result\"/>"))?
+    } catch {
+        _ => []
+    }
+    std.sys.Net.send(conn, reply)?
+    if seen.len() > 3 {
+        std.text.from_utf8_slice(
+            seen.slice(3, seen.len())) ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn p10ad_clean_client(
+    channel: std.sync.Channel<str>,
+) -> IbCleanLiveReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+} fails { HostError, std.sync.ChannelClosed } {
+    let port = std.sync.Channel.recv(channel)?
+    let addr = try {
+        std.sys.SocketAddr.parse_ip(
+            "127.0.0.1",
+            (std.num.parse_u64(port) ?? 0).to_u16())?
+    } catch {
+        e => fail HostError.Transport("addr: ${e}")
+    }
+    let fd = try {
+        std.sys.Net.connect(addr, Option.None)?
+    } catch {
+        e => fail HostError.Transport("connect: ${e}")
+    }
+    let bits: Vec<DirtyBit> = [
+        dirty_bit_with_timestamp(DirtyType.Groups, 7),
+        dirty_bit_new(DirtyType.SyncdAppState),
+    ]
+    let (open, report) = ib_clean_live(
+        move fd, bits, "clean-1", 10000)?
+    std.sys.Net.close_quiet(move open)
+    report
+}
+
+test "live framed clean exchange over loopback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = scope {
+            all {
+                p10ad_clean_peer(channel)?,
+                p10ad_clean_client(channel)?,
+            }
+        }
+        assert outcome.0.contains(
+            "xmlns=\"urn:xmpp:whatsapp:dirty\"")
+        assert outcome.0.contains(
+            "<clean type=\"groups\" timestamp=\"7\"/>")
+        assert outcome.0.contains(
+            "<clean type=\"syncd_app_state\"/>")
+        assert outcome.1.accepted
+        assert outcome.1.reply
+            == "<iq id=\"clean-1\" type=\"result\"/>"
+    }
+}

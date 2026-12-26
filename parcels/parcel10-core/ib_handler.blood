@@ -1,0 +1,631 @@
+namespace parcel10_core
+
+// The `<ib>` info-bulletin handler body and the dirty
+// batch it spawns. The body is a typed outcome: every
+// observable effect is an `IbAction` the host applies
+// through the `IbHost` service, in child order, with the
+// dirty batches spawned after the loop. Scope, shutdown,
+// handler presence, held expiration, version and wall
+// time are explicit inputs.
+
+pub const DIRTY_NAMESPACE: str = "urn:xmpp:whatsapp:dirty"
+pub const IB_OFFLINE_FLUSH_DELAY_MS: u64 = 2000
+pub const IB_WARNED_TOS: u64 = 1
+pub const IB_WARNED_RECOVERY_NONCE: u64 = 2
+
+// --- Bulletin vocabulary ---
+
+@derive(Copy, Eq)
+pub enum InfoBulletinType {
+    Dirty,
+    EdgeRouting,
+    Offline,
+    OfflinePreview,
+    Tos,
+    ThreadMetadata,
+    ClientExpiration,
+    PriorityOfflineComplete,
+    RecoveryNonce,
+    Unknown,
+}
+
+pub fn InfoBulletinType.wire(kind: InfoBulletinType) -> str {
+    match kind {
+        InfoBulletinType.Dirty => "dirty",
+        InfoBulletinType.EdgeRouting => "edge_routing",
+        InfoBulletinType.Offline => "offline",
+        InfoBulletinType.OfflinePreview => "offline_preview",
+        InfoBulletinType.Tos => "tos",
+        InfoBulletinType.ThreadMetadata => "thread_metadata",
+        InfoBulletinType.ClientExpiration =>
+            "client_expiration",
+        InfoBulletinType.PriorityOfflineComplete =>
+            "priority_offline_complete",
+        InfoBulletinType.RecoveryNonce => "recovery_nonce",
+        InfoBulletinType.Unknown => "unknown",
+    }
+}
+
+pub fn InfoBulletinType.code(kind: InfoBulletinType) -> str {
+    match kind {
+        InfoBulletinType.Dirty => "Dirty",
+        InfoBulletinType.EdgeRouting => "EdgeRouting",
+        InfoBulletinType.Offline => "Offline",
+        InfoBulletinType.OfflinePreview => "OfflinePreview",
+        InfoBulletinType.Tos => "Tos",
+        InfoBulletinType.ThreadMetadata => "ThreadMetadata",
+        InfoBulletinType.ClientExpiration =>
+            "ClientExpiration",
+        InfoBulletinType.PriorityOfflineComplete =>
+            "PriorityOfflineComplete",
+        InfoBulletinType.RecoveryNonce => "RecoveryNonce",
+        InfoBulletinType.Unknown => "Unknown",
+    }
+}
+
+// Open vocabulary: an unlisted child is unknown, logged
+// and skipped, never a parse failure.
+pub fn info_bulletin_type_parse(tag: str)
+    -> InfoBulletinType {
+    match tag {
+        "dirty" => InfoBulletinType.Dirty,
+        "edge_routing" => InfoBulletinType.EdgeRouting,
+        "offline" => InfoBulletinType.Offline,
+        "offline_preview" => InfoBulletinType.OfflinePreview,
+        "tos" => InfoBulletinType.Tos,
+        "thread_metadata" => InfoBulletinType.ThreadMetadata,
+        "client_expiration" =>
+            InfoBulletinType.ClientExpiration,
+        "priority_offline_complete" =>
+            InfoBulletinType.PriorityOfflineComplete,
+        "recovery_nonce" => InfoBulletinType.RecoveryNonce,
+        _ => InfoBulletinType.Unknown,
+    }
+}
+
+// --- Dirty bits ---
+
+pub enum DirtyType {
+    AccountSync,
+    Groups,
+    SyncdAppState,
+    NewsletterMetadata,
+    Other(str),
+}
+
+pub fn DirtyType.wire(kind: DirtyType) -> str {
+    match kind {
+        DirtyType.AccountSync => "account_sync",
+        DirtyType.Groups => "groups",
+        DirtyType.SyncdAppState => "syncd_app_state",
+        DirtyType.NewsletterMetadata =>
+            "newsletter_metadata",
+        DirtyType.Other(value) => value.clone(),
+    }
+}
+
+pub fn DirtyType.code(kind: DirtyType) -> str {
+    match kind {
+        DirtyType.AccountSync => "AccountSync",
+        DirtyType.Groups => "Groups",
+        DirtyType.SyncdAppState => "SyncdAppState",
+        DirtyType.NewsletterMetadata => "NewsletterMetadata",
+        DirtyType.Other(value) => "Other:${value}",
+    }
+}
+
+pub fn dirty_type_from_wire(value: str) -> DirtyType {
+    match value {
+        "account_sync" => DirtyType.AccountSync,
+        "groups" => DirtyType.Groups,
+        "syncd_app_state" => DirtyType.SyncdAppState,
+        "newsletter_metadata" =>
+            DirtyType.NewsletterMetadata,
+        _ => DirtyType.Other(value.clone()),
+    }
+}
+
+// Groups and newsletter markers clean only after offline
+// delivery ends; every other bit cleans immediately.
+pub fn DirtyType.waits_for_offline(kind: DirtyType) -> bool {
+    match kind {
+        DirtyType.Groups => true,
+        DirtyType.NewsletterMetadata => true,
+        _ => false,
+    }
+}
+
+pub enum DirtyBitParseError {
+    InvalidTimestamp { value: str, kind: str },
+}
+
+pub fn DirtyBitParseError.code(
+    error: DirtyBitParseError) -> str {
+    match error {
+        DirtyBitParseError.InvalidTimestamp {
+            value: _, kind: _,
+        } => "InvalidTimestamp",
+    }
+}
+
+pub fn DirtyBitParseError.message(
+    error: DirtyBitParseError) -> str {
+    match error {
+        DirtyBitParseError.InvalidTimestamp { value, kind } =>
+            "invalid timestamp '${value}': ${kind}",
+    }
+}
+
+pub struct DirtyBit {
+    pub dirty_type: DirtyType,
+    pub timestamp: Option<u64>,
+}
+
+pub fn DirtyBit.code(bit: DirtyBit) -> str {
+    match bit.timestamp {
+        Option.Some(ts) => "${bit.dirty_type.wire()}@${ts}",
+        Option.None => "${bit.dirty_type.wire()}@-",
+    }
+}
+
+pub fn dirty_bit_new(kind: DirtyType) -> DirtyBit {
+    DirtyBit { dirty_type: kind.clone(), timestamp: Option.None }
+}
+
+pub fn dirty_bit_with_timestamp(
+    kind: DirtyType, ts: u64) -> DirtyBit {
+    DirtyBit {
+        dirty_type: kind.clone(),
+        timestamp: Option.Some(ts),
+    }
+}
+
+priv fn dirty_timestamp_parse(value: str) -> u64
+    fails { DirtyBitParseError } {
+    if value.is_empty() {
+        fail DirtyBitParseError.InvalidTimestamp {
+            value: value.clone(),
+            kind: "cannot parse integer from empty string",
+        }
+    }
+    let start: u64 = 0
+    if value.byte(0) == 43 {
+        start = 1
+        if start >= value.len() {
+            fail DirtyBitParseError.InvalidTimestamp {
+                value: value.clone(),
+                kind: "invalid digit found in string",
+            }
+        }
+    }
+    let acc: u64 = 0
+    for i in start..value.len() {
+        let c = value.byte(i)
+        if c < 48 || c > 57 {
+            fail DirtyBitParseError.InvalidTimestamp {
+                value: value.clone(),
+                kind: "invalid digit found in string",
+            }
+        }
+        let digit = (c - 48).to_u64()
+        if acc > (18446744073709551615 - digit) / 10 {
+            fail DirtyBitParseError.InvalidTimestamp {
+                value: value.clone(),
+                kind: "number too large to fit in target type",
+            }
+        }
+        acc = acc * 10 + digit
+    }
+    acc
+}
+
+pub fn dirty_bit_from_raw(
+    type_wire: str, timestamp: Option<str>) -> DirtyBit
+    fails { DirtyBitParseError } {
+    let ts: Option<u64> = match timestamp {
+        Option.Some(value) =>
+            Option.Some(dirty_timestamp_parse(value.clone())?),
+        Option.None => Option.None,
+    }
+    DirtyBit {
+        dirty_type: dirty_type_from_wire(type_wire.clone()),
+        timestamp: ts,
+    }
+}
+
+pub fn dirty_bits_code(bits: Vec<DirtyBit>) -> str {
+    let out = ""
+    for i in 0..bits.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(bits[i].clone().code())
+    }
+    out
+}
+
+// One grouped clean IQ for the whole list; an empty batch
+// sends nothing at all.
+pub fn clean_dirty_bits_node(
+    bits: Vec<DirtyBit>, id: str) -> Option<StanzaNode> {
+    if bits.is_empty() {
+        return Option.None
+    }
+    let children: Vec<StanzaNode> = []
+    for bit in bits {
+        let attrs: Vec<StanzaAttr> = [StanzaAttr {
+            key: "type", value: bit.dirty_type.wire(),
+        }]
+        match bit.timestamp {
+            Option.Some(ts) => attrs.push(StanzaAttr {
+                key: "timestamp", value: "${ts}",
+            }),
+            Option.None => {},
+        }
+        children.push(stanza_empty_node("clean", attrs))
+    }
+    Option.Some(stanza_node("iq", [
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr {
+            key: "xmlns", value: DIRTY_NAMESPACE,
+        },
+        StanzaAttr { key: "type", value: "set" },
+        StanzaAttr { key: "to", value: "s.whatsapp.net" },
+    ], children))
+}
+
+// --- Bulletin body ---
+
+pub struct OfflinePreview {
+    pub total: i64,
+    pub app_data_changes: i64,
+    pub messages: i64,
+    pub notifications: i64,
+    pub receipts: i64,
+    pub calls: i64,
+    pub statuses: i64,
+}
+
+pub fn OfflinePreview.code(preview: OfflinePreview) -> str {
+    "total=${preview.total},appdata=${preview.app_data_changes},message=${preview.messages},notification=${preview.notifications},receipt=${preview.receipts},call=${preview.calls},status=${preview.statuses}"
+}
+
+// Counts read as u64 and narrow wrapping to i32; absent
+// or unparseable reads zero.
+priv fn ib_count_i32(node: StanzaNode, key: str) -> i64 {
+    let value = match stanza_u64_attr(node.clone(), key.clone()) {
+        Option.Some(found) => found,
+        Option.None => 0,
+    }
+    let low = value % 4294967296
+    if low >= 2147483648 {
+        low.to_i64() - 4294967296
+    } else {
+        low.to_i64()
+    }
+}
+
+pub enum IbAction {
+    DirtyState(DirtyBit),
+    StoreEdgeRouting(Vec<u8>),
+    OfflinePreview(OfflinePreview),
+    SpawnFirstOfflineBatch(u64),
+    OfflineComplete(i64),
+    ScheduleDeviceSyncFlush(u64),
+    SetClientExpiration(Option<ServerClientExpiration>),
+    ClientExpirationChanged {
+        expires_at: Option<i64>,
+        version: AppVersion,
+        withdrawn: bool,
+    },
+    SpawnDirtyBatch {
+        bits: Vec<DirtyBit>,
+        wait_for_offline: bool,
+    },
+    Warn(str),
+    Debug(str),
+}
+
+pub fn IbAction.code(action: IbAction) -> str {
+    match action {
+        IbAction.DirtyState(bit) =>
+            "DirtyState:${bit.code()}",
+        IbAction.StoreEdgeRouting(bytes) =>
+            "StoreEdgeRouting:${bytes.len()}",
+        IbAction.OfflinePreview(preview) =>
+            "OfflinePreview:${preview.code()}",
+        IbAction.SpawnFirstOfflineBatch(total) =>
+            "SpawnFirstOfflineBatch:${total}",
+        IbAction.OfflineComplete(count) =>
+            "OfflineComplete:${count}",
+        IbAction.ScheduleDeviceSyncFlush(delay_ms) =>
+            "ScheduleDeviceSyncFlush:${delay_ms}",
+        IbAction.SetClientExpiration(command) =>
+            match command {
+                Option.Some(held) =>
+                    "SetClientExpiration:${held.expires_at}@${held.version.primary}.${held.version.secondary}.${held.version.tertiary}",
+                Option.None => "SetClientExpiration:none",
+            },
+        IbAction.ClientExpirationChanged {
+            expires_at, version, withdrawn,
+        } => match expires_at {
+            Option.Some(at) =>
+                "ClientExpirationChanged:${at}@${version.primary}.${version.secondary}.${version.tertiary}:withdrawn=${withdrawn}",
+            Option.None =>
+                "ClientExpirationChanged:none@${version.primary}.${version.secondary}.${version.tertiary}:withdrawn=${withdrawn}",
+        },
+        IbAction.SpawnDirtyBatch { bits, wait_for_offline } =>
+            "SpawnDirtyBatch:wait=${wait_for_offline}:[${dirty_bits_code(bits.clone())}]",
+        IbAction.Warn(message) => "Warn:${message}",
+        IbAction.Debug(message) => "Debug:${message}",
+    }
+}
+
+pub struct IbInputs {
+    pub has_dirty_handler: bool,
+    pub warned: u64,
+    pub held_expiration: Option<ServerClientExpiration>,
+    pub version: AppVersion,
+    pub now_secs: i64,
+    pub scope: SyncScope,
+    pub shutdown_fired: bool,
+}
+
+pub fn ib_inputs_default() -> IbInputs {
+    IbInputs {
+        has_dirty_handler: true,
+        warned: 0,
+        held_expiration: Option.None,
+        version: wa_web_version(),
+        now_secs: 0,
+        scope: SyncScope {
+            generation: 0, deadline_ms: Option.None,
+        },
+        shutdown_fired: false,
+    }
+}
+
+pub struct IbOutcome {
+    pub handled: bool,
+    pub actions: Vec<IbAction>,
+    pub warned: u64,
+    pub immediate_bits: Vec<DirtyBit>,
+    pub waiting_bits: Vec<DirtyBit>,
+}
+
+pub fn IbOutcome.summary(outcome: IbOutcome) -> str {
+    if outcome.actions.is_empty() {
+        return "none"
+    }
+    let out = ""
+    for i in 0..outcome.actions.len() {
+        if i > 0 {
+            out.push(";")
+        }
+        out.push(outcome.actions[i].clone().code())
+    }
+    out
+}
+
+// Warn once per client lifetime; later arrivals stay at
+// debug. The payload never enters the message.
+priv fn ib_warn_once(
+    warned: u64, bit: u64, message: str)
+    -> (u64, IbAction) {
+    if warned & bit != 0 {
+        (warned, IbAction.Debug(message.clone()))
+    } else {
+        (warned | bit, IbAction.Warn(message.clone()))
+    }
+}
+
+priv fn ib_client_expiration(
+    child: StanzaNode, inputs: IbInputs,
+    move actions: Vec<IbAction>) -> Vec<IbAction> {
+    // Present but unusable is never a withdrawal: absent
+    // `t` withdraws, an unreadable one is ignored whole.
+    let t: Option<i64> = match stanza_attr(child.clone(), "t") {
+        Option.None => Option.None,
+        Option.Some(raw) => match parse_i64_text(raw.clone()) {
+            Option.Some(value) => {
+                if value >= 0 {
+                    Option.Some(value)
+                } else {
+                    actions.push(IbAction.Warn(
+                        "client_expiration carried an unusable t=${raw}; ignoring"))
+                    return actions.clone()
+                }
+            },
+            Option.None => {
+                actions.push(IbAction.Warn(
+                    "client_expiration carried an unusable t=${raw}; ignoring"))
+                return actions.clone()
+            },
+        },
+    }
+    let decision = client_expiration_decide(
+        inputs.held_expiration.clone(), t, inputs.now_secs,
+        inputs.version.clone())
+    match decision {
+        ClientExpirationUpdate.Unchanged => {
+            actions.push(IbAction.Debug(
+                "client_expiration is not sooner than the deadline held; ignoring"))
+        },
+        ClientExpirationUpdate.Clear => {
+            match inputs.held_expiration.clone() {
+                Option.None => {},
+                Option.Some(_) => {
+                    let applied = client_expiration_held_for(
+                        inputs.held_expiration.clone(),
+                        inputs.version.clone()).is_some()
+                    actions.push(
+                        IbAction.SetClientExpiration(
+                            Option.None))
+                    if applied {
+                        actions.push(
+                            IbAction.ClientExpirationChanged {
+                                expires_at: Option.None,
+                                version: inputs.version.clone(),
+                                withdrawn: true,
+                            })
+                    }
+                },
+            }
+        },
+        ClientExpirationUpdate.Set(expiration) => {
+            actions.push(IbAction.SetClientExpiration(
+                Option.Some(expiration.clone())))
+            actions.push(IbAction.ClientExpirationChanged {
+                expires_at: Option.Some(expiration.expires_at),
+                version: inputs.version.clone(),
+                withdrawn: false,
+            })
+        },
+    }
+    actions.clone()
+}
+
+// The handler always claims the stanza. Children run in
+// order; the dirty batches spawn after the loop,
+// immediate before waiting, each only when non-empty.
+pub fn handle_ib_stanza(
+    node: StanzaNode, inputs: IbInputs) -> IbOutcome {
+    let actions: Vec<IbAction> = []
+    let immediate: Vec<DirtyBit> = []
+    let waiting: Vec<DirtyBit> = []
+    let warned = inputs.warned
+    for child in stanza_children(node.clone()) {
+        match info_bulletin_type_parse(child.tag.clone()) {
+            InfoBulletinType.Dirty => {
+                let type_wire = match stanza_attr(
+                    child.clone(), "type") {
+                    Option.Some(value) => value,
+                    Option.None => {
+                        actions.push(IbAction.Warn(
+                            "Dirty notification missing 'type' attribute"))
+                        continue
+                    },
+                }
+                let bit = try {
+                    dirty_bit_from_raw(
+                        type_wire.clone(),
+                        stanza_attr(
+                            child.clone(), "timestamp"))?
+                } catch {
+                    error => {
+                        actions.push(IbAction.Warn(
+                            "Invalid dirty notification: ${error.message()}"))
+                        continue
+                    },
+                }
+                if inputs.has_dirty_handler {
+                    actions.push(
+                        IbAction.DirtyState(bit.clone()))
+                }
+                if bit.dirty_type.waits_for_offline() {
+                    waiting.push(bit.clone())
+                } else {
+                    immediate.push(bit.clone())
+                }
+            },
+            InfoBulletinType.EdgeRouting => {
+                match stanza_first_child(
+                    child.clone(), "routing_info") {
+                    Option.Some(info) => match info.content {
+                        StanzaContent.Bytes(bytes) => {
+                            if !bytes.is_empty() {
+                                actions.push(
+                                    IbAction.StoreEdgeRouting(
+                                        bytes.clone()))
+                            }
+                        },
+                        _ => {},
+                    },
+                    Option.None => {},
+                }
+            },
+            InfoBulletinType.OfflinePreview => {
+                let preview = OfflinePreview {
+                    total: ib_count_i32(child.clone(), "count"),
+                    app_data_changes: ib_count_i32(
+                        child.clone(), "appdata"),
+                    messages: ib_count_i32(
+                        child.clone(), "message"),
+                    notifications: ib_count_i32(
+                        child.clone(), "notification"),
+                    receipts: ib_count_i32(
+                        child.clone(), "receipt"),
+                    calls: ib_count_i32(
+                        child.clone(), "call"),
+                    statuses: ib_count_i32(
+                        child.clone(), "status"),
+                }
+                actions.push(IbAction.OfflinePreview(
+                    preview.clone()))
+                if preview.total > 0 {
+                    actions.push(
+                        IbAction.SpawnFirstOfflineBatch(
+                            preview.total.to_u64()))
+                }
+            },
+            InfoBulletinType.Offline => {
+                actions.push(IbAction.OfflineComplete(
+                    ib_count_i32(child.clone(), "count")))
+                actions.push(
+                    IbAction.ScheduleDeviceSyncFlush(
+                        IB_OFFLINE_FLUSH_DELAY_MS))
+            },
+            InfoBulletinType.ClientExpiration => {
+                actions = ib_client_expiration(
+                    child.clone(), inputs.clone(), move actions)
+            },
+            InfoBulletinType.PriorityOfflineComplete => {},
+            InfoBulletinType.ThreadMetadata => {
+                actions.push(IbAction.Debug(
+                    "Received thread metadata, ignoring for now."))
+            },
+            InfoBulletinType.Tos => {
+                let stepped = ib_warn_once(
+                    warned, IB_WARNED_TOS,
+                    "Known ib child <tos>: local terms-of-service acceptance synchronization is not implemented")
+                warned = stepped.0
+                actions.push(stepped.1)
+            },
+            InfoBulletinType.RecoveryNonce => {
+                let stepped = ib_warn_once(
+                    warned, IB_WARNED_RECOVERY_NONCE,
+                    "Known ib child <recovery_nonce>: CTWA access-token nonce recovery is not implemented")
+                warned = stepped.0
+                actions.push(stepped.1)
+            },
+            InfoBulletinType.Unknown => {
+                actions.push(IbAction.Warn(
+                    "Unhandled ib child: <${child.tag}>"))
+            },
+        }
+    }
+    if !immediate.is_empty() {
+        actions.push(IbAction.SpawnDirtyBatch {
+            bits: immediate.clone(), wait_for_offline: false,
+        })
+    }
+    if !waiting.is_empty() {
+        actions.push(IbAction.SpawnDirtyBatch {
+            bits: waiting.clone(), wait_for_offline: true,
+        })
+    }
+    IbOutcome {
+        handled: true,
+        actions: actions.clone(),
+        warned,
+        immediate_bits: immediate.clone(),
+        waiting_bits: waiting.clone(),
+    }
+}
+
+// The flush runs only when the delay elapsed before the
+// per-connection shutdown fired.
+pub fn ib_device_sync_flush_due(
+    delay_elapsed: bool, shutdown_fired: bool) -> bool {
+    delay_elapsed && !shutdown_fired
+}

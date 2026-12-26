@@ -1,0 +1,476 @@
+namespace parcel10_core
+
+// The dirty-batch task the bulletin spawns, as a typed
+// decision over explicit observations, plus the `IbHost`
+// effect that applies bulletin actions and the live
+// framed clean exchange over one socket.
+
+pub service IbHost {
+    fn apply(action: IbAction);
+}
+
+pub fn ib_host_memory()
+    -> std.sync.Shared<std.sync.Mutex<Vec<IbAction>>> {
+    let empty: Vec<IbAction> = []
+    std.sync.Shared.new(std.sync.Mutex.new(empty))
+}
+
+pub fn ib_host_actions(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<IbAction>>>)
+    -> Vec<IbAction> {
+    cell.with_mutex { actions => actions.clone() }
+}
+
+pub fn ib_host_summaries(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<IbAction>>>)
+    -> Vec<str> {
+    let out: Vec<str> = []
+    for action in ib_host_actions(cell) {
+        out.push(action.code())
+    }
+    out
+}
+
+pub layer IbHost.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<IbAction>>>,
+): IbHost {
+    fn apply(action: IbAction) {
+        cell.with_mutex { mut actions =>
+            actions.push(action.clone())
+        }
+    }
+}
+
+pub fn ib_apply_outcome(outcome: IbOutcome)
+    needs { IbHost } {
+    for action in outcome.actions {
+        IbHost.apply(action.clone())
+    }
+}
+
+// --- Resync owed after the clean ---
+
+pub fn dirty_resync_collections() -> Vec<WAPatchName> {
+    [
+        WAPatchName.CriticalBlock,
+        WAPatchName.CriticalUnblockLow,
+        WAPatchName.RegularLow,
+        WAPatchName.RegularHigh,
+        WAPatchName.Regular,
+    ]
+}
+
+pub enum DirtyResyncDecision {
+    NoResync,
+    RetainQuietly(SyncScope),
+    Attempt(SyncScope),
+    TerminalSkip,
+}
+
+pub fn DirtyResyncDecision.code(
+    decision: DirtyResyncDecision) -> str {
+    match decision {
+        DirtyResyncDecision.NoResync => "NoResync",
+        DirtyResyncDecision.RetainQuietly(scope) =>
+            "RetainQuietly:${scope.generation}",
+        DirtyResyncDecision.Attempt(scope) =>
+            "Attempt:${scope.generation}",
+        DirtyResyncDecision.TerminalSkip => "TerminalSkip",
+    }
+}
+
+// The clean already settled on the server, so owed
+// collections carry to the live generation. A retired
+// attempt connection retains quietly instead of running;
+// a terminal client retains nothing.
+pub fn dirty_resync_decision(
+    needs_resync: bool, scope: SyncScope,
+    current_generation: u64, attempt_signal_fired: bool,
+    shutting_down: bool, terminal: bool)
+    -> DirtyResyncDecision {
+    if !needs_resync {
+        return DirtyResyncDecision.NoResync
+    }
+    let rebound = sync_scope_rebind(
+        scope.clone(), current_generation).0
+    if attempt_signal_fired || shutting_down {
+        if terminal {
+            return DirtyResyncDecision.TerminalSkip
+        }
+        return DirtyResyncDecision.RetainQuietly(rebound)
+    }
+    DirtyResyncDecision.Attempt(rebound)
+}
+
+pub enum DirtyResyncSettlement {
+    Report(SyncScope),
+    RetainQuietly(SyncScope),
+    TerminalSkip,
+}
+
+pub fn DirtyResyncSettlement.code(
+    settlement: DirtyResyncSettlement) -> str {
+    match settlement {
+        DirtyResyncSettlement.Report(scope) =>
+            "Report:${scope.generation}",
+        DirtyResyncSettlement.RetainQuietly(scope) =>
+            "RetainQuietly:${scope.generation}",
+        DirtyResyncSettlement.TerminalSkip => "TerminalSkip",
+    }
+}
+
+// An outcome from a retired socket is dropped whole and
+// the owed work retained on the live generation.
+pub fn dirty_resync_settlement(
+    scope: SyncScope, current_generation: u64,
+    attempt_signal_fired: bool, terminal: bool)
+    -> DirtyResyncSettlement {
+    let rebound = sync_scope_rebind(
+        scope.clone(), current_generation)
+    if terminal {
+        return DirtyResyncSettlement.TerminalSkip
+    }
+    if rebound.1 || attempt_signal_fired {
+        return DirtyResyncSettlement.RetainQuietly(rebound.0)
+    }
+    DirtyResyncSettlement.Report(rebound.0)
+}
+
+// --- Batch decision ---
+
+pub struct DirtyBatchInputs {
+    pub bits: Vec<DirtyBit>,
+    pub wait_for_offline: bool,
+    pub scope: SyncScope,
+    pub generation: u64,
+    pub now_ms: u64,
+    pub shutting_down: bool,
+    pub shutdown_fired: bool,
+    pub offline_completed: bool,
+    pub groups_refresh_ok: bool,
+    pub completion_wait_ok: bool,
+    pub newsletter_bound: bool,
+    pub newsletter_clean_ok: bool,
+    pub bound: bool,
+    pub clean_ok: bool,
+    pub attempt_signal_fired: bool,
+    pub generation_after_clean: u64,
+    pub shutting_down_after_clean: bool,
+    pub terminal: bool,
+}
+
+pub fn dirty_batch_inputs_default(
+    bits: Vec<DirtyBit>, wait_for_offline: bool)
+    -> DirtyBatchInputs {
+    DirtyBatchInputs {
+        bits: bits.clone(),
+        wait_for_offline,
+        scope: SyncScope {
+            generation: 0, deadline_ms: Option.None,
+        },
+        generation: 0,
+        now_ms: 0,
+        shutting_down: false,
+        shutdown_fired: false,
+        offline_completed: true,
+        groups_refresh_ok: true,
+        completion_wait_ok: true,
+        newsletter_bound: true,
+        newsletter_clean_ok: true,
+        bound: true,
+        clean_ok: true,
+        attempt_signal_fired: false,
+        generation_after_clean: 0,
+        shutting_down_after_clean: false,
+        terminal: false,
+    }
+}
+
+pub struct DirtyBatchOutcome {
+    pub stage: str,
+    pub newsletter_clean_bits: Vec<DirtyBit>,
+    pub newsletter_clean_warned: bool,
+    pub final_clean_bits: Vec<DirtyBit>,
+    pub final_clean_warned: bool,
+    pub withheld_groups: bool,
+    pub needs_resync: bool,
+    pub resync: DirtyResyncDecision,
+}
+
+pub fn DirtyBatchOutcome.summary(
+    outcome: DirtyBatchOutcome) -> str {
+    "stage=${outcome.stage};newsletter=[${dirty_bits_code(outcome.newsletter_clean_bits.clone())}]:warned=${outcome.newsletter_clean_warned};final=[${dirty_bits_code(outcome.final_clean_bits.clone())}]:warned=${outcome.final_clean_warned};withheld=${outcome.withheld_groups};resync=${outcome.resync.code()}"
+}
+
+priv fn dirty_batch_stop(
+    stage: str, needs_resync: bool) -> DirtyBatchOutcome {
+    DirtyBatchOutcome {
+        stage: stage.clone(),
+        newsletter_clean_bits: [],
+        newsletter_clean_warned: false,
+        final_clean_bits: [],
+        final_clean_warned: false,
+        withheld_groups: false,
+        needs_resync,
+        resync: DirtyResyncDecision.NoResync,
+    }
+}
+
+priv fn dirty_batch_admitted(
+    inputs: DirtyBatchInputs) -> Option<str> {
+    if inputs.shutting_down {
+        return Option.Some("StopShuttingDown")
+    }
+    let admitted = try {
+        sync_scope_admits(
+            inputs.scope.clone(), inputs.generation,
+            inputs.now_ms)?
+    } catch {
+        lost => {
+            return Option.Some("StopScopeLost:${lost.code()}")
+        },
+    }
+    let _ = admitted
+    Option.None
+}
+
+// One barrier class to completion. Admission is checked
+// after the offline wait and again after the groups
+// refresh; a timed-out wait splits newsletter bits to
+// clean now while groups wait for actual completion; a
+// failed refresh withholds only groups bits; the final
+// clean goes on the bound connection or warns; the
+// syncd resync is owed regardless of the clean result.
+pub fn dirty_batch_decide(
+    inputs: DirtyBatchInputs) -> DirtyBatchOutcome {
+    let needs_resync = false
+    let has_groups = false
+    for bit in inputs.bits {
+        match bit.dirty_type {
+            DirtyType.SyncdAppState => needs_resync = true,
+            DirtyType.Groups => has_groups = true,
+            _ => {},
+        }
+    }
+    match dirty_batch_admitted(inputs.clone()) {
+        Option.Some(stage) => {
+            return dirty_batch_stop(stage, needs_resync)
+        },
+        Option.None => {},
+    }
+    let remaining = inputs.bits.clone()
+    let newsletter_clean: Vec<DirtyBit> = []
+    let newsletter_warned = false
+    let withheld = false
+    if has_groups {
+        if inputs.wait_for_offline
+            && !inputs.offline_completed {
+            if inputs.shutdown_fired {
+                return dirty_batch_stop(
+                    "StopShutdownFired", needs_resync)
+            }
+            let groups: Vec<DirtyBit> = []
+            for bit in remaining {
+                match bit.dirty_type {
+                    DirtyType.Groups =>
+                        groups.push(bit.clone()),
+                    _ => newsletter_clean.push(bit.clone()),
+                }
+            }
+            remaining = groups.clone()
+            if !newsletter_clean.is_empty() {
+                newsletter_warned =
+                    !inputs.newsletter_bound
+                    || !inputs.newsletter_clean_ok
+            }
+            if !inputs.completion_wait_ok {
+                let stopped = dirty_batch_stop(
+                    "StopCompletionWait", needs_resync)
+                stopped.newsletter_clean_bits =
+                    newsletter_clean.clone()
+                stopped.newsletter_clean_warned =
+                    newsletter_warned
+                return stopped
+            }
+        }
+        // Refresh is attempted on every path that reaches
+        // here: drained, not waiting, or completion seen.
+        let refreshed = inputs.groups_refresh_ok
+        match dirty_batch_admitted(inputs.clone()) {
+            Option.Some(stage) => {
+                let stopped = dirty_batch_stop(
+                    "StopAfterRefresh:${stage}",
+                    needs_resync)
+                stopped.newsletter_clean_bits =
+                    newsletter_clean.clone()
+                stopped.newsletter_clean_warned =
+                    newsletter_warned
+                return stopped
+            },
+            Option.None => {},
+        }
+        if inputs.shutdown_fired {
+            let stopped = dirty_batch_stop(
+                "StopAfterRefresh:ShutdownFired",
+                needs_resync)
+            stopped.newsletter_clean_bits =
+                newsletter_clean.clone()
+            stopped.newsletter_clean_warned =
+                newsletter_warned
+            return stopped
+        }
+        if !refreshed {
+            withheld = true
+            let kept: Vec<DirtyBit> = []
+            for bit in remaining {
+                match bit.dirty_type {
+                    DirtyType.Groups => {},
+                    _ => kept.push(bit.clone()),
+                }
+            }
+            remaining = kept.clone()
+        }
+    }
+    let final_warned = if remaining.is_empty() {
+        !inputs.bound
+    } else {
+        !inputs.bound || !inputs.clean_ok
+    }
+    DirtyBatchOutcome {
+        stage: "Cleaned",
+        newsletter_clean_bits: newsletter_clean.clone(),
+        newsletter_clean_warned: newsletter_warned,
+        final_clean_bits: remaining.clone(),
+        final_clean_warned: final_warned,
+        withheld_groups: withheld,
+        needs_resync,
+        resync: dirty_resync_decision(
+            needs_resync, inputs.scope.clone(),
+            inputs.generation_after_clean,
+            inputs.attempt_signal_fired,
+            inputs.shutting_down_after_clean,
+            inputs.terminal),
+    }
+}
+
+// --- Live framed clean exchange ---
+
+pub struct IbCleanLiveReport {
+    pub sent_bytes: u64,
+    pub reply: str,
+    pub accepted: bool,
+}
+
+pub fn IbCleanLiveReport.summary(
+    report: IbCleanLiveReport) -> str {
+    "sent=${report.sent_bytes};accepted=${report.accepted};reply=${report.reply}"
+}
+
+// Send the grouped clean IQ as one transport frame and
+// read one framed reply. An empty batch sends nothing
+// and is accepted without touching the socket. The
+// reply check is over the rendered node; the binary
+// stanza codec is parcel 1.
+pub fn ib_clean_live(
+    move fd: std.os.Fd, bits: Vec<DirtyBit>, id: str,
+    budget_ms: u64) -> (std.os.Fd, IbCleanLiveReport) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HostError } {
+    let node = match clean_dirty_bits_node(
+        bits.clone(), id.clone()) {
+        Option.Some(found) => found,
+        Option.None => {
+            return (move fd, IbCleanLiveReport {
+                sent_bytes: 0, reply: "", accepted: true,
+            })
+        },
+    }
+    let outcome = try {
+        Option.Some(ib_clean_live_inner(
+            fd, node.clone(), id.clone(), budget_ms)?)
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
+    }
+    match outcome {
+        Option.Some(report) => (move fd, report),
+        Option.None => {
+            std.sys.Net.close_quiet(move fd)
+            fail HostError.Transport(
+                "clean exchange ended without a report")
+        },
+    }
+}
+
+priv fn ib_clean_live_inner(
+    fd: std.os.Fd, node: StanzaNode, id: str,
+    budget_ms: u64) -> IbCleanLiveReport needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HostError } {
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        e => fail HostError.Transport("set nonblocking: ${e}")
+    }
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        std.sys.Clock.now() / 1000000 + budget_ms
+    }
+    let payload = bytes_of_str(stanza_render(node.clone()))
+    let framed = host_frame_encode(payload.clone())?
+    host_send_all(fd, framed.clone(), deadline_ms)?
+    let buffer: Vec<u8> = []
+    let incoming = std.bytes.Bytes.new()
+    while true {
+        if buffer.len() >= 3 {
+            let frame_len = (buffer[0].to_u64() << 16)
+                | (buffer[1].to_u64() << 8)
+                | buffer[2].to_u64()
+            if frame_len >= HOST_FRAME_MAX_SIZE {
+                fail HostError.FrameTooLarge(frame_len)
+            }
+            if buffer.len() >= 3 + frame_len {
+                let reply_bytes = buffer.slice(
+                    3, 3 + frame_len)
+                let reply = try {
+                    std.text.from_utf8_slice(reply_bytes)?
+                } catch {
+                    _ => fail HostError.Transport(
+                        "reply frame is not utf-8")
+                }
+                let accepted = reply.contains(
+                    "type=\"result\"")
+                    && reply.contains("id=\"${id}\"")
+                return IbCleanLiveReport {
+                    sent_bytes: framed.len(),
+                    reply: reply.clone(),
+                    accepted,
+                }
+            }
+        }
+        incoming.clear()
+        let received = try {
+            std.sys.Net.recv_upto(fd, mut incoming, 65536)?
+        } catch {
+            e => {
+                if http_io_kind_name(e.kind) == "WouldBlock" {
+                    host_wait_readable(
+                        std.os.Fd.borrow(fd), deadline_ms)?
+                    continue
+                }
+                fail HostError.Transport("read: ${e}")
+            }
+        }
+        if received == 0 {
+            fail HostError.Transport(
+                "connection closed before the clean reply with ${buffer.len()} bytes buffered")
+        }
+        for byte in incoming.view_of() {
+            buffer.push(byte)
+        }
+    }
+    fail HostError.Transport("clean reply loop ended")
+}
