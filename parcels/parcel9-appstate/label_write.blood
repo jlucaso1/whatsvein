@@ -1,0 +1,781 @@
+namespace parcel9_appstate
+
+// Label write-back and inbound dispatch: the mutations the
+// label send path hands to the sync engine (index bytes and
+// SyncActionValue protobuf bytes, all SET on regular), the
+// guarded-batch and write-confirmation verdicts, and the
+// inbound dispatch verdict that claims label mutations for
+// events. The patch send itself stays with the sync engine
+// and host; timestamps are explicit caller inputs.
+
+pub enum LabelWriteError {
+    InvalidRequest { message: str },
+    NotConnected,
+    StaleConnection,
+}
+
+pub fn LabelWriteError.message(error: LabelWriteError) -> str {
+    match error {
+        LabelWriteError.InvalidRequest { message } =>
+            "invalid app-state request: ${message}",
+        LabelWriteError.NotConnected =>
+            "no usable connection for the app-state request",
+        LabelWriteError.StaleConnection =>
+            "the connection bound to the app-state request has retired",
+    }
+}
+
+priv fn invalid(message: str) -> LabelWriteError {
+    LabelWriteError.InvalidRequest { message: message.clone() }
+}
+
+/// One app-state mutation ready for the sync engine: the
+/// collection, the index parts and their JSON bytes, the
+/// SyncActionValue protobuf bytes, the schema version and
+/// the syncd operation (0 is SET, 1 is REMOVE).
+pub struct LabelWriteMutation {
+    pub collection: Collection,
+    pub index_parts: Vec<str>,
+    pub index_bytes: Vec<u8>,
+    pub value_bytes: Vec<u8>,
+    pub version: i64,
+    pub operation: i64,
+}
+
+priv fn json_escape_into(mut out: std.bytes.Bytes, value: str) {
+    out.push_byte(34)
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte == 34 {
+            out.push_byte(92)
+            out.push_byte(34)
+        } else if byte == 92 {
+            out.push_byte(92)
+            out.push_byte(92)
+        } else if byte == 8 {
+            out.push_byte(92)
+            out.push_byte(98)
+        } else if byte == 9 {
+            out.push_byte(92)
+            out.push_byte(116)
+        } else if byte == 10 {
+            out.push_byte(92)
+            out.push_byte(110)
+        } else if byte == 12 {
+            out.push_byte(92)
+            out.push_byte(102)
+        } else if byte == 13 {
+            out.push_byte(92)
+            out.push_byte(114)
+        } else if byte < 32 {
+            out.push_byte(92)
+            out.push_byte(117)
+            out.push_byte(48)
+            out.push_byte(48)
+            out.push_byte(hex_lower((byte >> 4).to_u64()).byte(0))
+            out.push_byte(hex_lower((byte & 15).to_u64()).byte(0))
+        } else {
+            out.push_byte(byte)
+        }
+    }
+    out.push_byte(34)
+}
+
+/// The JSON array index bytes for already-built parts.
+pub fn label_index_bytes(parts: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(91)
+    let first = true
+    for part in parts {
+        if !first {
+            out.push_byte(44)
+        }
+        first = false
+        json_escape_into(mut out, part.clone())
+    }
+    out.push_byte(93)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Build an action index from a schema: literal parts come
+/// from the registry, caller args fill the non-literal
+/// parts in order. A wrong arg count is refused naming the
+/// action, before anything is encoded.
+pub fn build_label_index(
+    schema: Schema,
+    args: Vec<str>,
+) -> Vec<str> fails { LabelWriteError } {
+    let non_literal: u64 = 0
+    for part in schema.index_parts.clone() {
+        match part {
+            IndexPart.Literal { .. } => {}
+            _ => non_literal += 1,
+        }
+    }
+    if args.len() != non_literal {
+        fail invalid("index args for action '${schema.name}': expected ${non_literal}, got ${args.len()}")
+    }
+    let parts: Vec<str> = []
+    let next: u64 = 0
+    for part in schema.index_parts.clone() {
+        match part {
+            IndexPart.Literal { value } => parts.push(value.clone()),
+            _ => {
+                parts.push(args[next].clone())
+                next += 1
+            }
+        }
+    }
+    parts
+}
+
+priv fn put_i64_field(mut out: std.bytes.Bytes, num: u64, value: i64) {
+    put_tag(mut out, num, 0)
+    put_varint(mut out, value.to_u64())
+}
+
+priv fn put_i32_field(mut out: std.bytes.Bytes, num: u64, value: i64) {
+    let bits = value.to_u64() & 4294967295
+    let extended = if bits >= 2147483648 {
+        bits | 18446744069414584320
+    } else {
+        bits
+    }
+    put_tag(mut out, num, 0)
+    put_varint(mut out, extended)
+}
+
+priv fn put_bool_field(mut out: std.bytes.Bytes, num: u64, value: bool) {
+    put_tag(mut out, num, 0)
+    put_varint(mut out, if value { 1 } else { 0 })
+}
+
+priv fn put_str_field(mut out: std.bytes.Bytes, num: u64, value: str) {
+    put_tag(mut out, num, 2)
+    put_varint(mut out, value.len())
+    for i in 0..value.len() {
+        out.push_byte(value.byte(i))
+    }
+}
+
+priv fn put_msg_field(
+    mut out: std.bytes.Bytes,
+    num: u64,
+    body: Vec<u8>,
+) {
+    put_tag(mut out, num, 2)
+    put_varint(mut out, body.len())
+    for byte in body {
+        out.push_byte(byte)
+    }
+}
+
+/// The LabelEditAction body. Every present optional field
+/// is written, including zero values; absent fields stay
+/// absent on the wire.
+pub fn label_edit_action_bytes(fields: LabelEditFields) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match fields.name.clone() {
+        Option.Some(name) => put_str_field(mut out, 1, name.clone()),
+        Option.None => {}
+    }
+    match fields.color {
+        Option.Some(value) => put_i32_field(mut out, 2, value),
+        Option.None => {}
+    }
+    match fields.predefined_id {
+        Option.Some(value) => put_i32_field(mut out, 3, value),
+        Option.None => {}
+    }
+    match fields.deleted {
+        Option.Some(value) => put_bool_field(mut out, 4, value),
+        Option.None => {}
+    }
+    match fields.order_index {
+        Option.Some(value) => put_i32_field(mut out, 5, value),
+        Option.None => {}
+    }
+    match fields.is_active {
+        Option.Some(value) => put_bool_field(mut out, 6, value),
+        Option.None => {}
+    }
+    match fields.list_type {
+        Option.Some(value) => put_i32_field(mut out, 7, value),
+        Option.None => {}
+    }
+    match fields.is_immutable {
+        Option.Some(value) => put_bool_field(mut out, 8, value),
+        Option.None => {}
+    }
+    match fields.mute_end_time_ms {
+        Option.Some(value) => put_i64_field(mut out, 9, value),
+        Option.None => {}
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The LabelAssociationAction body: the labeled flag only.
+pub fn label_association_action_bytes(labeled: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_bool_field(mut out, 1, labeled)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// SyncActionValue carrying a label edit at a timestamp:
+/// timestamp field 1, labelEditAction field 14.
+pub fn label_edit_value_bytes(
+    fields: LabelEditFields,
+    timestamp_ms: i64,
+) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_i64_field(mut out, 1, timestamp_ms)
+    put_msg_field(mut out, 14, label_edit_action_bytes(fields.clone()))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// SyncActionValue carrying a label association at a
+/// timestamp: timestamp field 1, labelAssociationAction
+/// field 15.
+pub fn label_association_value_bytes(
+    labeled: bool,
+    timestamp_ms: i64,
+) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_i64_field(mut out, 1, timestamp_ms)
+    put_msg_field(mut out, 15, label_association_action_bytes(labeled))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn label_schema(key: str) -> Schema {
+    match schema_by_name(key.clone()) {
+        Option.Some(schema) => schema.clone(),
+        Option.None => label_message_schema(),
+    }
+}
+
+priv fn write_mutation(
+    schema: Schema,
+    parts: Vec<str>,
+    value_bytes: Vec<u8>,
+) -> LabelWriteMutation {
+    LabelWriteMutation {
+        collection: schema.collection.clone(),
+        index_parts: parts.clone(),
+        index_bytes: label_index_bytes(parts.clone()),
+        value_bytes: value_bytes.clone(),
+        version: schema.version.to_i64(),
+        operation: 0,
+    }
+}
+
+/// Known ListType values are 0..=20; anything else cannot
+/// be encoded and is refused before any I/O.
+pub fn label_list_type_known(value: i64) -> bool {
+    value >= 0 && value <= 20
+}
+
+/// Create or replace a complete label definition. Empty id,
+/// empty name and unknown list_type are refused in that
+/// order. The written action always carries deleted=false
+/// and the caller's timestamp; the read-side action
+/// timestamp on the label is replaced, never carried.
+pub fn label_write_mutation(
+    label: ChatLabel,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    if label.id.is_empty() {
+        fail invalid("label_id cannot be empty")
+    }
+    if label.name.is_empty() {
+        fail invalid("label name cannot be empty")
+    }
+    match label.list_type {
+        Option.Some(value) => {
+            if !label_list_type_known(value) {
+                fail invalid("unknown label list_type cannot be encoded")
+            }
+        }
+        Option.None => {}
+    }
+    let schema = label_schema("LabelEdit")
+    let parts = build_label_index(schema.clone(), [label.id.clone()])?
+    let fields = LabelEditFields {
+        name: Option.Some(label.name.clone()),
+        color: label.color,
+        predefined_id: label.predefined_id,
+        deleted: Option.Some(false),
+        order_index: label.order_index,
+        is_active: label.is_active,
+        list_type: label.list_type,
+        is_immutable: label.is_immutable,
+        mute_end_time_ms: label.mute_end_time_ms,
+    }
+    write_mutation(schema.clone(), parts.clone(),
+        label_edit_value_bytes(fields.clone(), timestamp_ms))
+}
+
+/// The legacy name/color definition: a label with only the
+/// color set, written through the same path.
+pub fn label_create_mutation(
+    label_id: str,
+    name: str,
+    color: i64,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    let label = chat_label_new(label_id.clone(), name.clone())
+    label.color = Option.Some(color)
+    label_write_mutation(label.clone(), timestamp_ms)?
+}
+
+/// Delete a label: deleted=true alone in the action. Chat
+/// association rows are left for receivers to prune.
+pub fn label_delete_mutation(
+    label_id: str,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    if label_id.is_empty() {
+        fail invalid("label_id cannot be empty")
+    }
+    let schema = label_schema("LabelEdit")
+    let parts = build_label_index(schema.clone(), [label_id.clone()])?
+    let fields = LabelEditFields {
+        name: Option.None,
+        color: Option.None,
+        predefined_id: Option.None,
+        deleted: Option.Some(true),
+        order_index: Option.None,
+        is_active: Option.None,
+        list_type: Option.None,
+        is_immutable: Option.None,
+        mute_end_time_ms: Option.None,
+    }
+    write_mutation(schema.clone(), parts.clone(),
+        label_edit_value_bytes(fields.clone(), timestamp_ms))
+}
+
+/// Associate or dissociate a chat. Removal is the same
+/// index with labeled=false, never a syncd Remove.
+pub fn label_chat_association_mutation(
+    label_id: str,
+    chat_jid: LabelJid,
+    labeled: bool,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    if label_id.is_empty() {
+        fail invalid("label_id cannot be empty")
+    }
+    let schema = label_schema("LabelJid")
+    let parts = build_label_index(schema.clone(),
+        [label_id.clone(), chat_jid.render()])?
+    write_mutation(schema.clone(), parts.clone(),
+        label_association_value_bytes(labeled, timestamp_ms))
+}
+
+/// Associate or dissociate one message. The message-key
+/// tail of the index is pinned to its defaults ("0", "0"):
+/// no source shows a set fromMe or participant here.
+pub fn label_message_association_mutation(
+    label_id: str,
+    chat_jid: LabelJid,
+    message_id: str,
+    labeled: bool,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    if label_id.is_empty() {
+        fail invalid("label_id cannot be empty")
+    }
+    let schema = label_message_schema()
+    let parts = build_label_index(schema.clone(),
+        [label_id.clone(), chat_jid.render(), message_id.clone(),
+            "0", "0"])?
+    write_mutation(schema.clone(), parts.clone(),
+        label_association_value_bytes(labeled, timestamp_ms))
+}
+
+pub enum ChatLabelChange {
+    Add { label_id: str, chat_jid: LabelJid },
+    Remove { label_id: str, chat_jid: LabelJid },
+}
+
+/// Apply distinct chat-label changes in one patch. An empty
+/// batch, an empty label id and a repeated wire index are
+/// refused in caller order; the whole batch shares one
+/// timestamp and keeps caller order.
+pub fn label_batch_mutations(
+    changes: Vec<ChatLabelChange>,
+    timestamp_ms: i64,
+) -> Vec<LabelWriteMutation> fails { LabelWriteError } {
+    if changes.len() == 0 {
+        fail invalid("label batch cannot be empty")
+    }
+    let schema = label_schema("LabelJid")
+    let seen: Vec<str> = []
+    let mutations: Vec<LabelWriteMutation> = []
+    for change in changes {
+        let label_id = match change.clone() {
+            ChatLabelChange.Add { label_id, .. } => label_id.clone(),
+            ChatLabelChange.Remove { label_id, .. } => label_id.clone(),
+        }
+        let chat_jid = match change.clone() {
+            ChatLabelChange.Add { chat_jid, .. } => chat_jid.clone(),
+            ChatLabelChange.Remove { chat_jid, .. } => chat_jid.clone(),
+        }
+        let labeled = match change.clone() {
+            ChatLabelChange.Add { .. } => true,
+            ChatLabelChange.Remove { .. } => false,
+        }
+        if label_id.is_empty() {
+            fail invalid("label_id cannot be empty")
+        }
+        let chat = chat_jid.render()
+        let key = "${label_id.len()}:${label_id}${chat}"
+        for prior in seen.clone() {
+            if prior == key {
+                fail invalid("duplicate label association in batch")
+            }
+        }
+        seen.push(key.clone())
+        let parts = build_label_index(schema.clone(),
+            [label_id.clone(), chat.clone()])?
+        mutations.push(write_mutation(schema.clone(), parts.clone(),
+            label_association_value_bytes(labeled, timestamp_ms)))
+    }
+    mutations
+}
+
+/// Binding label operations to the current connection: a
+/// stale generation and a missing connection refuse
+/// differently.
+pub enum LabelGuardCapture {
+    Current,
+    StaleConnection,
+    NotConnected,
+}
+
+pub fn label_guard_capture(
+    has_connection: bool,
+    stale_generation: bool,
+) -> LabelGuardCapture {
+    if has_connection {
+        LabelGuardCapture.Current
+    } else if stale_generation {
+        LabelGuardCapture.StaleConnection
+    } else {
+        LabelGuardCapture.NotConnected
+    }
+}
+
+/// A retired guard refuses; a stale error never means a
+/// patch was sent on the replacement connection.
+pub fn label_guard_ensure_current(
+    current: bool,
+) -> () fails { LabelWriteError } {
+    if !current {
+        fail LabelWriteError.StaleConnection
+    }
+}
+
+pub enum LabelWriteOutcome {
+    Synced,
+    SyncPending,
+}
+
+/// Write confirmation after an accepted patch: Synced only
+/// when the follow-up sync completed, the guard is still
+/// current and the verified projection version advanced
+/// past the patch base version. A failed projection read
+/// (no verified version) is pending, never synced.
+pub fn label_confirm_write(
+    sync_completed: bool,
+    guard_current: bool,
+    verified_version: Option<u64>,
+    base_version: u64,
+) -> LabelWriteOutcome {
+    if !sync_completed || !guard_current {
+        return LabelWriteOutcome.SyncPending
+    }
+    match verified_version {
+        Option.Some(version) => {
+            if version > base_version {
+                LabelWriteOutcome.Synced
+            } else {
+                LabelWriteOutcome.SyncPending
+            }
+        }
+        Option.None => LabelWriteOutcome.SyncPending,
+    }
+}
+
+/// The oracle timestamp conversion range, in milliseconds.
+pub const LABEL_TIMESTAMP_MIN_MS: i64 = -8334601228800000
+pub const LABEL_TIMESTAMP_MAX_MS: i64 = 8210266876799999
+
+pub fn label_timestamp_representable(timestamp_ms: i64) -> bool {
+    timestamp_ms >= LABEL_TIMESTAMP_MIN_MS
+        && timestamp_ms <= LABEL_TIMESTAMP_MAX_MS
+}
+
+/// One inbound label mutation as dispatch reads it: index
+/// parts, syncd operation (0 SET, 1 REMOVE), the action
+/// timestamp and the decoded label actions. The dispatch
+/// clock is an explicit input for unrepresentable times.
+pub struct LabelDispatchInput {
+    pub index: Vec<str>,
+    pub operation: i64,
+    pub timestamp_ms: Option<i64>,
+    pub edit_present: bool,
+    pub edit: LabelEditFields,
+    pub association_present: bool,
+    pub labeled: Option<bool>,
+    pub sublist_present: bool,
+    pub sub_list_id: Option<i64>,
+    pub now_ms: i64,
+}
+
+pub enum LabelDispatchOutcome {
+    Unclaimed,
+    Skipped { reason: str },
+    Malformed { event: str },
+    LabelEdit {
+        label_id: str,
+        time_ms: i64,
+        action_timestamp_ms: Option<i64>,
+        action: LabelEditFields,
+    },
+    LabelAssociation {
+        label_id: str,
+        chat_jid: LabelJid,
+        time_ms: i64,
+        action_timestamp_ms: Option<i64>,
+        labeled: Option<bool>,
+    },
+    MessageLabelAssociation {
+        label_id: str,
+        chat_jid: LabelJid,
+        message_id: str,
+        time_ms: i64,
+        action_timestamp_ms: Option<i64>,
+        labeled: Option<bool>,
+    },
+    LabelSublist {
+        predefined_id: i64,
+        chat_jid: LabelJid,
+        removed: bool,
+        sub_list_id: Option<i64>,
+        action_timestamp_ms: Option<i64>,
+    },
+}
+
+priv fn dispatch_action_timestamp(
+    timestamp_ms: Option<i64>,
+) -> Option<i64> {
+    match timestamp_ms {
+        Option.Some(value) => {
+            if label_timestamp_representable(value) {
+                Option.Some(value)
+            } else {
+                Option.None
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+priv fn dispatch_event_time(input: LabelDispatchInput) -> i64 {
+    let raw = match input.timestamp_ms {
+        Option.Some(value) => value,
+        Option.None => 0,
+    }
+    if label_timestamp_representable(raw) {
+        raw
+    } else {
+        input.now_ms
+    }
+}
+
+priv fn parse_i32(raw: str) -> Option<i64> {
+    if raw.is_empty() {
+        return Option.None
+    }
+    let negative = raw.byte(0) == 45
+    let start: u64 = if negative || raw.byte(0) == 43 { 1 } else { 0 }
+    if start >= raw.len() {
+        return Option.None
+    }
+    let value: i64 = 0
+    for i in start..raw.len() {
+        let byte = raw.byte(i)
+        if byte < 48 || byte > 57 {
+            return Option.None
+        }
+        value = value * 10 + (byte - 48).to_i64()
+        if value > 2147483648 {
+            return Option.None
+        }
+    }
+    let signed = if negative { -value } else { value }
+    if signed < -2147483648 || signed > 2147483647 {
+        return Option.None
+    }
+    Option.Some(signed)
+}
+
+priv fn dispatch_sublist(
+    input: LabelDispatchInput,
+) -> LabelDispatchOutcome {
+    let predefined_id: Option<i64> = if input.index.len() > 1 {
+        parse_i32(input.index[1].clone())
+    } else {
+        Option.None
+    }
+    let predefined = match predefined_id {
+        Option.Some(value) => value,
+        Option.None => {
+            return LabelDispatchOutcome.Skipped {
+                reason: "bad-predefined-id",
+            }
+        }
+    }
+    let chat_jid: Option<LabelJid> = if input.index.len() > 2 {
+        label_parse_jid(input.index[2].clone())
+    } else {
+        Option.None
+    }
+    let chat = match chat_jid {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return LabelDispatchOutcome.Skipped {
+                reason: "bad-chat-jid",
+            }
+        }
+    }
+    let action_timestamp_ms =
+        dispatch_action_timestamp(input.timestamp_ms)
+    if input.operation == 1 {
+        LabelDispatchOutcome.LabelSublist {
+            predefined_id: predefined,
+            chat_jid: chat.clone(),
+            removed: true,
+            sub_list_id: Option.None,
+            action_timestamp_ms,
+        }
+    } else if input.operation == 0 {
+        match input.sub_list_id {
+            Option.Some(value) => LabelDispatchOutcome.LabelSublist {
+                predefined_id: predefined,
+                chat_jid: chat.clone(),
+                removed: false,
+                sub_list_id: Option.Some(value),
+                action_timestamp_ms,
+            },
+            Option.None => LabelDispatchOutcome.Malformed {
+                event: "LabelSublistUpdate",
+            },
+        }
+    } else {
+        LabelDispatchOutcome.Unclaimed
+    }
+}
+
+/// The inbound dispatch verdict. label_sublist is claimed
+/// before the operation gate; the other label kinds need a
+/// SET with a non-empty index. Skipped and malformed
+/// outcomes claim the mutation without emitting an event.
+pub fn label_dispatch(
+    input: LabelDispatchInput,
+) -> LabelDispatchOutcome {
+    if input.index.len() > 0 && input.index[0] == "label_sublist" {
+        return dispatch_sublist(input.clone())
+    }
+    if input.operation != 0 || input.index.len() == 0 {
+        return LabelDispatchOutcome.Unclaimed
+    }
+    let kind = input.index[0].clone()
+    if kind != "label_edit" && kind != "label_jid"
+        && kind != "label_message" {
+        return LabelDispatchOutcome.Unclaimed
+    }
+    if input.index.len() < 2 {
+        return LabelDispatchOutcome.Skipped {
+            reason: "missing-label-id",
+        }
+    }
+    let label_id = input.index[1].clone()
+    let time_ms = dispatch_event_time(input.clone())
+    let action_timestamp_ms =
+        dispatch_action_timestamp(input.timestamp_ms)
+    if kind == "label_edit" {
+        if input.edit_present {
+            LabelDispatchOutcome.LabelEdit {
+                label_id: label_id.clone(),
+                time_ms,
+                action_timestamp_ms,
+                action: input.edit.clone(),
+            }
+        } else {
+            LabelDispatchOutcome.Malformed {
+                event: "LabelEditUpdate",
+            }
+        }
+    } else if kind == "label_message" {
+        let chat_jid: Option<LabelJid> = if input.index.len() > 2 {
+            label_parse_jid(input.index[2].clone())
+        } else {
+            Option.None
+        }
+        let chat = match chat_jid {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return LabelDispatchOutcome.Skipped {
+                    reason: "bad-chat-jid",
+                }
+            }
+        }
+        if input.index.len() < 4 || input.index[3].is_empty() {
+            return LabelDispatchOutcome.Skipped {
+                reason: "missing-message-id",
+            }
+        }
+        if input.association_present {
+            LabelDispatchOutcome.MessageLabelAssociation {
+                label_id: label_id.clone(),
+                chat_jid: chat.clone(),
+                message_id: input.index[3].clone(),
+                time_ms,
+                action_timestamp_ms,
+                labeled: input.labeled,
+            }
+        } else {
+            LabelDispatchOutcome.Malformed {
+                event: "MessageLabelAssociationUpdate",
+            }
+        }
+    } else {
+        let chat_jid: Option<LabelJid> = if input.index.len() > 2 {
+            label_parse_jid(input.index[2].clone())
+        } else {
+            Option.None
+        }
+        let chat = match chat_jid {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return LabelDispatchOutcome.Skipped {
+                    reason: "bad-chat-jid",
+                }
+            }
+        }
+        if input.association_present {
+            LabelDispatchOutcome.LabelAssociation {
+                label_id: label_id.clone(),
+                chat_jid: chat.clone(),
+                time_ms,
+                action_timestamp_ms,
+                labeled: input.labeled,
+            }
+        } else {
+            LabelDispatchOutcome.Malformed {
+                event: "LabelAssociationUpdate",
+            }
+        }
+    }
+}

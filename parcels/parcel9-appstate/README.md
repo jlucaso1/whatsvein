@@ -33,3 +33,6 @@ signed pinned URLs, integrity before plaintext), `blob_fetch`
 scripted loopback fetch) and `key_request` (typed IQ
 construction, peer finalization, dedup, correlation, timeout,
 delivery, rotation, scripted loopback peer).
+Slice 9g adds `label_write` (label write-back mutations with
+exact index and SyncActionValue bytes, guarded batch,
+guard/confirmation verdicts, inbound label dispatch).

@@ -1,0 +1,364 @@
+namespace parcel9_appstate
+
+priv fn hex9g(bytes: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for byte in bytes {
+        out.push(digits[(byte >> 4).to_u64()..(byte >> 4).to_u64() + 1])
+        out.push(digits[(byte & 15).to_u64()..(byte & 15).to_u64() + 1])
+    }
+    out
+}
+
+priv fn chat9g() -> LabelJid {
+    match label_parse_jid("12025550111@s.whatsapp.net") {
+        Option.Some(jid) => jid.clone(),
+        Option.None => LabelJid {
+            user: "0", server: "s.whatsapp.net", device: 0, agent: 0,
+        },
+    }
+}
+
+priv fn dummy9g(message: str) -> LabelWriteMutation {
+    let empty_bytes: Vec<u8> = []
+    LabelWriteMutation {
+        collection: Collection.Regular,
+        index_parts: [message.clone()],
+        index_bytes: empty_bytes.clone(),
+        value_bytes: empty_bytes.clone(),
+        version: 0,
+        operation: 0,
+    }
+}
+
+test "9g create label mutation bytes and index" {
+    let mutation = label_create_mutation("5", "Work", 2,
+        1700000000000)?
+    assert mutation.collection.wire() == "regular"
+    assert mutation.version == 3
+    assert mutation.operation == 0
+    assert mutation.index_parts.len() == 2
+    assert mutation.index_parts[0] == "label_edit"
+    assert mutation.index_parts[1] == "5"
+    assert hex9g(mutation.index_bytes.clone())
+        == "5b226c6162656c5f65646974222c2235225d"
+    assert hex9g(mutation.value_bytes.clone())
+        == "0880d095ffbc31720a0a04576f726b10022000"
+}
+
+test "9g write label keeps presence and refuses in order" {
+    let label = chat_label_custom("5", "Work")
+    label.color = Option.Some(0)
+    label.predefined_id = Option.Some(-1)
+    label.order_index = Option.Some(3)
+    label.is_immutable = Option.Some(false)
+    label.mute_end_time_ms = Option.Some(-5)
+    label.action_timestamp_ms = Option.Some(999)
+    let mutation = label_write_mutation(label.clone(), 42)?
+    assert hex9g(mutation.value_bytes.clone())
+        == "082a72280a04576f726b100018ffffffffffffffffff012000280330013805400048fbffffffffffffffff01"
+    let empty_id = try {
+        label_write_mutation(chat_label_custom("", "Work"), 42)?
+    } catch {
+        e => dummy9g(e.message())
+    }
+    assert empty_id.index_parts[0]
+        == "invalid app-state request: label_id cannot be empty"
+    let empty_name = try {
+        let written = label_write_mutation(
+            chat_label_custom("5", ""), 42)?
+        written.index_parts[0].clone()
+    } catch {
+        e => e.message()
+    }
+    assert empty_name
+        == "invalid app-state request: label name cannot be empty"
+    let unknown = chat_label_custom("5", "Work")
+    unknown.list_type = Option.Some(12345)
+    let refused = try {
+        let written = label_write_mutation(unknown.clone(), 42)?
+        written.index_parts[0].clone()
+    } catch {
+        e => e.message()
+    }
+    assert refused == "invalid app-state request: unknown label list_type cannot be encoded"
+    assert label_list_type_known(0)
+    assert label_list_type_known(20)
+    assert !label_list_type_known(21)
+    assert !label_list_type_known(-1)
+}
+
+test "9g delete and association mutations" {
+    let deleted = label_delete_mutation("5", 42)?
+    assert hex9g(deleted.value_bytes.clone()) == "082a72022001"
+    assert deleted.index_parts[0] == "label_edit"
+    let added = label_chat_association_mutation("5", chat9g(),
+        true, 42)?
+    assert added.index_parts.len() == 3
+    assert added.index_parts[0] == "label_jid"
+    assert added.index_parts[2] == "12025550111@s.whatsapp.net"
+    assert hex9g(added.index_bytes.clone())
+        == "5b226c6162656c5f6a6964222c2235222c22313230323535353031313140732e77686174736170702e6e6574225d"
+    assert hex9g(added.value_bytes.clone()) == "082a7a020801"
+    let removed = label_chat_association_mutation("5", chat9g(),
+        false, 42)?
+    assert removed.operation == 0
+    assert hex9g(removed.value_bytes.clone()) == "082a7a020800"
+    assert removed.index_bytes == added.index_bytes
+    let negative = label_chat_association_mutation("5", chat9g(),
+        true, -1)?
+    assert hex9g(negative.value_bytes.clone())
+        == "08ffffffffffffffffff017a020801"
+}
+
+test "9g message association index tail pinned" {
+    let added = label_message_association_mutation("5", chat9g(),
+        "3EB0MSGID", true, 42)?
+    assert added.collection.wire() == "regular"
+    assert added.version == 3
+    assert added.index_parts.len() == 6
+    assert added.index_parts[0] == "label_message"
+    assert added.index_parts[3] == "3EB0MSGID"
+    assert added.index_parts[4] == "0"
+    assert added.index_parts[5] == "0"
+    assert hex9g(added.value_bytes.clone()) == "082a7a020801"
+    let removed = label_message_association_mutation("5", chat9g(),
+        "3EB0MSGID", false, 42)?
+    assert removed.index_bytes == added.index_bytes
+    assert hex9g(removed.value_bytes.clone()) == "082a7a020800"
+}
+
+test "9g index building escapes and refuses arg counts" {
+    let schema = label_message_schema()
+    let refused = try {
+        build_label_index(schema.clone(),
+            ["5", "1@s.whatsapp.net", "ID"])?[0].clone()
+    } catch {
+        e => e.message()
+    }
+    assert refused == "invalid app-state request: index args for action 'label_message': expected 5, got 3"
+    let parts = build_label_index(schema.clone(),
+        ["5", "1@s.whatsapp.net", "ID", "0", "0"])?
+    assert parts.len() == 6
+    let escaped = label_index_bytes(["x",
+        "a\"b\\c\u{1}\u{1f}\t\n\u{7f}é"])
+    assert hex9g(escaped.clone())
+        == "5b2278222c22615c22625c5c635c75303030315c75303031665c745c6e7fc3a9225d"
+}
+
+test "9g batch mutations share timestamp and refuse duplicates" {
+    let batch = label_batch_mutations([
+        ChatLabelChange.Add { label_id: "5", chat_jid: chat9g() },
+        ChatLabelChange.Remove { label_id: "6", chat_jid: chat9g() },
+    ], 42)?
+    assert batch.len() == 2
+    assert hex9g(batch[0].value_bytes.clone()) == "082a7a020801"
+    assert hex9g(batch[1].value_bytes.clone()) == "082a7a020800"
+    assert batch[1].index_parts[1] == "6"
+    let no_changes: Vec<ChatLabelChange> = []
+    let empty: Vec<LabelWriteMutation> = try {
+        label_batch_mutations(no_changes.clone(), 42)?
+    } catch {
+        e => [dummy9g(e.message())]
+    }
+    assert empty[0].index_parts[0]
+        == "invalid app-state request: label batch cannot be empty"
+    let duplicate: Vec<LabelWriteMutation> = try {
+        label_batch_mutations([
+            ChatLabelChange.Add { label_id: "5", chat_jid: chat9g() },
+            ChatLabelChange.Remove {
+                label_id: "5", chat_jid: chat9g(),
+            },
+        ], 42)?
+    } catch {
+        e => [dummy9g(e.message())]
+    }
+    assert duplicate[0].index_parts[0] == "invalid app-state request: duplicate label association in batch"
+}
+
+test "9g guard capture and write confirmation" {
+    match label_guard_capture(true, false) {
+        LabelGuardCapture.Current => {}
+        _ => assert false,
+    }
+    match label_guard_capture(false, true) {
+        LabelGuardCapture.StaleConnection => {}
+        _ => assert false,
+    }
+    match label_guard_capture(false, false) {
+        LabelGuardCapture.NotConnected => {}
+        _ => assert false,
+    }
+    let stale = try {
+        label_guard_ensure_current(false)?
+        "current"
+    } catch {
+        e => e.message()
+    }
+    assert stale
+        == "the connection bound to the app-state request has retired"
+    match label_confirm_write(true, true, Option.Some(8), 7) {
+        LabelWriteOutcome.Synced => {}
+        _ => assert false,
+    }
+    match label_confirm_write(true, true, Option.Some(7), 7) {
+        LabelWriteOutcome.SyncPending => {}
+        _ => assert false,
+    }
+    match label_confirm_write(false, true, Option.Some(8), 7) {
+        LabelWriteOutcome.SyncPending => {}
+        _ => assert false,
+    }
+    match label_confirm_write(true, false, Option.Some(8), 7) {
+        LabelWriteOutcome.SyncPending => {}
+        _ => assert false,
+    }
+    match label_confirm_write(true, true, Option.None, 7) {
+        LabelWriteOutcome.SyncPending => {}
+        _ => assert false,
+    }
+}
+
+priv fn dispatch_input9g(
+    index: Vec<str>,
+    operation: i64,
+) -> LabelDispatchInput {
+    LabelDispatchInput {
+        index: index.clone(),
+        operation,
+        timestamp_ms: Option.Some(1700000000000),
+        edit_present: true,
+        edit: LabelEditFields {
+            name: Option.Some("Work"),
+            color: Option.Some(2),
+            predefined_id: Option.None,
+            deleted: Option.Some(false),
+            order_index: Option.None,
+            is_active: Option.None,
+            list_type: Option.Some(5),
+            is_immutable: Option.None,
+            mute_end_time_ms: Option.None,
+        },
+        association_present: true,
+        labeled: Option.Some(true),
+        sublist_present: true,
+        sub_list_id: Option.Some(0),
+        now_ms: 1700000009999,
+    }
+}
+
+test "9g dispatch claims label kinds and skips malformed" {
+    match label_dispatch(dispatch_input9g(
+        ["label_edit", "5"], 0)) {
+        LabelDispatchOutcome.LabelEdit {
+            label_id, time_ms, action_timestamp_ms, ..
+        } => {
+            assert label_id == "5"
+            assert time_ms == 1700000000000
+            assert action_timestamp_ms == Option.Some(1700000000000)
+        }
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(
+        ["mute", "12025550111@s.whatsapp.net"], 0)) {
+        LabelDispatchOutcome.Unclaimed => {}
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(["label_edit", "5"], 1)) {
+        LabelDispatchOutcome.Unclaimed => {}
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g([], 0)) {
+        LabelDispatchOutcome.Unclaimed => {}
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(["label_edit"], 0)) {
+        LabelDispatchOutcome.Skipped { reason } =>
+            assert reason == "missing-label-id",
+        _ => assert false,
+    }
+    let missing_action = dispatch_input9g(["label_edit", "5"], 0)
+    missing_action.edit_present = false
+    match label_dispatch(missing_action.clone()) {
+        LabelDispatchOutcome.Malformed { event } =>
+            assert event == "LabelEditUpdate",
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(
+        ["label_jid", "5", "not a jid"], 0)) {
+        LabelDispatchOutcome.Skipped { reason } =>
+            assert reason == "bad-chat-jid",
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(
+        ["label_message", "5", "12025550111@s.whatsapp.net", ""], 0)) {
+        LabelDispatchOutcome.Skipped { reason } =>
+            assert reason == "missing-message-id",
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(
+        ["label_message", "5", "12025550111@s.whatsapp.net",
+            "3EB0MSGID", "0", "0"], 0)) {
+        LabelDispatchOutcome.MessageLabelAssociation {
+            message_id, labeled, ..
+        } => {
+            assert message_id == "3EB0MSGID"
+            assert labeled == Option.Some(true)
+        }
+        _ => assert false,
+    }
+}
+
+test "9g dispatch sublist and timestamp fallbacks" {
+    match label_dispatch(dispatch_input9g(
+        ["label_sublist", "3", "12025550111@s.whatsapp.net"], 0)) {
+        LabelDispatchOutcome.LabelSublist {
+            predefined_id, removed, sub_list_id, ..
+        } => {
+            assert predefined_id == 3
+            assert !removed
+            assert sub_list_id == Option.Some(0)
+        }
+        _ => assert false,
+    }
+    let removal = dispatch_input9g(
+        ["label_sublist", "-2", "12025550111@s.whatsapp.net"], 1)
+    removal.sub_list_id = Option.None
+    match label_dispatch(removal.clone()) {
+        LabelDispatchOutcome.LabelSublist { removed, .. } =>
+            assert removed,
+        _ => assert false,
+    }
+    match label_dispatch(dispatch_input9g(
+        ["label_sublist", "x", "12025550111@s.whatsapp.net"], 0)) {
+        LabelDispatchOutcome.Skipped { reason } =>
+            assert reason == "bad-predefined-id",
+        _ => assert false,
+    }
+    let absent = dispatch_input9g(["label_edit", "5"], 0)
+    absent.timestamp_ms = Option.None
+    match label_dispatch(absent.clone()) {
+        LabelDispatchOutcome.LabelEdit {
+            time_ms, action_timestamp_ms, ..
+        } => {
+            assert time_ms == 0
+            assert action_timestamp_ms == Option.None
+        }
+        _ => assert false,
+    }
+    let wild = dispatch_input9g(["label_edit", "5"], 0)
+    wild.timestamp_ms = Option.Some(8210266876800000)
+    match label_dispatch(wild.clone()) {
+        LabelDispatchOutcome.LabelEdit {
+            time_ms, action_timestamp_ms, ..
+        } => {
+            assert time_ms == 1700000009999
+            assert action_timestamp_ms == Option.None
+        }
+        _ => assert false,
+    }
+    assert label_timestamp_representable(-8334601228800000)
+    assert label_timestamp_representable(8210266876799999)
+    assert !label_timestamp_representable(-8334601228800001)
+    assert !label_timestamp_representable(8210266876800000)
+}
