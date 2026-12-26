@@ -4096,3 +4096,11 @@ peer-message encryption of the key share, label/WASA
 materialization and directory contents (parcel 10), and
 snapshot recovery transport. This slice does not close
 parcel 9's live-transport gap.
+
+Parcel 9 slice 9e sealed at 16 appended checks
+(P9-561..P9-576; parcel 9 total 576). Signed pinned blob
+URLs, plan/integrity refusals, budgeted host walk with
+Retry-After floor, cache TTL/bounds, key-request node,
+dedup, correlation refusals, rotation, dispatch, expiry
+and partial retry over scripted loopback. Live sockets,
+media-conn refresh and key-share encryption stay out.
