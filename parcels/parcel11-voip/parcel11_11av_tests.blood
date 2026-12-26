@@ -1,0 +1,373 @@
+namespace parcel11_voip
+
+priv fn av_hex_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 {
+        let hi = s.byte(2 * i)
+        let lo = s.byte(2 * i + 1)
+        let hv = if hi >= 48 && hi <= 57 {
+            (hi - 48).to_u64()
+        } else {
+            (hi - 97 + 10).to_u64()
+        }
+        let lv = if lo >= 48 && lo <= 57 {
+            (lo - 48).to_u64()
+        } else {
+            (lo - 97 + 10).to_u64()
+        }
+        out.push((hv * 16 + lv).to_u8())
+    }
+    out
+}
+
+priv fn av_endpoints() -> (DtlsEndpoint, DtlsEndpoint) {
+    let client_key = av_hex_bytes(
+        "1111111111111111111111111111111111111111111111111111111111111111")
+    let server_key = av_hex_bytes(
+        "2222222222222222222222222222222222222222222222222222222222222222")
+    let client_eph = av_hex_bytes(
+        "3333333333333333333333333333333333333333333333333333333333333333")
+    let server_eph = av_hex_bytes(
+        "4444444444444444444444444444444444444444444444444444444444444444")
+    let client_random: Vec<u8> = []
+    let server_random: Vec<u8> = []
+    for i in 0..32 {
+        client_random.push((i + 1).to_u8())
+        server_random.push((101 + i).to_u8())
+    }
+    let client_cert = dtls_certificate_self_signed(
+        client_key.clone(), "wa-voip", 1,
+        "260101000000Z", "360101000000Z")
+    let server_cert = dtls_certificate_self_signed(
+        server_key.clone(), "wa-voip", 2,
+        "260101000000Z", "360101000000Z")
+    let client = dtls_endpoint_new(
+        true, client_random, client_eph, client_key,
+        client_cert, [])
+    let server = dtls_endpoint_new(
+        false, server_random, server_eph, server_key,
+        server_cert, av_hex_bytes(
+            "5555555555555555555555555555555555555555555555555555555555555555"))
+    (client, server)
+}
+
+// Drive both endpoints to the server flight: client hello,
+// hello-verify, client hello with cookie, server flight.
+// Returns (client, server, server_flight).
+priv fn av_server_flight()
+    -> (DtlsEndpoint, DtlsEndpoint, Vec<u8>) {
+    let pair = av_endpoints()
+    let client = pair.0
+    let server = pair.1
+    let out = dtls_client_start(move client, 0)
+    client = out.endpoint
+    let out = dtls_endpoint_handle(
+        move server, out.flight.clone(), 0)
+    server = out.endpoint
+    assert out.error == ""
+    let out = dtls_endpoint_handle(
+        move client, out.flight.clone(), 0)
+    client = out.endpoint
+    assert out.error == ""
+    let out = dtls_endpoint_handle(
+        move server, out.flight.clone(), 0)
+    server = out.endpoint
+    assert out.error == ""
+    (client, server, out.flight.clone())
+}
+
+priv fn av_record_datagrams(
+    flight: Vec<u8>,
+) -> Vec<Vec<u8>> {
+    let records = dtls_records_parse(flight)
+    let out: Vec<Vec<u8>> = []
+    for i in 0..records.len() {
+        out.push(dtls_record_encode(records[i].clone()))
+    }
+    out
+}
+
+priv fn av_accumulate(
+    datagrams: Vec<Vec<u8>>, expect: str,
+) -> DtlsPeerFlight {
+    let acc = dtls_flight_acc_new()
+    let flight = DtlsPeerFlight {
+        bytes: [], complete: false, error: "",
+    }
+    for i in 0..datagrams.len() {
+        let pushed = dtls_flight_acc_push(
+            acc.clone(), datagrams[i].clone(), expect)
+        acc = pushed.0
+        flight = pushed.1
+        if i + 1 < datagrams.len() {
+            assert !flight.complete
+        }
+    }
+    flight
+}
+
+test "peer flight split over datagrams" {
+    let staged = av_server_flight()
+    let client = staged.0
+    let server = staged.1
+    let datagrams = av_record_datagrams(staged.2.clone())
+    assert datagrams.len() == 5
+    let flight = av_accumulate(datagrams, "server")
+    assert flight.complete
+    assert flight.error == ""
+    let out = dtls_endpoint_handle(
+        move client, flight.bytes.clone(), 0)
+    client = out.endpoint
+    assert out.error == ""
+    assert client.phase == "wait_finished"
+    // The client flight, also split per record, completes
+    // the server side; its Finished flight completes the
+    // client.
+    let datagrams = av_record_datagrams(out.flight.clone())
+    let flight = av_accumulate(datagrams, "client")
+    assert flight.complete
+    let out = dtls_endpoint_handle(
+        move server, flight.bytes.clone(), 0)
+    server = out.endpoint
+    assert out.error == ""
+    assert server.established
+    let datagrams = av_record_datagrams(out.flight.clone())
+    let flight = av_accumulate(datagrams, "finished")
+    assert flight.complete
+    let out = dtls_endpoint_handle(
+        move client, flight.bytes.clone(), 0)
+    assert out.error == ""
+    assert out.endpoint.established
+}
+
+test "peer flight fragmented certificate" {
+    let staged = av_server_flight()
+    let client = staged.0
+    let records = dtls_records_parse(staged.2.clone())
+    let datagrams: Vec<Vec<u8>> = []
+    for i in 0..records.len() {
+        let record = records[i].clone()
+        let messages = hs_messages([record.clone()])
+        if messages.len() == 1
+            && messages[0].0.msg_type == 11 {
+            let message = messages[0].0.clone()
+            let split = 100u64
+            let first_body: Vec<u8> = []
+            for j in 0..split {
+                first_body.push(message.body[j])
+            }
+            let rest_body: Vec<u8> = []
+            for j in split..message.body.len() {
+                rest_body.push(message.body[j])
+            }
+            let first = dtls_handshake_encode(
+                DtlsHandshake {
+                    msg_type: 11,
+                    length: message.length,
+                    message_seq: message.message_seq,
+                    fragment_offset: 0,
+                    fragment_length: split,
+                    body: first_body,
+                })
+            let rest = dtls_handshake_encode(
+                DtlsHandshake {
+                    msg_type: 11,
+                    length: message.length,
+                    message_seq: message.message_seq,
+                    fragment_offset: split,
+                    fragment_length:
+                        message.length - split,
+                    body: rest_body,
+                })
+            datagrams.push(dtls_record_encode(
+                DtlsRecord {
+                    content_type: DTLS_CONTENT_HANDSHAKE,
+                    version: DTLS_VERSION_1_2,
+                    epoch: 0, sequence: 90,
+                    fragment: first,
+                }))
+            datagrams.push(dtls_record_encode(
+                DtlsRecord {
+                    content_type: DTLS_CONTENT_HANDSHAKE,
+                    version: DTLS_VERSION_1_2,
+                    epoch: 0, sequence: 91,
+                    fragment: rest,
+                }))
+        } else {
+            datagrams.push(dtls_record_encode(record))
+        }
+    }
+    let flight = av_accumulate(datagrams, "server")
+    assert flight.complete
+    assert flight.error == ""
+    let out = dtls_endpoint_handle(
+        move client, flight.bytes.clone(), 0)
+    assert out.error == ""
+    assert out.endpoint.phase == "wait_finished"
+    assert out.endpoint.peer_cert_der.len() > 100
+}
+
+test "server flight without certificate request" {
+    let staged = av_server_flight()
+    let client = staged.0
+    let records = dtls_records_parse(staged.2.clone())
+    let flight: Vec<u8> = []
+    for i in 0..records.len() {
+        let messages = hs_messages([records[i].clone()])
+        if messages.len() == 1
+            && messages[0].0.msg_type == 13 {
+            continue
+        }
+        flight = hs_extend(
+            flight, dtls_record_encode(records[i].clone()))
+    }
+    let out = dtls_endpoint_handle(move client, flight, 0)
+    assert out.error == ""
+    assert out.endpoint.phase == "wait_finished"
+    // No Certificate and no CertificateVerify go back:
+    // ClientKeyExchange, then CCS and Finished.
+    let messages = hs_messages(
+        dtls_records_parse(out.flight.clone()))
+    assert messages.len() == 1
+    assert messages[0].0.msg_type == 16
+}
+
+test "client flight with empty certificate" {
+    let staged = av_server_flight()
+    let client = staged.0
+    let server = staged.1
+    let out = dtls_endpoint_handle(
+        move client, staged.2.clone(), 0)
+    assert out.error == ""
+    // Rebuild the client flight as an external peer without
+    // a certificate sends it: empty Certificate,
+    // ClientKeyExchange, CCS, Finished. The Finished was
+    // computed over a transcript with CertificateVerify, so
+    // the server must get past the certificate shape and
+    // fail only on Finished.
+    let records = dtls_records_parse(out.flight.clone())
+    let flight: Vec<u8> = []
+    for i in 0..records.len() {
+        let messages = hs_messages([records[i].clone()])
+        if messages.len() == 1
+            && messages[0].0.msg_type == 11 {
+            let empty = dtls_handshake_encode(
+                dtls_handshake_new(
+                    11, messages[0].0.message_seq,
+                    [0, 0, 0]))
+            flight = hs_extend(flight,
+                dtls_record_encode(DtlsRecord {
+                    content_type: DTLS_CONTENT_HANDSHAKE,
+                    version: DTLS_VERSION_1_2,
+                    epoch: 0, sequence: 0,
+                    fragment: empty,
+                }))
+        } else if messages.len() == 1
+            && messages[0].0.msg_type == 15 {
+            continue
+        } else {
+            flight = hs_extend(flight,
+                dtls_record_encode(records[i].clone()))
+        }
+    }
+    let out = dtls_endpoint_handle(move server, flight, 0)
+    assert out.error == "bad_finished"
+    assert out.endpoint.peer_cert_der.is_empty()
+}
+
+test "flight accumulator cap and alert" {
+    let big: Vec<u8> = []
+    for i in 0..DTLS_PEER_FLIGHT_CAP + 1 {
+        big.push(22)
+    }
+    let pushed = dtls_flight_acc_push(
+        dtls_flight_acc_new(), big, "server")
+    assert pushed.1.error == "flight_too_large"
+    let alert = dtls_record_encode(DtlsRecord {
+        content_type: DTLS_CONTENT_ALERT,
+        version: DTLS_VERSION_1_2,
+        epoch: 0, sequence: 0,
+        fragment: [2, 40],
+    })
+    let pushed = dtls_flight_acc_push(
+        dtls_flight_acc_new(), alert, "server")
+    assert pushed.1.complete
+    assert pushed.1.error == ""
+}
+
+test "rfc5769 stun sample request" {
+    // RFC 5769 section 2.1, password
+    // "VOkJxbRl1RmTxUk/WvJxBt".
+    let request = av_hex_bytes(
+        "000100582112a442b7e7a701bc34d686fa87dfae802200105354554e207465737420636c69656e74002400046e0001ff80290008932ff9b151263b36000600096576746a3a68367659202020000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a280280004e57a3bcf")
+    match stun_message_type(request.clone()) {
+        Option.Some(kind) => assert kind == 1,
+        Option.None => assert false,
+    }
+    assert stun_verify_message_integrity(
+        request.clone(),
+        std.bytes.of_str("VOkJxbRl1RmTxUk/WvJxBt"))
+    assert stun_verify_fingerprint(request)
+}
+
+test "rfc5769 stun sample ipv4 response" {
+    // RFC 5769 section 2.2: mapped 192.0.2.1 port 32853.
+    let response = av_hex_bytes(
+        "0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000080001a147e112a643000800142b91f599fd9e90c38c7489f92af9ba53f06be7d780280004c07d4c96")
+    assert stun_verify_message_integrity(
+        response.clone(),
+        std.bytes.of_str("VOkJxbRl1RmTxUk/WvJxBt"))
+    assert stun_verify_fingerprint(response.clone())
+    match ice_xor_mapped_address(response) {
+        Option.Some(mapped) => {
+            assert mapped.0 == "192.0.2.1"
+            assert mapped.1 == 32853
+        },
+        Option.None => assert false,
+    }
+}
+
+test "sctp crc32c check value" {
+    // The CRC-32c check value for "123456789".
+    assert sctp_crc32c(std.bytes.of_str("123456789"))
+        == 3808858755
+}
+
+test "record unprotect external explicit nonce" {
+    // An external peer chooses its explicit nonce freely;
+    // the AAD still carries epoch||sequence (RFC 5288).
+    let key: Vec<u8> = []
+    for i in 0..16 {
+        key.push((i + 1).to_u8())
+    }
+    let salt: Vec<u8> = [9, 8, 7, 6]
+    let explicit: Vec<u8> = [54, 242, 166, 146, 56, 55, 220, 17]
+    let nonce = hs_extend(salt.clone(), explicit.clone())
+    let aad: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 0]
+    aad.push(23)
+    aad = hs_push_be(aad, DTLS_VERSION_1_2, 2)
+    aad = hs_push_be(aad, 5, 2)
+    let sealed = std.bytes.Bytes.with_capacity(21)
+    let ok = try {
+        std.crypto.aes_gcm_seal(
+            key.clone(), nonce, aad,
+            std.bytes.of_str("hello"), mut sealed)?
+        true
+    } catch {
+        _ => false,
+    }
+    assert ok
+    let fragment = hs_extend(
+        explicit, std.bytes.Bytes.into_vec(move sealed))
+    let record = DtlsRecord {
+        content_type: DTLS_CONTENT_APPLICATION_DATA,
+        version: DTLS_VERSION_1_2,
+        epoch: 1, sequence: 0, fragment,
+    }
+    match dtls_record_unprotect(key, salt, record) {
+        Option.Some(plain) => {
+            assert plain == std.bytes.of_str("hello")
+        },
+        Option.None => assert false,
+    }
+}

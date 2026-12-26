@@ -61,7 +61,7 @@ pub fn hs_use_srtp_ext() -> Vec<u8> {
 }
 
 pub fn hs_client_extensions() -> Vec<u8> {
-    let out = hs_ext(65281, [1, 0])
+    let out = hs_ext(65281, [0])
     out = hs_extend(out, hs_ext(10, [0, 2, 0, 23]))
     out = hs_extend(out, hs_ext(11, [1, 0]))
     out = hs_extend(out, hs_ext(13, [0, 2, 4, 3]))
@@ -69,7 +69,7 @@ pub fn hs_client_extensions() -> Vec<u8> {
 }
 
 pub fn hs_server_extensions() -> Vec<u8> {
-    let out = hs_ext(65281, [1, 0])
+    let out = hs_ext(65281, [0])
     out = hs_extend(out, hs_ext(11, [1, 0]))
     hs_extend(out, hs_use_srtp_ext())
 }
@@ -476,26 +476,59 @@ pub fn hs_server_handle_client_flight(
         return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
     }
     let messages = hs_messages(records.clone())
-    if messages.len() != 3 || messages[0].0.msg_type != 11
-        || messages[1].0.msg_type != 16
-        || messages[2].0.msg_type != 15 {
+    // External peers without a client certificate send an
+    // empty Certificate and no CertificateVerify (or no
+    // Certificate at all); with one, the flight is
+    // Certificate, ClientKeyExchange, CertificateVerify.
+    let has_cert = messages.len() >= 2
+        && messages[0].0.msg_type == 11
+    let cke_index = if has_cert { 1 } else { 0 }
+    let has_cv = messages.len() == cke_index + 2
+    if messages.len() < cke_index + 1
+        || messages.len() > cke_index + 2
+        || messages[cke_index].0.msg_type != 16
+        || (has_cv
+            && messages[cke_index + 1].0.msg_type != 15) {
         return hs_alert(mut ep, 10, "unexpected_message")
     }
-    let cert_der = match hs_parse_certificate_body(
-        messages[0].0.body.clone()) {
-        Option.Some(d) => d,
-        Option.None => return hs_alert(
-            mut ep, 42, "bad_certificate"),
+    let cert_der: Vec<u8> = []
+    let cert_public: Vec<u8> = []
+    if has_cert {
+        let parsed = match hs_parse_certificate_body(
+            messages[0].0.body.clone()) {
+            Option.Some(d) => d,
+            Option.None => {
+                // An empty certificate list is the
+                // no-certificate shape, not an error.
+                if messages[0].0.body.clone() == [0, 0, 0]
+                    && !has_cv {
+                    []
+                } else {
+                    return hs_alert(
+                        mut ep, 42, "bad_certificate")
+                }
+            },
+        }
+        cert_der = parsed
+        if !cert_der.is_empty() {
+            let cert = match dtls_certificate_parse(
+                cert_der.clone()) {
+                Option.Some(c) => c,
+                Option.None => return hs_alert(
+                    mut ep, 42, "bad_certificate"),
+            }
+            if !dtls_certificate_self_signature_valid(
+                cert.clone()) {
+                return hs_alert(
+                    mut ep, 42, "bad_certificate")
+            }
+            cert_public = cert.public_key.clone()
+        }
     }
-    let cert = match dtls_certificate_parse(cert_der.clone()) {
-        Option.Some(c) => c,
-        Option.None => return hs_alert(
-            mut ep, 42, "bad_certificate"),
-    }
-    if !dtls_certificate_self_signature_valid(cert.clone()) {
+    if has_cv && cert_der.is_empty() {
         return hs_alert(mut ep, 42, "bad_certificate")
     }
-    let cke = messages[1].0.body.clone()
+    let cke = messages[cke_index].0.body.clone()
     if cke.len() != 66 || cke[0] != 65 {
         return hs_alert(mut ep, 47, "illegal_parameter")
     }
@@ -507,23 +540,27 @@ pub fn hs_server_handle_client_flight(
             mut ep, 47, "illegal_parameter"),
     }
     ep.peer_cert_der = cert_der
-    ep.peer_public_key = cert.public_key.clone()
+    ep.peer_public_key = cert_public.clone()
     ep.peer_eph_public = peer_eph
-    ep.transcript.push(messages[0].1.clone())
-    ep.transcript.push(messages[1].1.clone())
-    let cv = messages[2].0.body.clone()
-    if cv.len() < 4 || hs_read_be(cv.clone(), 0, 2)
-        != DTLS_SIG_ECDSA_SECP256R1_SHA256
-        || hs_read_be(cv.clone(), 2, 2) != cv.len() - 4 {
-        return hs_alert(mut ep, 50, "decode_error")
+    for i in 0..cke_index + 1 {
+        ep.transcript.push(messages[i].1.clone())
     }
-    let cv_signature = hs_sub(cv, 4, cv.len())
-    if !ecdsa_p256_verify(
-        cert.public_key.clone(),
-        hs_transcript_bytes(ep.clone()), cv_signature) {
-        return hs_alert(mut ep, 51, "decrypt_error")
+    if has_cv {
+        let cv = messages[cke_index + 1].0.body.clone()
+        if cv.len() < 4 || hs_read_be(cv.clone(), 0, 2)
+            != DTLS_SIG_ECDSA_SECP256R1_SHA256
+            || hs_read_be(cv.clone(), 2, 2) != cv.len() - 4 {
+            return hs_alert(mut ep, 50, "decode_error")
+        }
+        let cv_signature = hs_sub(cv, 4, cv.len())
+        if !ecdsa_p256_verify(
+            cert_public.clone(),
+            hs_transcript_bytes(ep.clone()), cv_signature) {
+            return hs_alert(mut ep, 51, "decrypt_error")
+        }
+        ep.transcript.push(
+            messages[cke_index + 1].1.clone())
     }
-    ep.transcript.push(messages[2].1.clone())
     hs_derive_keys(mut ep, premaster)
     let finished = hs_find_finished(records)
     match finished {
@@ -588,11 +625,16 @@ pub fn hs_client_handle_server_flight(
         return hs_outcome(ep.clone(), ep.flight.clone(), now_ms)
     }
     let messages = hs_messages(records)
-    if messages.len() != 5 || messages[0].0.msg_type != 2
+    // CertificateRequest is optional: a peer that does not
+    // ask for a client certificate sends four messages and
+    // expects no Certificate/CertificateVerify back.
+    let has_cr = messages.len() == 5
+    if (messages.len() != 4 && !has_cr)
+        || messages[0].0.msg_type != 2
         || messages[1].0.msg_type != 11
         || messages[2].0.msg_type != 12
-        || messages[3].0.msg_type != 13
-        || messages[4].0.msg_type != 14 {
+        || (has_cr && messages[3].0.msg_type != 13)
+        || messages[messages.len() - 1].0.msg_type != 14 {
         return hs_alert(mut ep, 10, "unexpected_message")
     }
     let hello = match dtls_server_hello_parse(
@@ -653,24 +695,32 @@ pub fn hs_client_handle_server_flight(
     ep.peer_cert_der = cert_der
     ep.peer_public_key = cert.public_key.clone()
     ep.peer_eph_public = peer_eph
-    for i in 0..5 {
+    for i in 0..messages.len() {
         ep.transcript.push(messages[i].1.clone())
     }
-    let flight = hs_message_record(
-        mut ep, 11,
-        hs_certificate_body(ep.cert_der.clone()), true)
+    let flight: Vec<u8> = []
+    if has_cr {
+        flight = hs_extend(flight, hs_message_record(
+            mut ep, 11,
+            hs_certificate_body(ep.cert_der.clone()), true))
+    }
     let eph_public = p256_public_key(ep.eph_priv.clone())
     let cke_body: Vec<u8> = [65]
     let cke_body = hs_extend(cke_body, eph_public)
     flight = hs_extend(flight, hs_message_record(
         mut ep, 16, cke_body, true))
-    let cv_signature = ecdsa_p256_sign(
-        ep.cert_priv.clone(), hs_transcript_bytes(ep.clone()))
-    let cv_body = hs_push_be([], DTLS_SIG_ECDSA_SECP256R1_SHA256, 2)
-    let cv_body = hs_push_be(cv_body, cv_signature.len(), 2)
-    let cv_body = hs_extend(cv_body, cv_signature)
-    flight = hs_extend(flight, hs_message_record(
-        mut ep, 15, cv_body, true))
+    if has_cr {
+        let cv_signature = ecdsa_p256_sign(
+            ep.cert_priv.clone(),
+            hs_transcript_bytes(ep.clone()))
+        let cv_body = hs_push_be(
+            [], DTLS_SIG_ECDSA_SECP256R1_SHA256, 2)
+        let cv_body = hs_push_be(
+            cv_body, cv_signature.len(), 2)
+        let cv_body = hs_extend(cv_body, cv_signature)
+        flight = hs_extend(flight, hs_message_record(
+            mut ep, 15, cv_body, true))
+    }
     hs_derive_keys(mut ep, premaster)
     flight = hs_extend(flight, hs_record0(
         mut ep, DTLS_CONTENT_CHANGE_CIPHER_SPEC, [1]))

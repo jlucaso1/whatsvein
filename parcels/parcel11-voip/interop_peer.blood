@@ -1,0 +1,543 @@
+namespace parcel11_voip
+
+// External DTLS peer interop (slice 11av): a connected-UDP
+// pump between the endpoint and an independent peer, where
+// a flight may arrive split over several datagrams and a
+// handshake message may arrive fragmented (RFC 6347
+// section 4.2.3). Datagrams accumulate until the expected
+// flight shape is whole, fragments reassemble by message
+// sequence, and only then does the endpoint see the flight,
+// normalized to one record per message. The sealed runner
+// proves this against OpenSSL; a browser or rtc-dtls peer
+// and a live relay stay out.
+
+pub const DTLS_PEER_FLIGHT_CAP: u64 = 65536
+pub const DTLS_PEER_DATAGRAM_CAP: u64 = 64
+
+pub struct DtlsFlightAcc {
+    pub raw: Vec<u8>,
+    pub datagrams: u64,
+}
+
+pub struct DtlsPeerFlight {
+    pub bytes: Vec<u8>,
+    pub complete: bool,
+    pub error: str,
+}
+
+pub struct DtlsPeerOutcome {
+    pub endpoint: DtlsEndpoint,
+    pub app_data: Vec<u8>,
+    pub datagrams: u64,
+    pub error: str,
+    pub peer_addr: str,
+}
+
+priv struct PeerFragment {
+    pub msg_type: u64,
+    pub length: u64,
+    pub message_seq: u64,
+    pub offset: u64,
+    pub body: Vec<u8>,
+}
+
+pub fn dtls_flight_acc_new() -> DtlsFlightAcc {
+    DtlsFlightAcc { raw: [], datagrams: 0 }
+}
+
+priv fn peer_extend(out: Vec<u8>, bytes: [u8]) -> Vec<u8> {
+    let out = out.clone()
+    for i in 0..bytes.len() {
+        out.push(bytes[i])
+    }
+    out
+}
+
+priv fn peer_sub(
+    data: [u8], start: u64, end: u64,
+) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in start..end {
+        out.push(data[i])
+    }
+    out
+}
+
+// Fragments carried by the epoch-0 handshake records, in
+// arrival order. A record fragment that does not parse as
+// whole handshake fragments yields no fragment for its
+// tail; the flight then stays incomplete.
+priv fn peer_fragments(
+    records: Vec<DtlsRecord>,
+) -> Vec<PeerFragment> {
+    let out: Vec<PeerFragment> = []
+    for r in 0..records.len() {
+        if records[r].content_type
+            != DTLS_CONTENT_HANDSHAKE
+            || records[r].epoch != 0 {
+            continue
+        }
+        let fragment = records[r].fragment.clone()
+        let offset = 0u64
+        while offset < fragment.len() {
+            let rest = peer_sub(
+                fragment.clone(), offset, fragment.len())
+            match dtls_handshake_parse(rest.clone()) {
+                Option.Some(message) => {
+                    out.push(PeerFragment {
+                        msg_type: message.msg_type,
+                        length: message.length,
+                        message_seq: message.message_seq,
+                        offset: message.fragment_offset,
+                        body: message.body.clone(),
+                    })
+                    offset += DTLS_HANDSHAKE_HEADER_LEN
+                        + message.fragment_length
+                },
+                Option.None => break,
+            }
+        }
+    }
+    out
+}
+
+// Reassemble one message from its fragments. Returns the
+// whole body when the fragments cover it, else empty with
+// the second element false. Duplicate fragments from a
+// retransmitted flight are harmless.
+priv fn peer_reassemble(
+    fragments: Vec<PeerFragment>, message_seq: u64,
+) -> (Vec<u8>, bool) {
+    let length = 0u64
+    let found = false
+    for i in 0..fragments.len() {
+        if fragments[i].message_seq == message_seq {
+            length = fragments[i].length
+            found = true
+        }
+    }
+    if !found {
+        return ([], false)
+    }
+    let body: Vec<u8> = []
+    let covered: Vec<bool> = []
+    for i in 0..length {
+        body.push(0)
+        covered.push(false)
+    }
+    for i in 0..fragments.len() {
+        let frag = fragments[i].clone()
+        if frag.message_seq != message_seq
+            || frag.length != length
+            || frag.offset + frag.body.len() > length {
+            continue
+        }
+        for j in 0..frag.body.len() {
+            body[frag.offset + j] = frag.body[j]
+            covered[frag.offset + j] = true
+        }
+    }
+    for i in 0..length {
+        if !covered[i] {
+            return ([], false)
+        }
+    }
+    (body, true)
+}
+
+priv fn peer_has_type(
+    fragments: Vec<PeerFragment>, msg_type: u64,
+) -> bool {
+    for i in 0..fragments.len() {
+        if fragments[i].msg_type == msg_type {
+            return true
+        }
+    }
+    false
+}
+
+// Normalize the accumulated datagrams into one flight and
+// judge completeness against the expected shape: "verify"
+// (HelloVerifyRequest), "server" (server flight),
+// "finished" (CCS + Finished), "hello" (ClientHello) or
+// "client" (client flight with Finished). An alert record
+// completes any flight so the endpoint can fail on it.
+priv fn peer_normalize(
+    raw: Vec<u8>, expect: str,
+) -> DtlsPeerFlight {
+    if raw.len() > DTLS_PEER_FLIGHT_CAP {
+        return DtlsPeerFlight {
+            bytes: [], complete: true,
+            error: "flight_too_large",
+        }
+    }
+    let records = dtls_records_parse(raw.clone())
+    let consumed = 0u64
+    for i in 0..records.len() {
+        consumed += DTLS_RECORD_HEADER_LEN
+            + records[i].fragment.len()
+    }
+    let fragments = peer_fragments(records.clone())
+    let bytes: Vec<u8> = []
+    let emitted: Vec<u64> = []
+    let seq = 0u64
+    let all_whole = consumed == raw.len()
+    let has_alert = false
+    let has_finished = false
+    for r in 0..records.len() {
+        let record = records[r].clone()
+        if record.content_type == DTLS_CONTENT_ALERT {
+            has_alert = true
+        }
+        if record.content_type
+            == DTLS_CONTENT_HANDSHAKE
+            && record.epoch == 1 {
+            has_finished = true
+        }
+        if record.content_type
+            == DTLS_CONTENT_HANDSHAKE
+            && record.epoch == 0 {
+            // Emit each message once, at the position of
+            // its first fragment, when it is whole.
+            let in_record = peer_fragments([record.clone()])
+            for f in 0..in_record.len() {
+                let frag = in_record[f].clone()
+                let seen = false
+                for e in 0..emitted.len() {
+                    if emitted[e] == frag.message_seq {
+                        seen = true
+                    }
+                }
+                if seen {
+                    continue
+                }
+                let whole = peer_reassemble(
+                    fragments.clone(), frag.message_seq)
+                if !whole.1 {
+                    all_whole = false
+                    continue
+                }
+                emitted.push(frag.message_seq)
+                let message = dtls_handshake_encode(
+                    dtls_handshake_new(
+                        frag.msg_type, frag.message_seq,
+                        whole.0.clone()))
+                bytes = peer_extend(bytes,
+                    dtls_record_encode(DtlsRecord {
+                        content_type:
+                            DTLS_CONTENT_HANDSHAKE,
+                        version: DTLS_VERSION_1_2,
+                        epoch: 0,
+                        sequence: seq,
+                        fragment: message,
+                    }))
+                seq += 1
+            }
+        } else {
+            bytes = peer_extend(
+                bytes, dtls_record_encode(record))
+        }
+    }
+    let shape = if has_alert {
+        true
+    } else if expect == "verify" {
+        peer_has_type(fragments.clone(), 3)
+    } else if expect == "server" {
+        peer_has_type(fragments.clone(), 2)
+            && peer_has_type(fragments.clone(), 11)
+            && peer_has_type(fragments.clone(), 12)
+            && peer_has_type(fragments.clone(), 14)
+    } else if expect == "finished" {
+        has_finished
+    } else if expect == "hello" {
+        peer_has_type(fragments.clone(), 1)
+    } else if expect == "client" {
+        peer_has_type(fragments.clone(), 16)
+            && has_finished
+    } else {
+        false
+    }
+    DtlsPeerFlight {
+        bytes,
+        complete: all_whole && shape,
+        error: "",
+    }
+}
+
+// Add one datagram to the accumulator and judge the
+// flight. The caller keeps receiving while complete is
+// false and error is empty.
+pub fn dtls_flight_acc_push(
+    acc: DtlsFlightAcc, datagram: Vec<u8>, expect: str,
+) -> (DtlsFlightAcc, DtlsPeerFlight) {
+    let next = DtlsFlightAcc {
+        raw: peer_extend(acc.raw.clone(), datagram),
+        datagrams: acc.datagrams + 1,
+    }
+    let flight = peer_normalize(next.raw.clone(), expect)
+    (next, flight)
+}
+
+priv fn peer_expect(ep: DtlsEndpoint) -> str {
+    if ep.is_client {
+        if ep.phase == "wait_verify" {
+            "verify"
+        } else if ep.phase == "wait_server" {
+            "server"
+        } else {
+            "finished"
+        }
+    } else if ep.phase == "wait_client_finished" {
+        "client"
+    } else {
+        "hello"
+    }
+}
+
+// Pump flights over a connected socket until the endpoint
+// establishes or fails. `first` is a datagram already
+// received (the server learns its peer from it), or empty.
+priv fn peer_pump(
+    fd: std.os.Fd, move ep: DtlsEndpoint,
+    first: Vec<u8>, now_ms: u64,
+) -> DtlsPeerOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let datagrams = 0u64
+    let pending = first.clone()
+    if ep.is_client && ep.phase == "start" {
+        let out = dtls_client_start(move ep, now_ms)
+        ep = out.endpoint
+        if out.error != "" {
+            return DtlsPeerOutcome {
+                endpoint: ep, app_data: [], datagrams,
+                error: out.error.clone(), peer_addr: "",
+            }
+        }
+        udp_send(fd, out.flight)?
+        datagrams += 1
+    }
+    while !ep.established
+        && datagrams < DTLS_PEER_DATAGRAM_CAP {
+        let acc = dtls_flight_acc_new()
+        let flight = DtlsPeerFlight {
+            bytes: [], complete: false, error: "",
+        }
+        while !flight.complete && flight.error == ""
+            && datagrams < DTLS_PEER_DATAGRAM_CAP {
+            let data = if !pending.is_empty() {
+                let taken = pending.clone()
+                pending = []
+                taken
+            } else {
+                datagrams += 1
+                udp_recv(fd, RELAY_DATAGRAM_BUF)?
+            }
+            let pushed = dtls_flight_acc_push(
+                acc.clone(), data, peer_expect(ep.clone()))
+            acc = pushed.0
+            flight = pushed.1
+        }
+        if flight.error != "" {
+            return DtlsPeerOutcome {
+                endpoint: ep, app_data: [], datagrams,
+                error: flight.error.clone(), peer_addr: "",
+            }
+        }
+        if !flight.complete {
+            break
+        }
+        let out = dtls_endpoint_handle(
+            move ep, flight.bytes.clone(), now_ms)
+        ep = out.endpoint
+        if out.error != "" {
+            return DtlsPeerOutcome {
+                endpoint: ep, app_data: [], datagrams,
+                error: out.error.clone(), peer_addr: "",
+            }
+        }
+        if !out.flight.is_empty() {
+            udp_send(fd, out.flight)?
+            datagrams += 1
+        }
+    }
+    DtlsPeerOutcome {
+        endpoint: ep.clone(), app_data: [], datagrams,
+        error: if ep.established {
+            ""
+        } else {
+            "datagram_cap"
+        },
+        peer_addr: "",
+    }
+}
+
+priv fn peer_client_socket(
+    bind_addr: str, peer_addr: str,
+) -> std.os.Fd
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let (fd, _port) = udp_bind(bind_addr)?
+    let outcome = try {
+        udp_connect(fd, peer_addr)?
+        fd
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    outcome
+}
+
+// DTLS handshake as client against an independent peer at
+// `peer_addr`, over a connected UDP socket bound to
+// `bind_addr`. The socket closes before returning; use the
+// exchange form to also trade application data.
+pub fn dtls_peer_client_handshake(
+    move ep: DtlsEndpoint, bind_addr: str,
+    peer_addr: str, now_ms: u64,
+) -> DtlsPeerOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let fd = peer_client_socket(bind_addr, peer_addr)?
+    let outcome = try {
+        peer_pump(fd, move ep, [], now_ms)?
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    udp_close(move fd)
+    outcome.peer_addr = peer_addr.clone()
+    outcome
+}
+
+// Client handshake, then one application message each way:
+// send `plaintext`, receive the peer reply.
+pub fn dtls_peer_client_exchange(
+    move ep: DtlsEndpoint, bind_addr: str,
+    peer_addr: str, plaintext: [u8], now_ms: u64,
+) -> DtlsPeerOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let fd = peer_client_socket(bind_addr, peer_addr)?
+    let outcome = try {
+        let done = peer_pump(fd, move ep, [], now_ms)?
+        if done.error != "" {
+            done
+        } else {
+            let sent = dtls_endpoint_send_app(
+                move done.endpoint, plaintext)
+            if sent.error != "" {
+                DtlsPeerOutcome {
+                    endpoint: sent.endpoint, app_data: [],
+                    datagrams: done.datagrams,
+                    error: sent.error.clone(),
+                    peer_addr: peer_addr.clone(),
+                }
+            } else {
+                udp_send(fd, sent.flight)?
+                let data = udp_recv(
+                    fd, RELAY_DATAGRAM_BUF)?
+                let got = dtls_endpoint_recv_app(
+                    move sent.endpoint, data)
+                DtlsPeerOutcome {
+                    endpoint: got.endpoint,
+                    app_data: got.app_data.clone(),
+                    datagrams: done.datagrams + 2,
+                    error: got.error.clone(),
+                    peer_addr: peer_addr.clone(),
+                }
+            }
+        }
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    udp_close(move fd)
+    outcome
+}
+
+// DTLS handshake as server on `bind_addr`: the first
+// datagram names the peer, the socket then connects to it
+// so later datagrams are peer-filtered. The socket closes
+// before returning.
+pub fn dtls_peer_server_handshake(
+    move ep: DtlsEndpoint, bind_addr: str, now_ms: u64,
+) -> DtlsPeerOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let (fd, _port) = udp_bind(bind_addr)?
+    let outcome = try {
+        let first = udp_recv_from(fd, RELAY_DATAGRAM_BUF)?
+        udp_connect(fd, first.1.clone())?
+        let done = peer_pump(
+            fd, move ep, first.0.clone(), now_ms)?
+        done.peer_addr = first.1.clone()
+        done
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    udp_close(move fd)
+    outcome
+}
+
+// Server handshake, then one application message each way:
+// receive the peer message, answer with `reply`.
+pub fn dtls_peer_server_exchange(
+    move ep: DtlsEndpoint, bind_addr: str,
+    reply: [u8], now_ms: u64,
+) -> DtlsPeerOutcome
+    needs { std.sys.Net }
+    fails { std.sys.IoError, std.Malformed } {
+    let (fd, _port) = udp_bind(bind_addr)?
+    let outcome = try {
+        let first = udp_recv_from(fd, RELAY_DATAGRAM_BUF)?
+        udp_connect(fd, first.1.clone())?
+        let done = peer_pump(
+            fd, move ep, first.0.clone(), now_ms)?
+        if done.error != "" {
+            done.peer_addr = first.1.clone()
+            done
+        } else {
+            let data = udp_recv(fd, RELAY_DATAGRAM_BUF)?
+            let got = dtls_endpoint_recv_app(
+                move done.endpoint, data)
+            if got.error != "" {
+                DtlsPeerOutcome {
+                    endpoint: got.endpoint, app_data: [],
+                    datagrams: done.datagrams + 1,
+                    error: got.error.clone(),
+                    peer_addr: first.1.clone(),
+                }
+            } else {
+                let sent = dtls_endpoint_send_app(
+                    move got.endpoint, reply)
+                if sent.error == "" {
+                    udp_send(fd, sent.flight)?
+                }
+                DtlsPeerOutcome {
+                    endpoint: sent.endpoint,
+                    app_data: got.app_data.clone(),
+                    datagrams: done.datagrams + 2,
+                    error: sent.error.clone(),
+                    peer_addr: first.1.clone(),
+                }
+            }
+        }
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    udp_close(move fd)
+    outcome
+}
