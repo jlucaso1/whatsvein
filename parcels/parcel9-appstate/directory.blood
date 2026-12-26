@@ -1,0 +1,766 @@
+namespace parcel9_appstate
+
+// Business directory contents: agents and chat assignment
+// entries synced on the regular collection, the announced
+// merge, mutation parse and application, roster reads and
+// the assignment write mutation. Alias resolution stays
+// with the caller; reciprocal proofs are explicit inputs.
+
+pub const DIRECTORY_LIVE_ORDER_TAG: u64 = 9223372036854775808
+pub const DIRECTORY_AGENT_INDEX: str = "deviceAgent"
+pub const DIRECTORY_CHAT_INDEX: str = "agentChatAssignment"
+
+pub struct DirectoryAgent {
+    pub name: str,
+    pub device_id: Option<i64>,
+    pub deleted: bool,
+}
+
+pub struct DirectoryAgentEntry {
+    pub id: str,
+    pub agent: DirectoryAgent,
+}
+
+pub struct DirectoryChatEntry {
+    pub key: str,
+    pub agent: str,
+    pub sequence: u64,
+}
+
+/// Agents, chat entries, the order counter, and the two
+/// comparisons. `pending` and `previous` hold zero or one
+/// flat directory; previous is never serialized.
+pub struct Directory {
+    pub agents: Vec<DirectoryAgentEntry>,
+    pub chats: Vec<DirectoryChatEntry>,
+    pub sequence: u64,
+    pub pending: Vec<Directory>,
+    pub previous: Vec<Directory>,
+}
+
+pub fn directory_empty() -> Directory {
+    Directory {
+        agents: [],
+        chats: [],
+        sequence: 0,
+        pending: [],
+        previous: [],
+    }
+}
+
+pub fn directory_agent(
+    directory: Directory,
+    id: str,
+) -> Option<DirectoryAgent> {
+    for entry in directory.agents.clone() {
+        if entry.id == id {
+            return Option.Some(entry.agent.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn directory_insert_agent(
+    directory: Directory,
+    id: str,
+    agent: DirectoryAgent,
+) -> Directory {
+    let out = directory.clone()
+    for i in 0..out.agents.len() {
+        if out.agents[i].id == id {
+            out.agents[i] = DirectoryAgentEntry {
+                id: id.clone(),
+                agent: agent.clone(),
+            }
+            return out
+        }
+    }
+    out.agents.push(DirectoryAgentEntry {
+        id: id.clone(),
+        agent: agent.clone(),
+    })
+    out
+}
+
+pub fn directory_remove_agent(
+    directory: Directory,
+    id: str,
+) -> Directory {
+    let out = directory.clone()
+    let kept: Vec<DirectoryAgentEntry> = []
+    for entry in out.agents.clone() {
+        if entry.id != id {
+            kept.push(entry.clone())
+        }
+    }
+    out.agents = kept
+    out
+}
+
+pub fn directory_entry(
+    directory: Directory,
+    key: str,
+) -> Option<DirectoryChatEntry> {
+    for entry in directory.chats.clone() {
+        if entry.key == key {
+            return Option.Some(entry.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn directory_insert_entry(
+    directory: Directory,
+    key: str,
+    agent: str,
+    sequence: u64,
+) -> Directory {
+    let out = directory.clone()
+    for i in 0..out.chats.len() {
+        if out.chats[i].key == key {
+            out.chats[i] = DirectoryChatEntry {
+                key: key.clone(),
+                agent: agent.clone(),
+                sequence,
+            }
+            return out
+        }
+    }
+    out.chats.push(DirectoryChatEntry {
+        key: key.clone(),
+        agent: agent.clone(),
+        sequence,
+    })
+    out
+}
+
+pub fn directory_forget(directory: Directory, key: str) -> Directory {
+    let out = directory.clone()
+    let kept: Vec<DirectoryChatEntry> = []
+    for entry in out.chats.clone() {
+        if entry.key != key {
+            kept.push(entry.clone())
+        }
+    }
+    out.chats = kept
+    out
+}
+
+pub fn directory_sorted_agents(
+    directory: Directory,
+) -> Vec<DirectoryAgentEntry> {
+    let out = directory.agents.clone()
+    let n = out.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if out[j].id > out[j + 1].id {
+                let tmp = out[j].clone()
+                out[j] = out[j + 1].clone()
+                out[j + 1] = tmp
+            }
+        }
+    }
+    out
+}
+
+pub fn directory_sorted_chats(
+    directory: Directory,
+) -> Vec<DirectoryChatEntry> {
+    let out = directory.chats.clone()
+    let n = out.len()
+    for i in 0..n {
+        for j in 0..n - 1 - i {
+            if out[j].key > out[j + 1].key {
+                let tmp = out[j].clone()
+                out[j] = out[j + 1].clone()
+                out[j + 1] = tmp
+            }
+        }
+    }
+    out
+}
+
+/// Keys of chats assigned to the agent, in lexical order.
+pub fn directory_keys_for_agent(
+    directory: Directory,
+    agent_id: str,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in directory.chats.clone() {
+        if entry.agent == agent_id {
+            out.push(entry.key.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The current owner across an alias pair: the entry with
+/// the higher raw sequence wins, the alternate wins a tie,
+/// and an empty owner reads as unassigned.
+pub fn directory_current(
+    directory: Directory,
+    jid: str,
+    alternate: Option<str>,
+) -> Option<str> {
+    let best_key = ""
+    let best_sequence: u64 = 0
+    let seen = false
+    match directory_entry(directory.clone(), jid.clone()) {
+        Option.Some(entry) => {
+            best_key = jid.clone()
+            best_sequence = entry.sequence
+            seen = true
+        }
+        Option.None => {}
+    }
+    match alternate.clone() {
+        Option.Some(other) => {
+            match directory_entry(directory.clone(), other.clone()) {
+                Option.Some(entry) => {
+                    if !seen || entry.sequence >= best_sequence {
+                        best_key = other.clone()
+                        best_sequence = entry.sequence
+                        seen = true
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        Option.None => {}
+    }
+    if !seen {
+        return Option.None
+    }
+    match directory_entry(directory.clone(), best_key.clone()) {
+        Option.Some(entry) => {
+            if entry.agent.is_empty() {
+                Option.None
+            } else {
+                Option.Some(entry.agent.clone())
+            }
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Whether the key's entry is the current one against its
+/// alternate: no alternate or no alternate entry is
+/// current, otherwise the key must rank strictly above.
+pub fn directory_is_current(
+    directory: Directory,
+    key: str,
+    alternate: Option<str>,
+) -> bool {
+    match alternate.clone() {
+        Option.None => true,
+        Option.Some(other) => {
+            match directory_entry(directory.clone(), other.clone()) {
+                Option.None => true,
+                Option.Some(other_entry) => {
+                    match directory_entry(
+                        directory.clone(), key.clone()) {
+                        Option.Some(entry) =>
+                            entry.sequence > other_entry.sequence,
+                        Option.None => false,
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn directory_agent_same(
+    a: DirectoryAgent,
+    b: DirectoryAgent,
+) -> bool {
+    a.name == b.name && a.device_id == b.device_id
+        && a.deleted == b.deleted
+}
+
+/// Overlay additions the live view already announced onto
+/// an outstanding comparison. A live empty entry never
+/// displaces a comparison entry; same-owner positions
+/// stand; derived entries move after the surviving
+/// comparison entries, renumbered into one counter space
+/// with tags preserved. A derived clear earns the
+/// delivery tag only when dispatch ran for that key in
+/// this process.
+pub fn directory_merge_announced(
+    obligation: Directory,
+    live: Directory,
+    dispatched_clears: Vec<str>,
+) -> Directory {
+    let out = obligation.clone()
+    for entry in live.agents.clone() {
+        let changed = match directory_agent(
+            out.clone(), entry.id.clone()) {
+            Option.None => true,
+            Option.Some(old) =>
+                !directory_agent_same(old.clone(), entry.agent.clone()),
+        }
+        if changed {
+            out = directory_insert_agent(
+                out.clone(), entry.id.clone(), entry.agent.clone())
+        }
+    }
+    let derived: Vec<DirectoryChatEntry> = []
+    for entry in live.chats.clone() {
+        let superseded = match directory_entry(
+            out.clone(), entry.key.clone()) {
+            Option.Some(old) =>
+                !entry.agent.is_empty() && old.agent != entry.agent,
+            Option.None => true,
+        }
+        if superseded {
+            out = directory_forget(out.clone(), entry.key.clone())
+            derived.push(entry.clone())
+        }
+    }
+    let dn = derived.len()
+    for i in 0..dn {
+        for j in 0..dn - 1 - i {
+            let a = derived[j].clone()
+            let b = derived[j + 1].clone()
+            if a.sequence > b.sequence
+                || (a.sequence == b.sequence && a.key > b.key) {
+                derived[j] = b
+                derived[j + 1] = a
+            }
+        }
+    }
+    let merged = out.chats.clone()
+    let mn = merged.len()
+    for i in 0..mn {
+        for j in 0..mn - 1 - i {
+            let a = merged[j].clone()
+            let b = merged[j + 1].clone()
+            let a_rank = a.sequence & 9223372036854775807
+            let b_rank = b.sequence & 9223372036854775807
+            if a_rank > b_rank || (a_rank == b_rank && a.key > b.key) {
+                merged[j] = b
+                merged[j + 1] = a
+            }
+        }
+    }
+    let chats: Vec<DirectoryChatEntry> = []
+    let sequence: u64 = 0
+    for entry in merged {
+        sequence += 1
+        chats.push(DirectoryChatEntry {
+            key: entry.key.clone(),
+            agent: entry.agent.clone(),
+            sequence: (entry.sequence & DIRECTORY_LIVE_ORDER_TAG)
+                | sequence,
+        })
+    }
+    for entry in derived {
+        sequence += 1
+        let delivered = entry.agent.is_empty()
+            && dispatched_clears.contains(entry.key.clone())
+        chats.push(DirectoryChatEntry {
+            key: entry.key.clone(),
+            agent: entry.agent.clone(),
+            sequence: sequence | if delivered {
+                DIRECTORY_LIVE_ORDER_TAG
+            } else {
+                0
+            },
+        })
+    }
+    out.chats = chats
+    out.sequence = sequence
+    out
+}
+
+priv fn directory_saturating_next(sequence: u64) -> u64 {
+    if sequence == 18446744073709551615 {
+        sequence
+    } else {
+        sequence + 1
+    }
+}
+
+priv fn directory_refresh_one(
+    comparison: Directory,
+    key: str,
+    owner: str,
+    alternate: Option<str>,
+) -> (Directory, bool) {
+    let out = comparison.clone()
+    out.sequence = directory_saturating_next(out.sequence)
+    let sequence = out.sequence
+    let changed = false
+    match directory_entry(out.clone(), key.clone()) {
+        Option.Some(entry) => {
+            if entry.agent != owner || entry.sequence != sequence {
+                changed = true
+            }
+        }
+        Option.None => changed = true,
+    }
+    out = directory_insert_entry(
+        out.clone(), key.clone(), owner.clone(), sequence)
+    match alternate.clone() {
+        Option.Some(other) => {
+            if other != key {
+                match directory_entry(out.clone(), other.clone()) {
+                    Option.Some(entry) => {
+                        if !entry.agent.is_empty() {
+                            out = directory_forget(
+                                out.clone(), other.clone())
+                            changed = true
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+        Option.None => {}
+    }
+    (out, changed)
+}
+
+/// Move one dispatched owner announcement to the end of
+/// every comparison order, under the announced key. A
+/// reciprocal alternate's non-empty owner retires; empty
+/// entries stay. Returns the directory and whether any
+/// comparison order changed.
+pub fn directory_refresh_announced_owner(
+    directory: Directory,
+    key: str,
+    owner: str,
+    alternate: Option<str>,
+) -> (Directory, bool) {
+    if directory.previous.is_empty() && directory.pending.is_empty() {
+        return (directory.clone(), false)
+    }
+    let out = directory.clone()
+    let changed = false
+    if !out.previous.is_empty() {
+        let (next, moved) = directory_refresh_one(
+            out.previous[0].clone(), key.clone(), owner.clone(),
+            alternate.clone())
+        out.previous = [next]
+        changed = changed || moved
+    }
+    if !out.pending.is_empty() {
+        let (next, moved) = directory_refresh_one(
+            out.pending[0].clone(), key.clone(), owner.clone(),
+            alternate.clone())
+        out.pending = [next]
+        changed = changed || moved
+    }
+    (out, changed)
+}
+
+pub struct BusinessAgentView {
+    pub id: str,
+    pub name: str,
+    pub device_id: Option<i64>,
+    pub deleted: bool,
+    pub is_me: bool,
+}
+
+/// Describe one agent for the roster: the primary device
+/// takes the account push name when present, and is_me
+/// compares the own device (phone-number form first, then
+/// LID form, resolved by the caller) with the agent's.
+pub fn directory_describe(
+    id: str,
+    agent: DirectoryAgent,
+    push_name: str,
+    own_device: Option<i64>,
+) -> BusinessAgentView {
+    let name = if agent.device_id == Option.Some(0)
+        && !push_name.is_empty() {
+        push_name.clone()
+    } else {
+        agent.name.clone()
+    }
+    BusinessAgentView {
+        id: id.clone(),
+        name,
+        device_id: agent.device_id,
+        deleted: agent.deleted,
+        is_me: own_device.is_some()
+            && own_device == agent.device_id,
+    }
+}
+
+pub fn directory_agents_view(
+    directory: Directory,
+    push_name: str,
+    own_device: Option<i64>,
+) -> Vec<BusinessAgentView> {
+    let out: Vec<BusinessAgentView> = []
+    for entry in directory_sorted_agents(directory.clone()) {
+        out.push(directory_describe(
+            entry.id.clone(), entry.agent.clone(),
+            push_name.clone(), own_device))
+    }
+    out
+}
+
+pub fn directory_non_ad(jid: LabelJid) -> LabelJid {
+    LabelJid {
+        user: jid.user.clone(),
+        server: jid.server.clone(),
+        device: 0,
+        agent: 0,
+    }
+}
+
+/// The assigned agent for a chat, through its alias pair.
+/// None for unassigned chats and while the agent record
+/// is still pending.
+pub fn directory_assigned_agent(
+    directory: Directory,
+    chat: LabelJid,
+    alternate: Option<str>,
+    push_name: str,
+    own_device: Option<i64>,
+) -> Option<BusinessAgentView> {
+    let key = directory_non_ad(chat.clone()).render()
+    match directory_current(
+        directory.clone(), key.clone(), alternate.clone()) {
+        Option.None => Option.None,
+        Option.Some(id) => {
+            match directory_agent(directory.clone(), id.clone()) {
+                Option.None => Option.None,
+                Option.Some(agent) => Option.Some(directory_describe(
+                    id.clone(), agent.clone(),
+                    push_name.clone(), own_device)),
+            }
+        }
+    }
+}
+
+pub struct DirectoryAlternate {
+    pub key: str,
+    pub alternate: Option<str>,
+}
+
+priv fn directory_alternate_for(
+    alternates: Vec<DirectoryAlternate>,
+    key: str,
+) -> Option<str> {
+    for entry in alternates.clone() {
+        if entry.key == key {
+            return entry.alternate.clone()
+        }
+    }
+    Option.None
+}
+
+/// The known agent's chat JIDs in lexical order, keeping
+/// only entries current against their reciprocal
+/// alternate. An unknown agent has no chats.
+pub fn directory_assigned_chats(
+    directory: Directory,
+    agent_id: str,
+    alternates: Vec<DirectoryAlternate>,
+) -> Vec<LabelJid> {
+    let out: Vec<LabelJid> = []
+    if directory_agent(directory.clone(), agent_id.clone()).is_none() {
+        return out
+    }
+    for key in directory_keys_for_agent(
+        directory.clone(), agent_id.clone()) {
+        match label_parse_jid(key.clone()) {
+            Option.Some(chat) => {
+                let alternate = directory_alternate_for(
+                    alternates.clone(), key.clone())
+                if directory_is_current(
+                    directory.clone(), key.clone(),
+                    alternate.clone()) {
+                    out.push(chat.clone())
+                }
+            }
+            Option.None => {}
+        }
+    }
+    out
+}
+
+pub enum DirectoryChange {
+    Agent {
+        id: str,
+        agent_present: bool,
+        agent: DirectoryAgent,
+    },
+    Chat {
+        chat: LabelJid,
+        agent_id: Option<str>,
+    },
+}
+
+priv fn directory_action_body(
+    value_bytes: Vec<u8>,
+    field: u64,
+) -> Option<Vec<u8>> {
+    let fields = try {
+        decode_fields(value_bytes.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let body: Option<Vec<u8>> = Option.None
+    for raw in fields {
+        if raw.num == field {
+            match raw.value.clone() {
+                RawValue.Len(bytes) => body = Option.Some(bytes.clone()),
+                _ => {}
+            }
+        }
+    }
+    body
+}
+
+priv fn directory_agent_action(
+    value_bytes: Vec<u8>,
+) -> Option<DirectoryAgent> {
+    let body = match directory_action_body(value_bytes.clone(), 27) {
+        Option.Some(bytes) => bytes.clone(),
+        Option.None => return Option.None,
+    }
+    let fields = try {
+        decode_fields(body.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let name = ""
+    let device_id: Option<i64> = Option.None
+    let deleted = false
+    for raw in fields {
+        if raw.num == 1 {
+            match raw.value.clone() {
+                RawValue.Len(bytes) => {
+                    name = try {
+                        validate_utf8(bytes.clone())?
+                    } catch {
+                        _ => return Option.None
+                    }
+                }
+                _ => {}
+            }
+        } else if raw.num == 2 {
+            match raw.value.clone() {
+                RawValue.Varint(value) => {
+                    let bits = value & 4294967295
+                    device_id = Option.Some(if bits >= 2147483648 {
+                        bits.to_i64() - 4294967296
+                    } else {
+                        bits.to_i64()
+                    })
+                }
+                _ => {}
+            }
+        } else if raw.num == 3 {
+            match raw.value.clone() {
+                RawValue.Varint(value) => deleted = value != 0,
+                _ => {}
+            }
+        }
+    }
+    Option.Some(DirectoryAgent { name, device_id, deleted })
+}
+
+priv fn directory_chat_action(
+    value_bytes: Vec<u8>,
+) -> Option<Option<str>> {
+    let body = match directory_action_body(value_bytes.clone(), 35) {
+        Option.Some(bytes) => bytes.clone(),
+        Option.None => return Option.None,
+    }
+    let fields = try {
+        decode_fields(body.clone())?
+    } catch {
+        _ => return Option.None
+    }
+    let agent_id: Option<str> = Option.None
+    for raw in fields {
+        if raw.num == 1 {
+            match raw.value.clone() {
+                RawValue.Len(bytes) => {
+                    agent_id = Option.Some(try {
+                        validate_utf8(bytes.clone())?
+                    } catch {
+                        _ => return Option.None
+                    })
+                }
+                _ => {}
+            }
+        }
+    }
+    Option.Some(agent_id.clone())
+}
+
+/// Parse one regular-collection mutation into a directory
+/// change. Exactly two index parts and a non-empty key;
+/// an agent remove deletes without an action, other agent
+/// operations need a present agent action; only SET chat
+/// assignments with a parseable JID key count, normalized
+/// to non-AD form, an empty agent id reading as a clear.
+pub fn directory_parse_change(
+    index: Vec<str>,
+    operation: i64,
+    value_bytes: Vec<u8>,
+) -> Option<DirectoryChange> {
+    if index.len() != 2 || index[1].is_empty() {
+        return Option.None
+    }
+    let kind = index[0].clone()
+    let key = index[1].clone()
+    if kind == DIRECTORY_AGENT_INDEX {
+        if operation == 1 {
+            return Option.Some(DirectoryChange.Agent {
+                id: key.clone(),
+                agent_present: false,
+                agent: DirectoryAgent {
+                    name: "",
+                    device_id: Option.None,
+                    deleted: false,
+                },
+            })
+        }
+        match directory_agent_action(value_bytes.clone()) {
+            Option.Some(agent) => Option.Some(DirectoryChange.Agent {
+                id: key.clone(),
+                agent_present: true,
+                agent: agent.clone(),
+            }),
+            Option.None => Option.None,
+        }
+    } else if kind != DIRECTORY_CHAT_INDEX || operation != 0
+        || !key.contains("@") {
+        Option.None
+    } else {
+        match label_parse_jid(key.clone()) {
+            Option.None => Option.None,
+            Option.Some(chat) => {
+                if chat.user.is_empty() {
+                    return Option.None
+                }
+                match directory_chat_action(value_bytes.clone()) {
+                    Option.None => Option.None,
+                    Option.Some(agent_id) => {
+                        let owner: Option<str> = match agent_id.clone() {
+                            Option.Some(id) => {
+                                if id.is_empty() {
+                                    Option.None
+                                } else {
+                                    Option.Some(id.clone())
+                                }
+                            }
+                            Option.None => Option.None,
+                        }
+                        Option.Some(DirectoryChange.Chat {
+                            chat: directory_non_ad(chat.clone()),
+                            agent_id: owner.clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,411 @@
+namespace parcel9_appstate
+
+priv fn hex9h(bytes: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for byte in bytes {
+        out.push(digits[(byte >> 4).to_u64()..(byte >> 4).to_u64() + 1])
+        out.push(digits[(byte & 15).to_u64()..(byte & 15).to_u64() + 1])
+    }
+    out
+}
+
+priv fn bytes9h(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+priv fn text9h(bytes: Vec<u8>) -> str {
+    try {
+        validate_utf8(bytes.clone())?
+    } catch {
+        _ => "invalid"
+    }
+}
+
+priv fn agent9h(
+    name: str,
+    device: Option<i64>,
+    deleted: bool,
+) -> DirectoryAgent {
+    DirectoryAgent { name: name.clone(), device_id: device, deleted }
+}
+
+priv fn input9h(emit: bool) -> DirectoryApplyInput {
+    DirectoryApplyInput {
+        emit_present: emit,
+        emit_full: false,
+        alternate: Option.None,
+        verified_alternate: Option.None,
+        announce_alternates: [],
+        push_name: "Me",
+        own_device: Option.Some(0),
+    }
+}
+
+priv fn chat9h(raw: str) -> LabelJid {
+    match label_parse_jid(raw.clone()) {
+        Option.Some(jid) => jid.clone(),
+        Option.None => LabelJid {
+            user: "0", server: "s.whatsapp.net", device: 0, agent: 0,
+        },
+    }
+}
+
+test "9h directory json exact shape and round trip" {
+    let d = directory_empty()
+    d = directory_insert_agent(
+        d.clone(), "b", agent9h("Bee", Option.None, true))
+    d = directory_insert_agent(
+        d.clone(), "a", agent9h("Ana", Option.Some(0), false))
+    d = directory_insert_entry(
+        d.clone(), "2@s.whatsapp.net", "a", 5)
+    d = directory_insert_entry(
+        d.clone(), "1@lid", "", DIRECTORY_LIVE_ORDER_TAG | 3)
+    d.sequence = 5
+    let pending = directory_empty()
+    pending.sequence = 1
+    d.pending = [pending]
+    d.previous = [directory_empty()]
+    let json = text9h(directory_to_json_bytes(d.clone()))
+    assert json == "{\"agents\":{\"a\":{\"name\":\"Ana\",\"device_id\":0,\"deleted\":false},\"b\":{\"name\":\"Bee\",\"device_id\":null,\"deleted\":true}},\"chats\":{\"1@lid\":\"\",\"2@s.whatsapp.net\":\"a\"},\"order\":{\"1@lid\":9223372036854775811,\"2@s.whatsapp.net\":5},\"sequence\":5,\"pending\":{\"agents\":{},\"chats\":{},\"order\":{},\"sequence\":1,\"pending\":null}}"
+    let back = directory_from_json_bytes(bytes9h(json.clone()))?
+    assert back.sequence == 5
+    assert back.previous.is_empty()
+    assert back.pending.len() == 1
+    assert text9h(directory_to_json_bytes(back.clone())) == json
+}
+
+test "9h directory json strict decode defaults and refusals" {
+    let d = directory_from_json_bytes(bytes9h(
+        "{\"chats\":{\"1@lid\":\"a\",\"1@lid\":\"b\",\"2@lid\":\"a\"},\"agents\":{},\"extra\":[1,{\"x\":true}],\"order\":{\"1@lid\":7,\"9@lid\":3}}"))?
+    assert d.sequence == 0
+    assert d.pending.is_empty()
+    assert directory_entry(d.clone(), "1@lid").is_some()
+    assert directory_current(d.clone(), "1@lid", Option.None)
+        == Option.Some("b")
+    assert directory_entry(d.clone(), "9@lid").is_none()
+    let refused = [
+        "{\"agents\":{}}",
+        "{\"agents\":{},\"chats\":{},\"chats\":{}}",
+        "{\"agents\":{\"a\":{\"name\":\"A\",\"deleted\":false}},\"chats\":{}}",
+        "{\"agents\":{\"a\":{\"name\":\"A\",\"device_id\":2147483648,\"deleted\":false}},\"chats\":{}}",
+        "{\"agents\":{},\"chats\":{},\"sequence\":-1}",
+        "{\"agents\":{},\"chats\":{},\"sequence\":1.0}",
+        "{\"agents\":{},\"chats\":{}} trailing",
+        "{\"agents\":[],\"chats\":{}}",
+    ]
+    for raw in refused {
+        let outcome = try {
+            let parsed = directory_from_json_bytes(
+                bytes9h(raw.clone()))?
+            "ok:${parsed.sequence}"
+        } catch {
+            e => e.code()
+        }
+        assert outcome != "ok:0"
+    }
+    let dup = try {
+        let parsed = directory_from_json_bytes(bytes9h(
+            "{\"agents\":{},\"chats\":{},\"chats\":{}}"))?
+        "ok"
+    } catch {
+        e => e.message()
+    }
+    assert dup == "duplicate field `chats`"
+}
+
+test "9h merge announced overlays and renumbers" {
+    let obligation = directory_empty()
+    obligation = directory_insert_agent(
+        obligation.clone(), "a", agent9h("Old", Option.Some(1), false))
+    obligation = directory_insert_entry(
+        obligation.clone(), "1@lid", "a", 10)
+    obligation = directory_insert_entry(
+        obligation.clone(), "2@lid", "a",
+        DIRECTORY_LIVE_ORDER_TAG | 4)
+    obligation = directory_insert_entry(
+        obligation.clone(), "3@lid", "a", 6)
+    let live = directory_empty()
+    live = directory_insert_agent(
+        live.clone(), "a", agent9h("New", Option.Some(1), false))
+    live = directory_insert_entry(live.clone(), "1@lid", "", 1)
+    live = directory_insert_entry(live.clone(), "2@lid", "b", 2)
+    live = directory_insert_entry(live.clone(), "3@lid", "a", 3)
+    live = directory_insert_entry(live.clone(), "4@lid", "", 4)
+    let merged = directory_merge_announced(
+        obligation.clone(), live.clone(), ["4@lid"])
+    assert directory_agent(merged.clone(), "a").is_some()
+    assert directory_current(merged.clone(), "1@lid", Option.None)
+        == Option.Some("a")
+    // Survivors keep relative order (2@lid was derived out,
+    // 3@lid then 1@lid by masked rank), derived follow.
+    assert directory_entry(merged.clone(), "3@lid").is_some()
+    let seq3 = match directory_entry(merged.clone(), "3@lid") {
+        Option.Some(entry) => entry.sequence,
+        Option.None => 0,
+    }
+    let seq1 = match directory_entry(merged.clone(), "1@lid") {
+        Option.Some(entry) => entry.sequence,
+        Option.None => 0,
+    }
+    let seq2 = match directory_entry(merged.clone(), "2@lid") {
+        Option.Some(entry) => entry.sequence,
+        Option.None => 0,
+    }
+    let seq4 = match directory_entry(merged.clone(), "4@lid") {
+        Option.Some(entry) => entry.sequence,
+        Option.None => 0,
+    }
+    assert seq3 == 1
+    assert seq1 == 2
+    assert seq2 == 3
+    assert seq4 == (DIRECTORY_LIVE_ORDER_TAG | 4)
+    assert merged.sequence == 4
+}
+
+test "9h current alias tie and currency" {
+    let d = directory_empty()
+    d = directory_insert_entry(d.clone(), "1@s.whatsapp.net", "a", 5)
+    d = directory_insert_entry(d.clone(), "9@lid", "b", 5)
+    assert directory_current(
+        d.clone(), "1@s.whatsapp.net", Option.Some("9@lid"))
+        == Option.Some("b")
+    assert !directory_is_current(
+        d.clone(), "1@s.whatsapp.net", Option.Some("9@lid"))
+    assert directory_is_current(d.clone(), "1@s.whatsapp.net",
+        Option.None)
+    assert directory_is_current(
+        d.clone(), "1@s.whatsapp.net", Option.Some("7@lid"))
+}
+
+test "9h parse agent and chat changes" {
+    let agent_value: Vec<u8> = [
+        218, 1, 9, 10, 3, 65, 110, 97, 16, 2, 24, 1,
+    ]
+    match directory_parse_change(
+        ["deviceAgent", "a1"], 0, agent_value.clone()) {
+        Option.Some(DirectoryChange.Agent {
+            id, agent_present, agent,
+        }) => {
+            assert id == "a1"
+            assert agent_present
+            assert agent.name == "Ana"
+            assert agent.device_id == Option.Some(2)
+            assert agent.deleted
+        }
+        _ => assert false,
+    }
+    match directory_parse_change(["deviceAgent", "a1"], 1, []) {
+        Option.Some(DirectoryChange.Agent { agent_present, .. }) =>
+            assert !agent_present,
+        _ => assert false,
+    }
+    assert directory_parse_change(
+        ["deviceAgent", "a1"], 0, []).is_none()
+    assert directory_parse_change(
+        ["deviceAgent", ""], 1, []).is_none()
+    assert directory_parse_change(
+        ["deviceAgent", "a1", "x"], 1, []).is_none()
+    let chat_value: Vec<u8> = [154, 2, 4, 10, 2, 97, 49]
+    match directory_parse_change(
+        ["agentChatAssignment", "12025550111:3@s.whatsapp.net"],
+        0, chat_value.clone()) {
+        Option.Some(DirectoryChange.Chat { chat, agent_id }) => {
+            assert chat.render() == "12025550111@s.whatsapp.net"
+            assert agent_id == Option.Some("a1")
+        }
+        _ => assert false,
+    }
+    let clear_value: Vec<u8> = [154, 2, 2, 10, 0]
+    match directory_parse_change(
+        ["agentChatAssignment", "9@lid"], 0, clear_value.clone()) {
+        Option.Some(DirectoryChange.Chat { agent_id, .. }) =>
+            assert agent_id.is_none(),
+        _ => assert false,
+    }
+    assert directory_parse_change(
+        ["agentChatAssignment", "9@lid"], 1, chat_value.clone())
+        .is_none()
+    assert directory_parse_change(
+        ["agentChatAssignment", "9"], 0, chat_value.clone()).is_none()
+    assert directory_parse_change(
+        ["agentChatAssignment", "@lid"], 0, chat_value.clone())
+        .is_none()
+}
+
+test "9h apply chat pending agent then announce on agent" {
+    let d = directory_empty()
+    let change = DirectoryChange.Chat {
+        chat: chat9h("12025550111@s.whatsapp.net"),
+        agent_id: Option.Some("a1"),
+    }
+    let applied = directory_apply_change(
+        d.clone(), change.clone(), input9h(true))
+    assert applied.outcome == "pending agent"
+    assert applied.events.is_empty()
+    assert applied.touch_present
+    assert !applied.touch.delivered_clear
+    let agent_change = DirectoryChange.Agent {
+        id: "a1",
+        agent_present: true,
+        agent: agent9h("Ana", Option.Some(0), false),
+    }
+    let announced = directory_apply_change(
+        applied.directory.clone(), agent_change.clone(),
+        input9h(true))
+    assert announced.outcome == "DeviceAgentUpdate"
+    assert announced.events.len() == 2
+    match announced.events[0].clone() {
+        DirectoryEvent.DeviceAgent { agent, .. } => {
+            match agent.clone() {
+                Option.Some(view) => {
+                    assert view.name == "Me"
+                    assert view.is_me
+                }
+                Option.None => assert false,
+            }
+        }
+        _ => assert false,
+    }
+    match announced.events[1].clone() {
+        DirectoryEvent.ChatAssignment { chat, agent_id, .. } => {
+            assert chat.render() == "12025550111@s.whatsapp.net"
+            assert agent_id == Option.Some("a1")
+        }
+        _ => assert false,
+    }
+    let removed = directory_apply_change(
+        announced.directory.clone(),
+        DirectoryChange.Agent {
+            id: "a1",
+            agent_present: false,
+            agent: agent9h("", Option.None, false),
+        },
+        input9h(true))
+    assert directory_agent(removed.directory.clone(), "a1").is_none()
+    assert directory_assigned_agent(
+        removed.directory.clone(),
+        chat9h("12025550111@s.whatsapp.net"), Option.None, "Me",
+        Option.Some(0)).is_none()
+}
+
+test "9h apply clear tombstone rules" {
+    let d = directory_empty()
+    d = directory_insert_agent(
+        d.clone(), "a1", agent9h("Ana", Option.Some(1), false))
+    d = directory_insert_entry(
+        d.clone(), "9@lid", "a1", 1)
+    let comparison = directory_empty()
+    let with_comparison = directory_insert_entry(
+        comparison.clone(), "9@lid", "a1", 1)
+    with_comparison.sequence = 1
+    d.pending = [with_comparison]
+    d.sequence = 1
+    let clear = DirectoryChange.Chat {
+        chat: chat9h("9@lid"),
+        agent_id: Option.None,
+    }
+    let applied = directory_apply_change(
+        d.clone(), clear.clone(), input9h(true))
+    assert applied.outcome == "ChatAssignmentUpdate"
+    assert applied.touch.delivered_clear
+    assert applied.events.len() == 1
+    let live_entry = match directory_entry(
+        applied.directory.clone(), "9@lid") {
+        Option.Some(entry) => entry.clone(),
+        Option.None => DirectoryChatEntry {
+            key: "", agent: "x", sequence: 0,
+        },
+    }
+    assert live_entry.agent.is_empty()
+    assert live_entry.sequence == 2
+    let pending_entry = match directory_entry(
+        applied.directory.pending[0].clone(), "9@lid") {
+        Option.Some(entry) => entry.clone(),
+        Option.None => DirectoryChatEntry {
+            key: "", agent: "x", sequence: 0,
+        },
+    }
+    assert pending_entry.agent.is_empty()
+    assert pending_entry.sequence
+        == (DIRECTORY_LIVE_ORDER_TAG | 2)
+    // With an alternate present no tombstone is kept.
+    let input = input9h(true)
+    input.alternate = Option.Some("12025550111@s.whatsapp.net")
+    let with_alt = directory_apply_change(
+        d.clone(), clear.clone(), input.clone())
+    assert !with_alt.touch.delivered_clear
+    assert directory_entry(with_alt.directory.clone(), "9@lid")
+        .is_none()
+    // Preparation copies forget comparisons, no tag.
+    let prepared = directory_apply_change(
+        d.clone(), clear.clone(), input9h(false))
+    assert prepared.events.is_empty()
+    assert directory_entry(
+        prepared.directory.pending[0].clone(), "9@lid").is_none()
+}
+
+test "9h assign mutation bytes and blank refusal" {
+    let mutation = directory_assign_mutation(
+        chat9h("12025550111:3@s.whatsapp.net"), "a1",
+        1700000000000)?
+    assert mutation.collection.wire() == "regular"
+    assert mutation.version == 7
+    assert mutation.operation == 0
+    assert mutation.index_parts.len() == 2
+    assert mutation.index_parts[0] == "agentChatAssignment"
+    assert mutation.index_parts[1] == "12025550111@s.whatsapp.net"
+    assert hex9h(mutation.index_bytes.clone())
+        == "5b226167656e744368617441737369676e6d656e74222c22313230323535353031313140732e77686174736170702e6e6574225d"
+    assert hex9h(mutation.value_bytes.clone())
+        == "0880d095ffbc319a02040a026131"
+    let unassign = directory_unassign_mutation(
+        chat9h("9@lid"), 42)
+    assert hex9h(unassign.value_bytes.clone())
+        == "082a9a02020a00"
+    for blank in ["", "  ", "\t\n"] {
+        let outcome = try {
+            let written = directory_assign_mutation(
+                chat9h("9@lid"), blank.clone(), 42)?
+            written.index_parts[0].clone()
+        } catch {
+            e => e.message()
+        }
+        assert outcome
+            == "invalid app-state request: empty agent ID"
+    }
+}
+
+test "9h roster and assigned chats" {
+    let d = directory_empty()
+    d = directory_insert_agent(
+        d.clone(), "b", agent9h("Bee", Option.Some(2), true))
+    d = directory_insert_agent(
+        d.clone(), "a", agent9h("Ana", Option.Some(0), false))
+    d = directory_insert_entry(d.clone(), "2@lid", "a", 3)
+    d = directory_insert_entry(d.clone(), "1@lid", "a", 2)
+    d = directory_insert_entry(
+        d.clone(), "1@s.whatsapp.net", "b", 4)
+    let roster = directory_agents_view(
+        d.clone(), "Me", Option.Some(0))
+    assert roster.len() == 2
+    assert roster[0].id == "a"
+    assert roster[0].name == "Me"
+    assert roster[0].is_me
+    assert roster[1].deleted
+    assert !roster[1].is_me
+    let chats = directory_assigned_chats(d.clone(), "a", [
+        DirectoryAlternate {
+            key: "1@lid",
+            alternate: Option.Some("1@s.whatsapp.net"),
+        },
+    ])
+    assert chats.len() == 1
+    assert chats[0].render() == "2@lid"
+    assert directory_assigned_chats(d.clone(), "missing", [])
+        .is_empty()
+}

@@ -36,3 +36,8 @@ delivery, rotation, scripted loopback peer).
 Slice 9g adds `label_write` (label write-back mutations with
 exact index and SyncActionValue bytes, guarded batch,
 guard/confirmation verdicts, inbound label dispatch).
+Slice 9h adds `directory` (business directory model,
+announced merge, mutation parse, roster reads),
+`directory_apply` (change application verdicts, events,
+assignment write mutation) and `directory_json` (durable
+JSON shape, strict decode).

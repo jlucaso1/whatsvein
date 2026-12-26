@@ -1,0 +1,417 @@
+namespace parcel9_appstate
+
+// Directory change application as a pure verdict: the
+// caller supplies the emit decision, the alias resolution
+// and its reciprocal proof, and receives the next
+// directory, the dispatch outcome, the touched keys, the
+// rank verdict and the events to dispatch, in order.
+
+pub struct DirectoryApplyInput {
+    pub emit_present: bool,
+    pub emit_full: bool,
+    pub alternate: Option<str>,
+    pub verified_alternate: Option<str>,
+    pub announce_alternates: Vec<DirectoryAlternate>,
+    pub push_name: str,
+    pub own_device: Option<i64>,
+}
+
+pub enum DirectoryEvent {
+    DeviceAgent {
+        agent_id: str,
+        agent: Option<BusinessAgentView>,
+        from_full_sync: bool,
+    },
+    ChatAssignment {
+        chat: LabelJid,
+        agent_id: Option<str>,
+        from_full_sync: bool,
+    },
+}
+
+pub struct DirectoryChatTouch {
+    pub key: str,
+    pub alternate: Option<str>,
+    pub verified_alternate: Option<str>,
+    pub delivered_clear: bool,
+}
+
+pub struct DirectoryApplyOutcome {
+    pub directory: Directory,
+    pub outcome: str,
+    pub touch_present: bool,
+    pub touch: DirectoryChatTouch,
+    pub rank_changed: bool,
+    pub events: Vec<DirectoryEvent>,
+}
+
+priv fn directory_no_touch() -> DirectoryChatTouch {
+    DirectoryChatTouch {
+        key: "",
+        alternate: Option.None,
+        verified_alternate: Option.None,
+        delivered_clear: false,
+    }
+}
+
+priv fn directory_remove_agent_everywhere(
+    directory: Directory,
+    id: str,
+) -> Directory {
+    let out = directory_remove_agent(directory.clone(), id.clone())
+    if !out.previous.is_empty() {
+        out.previous = [directory_remove_agent(
+            out.previous[0].clone(), id.clone())]
+    }
+    if !out.pending.is_empty() {
+        out.pending = [directory_remove_agent(
+            out.pending[0].clone(), id.clone())]
+    }
+    out
+}
+
+priv fn directory_apply_agent(
+    directory: Directory,
+    id: str,
+    agent_present: bool,
+    agent: DirectoryAgent,
+    input: DirectoryApplyInput,
+) -> DirectoryApplyOutcome {
+    let is_new = agent_present
+        && directory_agent(directory.clone(), id.clone()).is_none()
+    let out = if agent_present {
+        directory_insert_agent(
+            directory.clone(), id.clone(), agent.clone())
+    } else {
+        directory_remove_agent_everywhere(directory.clone(), id.clone())
+    }
+    let events: Vec<DirectoryEvent> = []
+    let rank_changed = false
+    if input.emit_present {
+        let described: Option<BusinessAgentView> = match directory_agent(out.clone(), id.clone()) {
+            Option.Some(found) => Option.Some(directory_describe(
+                id.clone(), found.clone(), input.push_name.clone(),
+                input.own_device)),
+            Option.None => Option.None,
+        }
+        events.push(DirectoryEvent.DeviceAgent {
+            agent_id: id.clone(),
+            agent: described.clone(),
+            from_full_sync: input.emit_full,
+        })
+        if is_new {
+            // Stored chats for this agent announce now, each
+            // only while current against its reciprocal
+            // alternate; currency is judged before any
+            // retirement mutates the view.
+            let has_comparison = !out.previous.is_empty()
+                || !out.pending.is_empty()
+            let announce_keys: Vec<str> = []
+            let announce_chats: Vec<LabelJid> = []
+            let announce_verified: Vec<Option<str>> = []
+            for key in directory_keys_for_agent(
+                out.clone(), id.clone()) {
+                match label_parse_jid(key.clone()) {
+                    Option.Some(chat) => {
+                        let verified = directory_alternate_for(
+                            input.announce_alternates.clone(),
+                            key.clone())
+                        if directory_is_current(
+                            out.clone(), key.clone(),
+                            verified.clone()) {
+                            announce_keys.push(
+                                if has_comparison {
+                                    key.clone()
+                                } else {
+                                    ""
+                                })
+                            announce_chats.push(chat.clone())
+                            announce_verified.push(verified.clone())
+                        }
+                    }
+                    Option.None => {}
+                }
+            }
+            for i in 0..announce_chats.len() {
+                match announce_verified[i].clone() {
+                    Option.Some(other) => {
+                        out = directory_forget(out.clone(), other.clone())
+                    }
+                    Option.None => {}
+                }
+                if !announce_keys[i].is_empty() {
+                    let (next, moved) =
+                        directory_refresh_announced_owner(
+                            out.clone(), announce_keys[i].clone(),
+                            id.clone(), announce_verified[i].clone())
+                    out = next
+                    rank_changed = rank_changed || moved
+                }
+                events.push(DirectoryEvent.ChatAssignment {
+                    chat: announce_chats[i].clone(),
+                    agent_id: Option.Some(id.clone()),
+                    from_full_sync: input.emit_full,
+                })
+            }
+        }
+    }
+    DirectoryApplyOutcome {
+        directory: out,
+        outcome: "DeviceAgentUpdate",
+        touch_present: false,
+        touch: directory_no_touch(),
+        rank_changed,
+        events,
+    }
+}
+
+priv fn directory_clear_comparison(
+    comparison: Directory,
+    key: str,
+    verified_alternate: Option<str>,
+    dispatched: bool,
+) -> Directory {
+    let out = directory_forget(comparison.clone(), key.clone())
+    match verified_alternate.clone() {
+        Option.Some(other) => {
+            out = directory_forget(out.clone(), other.clone())
+        }
+        Option.None => {}
+    }
+    if dispatched {
+        // A dispatched clear leaves a tagged tombstone
+        // after every entry the comparison holds; presence
+        // then proves delivery and its order.
+        out.sequence = directory_saturating_next(out.sequence)
+        out = directory_insert_entry(
+            out.clone(), key.clone(), "",
+            out.sequence | DIRECTORY_LIVE_ORDER_TAG)
+    }
+    out
+}
+
+priv fn directory_apply_chat(
+    directory: Directory,
+    chat: LabelJid,
+    agent_id: Option<str>,
+    input: DirectoryApplyInput,
+) -> DirectoryApplyOutcome {
+    let key = chat.render()
+    let out = directory.clone()
+    match input.verified_alternate.clone() {
+        Option.Some(other) => {
+            out = directory_forget(out.clone(), other.clone())
+        }
+        Option.None => {}
+    }
+    if agent_id.is_none() {
+        if !out.previous.is_empty() {
+            out.previous = [directory_clear_comparison(
+                out.previous[0].clone(), key.clone(),
+                input.verified_alternate.clone(),
+                input.emit_present)]
+        }
+        if !out.pending.is_empty() {
+            out.pending = [directory_clear_comparison(
+                out.pending[0].clone(), key.clone(),
+                input.verified_alternate.clone(),
+                input.emit_present)]
+        }
+    }
+    let lid_pn_family = chat.server == "lid"
+        || chat.server == "hosted.lid"
+        || chat.server == "s.whatsapp.net"
+        || chat.server == "hosted"
+    let tombstone = agent_id.is_none()
+        && input.alternate.is_none() && lid_pn_family
+    if agent_id.is_some() || tombstone {
+        out.sequence = directory_saturating_next(out.sequence)
+        let owner = match agent_id.clone() {
+            Option.Some(id) => id.clone(),
+            Option.None => "",
+        }
+        out = directory_insert_entry(
+            out.clone(), key.clone(), owner.clone(), out.sequence)
+    } else {
+        out = directory_forget(out.clone(), key.clone())
+    }
+    let touch = DirectoryChatTouch {
+        key: key.clone(),
+        alternate: input.alternate.clone(),
+        verified_alternate: input.verified_alternate.clone(),
+        delivered_clear: input.emit_present && tombstone,
+    }
+    let pending_agent = match agent_id.clone() {
+        Option.Some(owner) =>
+            directory_agent(out.clone(), owner.clone()).is_none(),
+        Option.None => false,
+    }
+    if pending_agent {
+        return DirectoryApplyOutcome {
+            directory: out,
+            outcome: "pending agent",
+            touch_present: true,
+            touch,
+            rank_changed: false,
+            events: [],
+        }
+    }
+    let rank_changed = false
+    if input.emit_present {
+        match agent_id.clone() {
+            Option.Some(owner) => {
+                let (next, moved) = directory_refresh_announced_owner(
+                    out.clone(), key.clone(), owner.clone(),
+                    input.verified_alternate.clone())
+                out = next
+                rank_changed = moved
+            }
+            Option.None => {}
+        }
+    }
+    let events: Vec<DirectoryEvent> = []
+    if input.emit_present {
+        events.push(DirectoryEvent.ChatAssignment {
+            chat: chat.clone(),
+            agent_id: agent_id.clone(),
+            from_full_sync: input.emit_full,
+        })
+    }
+    DirectoryApplyOutcome {
+        directory: out,
+        outcome: "ChatAssignmentUpdate",
+        touch_present: true,
+        touch,
+        rank_changed,
+        events,
+    }
+}
+
+/// Apply one parsed change. Preparation copies pass
+/// emit_present=false and never advance comparison rank
+/// or leave delivered tombstones.
+pub fn directory_apply_change(
+    directory: Directory,
+    change: DirectoryChange,
+    input: DirectoryApplyInput,
+) -> DirectoryApplyOutcome {
+    match change.clone() {
+        DirectoryChange.Agent { id, agent_present, agent } =>
+            directory_apply_agent(
+                directory.clone(), id.clone(), agent_present,
+                agent.clone(), input.clone()),
+        DirectoryChange.Chat { chat, agent_id } =>
+            directory_apply_chat(
+                directory.clone(), chat.clone(), agent_id.clone(),
+                input.clone()),
+    }
+}
+
+priv fn directory_blank_agent_id(agent_id: str) -> bool {
+    // Rust trim semantics over the Unicode whitespace set.
+    let i: u64 = 0
+    loop {
+        if i >= agent_id.len() {
+            break true
+        }
+        let byte = agent_id.byte(i)
+        if byte < 128 {
+            if byte == 9 || byte == 10 || byte == 11 || byte == 12
+                || byte == 13 || byte == 32 {
+                i += 1
+                continue
+            }
+            break false
+        }
+        let width = if byte >= 240 {
+            4
+        } else if byte >= 224 {
+            3
+        } else {
+            2
+        }
+        if i + width > agent_id.len() {
+            break false
+        }
+        let code: u64 = (byte & if width == 2 {
+            31
+        } else if width == 3 {
+            15
+        } else {
+            7
+        }).to_u64()
+        for j in 1..width {
+            code = code * 64
+                + (agent_id.byte(i + j) & 63).to_u64()
+        }
+        let space = code == 160 || code == 5760
+            || (code >= 8192 && code <= 8202)
+            || code == 8232 || code == 8233 || code == 8239
+            || code == 8287 || code == 12288 || code == 65279
+        if !space {
+            break false
+        }
+        i += width
+    }
+}
+
+priv fn directory_write_mutation(
+    chat: LabelJid,
+    agent_id: str,
+    timestamp_ms: i64,
+) -> LabelWriteMutation {
+    let action = std.bytes.Bytes.new()
+    put_tag(mut action, 1, 2)
+    put_varint(mut action, agent_id.len())
+    for i in 0..agent_id.len() {
+        action.push_byte(agent_id.byte(i))
+    }
+    let action_bytes = std.bytes.Bytes.into_vec(move action)
+    let value = std.bytes.Bytes.new()
+    put_tag(mut value, 1, 0)
+    put_varint(mut value, timestamp_ms.to_u64())
+    put_tag(mut value, 35, 2)
+    put_varint(mut value, action_bytes.len())
+    for byte in action_bytes {
+        value.push_byte(byte)
+    }
+    let parts: Vec<str> = [
+        DIRECTORY_CHAT_INDEX.clone(),
+        directory_non_ad(chat.clone()).render(),
+    ]
+    LabelWriteMutation {
+        collection: Collection.Regular,
+        index_parts: parts.clone(),
+        index_bytes: label_index_bytes(parts.clone()),
+        value_bytes: std.bytes.Bytes.into_vec(move value),
+        version: 7,
+        operation: 0,
+    }
+}
+
+/// Assign or transfer a chat. A blank agent id is refused
+/// before anything is encoded; the written action always
+/// carries the id, on the non-AD chat index, regular at
+/// schema version 7.
+pub fn directory_assign_mutation(
+    chat: LabelJid,
+    agent_id: str,
+    timestamp_ms: i64,
+) -> LabelWriteMutation fails { LabelWriteError } {
+    if directory_blank_agent_id(agent_id.clone()) {
+        fail LabelWriteError.InvalidRequest {
+            message: "empty agent ID",
+        }
+    }
+    directory_write_mutation(
+        chat.clone(), agent_id.clone(), timestamp_ms)
+}
+
+/// Unassign a chat: the same index and action with an
+/// empty device agent id present on the wire.
+pub fn directory_unassign_mutation(
+    chat: LabelJid,
+    timestamp_ms: i64,
+) -> LabelWriteMutation {
+    directory_write_mutation(chat.clone(), "", timestamp_ms)
+}
