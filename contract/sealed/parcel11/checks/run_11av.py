@@ -160,7 +160,7 @@ BODIES = {
         assert done.error == ""
         assert done.endpoint.established
         assert done.app_data
-            == std.bytes.of_str("pong-openssl\\n")
+            == std.bytes.of_str("lsnepo-olleh")
     }
 """,
     "openssl_client_no_cr": """    provide { std.sys.Net.Live } {
@@ -172,7 +172,7 @@ BODIES = {
         assert done.error == ""
         assert done.endpoint.established
         assert done.app_data
-            == std.bytes.of_str("pong-openssl\\n")
+            == std.bytes.of_str("lsnepo-olleh")
     }
 """,
     "openssl_server_established": """    provide { std.sys.Net.Live } {
@@ -583,9 +583,12 @@ def main() -> int:
                      "openssl_client_no_cr"):
             if kind not in ports:
                 continue
+            # -rev echoes application data reversed, so
+            # the client exchange needs no stdin feeding.
             argv = [openssl, "s_server", "-accept",
                     str(ports[kind]), "-cert", cert,
-                    "-key", key, "-naccept", "1"] + common
+                    "-key", key, "-naccept", "1",
+                    "-rev"] + common
             if kind != "openssl_client_no_cr":
                 argv += ["-Verify", "1"]
             peer = Peer(argv)
@@ -601,7 +604,6 @@ def main() -> int:
         # Clients once the harness server socket is bound;
         # feed lines once the peer output shows progress.
         deadline = time.time() + 1500
-        last_feed = {}
         while blood_proc.poll() is None:
             if time.time() > deadline:
                 blood_proc.kill()
@@ -626,17 +628,6 @@ def main() -> int:
                 peer = Peer(argv)
                 peer.start()
                 peers[kind] = peer
-            for kind in ("openssl_client_app",
-                         "openssl_client_no_cr"):
-                peer = peers.get(kind)
-                # Re-feed on a throttle: one stdin line can
-                # be consumed before the peer is ready to
-                # send application data.
-                if peer and "hello-openssl" in peer.output() \
-                        and time.time() - last_feed.get(
-                            kind, 0) > 2:
-                    last_feed[kind] = time.time()
-                    peer.feed_once("pong-openssl\n")
             for kind in ("openssl_server_app",
                          "openssl_server_no_cert"):
                 peer = peers.get(kind)
