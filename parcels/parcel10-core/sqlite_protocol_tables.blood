@@ -1,0 +1,395 @@
+namespace parcel10_core
+
+// Remaining protocol tables in SQLite (slice 10w):
+// sender_key_devices, group_retirement_intents and
+// device_registry, oracle shapes over the migrated
+// schema. Lid-pn and base keys are slice 10v.
+// Timestamps the oracle reads from its clock arrive as
+// explicit inputs.
+
+// --- sender_key_devices ---
+
+pub fn sqlite_get_sender_key_devices(
+    config: SqliteConfig, group_jid: str)
+    -> Vec<(str, bool)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT device_jid, has_key FROM sender_key_devices WHERE group_jid = ? AND device_id = ? ORDER BY device_jid",
+        [bsqlite.OwnedVal.text(group_jid.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    let out: Vec<(str, bool)> = []
+    for i in 0..rows.rows.len() {
+        out.push((
+            sqlite_text_cell(rows.cell(i, 0)) ?? "",
+            (sqlite_int_cell(rows.cell(i, 1)) ?? 0) != 0,
+        ))
+    }
+    out.clone()
+}
+
+// Status upsert in caller order, last duplicate wins.
+pub fn sqlite_set_sender_key_status(
+    config: SqliteConfig, group_jid: str,
+    entries: Vec<(str, bool)>, updated_at: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    if entries.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for entry in entries {
+        rows.push([
+            bsqlite.OwnedVal.text(group_jid.clone()),
+            bsqlite.OwnedVal.text(entry.0.clone()),
+            bsqlite.OwnedVal.Int(
+                if entry.1 { 1 } else { 0 }),
+            bsqlite.OwnedVal.Int(config.device_id),
+            bsqlite.OwnedVal.Int(updated_at),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "INSERT INTO sender_key_devices (group_jid, device_jid, has_key, device_id, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_jid, device_jid, device_id) DO UPDATE SET has_key = excluded.has_key, updated_at = excluded.updated_at",
+        rows)?
+}
+
+pub fn sqlite_clear_sender_key_devices(
+    config: SqliteConfig, group_jid: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM sender_key_devices WHERE group_jid = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(group_jid.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+pub fn sqlite_clear_all_sender_key_devices(
+    config: SqliteConfig)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM sender_key_devices WHERE device_id = ?",
+        [bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+pub fn sqlite_delete_sender_key_device_rows(
+    config: SqliteConfig, device_jids: Vec<str>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if device_jids.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for jid in device_jids {
+        rows.push([
+            bsqlite.OwnedVal.text(jid.clone()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "DELETE FROM sender_key_devices WHERE device_jid = ? AND device_id = ?",
+        rows)?
+}
+
+// --- group_retirement_intents ---
+
+// The oracle creates this table lazily beside the store,
+// outside the migration registry, without rowid.
+priv fn sqlite_ensure_retirement_intents(
+    config: SqliteConfig)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(
+            "CREATE TABLE IF NOT EXISTS group_retirement_intents (device_id INTEGER NOT NULL REFERENCES device(id) ON DELETE CASCADE, group_jid TEXT NOT NULL, token BLOB NOT NULL, PRIMARY KEY (device_id, group_jid)) WITHOUT ROWID")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+pub fn sqlite_put_group_retirement_intent(
+    config: SqliteConfig, group_jid: str,
+    token: Vec<u8>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_ensure_retirement_intents(config.clone())?
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT INTO group_retirement_intents (device_id, group_jid, token) VALUES (?, ?, ?) ON CONFLICT(device_id, group_jid) DO UPDATE SET token = excluded.token",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(group_jid.clone()),
+         bsqlite.OwnedVal.blob(token.clone())])?
+}
+
+// Absent table or row reads as none; a stored token that
+// is not 16 bytes is a validation error, oracle shape.
+pub fn sqlite_group_retirement_intent(
+    config: SqliteConfig, group_jid: str)
+    -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let exists = sqlite_query(
+        config.clone(),
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'group_retirement_intents'",
+        [])?
+    if exists.rows.is_empty() {
+        return Option.None
+    }
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT token FROM group_retirement_intents WHERE device_id = ? AND group_jid = ?",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(group_jid.clone())])?
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    match sqlite_blob_cell(rows.cell(0, 0)) {
+        Option.Some(bytes) => {
+            if bytes.len() != 16 {
+                fail StoreError.Validation(
+                    "malformed group retirement intent token")
+            }
+            Option.Some(bytes.clone())
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Clear only deletes under the matching token.
+pub fn sqlite_clear_group_retirement_intent(
+    config: SqliteConfig, group_jid: str,
+    token: Vec<u8>) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let exists = sqlite_query(
+        config.clone(),
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'group_retirement_intents'",
+        [])?
+    if exists.rows.is_empty() {
+        return false
+    }
+    let deleted = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM group_retirement_intents WHERE device_id = ? AND group_jid = ? AND token = ?",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(group_jid.clone()),
+         bsqlite.OwnedVal.blob(token.clone())])?
+    deleted > 0
+}
+
+// --- device_registry ---
+
+// The oracle devices_json shape: one object per device
+// with device_id, key_index and is_hosted.
+pub fn sqlite_devices_json(
+    devices: Vec<DeviceInfo>) -> str {
+    let out = "["
+    for i in 0..devices.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        let info = devices[i].clone()
+        let key = match info.key_index() {
+            Option.Some(value) => "${value}",
+            Option.None => "null",
+        }
+        out.push(
+            "{\"device_id\":${info.id},\"key_index\":${key},\"is_hosted\":${info.is_hosted()}}")
+    }
+    out.push("]")
+    out.clone()
+}
+
+pub fn sqlite_parse_devices_json(
+    text: str) -> Vec<DeviceInfo>
+    fails { StoreError } {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() {
+        bytes.push(text.byte(i))
+    }
+    let value = try {
+        json_parse(bytes)?
+    } catch {
+        _ => fail StoreError.Serialization(
+            "devices_json does not parse")
+    }
+    match value {
+        JsonValue.Array(items) => {
+            let out: Vec<DeviceInfo> = []
+            for item in items {
+                let id = match json_object_get(
+                    item.clone(), "device_id") {
+                    Option.Some(v) =>
+                        json_number_as_u64(v) ?? 0,
+                    Option.None => 0,
+                }
+                let key: Option<u32> = match json_object_get(
+                    item.clone(), "key_index") {
+                    Option.Some(v) => match
+                        json_number_as_u64(v) {
+                        Option.Some(n) =>
+                            Option.Some(n.to_u32()),
+                        Option.None => Option.None,
+                    },
+                    Option.None => Option.None,
+                }
+                let hosted = match json_object_get(
+                    item.clone(), "is_hosted") {
+                    Option.Some(v) => match v {
+                        JsonValue.Bool(b) => b,
+                        _ => false,
+                    },
+                    Option.None => false,
+                }
+                out.push(
+                    device_info_new(id.to_u16(), key)
+                        .with_hosting(hosted))
+            }
+            out.clone()
+        },
+        _ => fail StoreError.Serialization(
+            "devices_json is not an array"),
+    }
+}
+
+priv fn sqlite_registry_row(
+    rows: bsqlite.RowSet, i: u64) -> DeviceListRecord
+    fails { StoreError } {
+    DeviceListRecord {
+        user: sqlite_text_cell(rows.cell(i, 0)) ?? "",
+        devices: sqlite_parse_devices_json(
+            sqlite_text_cell(rows.cell(i, 1)) ?? "[]")?,
+        timestamp: sqlite_int_cell(rows.cell(i, 2)) ?? 0,
+        phash: sqlite_text_cell(rows.cell(i, 3)),
+        raw_id: match sqlite_int_cell(rows.cell(i, 4)) {
+            Option.Some(value) =>
+                Option.Some(value.to_u32()),
+            Option.None => Option.None,
+        },
+    }
+}
+
+priv const SQLITE_REGISTRY_SELECT: str =
+    "SELECT user_id, devices_json, timestamp, phash, raw_id FROM device_registry"
+
+// One registry write: Preserve keeps the stored account
+// type, Store and Clear move it, oracle shapes.
+pub fn sqlite_update_device_list(
+    config: SqliteConfig, record: DeviceListRecord,
+    update: DeviceAccountTypeUpdate, updated_at: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let json = sqlite_devices_json(record.devices.clone())
+    let phash = match record.phash {
+        Option.Some(value) =>
+            bsqlite.OwnedVal.text(value.clone()),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+    let raw = match record.raw_id {
+        Option.Some(value) => bsqlite.OwnedVal.Int(
+            sqlite_prekey_sql_id(value)),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+    match update {
+        DeviceAccountTypeUpdate.Preserve => {
+            let _ = sqlite_exec_count(
+                config.clone(),
+                "INSERT INTO device_registry (user_id, devices_json, timestamp, phash, device_id, updated_at, raw_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, device_id) DO UPDATE SET devices_json = excluded.devices_json, timestamp = excluded.timestamp, phash = excluded.phash, updated_at = excluded.updated_at, raw_id = excluded.raw_id",
+                [bsqlite.OwnedVal.text(
+                     record.user.clone()),
+                 bsqlite.OwnedVal.text(json.clone()),
+                 bsqlite.OwnedVal.Int(record.timestamp),
+                 phash,
+                 bsqlite.OwnedVal.Int(config.device_id),
+                 bsqlite.OwnedVal.Int(updated_at),
+                 raw])?
+        },
+        _ => {
+            let typed = match update {
+                DeviceAccountTypeUpdate.Store(kind) =>
+                    bsqlite.OwnedVal.Int(
+                        kind.wire().to_i64()),
+                _ => bsqlite.OwnedVal.Null,
+            }
+            let _ = sqlite_exec_count(
+                config.clone(),
+                "INSERT INTO device_registry (user_id, devices_json, timestamp, phash, device_id, updated_at, raw_id, adv_account_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, device_id) DO UPDATE SET devices_json = excluded.devices_json, timestamp = excluded.timestamp, phash = excluded.phash, updated_at = excluded.updated_at, raw_id = excluded.raw_id, adv_account_type = excluded.adv_account_type",
+                [bsqlite.OwnedVal.text(
+                     record.user.clone()),
+                 bsqlite.OwnedVal.text(json.clone()),
+                 bsqlite.OwnedVal.Int(record.timestamp),
+                 phash,
+                 bsqlite.OwnedVal.Int(config.device_id),
+                 bsqlite.OwnedVal.Int(updated_at),
+                 raw,
+                 typed])?
+        },
+    }
+}
+
+pub fn sqlite_get_devices(
+    config: SqliteConfig, user: str)
+    -> Option<DeviceListRecord>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "${SQLITE_REGISTRY_SELECT} WHERE user_id = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(user.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(sqlite_registry_row(rows, 0)?)
+    }
+}
+
+// Present-only batch in request order.
+pub fn sqlite_get_devices_batch(
+    config: SqliteConfig, users: Vec<str>)
+    -> Vec<DeviceListRecord>
+    needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<DeviceListRecord> = []
+    for user in users {
+        match sqlite_get_devices(
+            config.clone(), user.clone())? {
+            Option.Some(record) =>
+                out.push(record.clone()),
+            Option.None => {},
+        }
+    }
+    out.clone()
+}
+
+// Account types in request order; absent rows and absent
+// or unknown stored values read as none, oracle shape.
+pub fn sqlite_get_device_account_types(
+    config: SqliteConfig, users: Vec<str>)
+    -> Vec<Option<AdvEncryptionType>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<Option<AdvEncryptionType>> = []
+    for user in users {
+        let rows = sqlite_query(
+            config.clone(),
+            "SELECT adv_account_type FROM device_registry WHERE user_id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.text(user.clone()),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+        if rows.rows.is_empty() {
+            out.push(Option.None)
+        } else {
+            match sqlite_int_cell(rows.cell(0, 0)) {
+                Option.Some(value) => out.push(
+                    AdvEncryptionType.parse_known(
+                        value.to_u32())),
+                Option.None => out.push(Option.None),
+            }
+        }
+    }
+    out.clone()
+}
+
+pub fn sqlite_delete_devices(
+    config: SqliteConfig, user: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM device_registry WHERE user_id = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(user.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}

@@ -1,0 +1,243 @@
+namespace parcel10_core
+
+// Remaining message tables in SQLite (slice 10w):
+// sent_messages and pending_inbound_messages, oracle
+// shapes. Insertion timestamps the oracle reads from its
+// clock arrive as explicit inputs. Bounded and CAS
+// pending reads stay out, declared in the slice log.
+
+// --- sent_messages ---
+
+// Replace-into store: a resent id takes the new payload
+// and insertion time.
+pub fn sqlite_store_sent_message(
+    config: SqliteConfig, chat_jid: str,
+    message_id: str, payload: Vec<u8>, created_at: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT OR REPLACE INTO sent_messages (chat_jid, message_id, payload, device_id, created_at) VALUES (?, ?, ?, ?, ?)",
+        [bsqlite.OwnedVal.text(chat_jid.clone()),
+         bsqlite.OwnedVal.text(message_id.clone()),
+         bsqlite.OwnedVal.blob(payload.clone()),
+         bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.Int(created_at)])?
+}
+
+// Scheduled store lands at max(now, scheduled_at), so the
+// expired sweep cannot take it before its send time.
+pub fn sqlite_store_scheduled_sent_message(
+    config: SqliteConfig, chat_jid: str,
+    message_id: str, payload: Vec<u8>,
+    scheduled_at: i64, now: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let at = if scheduled_at > now {
+        scheduled_at
+    } else {
+        now
+    }
+    sqlite_store_sent_message(
+        config, chat_jid, message_id, payload, at)?
+}
+
+pub fn sqlite_get_sent_message(
+    config: SqliteConfig, chat_jid: str,
+    message_id: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT payload FROM sent_messages WHERE chat_jid = ? AND message_id = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(chat_jid.clone()),
+         bsqlite.OwnedVal.text(message_id.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        sqlite_blob_cell(rows.cell(0, 0))
+    }
+}
+
+// Atomic take: select and delete in one immediate
+// transaction, so a second take reads none.
+pub fn sqlite_take_sent_message(
+    config: SqliteConfig, chat_jid: str,
+    message_id: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let outcome: Result<Option<Vec<u8>>, StoreError> =
+        try {
+            let rows = try {
+                db.query_params(
+                    "SELECT payload FROM sent_messages WHERE chat_jid = ? AND message_id = ? AND device_id = ?",
+                    [bsqlite.OwnedVal.text(
+                         chat_jid.clone()),
+                     bsqlite.OwnedVal.text(
+                         message_id.clone()),
+                     bsqlite.OwnedVal.Int(
+                         config.device_id)])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            if rows.rows.is_empty() {
+                Result.Ok(Option.None)
+            } else {
+                try {
+                    let _ = db.exec_params(
+                        "DELETE FROM sent_messages WHERE chat_jid = ? AND message_id = ? AND device_id = ?",
+                        [bsqlite.OwnedVal.text(
+                             chat_jid.clone()),
+                         bsqlite.OwnedVal.text(
+                             message_id.clone()),
+                         bsqlite.OwnedVal.Int(
+                             config.device_id)])?
+                } catch {
+                    e => fail sqlite_store_error(e)
+                }
+                Result.Ok(sqlite_blob_cell(rows.cell(0, 0)))
+            }
+        } catch {
+            e => Result.Err(e)
+        }
+    match outcome {
+        Result.Ok(value) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            value.clone()
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+    }
+}
+
+pub fn sqlite_delete_expired_sent_messages(
+    config: SqliteConfig, cutoff: i64) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    let deleted = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM sent_messages WHERE created_at < ? AND device_id = ?",
+        [bsqlite.OwnedVal.Int(cutoff),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if deleted > 0 { deleted.to_u32() } else { 0 }
+}
+
+// --- pending_inbound_messages ---
+
+pub fn sqlite_store_pending_inbound(
+    config: SqliteConfig, chat: str, sender: str,
+    id: str, message: Vec<u8>, inserted_at: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT OR REPLACE INTO pending_inbound_messages (chat, sender, id, message, device_id, inserted_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [bsqlite.OwnedVal.text(chat.clone()),
+         bsqlite.OwnedVal.text(sender.clone()),
+         bsqlite.OwnedVal.text(id.clone()),
+         bsqlite.OwnedVal.blob(message.clone()),
+         bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.Int(inserted_at)])?
+}
+
+pub fn sqlite_get_pending_inbound(
+    config: SqliteConfig, chat: str, sender: str,
+    id: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT message FROM pending_inbound_messages WHERE chat = ? AND sender = ? AND id = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(chat.clone()),
+         bsqlite.OwnedVal.text(sender.clone()),
+         bsqlite.OwnedVal.text(id.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        sqlite_blob_cell(rows.cell(0, 0))
+    }
+}
+
+pub fn sqlite_delete_pending_inbound(
+    config: SqliteConfig, chat: str, sender: str,
+    id: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM pending_inbound_messages WHERE chat = ? AND sender = ? AND id = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(chat.clone()),
+         bsqlite.OwnedVal.text(sender.clone()),
+         bsqlite.OwnedVal.text(id.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+// Batch store in one transaction, caller order.
+pub fn sqlite_store_pending_inbound_batch(
+    config: SqliteConfig,
+    rows_in: Vec<(str, str, str, Vec<u8>)>,
+    inserted_at: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    if rows_in.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for row in rows_in {
+        rows.push([
+            bsqlite.OwnedVal.text(row.0.clone()),
+            bsqlite.OwnedVal.text(row.1.clone()),
+            bsqlite.OwnedVal.text(row.2.clone()),
+            bsqlite.OwnedVal.blob(row.3.clone()),
+            bsqlite.OwnedVal.Int(config.device_id),
+            bsqlite.OwnedVal.Int(inserted_at),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "INSERT OR REPLACE INTO pending_inbound_messages (chat, sender, id, message, device_id, inserted_at) VALUES (?, ?, ?, ?, ?, ?)",
+        rows)?
+}
+
+pub fn sqlite_delete_pending_inbound_batch(
+    config: SqliteConfig,
+    keys: Vec<(str, str, str)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if keys.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for key in keys {
+        rows.push([
+            bsqlite.OwnedVal.text(key.0.clone()),
+            bsqlite.OwnedVal.text(key.1.clone()),
+            bsqlite.OwnedVal.text(key.2.clone()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "DELETE FROM pending_inbound_messages WHERE chat = ? AND sender = ? AND id = ? AND device_id = ?",
+        rows)?
+}
+
+pub fn sqlite_delete_expired_pending_inbound(
+    config: SqliteConfig, cutoff: i64) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    let deleted = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM pending_inbound_messages WHERE inserted_at < ? AND device_id = ?",
+        [bsqlite.OwnedVal.Int(cutoff),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if deleted > 0 { deleted.to_u32() } else { 0 }
+}

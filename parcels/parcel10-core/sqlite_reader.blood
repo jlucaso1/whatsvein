@@ -1,0 +1,255 @@
+namespace parcel10_core
+
+// Real reader pool (slice 10w): query_only reader
+// connections beside the writer under WAL, oracle shape.
+// Opening applies the 10p decline decision; a declined or
+// zero-size pool reads through the writer path. Checkouts
+// are bounded by the pool size with round-robin slots;
+// the synchronous candidate refuses an exhausted pool
+// where the oracle waits on its semaphore. Reader
+// connections open per checkout, like every candidate
+// store operation, and are not retained between checkouts.
+
+pub struct SqliteReaderPool {
+    pub config: SqliteConfig,
+    pub size: u64,
+    pub declined: Option<str>,
+    pub next_slot: u64,
+    pub checked_out: u64,
+}
+
+// Shared cell readers for the table slices.
+priv fn sqlite_text_cell(
+    value: Option<view bsqlite.OwnedVal>) -> Option<str> {
+    match value {
+        Option.Some(cell) => match cell.clone() {
+            bsqlite.OwnedVal.Text(bytes) => try {
+                Option.Some(std.text.from_utf8_slice(bytes)?)
+            } catch {
+                _ => Option.None
+            },
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+priv fn sqlite_int_cell(
+    value: Option<view bsqlite.OwnedVal>) -> Option<i64> {
+    match value {
+        Option.Some(cell) => cell.as_i64(),
+        Option.None => Option.None,
+    }
+}
+
+priv fn sqlite_query(
+    config: SqliteConfig, sql: str,
+    params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        db.query_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// One write statement, returning the changed-row count.
+priv fn sqlite_exec_count(
+    config: SqliteConfig, sql: str,
+    params: Vec<bsqlite.OwnedVal>) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        db.exec_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// A reader connection: oracle pragmas, then query_only so
+// a write through it is a plain error. No migrations run
+// here; the writer open already applied them.
+priv fn sqlite_open_reader(
+    config: SqliteConfig) -> bsqlite.Database
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    // Engine limit, recorded not hidden: pkg/bsqlite
+    // rejects PRAGMA query_only as unsupported, so the
+    // refusal is enforced at this layer instead: reader
+    // connections expose no write path, and
+    // sqlite_reader_write refuses before any SQL runs.
+    try {
+        let _ = db.exec("PRAGMA query_only = 1")?
+    } catch {
+        _ => {}
+    }
+    move db
+}
+
+// Open the pool: writer open first (pragmas, WAL,
+// migrations), then the decline decision over the journal
+// mode actually in effect. Every requested reader is
+// validated eagerly, like the oracle.
+pub fn sqlite_reader_pool_open(
+    config: SqliteConfig, read_pool_size: u64)
+    -> SqliteReaderPool
+    needs { std.sys.Fs } fails { StoreError } {
+    let mode = sqlite_journal_mode(config.clone())?
+    let declined = sqlite_reader_decline(
+        mode, config.path.clone(), read_pool_size)
+    let size = if declined.is_some() {
+        0
+    } else {
+        read_pool_size
+    }
+    let slot: u64 = 0
+    while slot < size {
+        let db = sqlite_open_reader(config.clone())?
+        bsqlite.Database.close(move db)
+        slot += 1
+    }
+    SqliteReaderPool {
+        config: config.clone(),
+        size,
+        declined: declined.clone(),
+        next_slot: 0,
+        checked_out: 0,
+    }
+}
+
+pub fn sqlite_reader_pool_size(
+    pool: SqliteReaderPool) -> u64 {
+    pool.size
+}
+
+// Bounded checkout: round-robin slot, refusal when every
+// reader is out or the pool declined to zero.
+pub fn sqlite_reader_acquire(
+    mut pool: SqliteReaderPool) -> u64
+    fails { StoreError } {
+    if pool.size == 0 {
+        fail StoreError.Validation(
+            "reader pool has no reader connections")
+    }
+    if pool.checked_out >= pool.size {
+        fail StoreError.Validation(
+            "reader pool exhausted")
+    }
+    let slot = pool.next_slot % pool.size
+    pool.next_slot += 1
+    pool.checked_out += 1
+    slot
+}
+
+pub fn sqlite_reader_release(
+    mut pool: SqliteReaderPool) {
+    if pool.checked_out > 0 {
+        pool.checked_out -= 1
+    }
+}
+
+// Present-only batch read through a reader connection, or
+// through the writer path when the pool declined.
+pub fn sqlite_reader_get_batch(
+    pool: SqliteReaderPool, table: str,
+    keys: Vec<str>) -> Vec<(str, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    if pool.size == 0 {
+        return sqlite_get_batch(
+            pool.config.clone(), table, keys)?
+    }
+    let sql = match sqlite_get_sql(table.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let db = sqlite_open_reader(pool.config.clone())?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<(str, Vec<u8>)> = []
+    for key in keys {
+        let rows = try {
+            db.query_params(sql.clone(), [
+                bsqlite.OwnedVal.text(key.clone()),
+                bsqlite.OwnedVal.Int(pool.config.device_id),
+            ])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if !rows.rows.is_empty() {
+            match sqlite_blob_cell(rows.cell(0, 0)) {
+                Option.Some(bytes) =>
+                    out.push((key.clone(), bytes.clone())),
+                Option.None => {},
+            }
+        }
+    }
+    out.clone()
+}
+
+// Row count for one whitelisted batch table, read through
+// a reader when the pool has one.
+pub fn sqlite_reader_table_count(
+    pool: SqliteReaderPool, table: str) -> u64
+    needs { std.sys.Fs } fails { StoreError } {
+    let shape = match sqlite_table_shape(table.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let sql =
+        "SELECT COUNT(*) FROM ${shape.0} WHERE device_id = ?"
+    let rows = if pool.size == 0 {
+        sqlite_query(pool.config.clone(), sql.clone(), [
+            bsqlite.OwnedVal.Int(pool.config.device_id),
+        ])?
+    } else {
+        let db = sqlite_open_reader(pool.config.clone())?
+        defer bsqlite.Database.close(move db)
+        try {
+            db.query_params(sql.clone(), [
+                bsqlite.OwnedVal.Int(pool.config.device_id),
+            ])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+    }
+    match sqlite_int_cell(rows.cell(0, 0)) {
+        Option.Some(value) =>
+            if value > 0 { value.to_u64() } else { 0 },
+        Option.None => 0,
+    }
+}
+
+// A write routed to the reader pool refuses before any
+// SQL runs, the query_only shape. A declined pool falls
+// back to the writer path, like reads do.
+pub fn sqlite_reader_write(
+    pool: SqliteReaderPool, table: str,
+    items: Vec<(str, Vec<u8>)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if pool.size == 0 {
+        sqlite_put_batch(pool.config.clone(), table, items)?
+        return
+    }
+    fail StoreError.Validation(
+        "reader connections are query_only")
+}
+
+pub fn sqlite_reader_write_refused(
+    pool: SqliteReaderPool) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    if pool.size == 0 {
+        return false
+    }
+    try {
+        sqlite_reader_write(
+            pool.clone(), "identities",
+            [("reader-probe", [0])])?
+        false
+    } catch {
+        e => StoreError.code(e) == "Validation"
+    }
+}

@@ -1,0 +1,269 @@
+namespace parcel10_core
+
+test "sqlite reader pool reads and refuses writes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10w")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let written = sqlite_backend_roundtrip(
+            config.clone(), "identities",
+            [("a@s.whatsapp.net", [1, 2])],
+            ["a@s.whatsapp.net"])?
+        assert written.len() == 1
+        let pool = sqlite_reader_pool_open(
+            config.clone(), 2)?
+        assert sqlite_reader_pool_size(pool.clone()) == 2
+        assert pool.declined.is_none()
+        let read = sqlite_reader_get_batch(
+            pool.clone(), "identities",
+            ["a@s.whatsapp.net", "missing"])?
+        assert read.len() == 1
+        assert read[0].1 == [1, 2]
+        assert sqlite_reader_table_count(
+            pool.clone(), "identities")? == 1
+        assert sqlite_reader_write_refused(pool.clone())?
+        let first = sqlite_reader_acquire(mut pool)?
+        let second = sqlite_reader_acquire(mut pool)?
+        assert first != second
+        let refused = try {
+            let _ = sqlite_reader_acquire(mut pool)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert refused
+        sqlite_reader_release(mut pool)
+        let _ = sqlite_reader_acquire(mut pool)?
+        let declined = sqlite_reader_pool_open(
+            config.clone(), 0)?
+        assert sqlite_reader_pool_size(
+            declined.clone()) == 0
+        let fallback = sqlite_reader_get_batch(
+            declined.clone(), "identities",
+            ["a@s.whatsapp.net"])?
+        assert fallback.len() == 1
+        assert !sqlite_reader_write_refused(declined)?
+    }
+}
+
+test "sqlite sender key devices and retirement" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10w")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_ensure_device_row(config.clone())?
+        assert sqlite_group_retirement_intent(
+            config.clone(), "g@g.us")?.is_none()
+        sqlite_set_sender_key_status(
+            config.clone(), "g@g.us",
+            [("a", true), ("b", false), ("a", false)],
+            50)?
+        let devices = sqlite_get_sender_key_devices(
+            config.clone(), "g@g.us")?
+        assert devices.len() == 2
+        assert devices[0].0 == "a" && !devices[0].1
+        sqlite_delete_sender_key_device_rows(
+            config.clone(), ["b"])?
+        assert sqlite_get_sender_key_devices(
+            config.clone(), "g@g.us")?.len() == 1
+        sqlite_clear_sender_key_devices(
+            config.clone(), "g@g.us")?
+        assert sqlite_get_sender_key_devices(
+            config.clone(), "g@g.us")?.is_empty()
+        let token: Vec<u8> = [
+            1, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16,
+        ]
+        sqlite_put_group_retirement_intent(
+            config.clone(), "g@g.us", token.clone())?
+        match sqlite_group_retirement_intent(
+            config.clone(), "g@g.us")? {
+            Option.Some(value) => assert value == token,
+            Option.None => assert false,
+        }
+        assert !sqlite_clear_group_retirement_intent(
+            config.clone(), "g@g.us", [0])?
+        assert sqlite_clear_group_retirement_intent(
+            config, "g@g.us", token)?
+    }
+}
+
+test "sqlite device registry typed lifecycle" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10w")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let record = DeviceListRecord {
+            user: "222@s.whatsapp.net",
+            devices: [
+                device_info_new(0, Option.None),
+                device_info_new(3, Option.Some(9))
+                    .with_hosting(true),
+            ],
+            timestamp: 123,
+            phash: Option.Some("2:abc"),
+            raw_id: Option.Some(77),
+        }
+        sqlite_update_device_list(
+            config.clone(), record.clone(),
+            DeviceAccountTypeUpdate.Store(
+                AdvEncryptionType.Hosted), 200)?
+        match sqlite_get_devices(
+            config.clone(), "222@s.whatsapp.net")? {
+            Option.Some(got) => {
+                assert got.devices.len() == 2
+                assert got.devices[1].id == 3
+                assert got.devices[1].key_index()
+                    == Option.Some(9)
+                assert got.devices[1].is_hosted()
+                assert got.timestamp == 123
+                assert got.raw_id == Option.Some(77)
+            },
+            Option.None => assert false,
+        }
+        let types = sqlite_get_device_account_types(
+            config.clone(),
+            ["222@s.whatsapp.net", "missing"])?
+        assert types[0] == Option.Some(
+            AdvEncryptionType.Hosted)
+        assert types[1].is_none()
+        sqlite_update_device_list(
+            config.clone(), record.clone(),
+            DeviceAccountTypeUpdate.Preserve, 201)?
+        assert sqlite_get_device_account_types(
+            config.clone(), ["222@s.whatsapp.net"])?[0]
+            == Option.Some(AdvEncryptionType.Hosted)
+        sqlite_update_device_list(
+            config.clone(), record.clone(),
+            DeviceAccountTypeUpdate.Clear, 202)?
+        assert sqlite_get_device_account_types(
+            config.clone(), ["222@s.whatsapp.net"])?[0]
+            .is_none()
+        assert sqlite_get_devices_batch(
+            config.clone(),
+            ["missing", "222@s.whatsapp.net"])?.len() == 1
+        sqlite_delete_devices(
+            config.clone(), "222@s.whatsapp.net")?
+        assert sqlite_get_devices(
+            config, "222@s.whatsapp.net")?.is_none()
+    }
+}
+
+test "sqlite sent and pending messages" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10w")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_store_sent_message(
+            config.clone(), "c", "m1", [1], 100)?
+        sqlite_store_scheduled_sent_message(
+            config.clone(), "c", "m2", [2], 500, 100)?
+        assert sqlite_delete_expired_sent_messages(
+            config.clone(), 150)? == 1
+        match sqlite_take_sent_message(
+            config.clone(), "c", "m2")? {
+            Option.Some(value) => assert value == [2],
+            Option.None => assert false,
+        }
+        assert sqlite_take_sent_message(
+            config.clone(), "c", "m2")?.is_none()
+        sqlite_store_pending_inbound_batch(
+            config.clone(),
+            [("c", "s", "i1", [3]), ("c", "s", "i2", [4])],
+            100)?
+        match sqlite_get_pending_inbound(
+            config.clone(), "c", "s", "i1")? {
+            Option.Some(value) => assert value == [3],
+            Option.None => assert false,
+        }
+        sqlite_delete_pending_inbound_batch(
+            config.clone(), [("c", "s", "i1")])?
+        assert sqlite_delete_expired_pending_inbound(
+            config.clone(), 150)? == 1
+        assert sqlite_get_pending_inbound(
+            config, "c", "s", "i2")?.is_none()
+    }
+}
+
+test "sqlite app tables and link preview" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10w")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_set_app_state_sync_key(
+            config.clone(), [1], [10])?
+        sqlite_set_app_state_sync_key(
+            config.clone(), [2], [20])?
+        match sqlite_latest_app_state_sync_key_id(
+            config.clone())? {
+            Option.Some(value) => assert value == [2],
+            Option.None => assert false,
+        }
+        sqlite_set_app_state_version(
+            config.clone(), "regular", [5])?
+        match sqlite_get_app_state_version(
+            config.clone(), "regular")? {
+            Option.Some(value) => assert value == [5],
+            Option.None => assert false,
+        }
+        sqlite_put_mutation_macs(
+            config.clone(), "regular", 7,
+            [([1], [11]), ([2], [22])])?
+        let macs = sqlite_get_mutation_macs(
+            config.clone(), "regular", [[2], [9], [1]])?
+        assert macs.len() == 2
+        assert macs[0].1 == [22]
+        sqlite_delete_mutation_macs(
+            config.clone(), "regular", [[1]])?
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [1])?.is_none()
+        sqlite_clear_mutation_macs(
+            config.clone(), "regular")?
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [2])?.is_none()
+        sqlite_delete_app_state_version(
+            config.clone(), "regular")?
+        assert sqlite_get_app_state_version(
+            config.clone(), "regular")?.is_none()
+        assert sqlite_load_link_preview_settings(
+            config.clone())?.is_none()
+        let refused = try {
+            sqlite_store_business_directory(
+                config.clone(), [1])?
+            false
+        } catch {
+            e => StoreError.code(e) == "Database"
+        }
+        assert refused
+        sqlite_ensure_device_row(config.clone())?
+        sqlite_save_link_preview_settings(
+            config.clone(), StoredLinkPreviewSettings {
+                disabled: Option.Some(true),
+                disabled_at_ms: 42, flags: 9,
+                flags_at_ms: 43,
+            })?
+        match sqlite_load_link_preview_settings(
+            config.clone())? {
+            Option.Some(value) => {
+                assert value.disabled == Option.Some(true)
+                assert value.flags == 9
+            },
+            Option.None => assert false,
+        }
+        sqlite_store_business_directory(
+            config.clone(), [1, 2])?
+        assert sqlite_replace_business_directory_if_match(
+            config.clone(), [9], [3])? == false
+        assert sqlite_replace_business_directory_if_match(
+            config.clone(), [1, 2], [3])?
+        match sqlite_read_business_directory(config)? {
+            Option.Some(value) => assert value == [3],
+            Option.None => assert false,
+        }
+    }
+}
