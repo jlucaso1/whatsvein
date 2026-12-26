@@ -3813,3 +3813,12 @@ Declared out, honestly: SCTP against an external stack,
 browser/rtc-dtls interop, PCM sample-exactness, Opus
 foreign codec and live-call proof. This slice does not
 close parcel 11.
+
+Parcel 11 slice 11aw sealed at 16 appended checks
+(P11-4056..P11-4071; parcel 11 total 4071). Live TURN/STUN
+relay against the independent server oracle: Binding,
+401/438 allocate challenge flow, permission and channel
+relay both ways, consent gate, refresh/delete/expiry,
+integrity and fingerprint rejection. SCTP against an
+external stack, browser interop, PCM sample-exactness,
+Opus foreign and live-call proof stay out.

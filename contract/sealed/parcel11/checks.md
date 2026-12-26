@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au+11av sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au+11av+11aw sealed checks
 
-4055 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au, 14 in 11av).
+4071 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au, 14 in 11av, 16 in 11aw).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4287,3 +4287,24 @@ Total: 4055 (appended 14 after P11-4041)
 - P11-4053 stun_rfc5769_request: rfc5769 stun sample request
 - P11-4054 stun_rfc5769_response: rfc5769 stun sample ipv4 response
 - P11-4055 flight_cap_alert: flight accumulator cap and alert
+
+## Slice 11aw
+
+Total: 4071 (appended 16 after P11-4055)
+
+- P11-4056 constants11aw: live turn constants
+- P11-4057 binding_live: stun binding against live server
+- P11-4058 allocate_challenge: turn allocate 401 challenge then granted
+- P11-4059 allocate_wrong_password: turn allocate wrong password refused
+- P11-4060 allocate_stale_nonce: turn allocate 438 stale nonce retry
+- P11-4061 allocate_lifetime_cap: turn allocate lifetime capped by server
+- P11-4062 relay_indication: turn send data indication relay echo
+- P11-4063 relay_channel: turn channel data relay echo
+- P11-4064 relay_refresh_delete: turn refresh delete then 437
+- P11-4065 consent_gate: peer data before permission dropped
+- P11-4066 expiry_live: turn allocation expiry then refresh 437
+- P11-4067 bad_channel_number: turn channel bind bad number refused locally
+- P11-4068 tamper_integrity: allocate success bad integrity rejected
+- P11-4069 tamper_fingerprint: binding success bad fingerprint rejected
+- P11-4070 relay_large_payload: turn relay 4000 byte payload both ways
+- P11-4071 relay_payload_exact: turn relay payload and peer exact
