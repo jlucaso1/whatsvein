@@ -514,3 +514,17 @@ Slice 10ab out, declared: device row provisioning and
 serialization, wasa transitions and history JSON merge,
 chat label views and app-state coupling, message,
 notification, call and ib handler bodies.
+
+## Slice 10ac covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/store/traits.rs` wasa state, `storages/sqlite-storage` wasa surface | P+C: history JSON at the oracle serde shape with strict decode, apply in one immediate transaction (decode, transition, retire, secret upsert with zero expiry and caller timestamp under the msg-secret merge, root row upsert), rejection writes nothing and hydrates existing state, hydration with validated active secret, sqlite wasa support over the trait default. |
+Slice 10ac divergences: history decode error reasons are
+candidate wording after the oracle prefix, not serde
+messages; secret upserts run per row instead of chunked
+multi-row statements, same merged result; the caller
+timestamp is an explicit input.
+Slice 10ac out, declared: chat label views and app-state
+commit coupling, device row provisioning and
+serialization, message, notification, call and ib
+handler bodies.

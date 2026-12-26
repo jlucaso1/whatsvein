@@ -300,3 +300,12 @@ SQLite in `sqlite_pending_cas.blood`: bounded and group
 bounded reads, replace-if/delete-if, insert-batch-if-
 missing and delete-batch-if. Device row, wasa
 transitions and label views stay out.
+
+Slice 10ac adds wasa root transitions and history JSON
+in SQLite: `wasa_state.blood` (selection and ordering
+state, the shared AppState/live transition, history
+JSON encode/decode at the oracle serde shape) and
+`sqlite_wasa_apply.blood` (apply in one immediate
+transaction with retire and secret upsert merge,
+rejection hydration, active-secret hydration). Chat
+label views and app-state commit coupling stay out.
