@@ -3397,3 +3397,31 @@ Parcel 10 slice 10s sealed at 7 appended checks
 and state over the migrated tables, reservation wrapping
 at the id limit. Down migrations and reader pool stay
 out.
+
+## 2026-12-26 Parcel 10 slice 10t declared: tc tokens in SQLite
+
+Slice 10t appends to parcel 10 after the 10s seal (4544
+checks, P10-001..P10-4544), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the tc_tokens store
+surface over the migrated table:
+- Get one and get many in request order (absent and
+  duplicate jids preserved), put upsert, delete, and all
+  jids, device-scoped.
+- Delete expired only when the received token is
+  empty-or-expired and the sender bucket is
+  null-or-expired, returning the deleted count.
+- Store received with the oracle guard: a sender-only
+  placeholder accepts the first real token at any
+  timestamp, otherwise only a not-older timestamp
+  replaces, and sender_timestamp is never touched.
+- Touch sender timestamp advance-only, inserting the
+  empty-token placeholder when absent.
+Wall-clock stamps (updated_at) are explicit inputs, like
+the kyber created_at stamps in 10s.
+
+Declared out, honestly: down migrations, a real reader
+pool, the remaining store tables, live socket reuse and
+client orchestration tasks. This slice does not close
+parcel 10.
