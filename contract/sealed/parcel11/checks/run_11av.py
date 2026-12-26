@@ -640,13 +640,13 @@ def main() -> int:
                     peer.feed_once("hello-blood\n")
             time.sleep(0.2)
         out, _ = blood_proc.communicate(timeout=60)
-        sys.stdout.write(out)
         # Give peers a moment to print, then stop them.
         time.sleep(1)
         for kind, peer in peers.items():
             peer.stop()
             print(f"--- openssl {kind} ---\n"
-                  f"{peer.output()[-700:]}")
+                  f"{peer.output()[-250:]}")
+        sys.stdout.write(out[-1800:])
         if blood_proc.returncode != 0:
             return 1
         if f"passed={len(cases)}" not in out:
