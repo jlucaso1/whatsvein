@@ -1,0 +1,78 @@
+namespace parcel10_core
+
+test "sqlite pragmas oracle order" {
+    let config = sqlite_config_default("store.db")
+    let pragmas = sqlite_pragma_statements(config)
+    assert pragmas.len() == 6
+    assert pragmas[0] == "PRAGMA busy_timeout = 30000"
+    assert pragmas[1] == "PRAGMA synchronous = NORMAL"
+    assert pragmas[2] == "PRAGMA cache_size = -512"
+    assert pragmas[3] == "PRAGMA temp_store = memory"
+    assert pragmas[4] == "PRAGMA foreign_keys = ON"
+    assert pragmas[5]
+        == "PRAGMA journal_size_limit = 33554432"
+}
+
+test "sqlite wal journal mode on file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10p")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let mode = sqlite_journal_mode(config.clone())?
+        assert mode.lower() == "wal"
+        let rows = sqlite_backend_roundtrip(
+            config.clone(), "identities",
+            [("alice", [1, 2, 3])], ["alice"])?
+        assert rows.len() == 1
+        assert rows[0].1 == [1, 2, 3]
+        let mode = sqlite_journal_mode(config)?
+        assert mode.lower() == "wal"
+    }
+}
+
+test "sqlite reader decline decision" {
+    assert sqlite_reader_decline("wal", "store.db", 1)
+        == Option.None
+    assert sqlite_reader_decline("WAL", "store.db", 2)
+        == Option.None
+    assert sqlite_reader_decline("delete", "store.db", 0)
+        == Option.None
+    match sqlite_reader_decline("delete", "store.db", 1) {
+        Option.Some(reason) => assert reason
+            == "journal_mode is 'delete', not WAL",
+        Option.None => assert false,
+    }
+    match sqlite_reader_decline(
+        "wal",
+        "file:store.db?mode=memory&cache=shared", 1) {
+        Option.Some(reason) => assert reason
+            == "the URI opts into shared cache, whose table locks block the writer",
+        Option.None => assert false,
+    }
+    assert sqlite_is_shared_cache(
+        "file:store.db?cache=SHARED#frag")
+    assert !sqlite_is_shared_cache(
+        "file:store.db?cache=private")
+    assert !sqlite_is_shared_cache(
+        "store.db?cache=shared")
+    assert !sqlite_is_shared_cache("file:store.db")
+}
+
+test "sqlite migration registry pending" {
+    let all = sqlite_migrations()
+    assert all.len() == 42
+    assert all[0].0 == "20250814035031"
+    assert all[0].1 == "2025-08-14-035031_initial"
+    assert all[41].0 == "20261220000000"
+    assert sqlite_pending_migrations([]).len() == 42
+    let applied: Vec<str> = []
+    for migration in all {
+        applied.push(migration.0.clone())
+    }
+    assert sqlite_pending_migrations(applied).is_empty()
+    let pending = sqlite_pending_migrations(
+        ["20250814035031", "99999999999999"])
+    assert pending.len() == 41
+    assert pending[0].0 == "202509230322320000"
+}

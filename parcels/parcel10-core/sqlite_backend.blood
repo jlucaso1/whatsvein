@@ -51,15 +51,19 @@ pub fn sqlite_config_default(path: str) -> SqliteConfig {
     }
 }
 
-// Per-connection pragmas in oracle order: foreign keys,
-// busy timeout, synchronous, page cache (negative KiB).
+// Per-connection pragmas in oracle order: busy timeout,
+// synchronous, page cache (negative KiB), temp_store,
+// foreign keys, and the 32 MiB journal size limit that
+// trims a WAL grown by one outlier transaction.
 pub fn sqlite_pragma_statements(
     config: SqliteConfig) -> Vec<str> {
     [
-        "PRAGMA foreign_keys = ON",
         "PRAGMA busy_timeout = ${config.busy_timeout_ms}",
         "PRAGMA synchronous = ${config.synchronous.pragma()}",
         "PRAGMA cache_size = -${config.cache_size_kib}",
+        "PRAGMA temp_store = memory",
+        "PRAGMA foreign_keys = ON",
+        "PRAGMA journal_size_limit = 33554432",
     ]
 }
 
@@ -143,13 +147,30 @@ priv fn sqlite_open(
     }
     let failure: Option<StoreError> = Option.None
     for statement in sqlite_pragma_statements(config.clone()) {
-        if failure.is_none() {
+        // Engine limit, recorded not hidden: pkg/bsqlite
+        // rejects temp_store and journal_size_limit as
+        // unsupported, so the applied set skips exactly
+        // those two oracle pragmas.
+        let unsupported =
+            statement.starts_with("PRAGMA temp_store")
+            || statement.starts_with(
+                "PRAGMA journal_size_limit")
+        if failure.is_none() && !unsupported {
             failure = try {
                 db.exec(statement.clone())?
                 Option.None
             } catch {
                 e => Option.Some(sqlite_store_error(e))
             }
+        }
+    }
+    if failure.is_none() {
+        failure = try {
+            let _ = db.query_params(
+                "PRAGMA journal_mode = WAL", [])?
+            Option.None
+        } catch {
+            e => Option.Some(sqlite_store_error(e))
         }
     }
     for statement in sqlite_schema_statements() {

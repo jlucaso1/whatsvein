@@ -1,0 +1,171 @@
+namespace parcel10_core
+
+// SQLite WAL and migration registry (slice 10p): the
+// journal mode actually in effect, the reader-pool
+// decline decision, and the oracle migration registry
+// with pending computation. Applying migration SQL
+// bodies over historical databases stays out.
+
+pub const SQLITE_JOURNAL_SIZE_LIMIT: u64 = 33554432
+
+// The journal mode actually in effect on the file, which
+// is not always the one asked for: an in-memory database
+// has no WAL to switch to. Opening applies WAL first,
+// like the oracle store open.
+pub fn sqlite_journal_mode(config: SqliteConfig) -> str
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params("PRAGMA journal_mode", [])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    match rows.cell(0, 0) {
+        Option.Some(value) => match value.clone() {
+            bsqlite.OwnedVal.Text(bytes) =>
+                std.text.from_utf8_slice(bytes) ?? "",
+            _ => "",
+        },
+        Option.None => "",
+    }
+}
+
+// Shared cache detection over a database URL, oracle
+// shape: only `file:` URIs, `cache=shared` query value
+// case-insensitive, fragment stripped.
+pub fn sqlite_is_shared_cache(url: str) -> bool {
+    if !url.starts_with("file:") {
+        return false
+    }
+    let qmark: Option<u64> = try {
+        Option.Some(url.find("?")?)
+    } catch {
+        _ => Option.None
+    }
+    match qmark {
+        Option.None => false,
+        Option.Some(at) => {
+            let query = url[at + 1..url.len()]
+            let hash: Option<u64> = try {
+                Option.Some(query.find("#")?)
+            } catch {
+                _ => Option.None
+            }
+            let query = match hash {
+                Option.Some(h) => query[0..h].clone(),
+                Option.None => query.clone(),
+            }
+            let found = false
+            for param in query.split("&") {
+                let eq: Option<u64> = try {
+                    Option.Some(param.find("=")?)
+                } catch {
+                    _ => Option.None
+                }
+                match eq {
+                    Option.Some(e) => {
+                        let key = param[0..e]
+                        let value = param[e + 1..param.len()]
+                        if key == "cache"
+                            && value.lower() == "shared" {
+                            found = true
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+            found
+        },
+    }
+}
+
+// Reader-pool decline decision, oracle reasons: readers
+// only pay off under WAL, and shared cache replaces
+// WAL snapshot isolation with table locks the busy
+// handler cannot absorb. None means readers may open.
+pub fn sqlite_reader_decline(
+    journal_mode: str, url: str,
+    read_pool_size: u64) -> Option<str> {
+    if read_pool_size == 0 {
+        return Option.None
+    }
+    if journal_mode.lower() != "wal" {
+        return Option.Some(
+            "journal_mode is '${journal_mode}', not WAL")
+    }
+    if sqlite_is_shared_cache(url.clone()) {
+        return Option.Some(
+            "the URI opts into shared cache, whose table locks block the writer")
+    }
+    Option.None
+}
+
+// The oracle migration registry: version and directory
+// name in apply order, 42 migrations at the pin.
+pub fn sqlite_migrations() -> Vec<(str, str)> {
+    [
+        ("20250814035031", "2025-08-14-035031_initial"),
+        ("202509230322320000", "2025-09-23-032232-0000_add_multi_account_support"),
+        ("20251204000000", "2025-12-04-000000_add_skdm_recipients"),
+        ("20251211000000", "2025-12-11-000000_add_lid_pn_mapping"),
+        ("20251224000000", "2025-12-24-000000_add_whatsapp_web_alignment"),
+        ("20260205000000", "2026-02-05-000000_add_props_hash"),
+        ("20260212000000", "2026-02-12-000000_add_tc_tokens"),
+        ("20260312000000", "2026-03-12-000000_add_next_pre_key_id"),
+        ("20260315000000", "2026-03-15-000000_add_sent_messages"),
+        ("20260323000000", "2026-03-23-000000_add_nct_salt"),
+        ("20260326000000", "2026-03-26-000000_unified_sender_key_devices"),
+        ("20260331000000", "2026-03-31-000000_add_device_registry_raw_id"),
+        ("20260406171140", "2026-04-06-171140_add_server_has_prekeys"),
+        ("20260426000000", "2026-04-26-000000_add_server_cert_chain"),
+        ("20260513000000", "2026-05-13-000000_add_login_counter"),
+        ("20260528000000", "2026-05-28-000000_add_msg_secrets"),
+        ("20260531000000", "2026-05-31-000000_msg_secret_expires_at"),
+        ("20260601000000", "2026-06-01-000000_add_group_metadata"),
+        ("20260610000000", "2026-06-10-000000_add_first_unupload_pk_id"),
+        ("20260626000000", "2026-06-26-000000_add_pending_inbound_messages"),
+        ("20260702000000", "2026-07-02-000000_add_lid_migrated"),
+        ("20260703000000", "2026-07-03-000000_add_signed_prekey_rotation"),
+        ("20260703000001", "2026-07-03-000001_add_read_receipts_privacy"),
+        ("20260816000000", "2026-08-16-000000_add_client_expiration"),
+        ("20260831000000", "2026-08-31-000000_normalize_legacy_user_server"),
+        ("20260903000000", "2026-09-03-000000_drop_redundant_device_id_indexes"),
+        ("20260903000001", "2026-09-03-000001_drop_dead_device_registry_indexes"),
+        ("20260904000000", "2026-09-04-000000_index_base_keys_created_at"),
+        ("20260904000001", "2026-09-04-000001_drop_remaining_device_id_indexes"),
+        ("20260904000002", "2026-09-04-000002_index_sender_key_devices_by_device_jid"),
+        ("20260916000000", "2026-09-16-000000_drop_msg_secrets_created_at"),
+        ("20260916000001", "2026-09-16-000001_msg_secrets_partial_expiry_index"),
+        ("20260929000000", "2026-09-29-000000_add_status_privacy"),
+        ("20261105000000", "2026-11-05-000000_add_mobile_session_binding"),
+        ("20261129000000", "2026-11-29-000000_add_chat_labels"),
+        ("20261204000000", "2026-12-04-000000_add_kyber_prekeys"),
+        ("20261205000000", "2026-12-05-000000_add_kyber_set_plan"),
+        ("20261206000000", "2026-12-06-000000_add_wasa_active_roots"),
+        ("20261212000000", "2026-12-12-000000_business_directory"),
+        ("20261213000000", "2026-12-13-000000_add_device_registry_adv_account_type"),
+        ("20261214000000", "2026-12-14-000000_business_directory_column"),
+        ("20261220000000", "2026-12-20-000000_add_link_preview_settings"),
+    ]
+}
+
+// Pending migrations against an applied-version set, the
+// oracle `run_pending` filter: registry order, applied
+// versions skipped, unknown applied versions ignored.
+pub fn sqlite_pending_migrations(
+    applied: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for migration in sqlite_migrations() {
+        let seen = false
+        for version in applied {
+            if version == migration.0 {
+                seen = true
+            }
+        }
+        if !seen {
+            out.push(migration.clone())
+        }
+    }
+    out
+}
