@@ -10,7 +10,7 @@ priv fn http_now_ms() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1000000
 }
 
-priv fn http_io_kind_name(kind: std.sys.IoKind) -> str {
+pub fn http_io_kind_name(kind: std.sys.IoKind) -> str {
     match kind {
         std.sys.IoKind.NotFound => "NotFound",
         std.sys.IoKind.Denied => "Denied",
@@ -84,7 +84,7 @@ priv fn http_wait_ready(
     }
 }
 
-priv fn http_deadline_after(
+pub fn http_deadline_after(
     budget_ms: u64,
 ) -> u64 needs { std.sys.Clock } {
     if budget_ms == 0 {
@@ -97,7 +97,7 @@ priv fn http_deadline_after(
 // Resolve and connect within the connection budget, divided
 // across the resolved addresses like the oracle adapter. The
 // returned socket is non-blocking.
-priv fn http_connect(
+pub fn http_connect(
     url: HttpUrl, config: HttpTransportConfig,
 ) -> std.os.Fd needs {
     std.sys.Net, std.sys.Dns, std.sys.Clock,
@@ -162,14 +162,14 @@ priv fn http_connect(
     fail last_error
 }
 
-priv fn http_plain_exchange(
+// One plain exchange that hands the socket back on success
+// so a pooled transport can reuse it; on failure the socket
+// is closed here and the error returned beside `None`.
+pub fn http_plain_exchange_conn(
     move fd: std.os.Fd, mut exchange: HttpExchange, deadline_ms: u64,
-) needs {
+) -> (Option<std.os.Fd>, Option<HttpError>) needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock,
-} fails { HttpError } {
-    defer {
-        std.sys.Net.close(move fd) ?? ()
-    }
+} {
     let outgoing = std.bytes.Bytes.new()
     outgoing.push_bytes(exchange.outgoing)
     let sent: u64 = 0
@@ -179,16 +179,42 @@ priv fn http_plain_exchange(
         } catch {
             e => {
                 if http_io_kind_name(e.kind) == "WouldBlock" {
-                    http_wait_ready(
-                        std.os.Fd.borrow(fd), true, deadline_ms, "write")?
-                    continue
+                    let waited: Option<HttpError> = try {
+                        http_wait_ready(
+                            std.os.Fd.borrow(fd), true,
+                            deadline_ms, "write")?
+                        Option.None
+                    } catch {
+                        w => Option.Some(w)
+                    }
+                    match waited {
+                        Option.Some(error) => {
+                            std.sys.Net.close_quiet(move fd)
+                            return (Option.None, Option.Some(error))
+                        },
+                        Option.None => continue,
+                    }
                 }
-                fail http_io_error("write", e)
+                let error = http_io_error("write", e)
+                std.sys.Net.close_quiet(move fd)
+                return (Option.None, Option.Some(error))
             }
         }
         if moved == 0 {
-            http_wait_ready(
-                std.os.Fd.borrow(fd), true, deadline_ms, "write")?
+            let waited: Option<HttpError> = try {
+                http_wait_ready(
+                    std.os.Fd.borrow(fd), true, deadline_ms, "write")?
+                Option.None
+            } catch {
+                w => Option.Some(w)
+            }
+            match waited {
+                Option.Some(error) => {
+                    std.sys.Net.close_quiet(move fd)
+                    return (Option.None, Option.Some(error))
+                },
+                Option.None => {},
+            }
         } else {
             sent += moved
         }
@@ -201,27 +227,84 @@ priv fn http_plain_exchange(
         } catch {
             e => {
                 if http_io_kind_name(e.kind) == "WouldBlock" {
-                    http_wait_ready(
-                        std.os.Fd.borrow(fd), false, deadline_ms, "read")?
-                    continue
+                    let waited: Option<HttpError> = try {
+                        http_wait_ready(
+                            std.os.Fd.borrow(fd), false,
+                            deadline_ms, "read")?
+                        Option.None
+                    } catch {
+                        w => Option.Some(w)
+                    }
+                    match waited {
+                        Option.Some(error) => {
+                            std.sys.Net.close_quiet(move fd)
+                            return (Option.None, Option.Some(error))
+                        },
+                        Option.None => continue,
+                    }
                 }
                 match http_exchange_partial(exchange) {
                     Option.Some(response) => {
                         exchange.response = Option.Some(response)
-                        return
+                        std.sys.Net.close_quiet(move fd)
+                        return (Option.None, Option.None)
                     },
-                    Option.None => fail http_io_error("read", e),
+                    Option.None => {
+                        let error = http_io_error("read", e)
+                        std.sys.Net.close_quiet(move fd)
+                        return (Option.None, Option.Some(error))
+                    },
                 }
             }
         }
         if received == 0 {
-            http_exchange_eof(mut exchange)?
-            return
+            let ended: Option<HttpError> = try {
+                http_exchange_eof(mut exchange)?
+                Option.None
+            } catch {
+                e => Option.Some(e)
+            }
+            match ended {
+                Option.Some(error) => {
+                    std.sys.Net.close_quiet(move fd)
+                    return (Option.None, Option.Some(error))
+                },
+                Option.None => return (Option.Some(move fd), Option.None),
+            }
         }
-        http_exchange_feed(mut exchange, incoming.view_of())?
+        let fed: Option<HttpError> = try {
+            http_exchange_feed(mut exchange, incoming.view_of())?
+            Option.None
+        } catch {
+            e => Option.Some(e)
+        }
+        match fed {
+            Option.Some(error) => {
+                std.sys.Net.close_quiet(move fd)
+                return (Option.None, Option.Some(error))
+            },
+            Option.None => {},
+        }
     }
+    (Option.Some(move fd), Option.None)
 }
 
+priv fn http_plain_exchange(
+    move fd: std.os.Fd, mut exchange: HttpExchange, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HttpError } {
+    let (conn, error) = http_plain_exchange_conn(
+        move fd, mut exchange, deadline_ms)
+    match conn {
+        Option.Some(open) => std.sys.Net.close_quiet(move open),
+        Option.None => {},
+    }
+    match error {
+        Option.Some(found) => fail found,
+        Option.None => {},
+    }
+}
 priv fn http_tls_error(what: str, error: tls.Error) -> HttpError {
     match error {
         tls.Error.Io { fault } => http_io_error(what, fault),
@@ -236,7 +319,7 @@ priv fn http_tls_error(what: str, error: tls.Error) -> HttpError {
     }
 }
 
-priv fn http_tls_connect(
+pub fn http_tls_connect(
     move fd: std.os.Fd, url: HttpUrl, deadline_ms: u64,
     trust_roots_der: Vec<Vec<u8>>,
 ) -> tls.io.Stream needs {
@@ -330,11 +413,15 @@ priv fn http_tls_drive(
     }
 }
 
-priv fn http_tls_exchange(
-    move stream: tls.io.Stream, mut exchange: HttpExchange, deadline_ms: u64,
-) needs {
+// One TLS exchange handing the stream back on success,
+// without the write shutdown that would end reuse; the
+// one-shot wrapper below still shuts down and closes.
+pub fn http_tls_exchange_conn(
+    move stream: tls.io.Stream, mut exchange: HttpExchange,
+    deadline_ms: u64,
+) -> (Option<tls.io.Stream>, Option<HttpError>) needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock,
-} fails { HttpError } {
+} {
     let sent: u64 = 0
     while sent < exchange.outgoing.len() {
         let (next, flow) = tls.io.Stream.write(
@@ -343,15 +430,20 @@ priv fn http_tls_exchange(
         match flow {
             tls.io.Flow.Moved { n } => sent += n,
             tls.io.Flow.Blocked => {
-                try {
+                let waited: Option<HttpError> = try {
                     http_wait_ready(
                         tls.io.Stream.borrow_fd(stream), true,
                         deadline_ms, "write")?
+                    Option.None
                 } catch {
-                    e => {
+                    w => Option.Some(w)
+                }
+                match waited {
+                    Option.Some(error) => {
                         tls.io.Stream.close(move stream)
-                        fail e
-                    }
+                        return (Option.None, Option.Some(error))
+                    },
+                    Option.None => {},
                 }
             },
             tls.io.Flow.Ended => {
@@ -359,19 +451,20 @@ priv fn http_tls_exchange(
                     Option.Some(response) => {
                         exchange.response = Option.Some(response)
                         tls.io.Stream.close(move stream)
-                        return
+                        return (Option.None, Option.None)
                     },
                     Option.None => {
                         tls.io.Stream.close(move stream)
-                        fail HttpError.Adapter(
-                            "TLS stream ended during write")
+                        return (Option.None, Option.Some(
+                            HttpError.Adapter(
+                                "TLS stream ended during write")))
                     },
                 }
             },
             tls.io.Flow.Failed { error } => {
                 let mapped = http_tls_error("write", error)
                 tls.io.Stream.close(move stream)
-                fail mapped
+                return (Option.None, Option.Some(mapped))
             },
         }
     }
@@ -382,55 +475,94 @@ priv fn http_tls_exchange(
         stream = next
         match flow {
             tls.io.Flow.Moved { .. } => {
-                try {
+                let fed: Option<HttpError> = try {
                     http_exchange_feed(mut exchange, incoming.view_of())?
+                    Option.None
                 } catch {
-                    e => {
+                    e => Option.Some(e)
+                }
+                match fed {
+                    Option.Some(error) => {
                         tls.io.Stream.close(move stream)
-                        fail e
-                    }
+                        return (Option.None, Option.Some(error))
+                    },
+                    Option.None => {},
                 }
             },
             tls.io.Flow.Blocked => {
-                try {
+                let waited: Option<HttpError> = try {
                     http_wait_ready(
                         tls.io.Stream.borrow_fd(stream),
                         tls.io.Stream.wants_write(stream),
                         deadline_ms, "read")?
+                    Option.None
                 } catch {
-                    e => {
+                    w => Option.Some(w)
+                }
+                match waited {
+                    Option.Some(error) => {
                         tls.io.Stream.close(move stream)
-                        fail e
-                    }
+                        return (Option.None, Option.Some(error))
+                    },
+                    Option.None => {},
                 }
             },
             tls.io.Flow.Ended => {
-                tls.io.Stream.close(move stream)
-                http_exchange_eof(mut exchange)?
-                return
+                let ended: Option<HttpError> = try {
+                    http_exchange_eof(mut exchange)?
+                    Option.None
+                } catch {
+                    e => Option.Some(e)
+                }
+                match ended {
+                    Option.Some(error) => {
+                        tls.io.Stream.close(move stream)
+                        return (Option.None, Option.Some(error))
+                    },
+                    Option.None => return (Option.Some(move stream), Option.None),
+                }
             },
             tls.io.Flow.Failed { error } => {
                 match http_exchange_partial(exchange) {
                     Option.Some(response) => {
                         exchange.response = Option.Some(response)
                         tls.io.Stream.close(move stream)
-                        return
+                        return (Option.None, Option.None)
                     },
                     Option.None => {
                         let mapped = http_tls_error("read", error)
                         tls.io.Stream.close(move stream)
-                        fail mapped
+                        return (Option.None, Option.Some(mapped))
                     },
                 }
             },
         }
     }
-    match tls.io.Stream.shutdown_write(move stream) {
-        tls.io.Shutdown.Done => {},
-        tls.io.Shutdown.Pending { closing } => {
-            tls.io.Closing.close(move closing)
+    (Option.Some(move stream), Option.None)
+}
+
+priv fn http_tls_exchange(
+    move stream: tls.io.Stream, mut exchange: HttpExchange, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HttpError } {
+    let (conn, error) = http_tls_exchange_conn(
+        move stream, mut exchange, deadline_ms)
+    match conn {
+        Option.Some(open) => {
+            match tls.io.Stream.shutdown_write(move open) {
+                tls.io.Shutdown.Done => {},
+                tls.io.Shutdown.Pending { closing } => {
+                    tls.io.Closing.close(move closing)
+                },
+                tls.io.Shutdown.Failed { .. } => {},
+            }
         },
-        tls.io.Shutdown.Failed { .. } => {},
+        Option.None => {},
+    }
+    match error {
+        Option.Some(found) => fail found,
+        Option.None => {},
     }
 }
 

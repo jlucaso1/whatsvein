@@ -380,3 +380,58 @@ pub fn http_pooled_supports_streaming() -> bool {
 pub fn http_pooled_supports_upload_streaming() -> bool {
     true
 }
+
+// A connection may return to the pool only when keep-alive
+// was requested, the response completed by framing (not
+// EOF), and the head carries no `connection: close` token.
+pub fn http_exchange_reusable(exchange: HttpExchange) -> bool {
+    if !exchange.keep_alive || exchange.eof_completed
+        || exchange.response.is_none() {
+        return false
+    }
+    match exchange.head {
+        Option.Some(head) => {
+            match exchange.decoder {
+                Option.Some(decoder) => {
+                    if !decoder.done {
+                        return false
+                    }
+                    match decoder.framing {
+                        HttpBodyFraming.Close => false,
+                        _ => {
+                            let values: Vec<str> = []
+                            for header in head.headers {
+                                if http_eq_ignore_case(
+                                    header.name, "connection") {
+                                    values.push(header.value.clone())
+                                }
+                            }
+                            !http_connection_close_token(values)
+                        },
+                    }
+                },
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+}
+
+priv fn http_exchange_finish(mut exchange: HttpExchange) {
+    match exchange.head {
+        Option.Some(head) => {
+            match exchange.decoder {
+                Option.Some(decoder) => {
+                    if decoder.done {
+                        exchange.response = Option.Some(HttpResponse {
+                            status_code: head.status_code,
+                            body: decoder.body.clone(),
+                        })
+                    }
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+}

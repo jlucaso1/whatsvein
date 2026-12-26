@@ -168,6 +168,16 @@ priv fn http_reserved_header(name: str) -> bool {
 pub fn http_wire_encode(
     request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
 ) -> Vec<u8> fails { HttpError } {
+    http_wire_encode_mode(request, upload, upload_length, false)?
+}
+
+// Keep-alive mode omits the `connection: close` head so a
+// pooled transport can reuse the socket after a cleanly
+// framed response; close mode stays the one-shot default.
+pub fn http_wire_encode_mode(
+    request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
+    keep_alive: bool,
+) -> Vec<u8> fails { HttpError } {
     let streaming_upload = upload.is_some()
     if streaming_upload {
         if request.method != "POST" {
@@ -213,7 +223,11 @@ pub fn http_wire_encode(
     if request.method == "POST" {
         head.push("content-length: ${body.len()}\r\n")
     }
-    head.push("connection: close\r\n\r\n")
+    if keep_alive {
+        head.push("\r\n")
+    } else {
+        head.push("connection: close\r\n\r\n")
+    }
     let out = bytes_of_str(head)
     for byte in body {
         out.push(byte)
@@ -658,44 +672,43 @@ pub struct HttpExchange {
     pub decoder: Option<HttpBodyDecoder>,
     pub config: HttpTransportConfig,
     pub response: Option<HttpResponse>,
+    pub keep_alive: bool,
+    pub eof_completed: bool,
+    pub received_any: bool,
 }
 
 pub fn http_exchange_new(
     request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
     config: HttpTransportConfig,
 ) -> HttpExchange fails { HttpError } {
+    http_exchange_new_mode(
+        request, upload, upload_length, config, false)?
+}
+
+pub fn http_exchange_new_mode(
+    request: HttpRequest, upload: Option<Vec<u8>>, upload_length: u64,
+    config: HttpTransportConfig, keep_alive: bool,
+) -> HttpExchange fails { HttpError } {
     HttpExchange {
-        outgoing: http_wire_encode(request, upload, upload_length)?,
+        outgoing: http_wire_encode_mode(
+            request, upload, upload_length, keep_alive)?,
         head_buffer: [],
         head: Option.None,
         decoder: Option.None,
         config: config.clone(),
         response: Option.None,
-    }
-}
-
-priv fn http_exchange_finish(mut exchange: HttpExchange) {
-    match exchange.head {
-        Option.Some(head) => {
-            match exchange.decoder {
-                Option.Some(decoder) => {
-                    if decoder.done {
-                        exchange.response = Option.Some(HttpResponse {
-                            status_code: head.status_code,
-                            body: decoder.body.clone(),
-                        })
-                    }
-                },
-                Option.None => {},
-            }
-        },
-        Option.None => {},
+        keep_alive,
+        eof_completed: false,
+        received_any: false,
     }
 }
 
 pub fn http_exchange_feed(
     mut exchange: HttpExchange, data: [u8],
 ) fails { HttpError } {
+    if data.len() > 0 {
+        exchange.received_any = true
+    }
     if exchange.response.is_some() {
         return
     }
@@ -742,6 +755,7 @@ pub fn http_exchange_eof(
             let decoder = found.clone()
             http_body_decoder_eof(mut decoder)?
             exchange.decoder = Option.Some(decoder.clone())
+            exchange.eof_completed = true
             http_exchange_finish(mut exchange)
         },
         Option.None => {

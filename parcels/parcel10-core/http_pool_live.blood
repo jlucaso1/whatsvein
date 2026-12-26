@@ -1,0 +1,403 @@
+namespace parcel10_core
+
+// --- Live pooled transport ---
+//
+// The pooled layer keeps idle plain and TLS connections
+// keyed by scheme, host and port under the bounds above.
+// Checkout expires lazily; checkin evicts past the caps.
+// A reused connection that fails before any response byte
+// is redialed once, the stale-socket case keep-alive
+// servers create by closing idle connections.
+
+pub enum HttpLiveConn {
+    Plain(std.os.Fd),
+    Tls(tls.io.Stream),
+}
+
+pub struct HttpPoolLiveEntry {
+    pub key: str,
+    pub conn: HttpLiveConn,
+    pub idle_since_ms: u64,
+}
+
+pub fn http_pool_live_new()
+    -> std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>> {
+    std.sync.Shared.new(std.sync.Mutex.new([]))
+}
+
+pub fn http_pool_live_idle(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>)
+    -> u64 {
+    cell.with_mutex { entries => entries.len() }
+}
+
+priv fn http_live_conn_close(move conn: HttpLiveConn)
+    needs { std.sys.Net } {
+    match conn {
+        HttpLiveConn.Plain(fd) => std.sys.Net.close_quiet(move fd),
+        HttpLiveConn.Tls(stream) => tls.io.Stream.close(move stream),
+    }
+}
+
+// Entries hold linear sockets, so pool surgery pops them
+// out and pushes the survivors back instead of iterating
+// borrowed elements. Popping twice restores entry order.
+priv fn http_pool_live_pop(
+    mut entries: Vec<HttpPoolLiveEntry>,
+) -> Option<HttpPoolLiveEntry> {
+    try {
+        Option.Some(entries.pop()?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+priv fn http_pool_live_stack(
+    mut entries: Vec<HttpPoolLiveEntry>,
+) -> Vec<HttpPoolLiveEntry> {
+    let stack: Vec<HttpPoolLiveEntry> = []
+    while true {
+        match http_pool_live_pop(mut entries) {
+            Option.Some(entry) => stack.push(move entry),
+            Option.None => break,
+        }
+    }
+    move stack
+}
+
+pub fn http_pool_live_close_entries(
+    move stack: Vec<HttpPoolLiveEntry>) needs { std.sys.Net } {
+    std.Vec.drain_with(move stack) { move entry =>
+        http_live_conn_close(move entry.conn)
+    }
+}
+
+// Release the pool cell itself, closing idle connections.
+pub fn http_pool_live_release(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>)
+    needs { std.sys.Net } {
+    http_pool_live_close(cell)
+    std.sync.Shared.release_mutex_with(move cell) { move entries =>
+        http_pool_live_close_entries(move entries)
+    }
+}
+
+pub fn http_pool_live_close(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>)
+    needs { std.sys.Net } {
+    let drained = cell.with_mutex { mut entries =>
+        http_pool_live_stack(mut entries)
+    }
+    http_pool_live_close_entries(move drained)
+}
+
+priv fn http_pool_live_key(url: HttpUrl) -> str {
+    let scheme = if url.tls { "https" } else { "http" }
+    "${scheme}://${url.host}:${url.port}"
+}
+
+priv fn http_pool_live_checkout(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+    key: str, now_ms: u64) -> Option<HttpLiveConn>
+    needs { std.sys.Net } {
+    let (found, expired) = cell.with_mutex { mut entries =>
+        let current = std.mem.take(mut entries)
+        let kept: Vec<HttpPoolLiveEntry> = []
+        let dropped: Vec<HttpPoolLiveEntry> = []
+        let hit: Option<HttpLiveConn> = Option.None
+        std.Vec.drain_with(move current) { move entry =>
+            if now_ms >= entry.idle_since_ms
+                && now_ms - entry.idle_since_ms
+                    > HTTP_MAX_IDLE_AGE_MS {
+                dropped.push(move entry)
+            } else if entry.key == key && hit.is_none() {
+                match std.mem.replace(
+                    mut hit, Option.Some(move entry.conn)) {
+                    Option.Some(old) => {
+                        dropped.push(HttpPoolLiveEntry {
+                            key: key.clone(), conn: move old,
+                            idle_since_ms: now_ms,
+                        })
+                    },
+                    Option.None => {},
+                }
+            } else {
+                kept.push(move entry)
+            }
+        }
+        std.Vec.drain_with(move kept) { move entry =>
+            entries.push(move entry)
+        }
+        (move hit, move dropped)
+    }
+    http_pool_live_close_entries(move expired)
+    move found
+}
+
+// Drop the oldest entry, or the oldest entry for `key`
+// when `per_host` holds. Returns the dropped entry.
+priv fn http_pool_live_evict(
+    mut entries: Vec<HttpPoolLiveEntry>, key: str,
+    per_host: bool) -> Option<HttpPoolLiveEntry>
+    needs { std.sys.Net } {
+    let current = std.mem.take(mut entries)
+    let kept: Vec<HttpPoolLiveEntry> = []
+    let dropped: Option<HttpPoolLiveEntry> = Option.None
+    std.Vec.drain_with(move current) { move entry =>
+        if dropped.is_none()
+            && (!per_host || entry.key == key) {
+            match std.mem.replace(
+                mut dropped, Option.Some(move entry)) {
+                Option.Some(old) => kept.push(move old),
+                Option.None => {},
+            }
+        } else {
+            kept.push(move entry)
+        }
+    }
+    std.Vec.drain_with(move kept) { move entry =>
+        entries.push(move entry)
+    }
+    move dropped
+}
+
+priv fn http_pool_live_checkin(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+    key: str, move conn: HttpLiveConn, now_ms: u64)
+    needs { std.sys.Net } {
+    let evicted = cell.with_mutex { mut entries =>
+        entries.push(HttpPoolLiveEntry {
+            key: key.clone(), conn: move conn,
+            idle_since_ms: now_ms,
+        })
+        let dropped: Vec<HttpPoolLiveEntry> = []
+        while entries.len() > HTTP_MAX_IDLE_CONNECTIONS {
+            match http_pool_live_evict(
+                mut entries, key.clone(), false) {
+                Option.Some(entry) => dropped.push(move entry),
+                Option.None => break,
+            }
+        }
+        while true {
+            let per_host: u64 = 0
+            for entry in entries {
+                if entry.key == key {
+                    per_host += 1
+                }
+            }
+            if per_host <= HTTP_MAX_IDLE_PER_HOST {
+                break
+            }
+            match http_pool_live_evict(
+                mut entries, key.clone(), true) {
+                Option.Some(entry) => dropped.push(move entry),
+                Option.None => break,
+            }
+        }
+        move dropped
+    }
+    http_pool_live_close_entries(move evicted)
+}
+
+priv fn http_pooled_dial(
+    config: HttpTransportConfig, url: HttpUrl,
+) -> HttpLiveConn needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { HttpError } {
+    let connect_deadline = http_deadline_after(
+        config.connect_timeout_ms)
+    let fd = http_connect(url, config)?
+    if url.tls {
+        let stream = http_tls_connect(
+            move fd, url, connect_deadline,
+            config.trust_roots_der.clone())?
+        HttpLiveConn.Tls(move stream)
+    } else {
+        HttpLiveConn.Plain(move fd)
+    }
+}
+
+priv fn http_pooled_exchange(
+    move conn: HttpLiveConn, mut exchange: HttpExchange,
+    deadline_ms: u64,
+) -> (Option<HttpLiveConn>, Option<HttpError>) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    match conn {
+        HttpLiveConn.Plain(fd) => {
+            let (open, error) = http_plain_exchange_conn(
+                move fd, mut exchange, deadline_ms)
+            match open {
+                Option.Some(found) => (
+                    Option.Some(HttpLiveConn.Plain(move found)),
+                    error),
+                Option.None => (Option.None, error),
+            }
+        },
+        HttpLiveConn.Tls(stream) => {
+            let (open, error) = http_tls_exchange_conn(
+                move stream, mut exchange, deadline_ms)
+            match open {
+                Option.Some(found) => (
+                    Option.Some(HttpLiveConn.Tls(move found)),
+                    error),
+                Option.None => (Option.None, error),
+            }
+        },
+    }
+}
+
+priv fn http_pooled_execute(
+    config: HttpTransportConfig,
+    cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+    request: HttpRequest, upload: Option<Vec<u8>>,
+    upload_length: u64,
+) -> HttpResponse needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { HttpError } {
+    let url = http_url_parse(request.url)?
+    let connection_values: Vec<str> = []
+    for header in request.headers {
+        if http_eq_ignore_case(header.name, "connection") {
+            connection_values.push(header.value.clone())
+        }
+    }
+    let scheme = if url.tls { "https" } else { "http" }
+    if !http_dispatchable(
+        true, scheme, true, connection_values) {
+        let exchange = http_exchange_new(
+            request, upload, upload_length, config)?
+        let conn = http_pooled_dial(config, url)?
+        let io_deadline = http_deadline_after(config.io_timeout_ms)
+        let (open, error) = http_pooled_exchange(
+            move conn, mut exchange, io_deadline)
+        match open {
+            Option.Some(found) => http_live_conn_close(move found),
+            Option.None => {},
+        }
+        match error {
+            Option.Some(found) => fail found,
+            Option.None => {},
+        }
+        match exchange.response {
+            Option.Some(response) => return response.clone(),
+            Option.None => fail HttpError.Adapter(
+                "no HTTP response received"),
+        }
+    }
+    let key = http_pool_live_key(url)
+    let exchange = http_exchange_new_mode(
+        request.clone(), upload.clone(), upload_length,
+        config, true)?
+    let now_ms = std.sys.Clock.now() / 1000000
+    let reused = http_pool_live_checkout(cell, key.clone(), now_ms)
+    let was_reused = reused.is_some()
+    let conn = match reused {
+        Option.Some(found) => move found,
+        Option.None => http_pooled_dial(config, url)?,
+    }
+    let io_deadline = http_deadline_after(config.io_timeout_ms)
+    let (open, error) = http_pooled_exchange(
+        move conn, mut exchange, io_deadline)
+    match error {
+        Option.Some(found) => {
+            match open {
+                Option.Some(stale) => {
+                    http_live_conn_close(move stale)
+                },
+                Option.None => {},
+            }
+            if was_reused && !exchange.received_any
+                && exchange.response.is_none() {
+                let retry = http_exchange_new_mode(
+                    request, upload, upload_length, config, true)?
+                let fresh = http_pooled_dial(config, url)?
+                let retry_deadline = http_deadline_after(
+                    config.io_timeout_ms)
+                let (reopened, retry_error) = http_pooled_exchange(
+                    move fresh, mut retry, retry_deadline)
+                match retry_error {
+                    Option.Some(retry_found) => {
+                        match reopened {
+                            Option.Some(stale) => {
+                                http_live_conn_close(move stale)
+                            },
+                            Option.None => {},
+                        }
+                        fail retry_found
+                    },
+                    Option.None => {},
+                }
+                match reopened {
+                    Option.Some(found_conn) => {
+                        if http_exchange_reusable(retry) {
+                            http_pool_live_checkin(
+                                cell, key, move found_conn,
+                                std.sys.Clock.now() / 1000000)
+                        } else {
+                            http_live_conn_close(move found_conn)
+                        }
+                    },
+                    Option.None => {},
+                }
+                match retry.response {
+                    Option.Some(response) => return response.clone(),
+                    Option.None => fail HttpError.Adapter(
+                        "no HTTP response received"),
+                }
+            }
+            fail found
+        },
+        Option.None => {
+            match open {
+                Option.Some(found) => {
+                    if http_exchange_reusable(exchange) {
+                        http_pool_live_checkin(
+                            cell, key, move found,
+                            std.sys.Clock.now() / 1000000)
+                    } else {
+                        http_live_conn_close(move found)
+                    }
+                },
+                Option.None => {},
+            }
+            match exchange.response {
+                Option.Some(response) => response.clone(),
+                Option.None => fail HttpError.Adapter(
+                    "no HTTP response received"),
+            }
+        },
+    }
+}
+
+pub layer HttpClient.Pooled(
+    move config: HttpTransportConfig,
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<HttpPoolLiveEntry>>>,
+): HttpClient needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} {
+    defer http_pool_live_release(move cell)
+    fn execute(request: HttpRequest) -> HttpResponse fails { HttpError } {
+        http_pooled_execute(
+            config, cell, request, Option.None, 0)?
+    }
+    fn supports_streaming() -> bool {
+        false
+    }
+    fn supports_async_streaming() -> bool {
+        false
+    }
+    fn supports_upload_streaming() -> bool {
+        true
+    }
+    fn execute_upload(
+        request: HttpRequest, body: Vec<u8>, content_length: u64,
+    ) -> HttpResponse fails { HttpError } {
+        http_pooled_execute(
+            config, cell, request, Option.Some(body.clone()),
+            content_length)?
+    }
+}

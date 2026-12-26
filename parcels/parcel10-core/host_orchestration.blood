@@ -1,0 +1,275 @@
+namespace parcel10_core
+
+// Live client orchestration task: the host boundary as a
+// capability. The pump owns one live socket, reads whole
+// transport frames (3-byte big-endian length, the parcel 2
+// framing bound), dispatches each to the HostHandler
+// effect, and writes reply frames back. Handler bodies,
+// the noise session and stanza dispatch stay with the
+// host; this slice is the task that drives them.
+
+pub const HOST_FRAME_MAX_SIZE: u64 = 16777216
+
+pub enum HostError {
+    Handler(str),
+    Transport(str),
+    FrameTooLarge(u64),
+    Timeout,
+}
+
+pub fn HostError.code(error: HostError) -> str {
+    match error {
+        HostError.Handler(_) => "Handler",
+        HostError.Transport(_) => "Transport",
+        HostError.FrameTooLarge(_) => "FrameTooLarge",
+        HostError.Timeout => "Timeout",
+    }
+}
+
+pub enum HostAction {
+    Continue,
+    Reply(Vec<u8>),
+    Stop,
+}
+
+pub service HostHandler {
+    fn on_frame(frame: Vec<u8>) -> HostAction fails { HostError };
+}
+
+pub struct HostHandlerScript {
+    pub actions: Vec<HostAction>,
+    pub seen: Vec<Vec<u8>>,
+}
+
+pub fn host_handler_memory(actions: Vec<HostAction>)
+    -> std.sync.Shared<std.sync.Mutex<HostHandlerScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(HostHandlerScript {
+        actions: actions.clone(), seen: [],
+    }))
+}
+
+pub fn host_handler_seen(
+    cell: std.sync.Shared<std.sync.Mutex<HostHandlerScript>>)
+    -> Vec<Vec<u8>> {
+    cell.with_mutex { script => script.seen.clone() }
+}
+
+pub layer HostHandler.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<HostHandlerScript>>,
+): HostHandler {
+    fn on_frame(frame: Vec<u8>) -> HostAction fails { HostError } {
+        cell.with_mutex { mut script =>
+            script.seen.push(frame.clone())
+            if script.actions.is_empty() {
+                HostAction.Continue
+            } else {
+                let first = script.actions[0].clone()
+                script.actions = script.actions.slice(
+                    1, script.actions.len())
+                first
+            }
+        }
+    }
+}
+
+pub fn host_frame_encode(payload: Vec<u8>) -> Vec<u8>
+    fails { HostError } {
+    if payload.len() >= HOST_FRAME_MAX_SIZE {
+        fail HostError.FrameTooLarge(payload.len())
+    }
+    let out: Vec<u8> = [
+        ((payload.len() >> 16) & 255).to_u8(),
+        ((payload.len() >> 8) & 255).to_u8(),
+        (payload.len() & 255).to_u8(),
+    ]
+    for byte in payload {
+        out.push(byte)
+    }
+    out
+}
+
+pub struct HostPumpReport {
+    pub frames: u64,
+    pub replies: u64,
+    pub stopped: bool,
+    pub eof: bool,
+}
+
+pub fn host_pump_report_summary(report: HostPumpReport) -> str {
+    "frames=${report.frames};replies=${report.replies};stopped=${report.stopped};eof=${report.eof}"
+}
+
+priv fn host_wait_readable(
+    fd: std.os.BorrowedFd, deadline_ms: u64,
+) needs { std.sys.Poll, std.sys.Clock } fails { HostError } {
+    let poller = try {
+        std.sys.Poll.open()?
+    } catch {
+        e => fail HostError.Transport("poll open: ${e}")
+    }
+    defer {
+        std.sys.Poll.close(mut poller) ?? ()
+    }
+    try {
+        std.sys.Poll.register_fd(
+            mut poller, fd, std.sys.Token { raw: 1 },
+            std.sys.Interest.of(std.sys.InterestFlag.Readable))?
+    } catch {
+        e => fail HostError.Transport("poll register: ${e}")
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        let timeout_ns: Option<u64> = if deadline_ms == 0 {
+            Option.None
+        } else {
+            let now = std.sys.Clock.now() / 1000000
+            if now >= deadline_ms {
+                fail HostError.Timeout
+            }
+            Option.Some((deadline_ms - now) * 1000000)
+        }
+        let ready = try {
+            std.sys.Poll.wait(mut poller, mut events, timeout_ns)?
+        } catch {
+            e => fail HostError.Transport("poll wait: ${e}")
+        }
+        if ready > 0 {
+            return
+        }
+        if deadline_ms != 0
+            && std.sys.Clock.now() / 1000000 >= deadline_ms {
+            fail HostError.Timeout
+        }
+    }
+}
+
+priv fn host_send_all(
+    fd: std.os.Fd, bytes: Vec<u8>, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HostError } {
+    let outgoing = std.bytes.Bytes.new()
+    outgoing.push_bytes(bytes)
+    let sent: u64 = 0
+    while sent < outgoing.len() {
+        let moved = try {
+            std.sys.Net.send_from(fd, outgoing, sent)?
+        } catch {
+            e => {
+                if http_io_kind_name(e.kind) == "WouldBlock" {
+                    host_wait_readable(std.os.Fd.borrow(fd), deadline_ms)?
+                    continue
+                }
+                fail HostError.Transport("write: ${e}")
+            }
+        }
+        if moved == 0 {
+            host_wait_readable(std.os.Fd.borrow(fd), deadline_ms)?
+        } else {
+            sent += moved
+        }
+    }
+}
+
+// Drive one live socket until the handler stops, the peer
+// closes cleanly between frames, `max_frames` frames were
+// dispatched (0 means unbounded), or the budget expires.
+// The socket is handed back; closing it is the caller's
+// lifecycle decision. A partial frame at EOF is a
+// transport failure, never a dispatched frame.
+pub fn host_pump(
+    move fd: std.os.Fd, max_frames: u64, budget_ms: u64,
+) -> (std.os.Fd, HostPumpReport) needs {
+    HostHandler, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HostError } {
+    let outcome = try {
+        Option.Some(host_pump_inner(fd, max_frames, budget_ms)?)
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        }
+    }
+    match outcome {
+        Option.Some(report) => (move fd, report),
+        Option.None => {
+            std.sys.Net.close_quiet(move fd)
+            fail HostError.Transport("pump ended without a report")
+        },
+    }
+}
+
+priv fn host_pump_inner(
+    fd: std.os.Fd, max_frames: u64, budget_ms: u64,
+) -> HostPumpReport needs {
+    HostHandler, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { HostError } {
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        e => fail HostError.Transport("set nonblocking: ${e}")
+    }
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        std.sys.Clock.now() / 1000000 + budget_ms
+    }
+    let report = HostPumpReport {
+        frames: 0, replies: 0, stopped: false, eof: false,
+    }
+    let buffer: Vec<u8> = []
+    let incoming = std.bytes.Bytes.new()
+    while max_frames == 0 || report.frames < max_frames {
+        if buffer.len() >= 3 {
+            let frame_len = (buffer[0].to_u64() << 16)
+                | (buffer[1].to_u64() << 8) | buffer[2].to_u64()
+            if frame_len >= HOST_FRAME_MAX_SIZE {
+                fail HostError.FrameTooLarge(frame_len)
+            }
+            if buffer.len() >= 3 + frame_len {
+                let frame = buffer.slice(3, 3 + frame_len)
+                buffer = buffer.slice(
+                    3 + frame_len, buffer.len())
+                report.frames += 1
+                match HostHandler.on_frame(frame)? {
+                    HostAction.Continue => {},
+                    HostAction.Reply(payload) => {
+                        let encoded = host_frame_encode(payload)?
+                        host_send_all(fd, encoded, deadline_ms)?
+                        report.replies += 1
+                    },
+                    HostAction.Stop => {
+                        report.stopped = true
+                        return report
+                    },
+                }
+                continue
+            }
+        }
+        incoming.clear()
+        let received = try {
+            std.sys.Net.recv_upto(fd, mut incoming, 65536)?
+        } catch {
+            e => {
+                if http_io_kind_name(e.kind) == "WouldBlock" {
+                    host_wait_readable(
+                        std.os.Fd.borrow(fd), deadline_ms)?
+                    continue
+                }
+                fail HostError.Transport("read: ${e}")
+            }
+        }
+        if received == 0 {
+            if buffer.is_empty() {
+                report.eof = true
+                return report
+            }
+            fail HostError.Transport(
+                "connection closed mid-frame with ${buffer.len()} bytes buffered")
+        }
+        for byte in incoming.view_of() {
+            buffer.push(byte)
+        }
+    }
+    report
+}
