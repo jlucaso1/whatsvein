@@ -4104,3 +4104,59 @@ Retry-After floor, cache TTL/bounds, key-request node,
 dedup, correlation refusals, rotation, dispatch, expiry
 and partial retry over scripted loopback. Live sockets,
 media-conn refresh and key-share encryption stay out.
+## 2026-12-26 Parcel 11 slice 11ay declared: live SCTP association
+
+Slice 11ay appends to parcel 11 after the 11ax seal (4085
+checks, P11-0001..P11-4085), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies in the repo, std
+only, every file under 800 lines. Slices 11d/11i modeled
+the SCTP wire, association, streams and congestion, and
+11at looped it back Blood-to-Blood; 11aw declared SCTP
+against an external stack out. This slice attacks that
+gap instead of PCM sample-exactness: the 11ax audit
+measured the remaining PCM budget as excitation fine
+structure (mean 27.2-47.5 LSB, exact under 9%), not float
+width or scalar tuning, so no honest sample-exact claim
+is available there. Kernel SCTP is not available in this
+environment or on the CI runner (protocol not supported),
+so, following the 11aw pattern, the external peer is an
+independent SCTP stack written from RFC 4960/8831/8832
+with the Python standard library, hosted by the sealed
+runner as a test oracle only, never a repo dependency;
+if it cannot start the runner fails rather than skipping.
+That is an independent implementation, not usrsctp or a
+kernel stack, and the coverage says so.
+
+Scope: a live SCTP client driver over connected UDP (the
+encapsulation the oracle's data channel payload rides in,
+without the DTLS layer, which 11av already proved against
+OpenSSL) driving the sealed wire models end to end:
+
+- Four-way handshake: INIT with verification tag 0,
+  INIT-ACK validation (CRC-32c, tag, ports, stream
+  negotiation, state cookie), COOKIE-ECHO with the cookie
+  verbatim, COOKIE-ACK, Established.
+- DATA/SACK both ways with cumulative and gap-block SACKs,
+  duplicate TSN reporting and dedup, ordered delivery
+  across a reordered echo, unordered delivery, multiple
+  streams, pipelined messages, fragmentation and
+  reassembly of a large message, DCEP open/ack, string
+  and empty PPIs.
+- Retransmission on RTO: dropped INIT, COOKIE-ECHO and
+  DATA each resent until the peer answers; a bad-CRC
+  INIT-ACK rejected and recovered by retransmission.
+- HEARTBEAT/HEARTBEAT-ACK with exact information echo,
+  graceful shutdown initiated by either side
+  (SHUTDOWN/SHUTDOWN-ACK/SHUTDOWN-COMPLETE), ABORT on a
+  wrong verification tag (T bit, reflected tag), ABORT
+  from the peer on a tampered state cookie, and
+  FORWARD-TSN skipping a permanently dropped DATA under
+  partial reliability.
+
+Declared out, honestly: usrsctp/kernel/browser SCTP
+interop (no such stack is reachable here), SCTP over the
+live DTLS association in one flow, multihoming, live
+congestion-window behavior (modeled in 11i), RECONFIG
+stream reset, PCM sample-exactness, Opus foreign codec
+and live-call proof. This slice does not close parcel 11.
