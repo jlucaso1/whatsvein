@@ -464,3 +464,17 @@ carrying `connection: close` bypasses the pool.
 Slice 10x out, declared: noise handshake and session
 engines, stanza handler bodies, keepalive ping
 scheduling, down migrations, wasa roots, chat labels.
+
+## Slice 10y covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/net.rs`, `http_clients/ureq-client` | P+C: live streaming download over the slice 10x pooled transport, sharing its idle pool cell: GET-only gate, decoder drain in bounded chunks as bytes arrive, shared cap reading as EOF with truncation, checkin only after fully consumed framing with no close token, truncation, leftover or EOF completion, stale pooled retry once. The pooled layer reports streaming support. |
+Slice 10y divergences: the streaming effect returns the
+chunk list, so incremental delivery is observable through
+chunk bounds and cap-as-EOF, not a callback; a mid-body
+read failure surfaces as an error instead of partial
+chunks; streaming checkin is stricter than pooled
+execute on leftover bytes and HTTP/1.0 persistence.
+Slice 10y out, declared: down migrations, wasa roots,
+chat labels, keepalive ping scheduling and stanza
+handler bodies.

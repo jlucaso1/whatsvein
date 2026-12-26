@@ -277,3 +277,8 @@ socket reuse in `http_pool_live.blood` and the
 `HostHandler` frame pump in `host_orchestration.blood`.
 Noise session, stanza handlers and keepalive scheduling
 stay out.
+
+Slice 10y adds live streaming download over the pooled
+transport: bounded chunk drain, cap-as-EOF truncation
+and strict checkin in `http_stream_live.blood`. Down
+migrations stay out.

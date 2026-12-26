@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10x.
+"""Sealed-check runner for parcel 10 slices 10a through 10y.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
 verifier overlay. Exit 0 iff every check passes.
 
 Env (set by verifier/verify.py): CONTRACT_DIR, OVERLAY_DIR, BLOOD_BIN.
+
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from gen_10u import gen_10u  # noqa: E402
 from gen_10v import gen_10v  # noqa: E402
 from gen_10w import gen_10w  # noqa: E402
 from gen_10x import gen_10x  # noqa: E402
+from gen_10y import gen_10y  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -462,6 +464,176 @@ priv fn fx_host_pump_client(
     report
 }}
 
+
+priv fn fx10y_read_request(
+    conn: std.os.Fd,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let incoming = std.bytes.Bytes.new()
+    let request = ""
+    while true {{
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {{
+            break
+        }}
+        request = incoming.to_str() ?? ""
+        if request.contains("\r\n\r\n") {{
+            let head_end = (request.find("\r\n\r\n")
+                ?? request.len()) + 4
+            let length: u64 = 0
+            for line in parcel10_core.http_ascii_lower(request)
+                .split("\r\n") {{
+                if line.starts_with("content-length: ") {{
+                    length = std.num.parse_u64(
+                        line[16..line.len()]) ?? 0
+                }}
+            }}
+            if request.len() >= head_end + length {{
+                break
+            }}
+        }}
+    }}
+    request.clone()
+}}
+
+// Modes: "one" serves every response on one accepted
+// connection, "each" accepts per response, "cap" sends
+// one response then waits for the client to close.
+
+priv fn fx10y_serve(
+    channel: std.sync.Channel<str>,
+    responses: Vec<str>, mode: str,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    let port = try {{
+        std.sys.Net.local_port(listener)?
+    }} catch {{
+        e => {{
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }}
+    }}
+    defer std.sys.Net.close_quiet(move listener)
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let seen = ""
+    if mode == "one" || mode == "cap" {{
+        let conn = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move conn)
+        for response in responses {{
+            let request = fx10y_read_request(conn)?
+            seen.push(request)
+            seen.push("|")
+            std.sys.Net.send(
+                conn, parcel10_core.bytes_of_str(response))?
+        }}
+        if mode == "cap" {{
+            let incoming = std.bytes.Bytes.new()
+            while true {{
+                let received = std.sys.Net.recv_upto(
+                    conn, mut incoming, 65536)?
+                if received == 0 {{
+                    break
+                }}
+            }}
+        }}
+    }} else {{
+        for response in responses {{
+            let conn = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move conn)
+            let request = fx10y_read_request(conn)?
+            seen.push(request)
+            seen.push("|")
+            std.sys.Net.send(
+                conn, parcel10_core.bytes_of_str(response))?
+        }}
+    }}
+    seen.clone()
+}}
+
+priv fn fx10y_chunks_text(
+    chunks: Vec<Vec<u8>>,
+) -> str {{
+    let sizes: Vec<str> = []
+    let body: Vec<u8> = []
+    for chunk in chunks {{
+        sizes.push("${{chunk.len()}}")
+        for byte in chunk {{
+            body.push(byte)
+        }}
+    }}
+    "${{parcel10_core.str_list_join(sizes, ",")}}:${{std.text.from_utf8_slice(body) ?? ""}}"
+}}
+
+priv fn fx10y_client(
+    channel: std.sync.Channel<str>, mode: str,
+) -> str needs {{ parcel10_core.HttpClient, parcel10_core.HttpStream }} fails {{
+    parcel10_core.HttpError, std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    if mode == "stream_then_get" {{
+        let chunks = parcel10_core.http_stream_download(
+            parcel10_core.http_request_get(
+                "http://127.0.0.1:${{port}}/media"), 4)?
+        let second = parcel10_core.http_execute(parcel10_core.http_request_get(
+            "http://127.0.0.1:${{port}}/next"))?
+        "${{fx10y_chunks_text(chunks)}}|${{second.status_code}}"
+    }} else if mode == "get_then_stream" {{
+        let first = parcel10_core.http_execute(parcel10_core.http_request_get(
+            "http://127.0.0.1:${{port}}/a"))?
+        let chunks = parcel10_core.http_stream_download(
+            parcel10_core.http_request_get(
+                "http://127.0.0.1:${{port}}/media"), 4)?
+        "${{first.status_code}}|${{fx10y_chunks_text(chunks)}}"
+    }} else {{
+        let chunks = parcel10_core.http_stream_download(
+            parcel10_core.http_request_get(
+                "http://127.0.0.1:${{port}}/big"), 4)?
+        fx10y_chunks_text(chunks)
+    }}
+}}
+
+// One shared pool cell for the pooled and streaming
+// layers against one scripted server. Errors land in the
+// result string; returns (requests seen, client result,
+// idle connections after).
+
+priv fn fx10y_run(
+    responses: Vec<str>, serve_mode: str,
+    client_mode: str, config: parcel10_core.HttpTransportConfig,
+) -> (str, str, u64) needs {{
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+}} {{
+    let cell = parcel10_core.http_pool_live_new()
+    provide {{
+        parcel10_core.HttpClient.Pooled(config.clone(), cell.share()),
+        parcel10_core.HttpStream.Live(config.clone(), cell.share()),
+    }} {{
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = try {{
+            scope {{
+                all {{
+                    fx10y_serve(
+                        channel, responses, serve_mode)?,
+                    fx10y_client(channel, client_mode)?,
+                }}
+            }}
+        }} catch {{
+            std.sys.IoError {{ .. }} => ("", "io-error"),
+            std.sync.ChannelClosed {{ .. }} =>
+                ("", "channel-closed"),
+            e => ("", "http:${{parcel10_core.HttpError.code(e)}}"),
+        }}
+        let idle = parcel10_core.http_pool_live_idle(cell)
+        parcel10_core.http_pool_live_release(move cell)
+        (outcome.0.clone(), outcome.1.clone(), idle)
+    }}
+}}
+
+
 """
 
 
@@ -527,6 +699,7 @@ class Fixtures:
         self.lid_base = json.loads((contract / "fixtures/sqlite_lid_base.json").read_text())
         self.tables = json.loads((contract / "fixtures/sqlite_tables.json").read_text())
         self.host = json.loads((contract / "fixtures/host_orchestration.json").read_text())
+        self.stream_live = json.loads((contract / "fixtures/http_stream_live.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -592,6 +765,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10w(fx.tables, check)
     if kind.startswith(("10x.", "invariant.10x.")):
         return gen_10x(fx.host, check)
+    if kind.startswith(("10y.", "invariant.10y.")):
+        return gen_10y(fx.stream_live, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)
