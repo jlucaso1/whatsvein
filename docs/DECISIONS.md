@@ -3340,3 +3340,23 @@ applies all 42 migrations onto the full oracle schema,
 reopen applies nothing, store open migrates and the
 batch roundtrip still works under WAL. Down migrations,
 reader pool and packed prekeys stay out.
+
+## 2026-12-26 Parcel 10 slice 10r declared: packed prekeys in SQLite
+
+Slice 10r appends to parcel 10 after the 10q seal (4528
+checks, P10-001..P10-4528), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the packed-prekey
+store path 10o/10p/10q declared out, plus the singular
+prekey operations beside it:
+- `store_packed_prekeys`: a packed batch expands to its
+  present records at their ids (removed slots skipped)
+  and upserts transactionally with the uploaded flag,
+  the oracle `upsert_prekey_batch` shape.
+- Singular `store_prekey` upsert and `remove_prekey`
+  delete, device-scoped, wrapped-i32 ids as in 10o.
+
+Declared out, honestly: down migrations, a real reader
+pool, kyber prekey rows, live socket reuse and client
+orchestration tasks. This slice does not close parcel 10.
