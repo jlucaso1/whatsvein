@@ -1,0 +1,66 @@
+namespace parcel10_core
+
+test "sqlite packed prekeys persist at ids" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10r")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let batch = packed_pre_keys_new(
+            10, [1, 1, 2, 2, 2, 3], [2, 5, 6])?
+        sqlite_store_packed_prekeys(
+            config.clone(), batch, true)?
+        assert sqlite_load_prekey(config.clone(), 10)?
+            == Option.Some([1, 1])
+        assert sqlite_load_prekey(config.clone(), 11)?
+            == Option.Some([2, 2, 2])
+        assert sqlite_load_prekey(config.clone(), 12)?
+            == Option.Some([3])
+        assert sqlite_prekey_uploaded(config.clone(), 11)?
+            == Option.Some(true)
+        assert sqlite_max_prekey_id(config)? == 12
+    }
+}
+
+test "sqlite packed removed slots skipped" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10r")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let batch = packed_pre_keys_new(
+            20, [7, 8, 9], [1, 2, 3])?
+        let trimmed = packed_remove(batch, 1).0
+        sqlite_store_packed_prekeys(
+            config.clone(), trimmed, false)?
+        assert sqlite_load_prekey(config.clone(), 20)?
+            == Option.Some([7])
+        assert sqlite_load_prekey(config.clone(), 21)?
+            == Option.None
+        assert sqlite_load_prekey(config.clone(), 22)?
+            == Option.Some([9])
+        assert sqlite_prekey_uploaded(config, 20)?
+            == Option.Some(false)
+    }
+}
+
+test "sqlite singular prekey store and remove" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10r")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_store_prekey(config.clone(), 5, [4, 4], false)?
+        assert sqlite_load_prekey(config.clone(), 5)?
+            == Option.Some([4, 4])
+        sqlite_store_prekey(config.clone(), 5, [6], true)?
+        assert sqlite_load_prekey(config.clone(), 5)?
+            == Option.Some([6])
+        assert sqlite_prekey_uploaded(config.clone(), 5)?
+            == Option.Some(true)
+        sqlite_remove_prekey(config.clone(), 5)?
+        assert sqlite_load_prekey(config.clone(), 5)?
+            == Option.None
+        sqlite_remove_prekey(config, 5)?
+    }
+}
