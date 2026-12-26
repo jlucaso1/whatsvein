@@ -419,3 +419,17 @@ statement per chunk; same merged result.
 Slice 10u out, declared: down migrations, real reader
 pool, remaining store tables, live socket reuse and
 client orchestration tasks.
+
+## Slice 10v covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: lid_pn_mapping batch put with created_at preserved on conflict, get by lid, get by phone newest first, get all; base_keys save with created_at preserved, has-same, delete, delete-expired with i32 cutoff wrap and count, device-scoped. |
+Slice 10v divergences: ensure-device-row inserts the
+fresh empty device row the lid foreign key needs, where
+the oracle creates it through the full device save;
+get-all is ordered by lid where the oracle leaves order
+unspecified; base-key created_at stamp is an explicit
+input.
+Slice 10v out, declared: down migrations, real reader
+pool, remaining store tables, live socket reuse and
+client orchestration tasks.
