@@ -4825,3 +4825,11 @@ Key-pair decode checks length only, not curve-point
 validity. Leases, retry and commit-barrier machinery,
 wasa transitions, chat label views and handler bodies
 stay out. This slice does not close parcel 10.
+
+Parcel 10 slice 10af sealed at 16 appended checks
+(P10-4823..P10-4838; parcel 10 total 4838). Fresh-row
+layout, provision/create/list, full save/load with
+degradations and guarded binding, reset/remove purge,
+integer wrap, and the cert/expiration/status codecs, all
+live against real SQLite where the oracle uses a database.
+Label views and handler bodies stay out.

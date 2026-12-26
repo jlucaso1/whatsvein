@@ -10,7 +10,7 @@ LoadDevice, bounded_mobile_binding.rs guarded projection, wire.rs
 server cert chain codec, wacore/src/store/device.rs account and
 status privacy serde shapes). The oracle was read, not executed.
 Expected values are computed here from those rules, independently
-of the candidate. Append-only after P10-4728 and idempotent
+of the candidate. Append-only after P10-4822 and idempotent
 (10af checks are stripped and re-added).
 """
 

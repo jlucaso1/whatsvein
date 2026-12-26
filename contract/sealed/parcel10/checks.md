@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af sealed checks
 
-4822 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4838 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4824,3 +4824,19 @@
 - P10-4820 10ae.live 1: live barrier success exactly once, read skips
 - P10-4821 10ae.live 2: live locked database retries then succeeds
 - P10-4822 invariant.10ae.delay_budget None: backoff budget is five delays totalling 310 ms
+- P10-4823 10af.sql 0: device row query shape
+- P10-4824 10af.sql 1: device row query shape
+- P10-4825 10af.sql 2: device row query shape
+- P10-4826 10af.sql 3: device row query shape
+- P10-4827 10af.live 0: provision fresh row blanks and exists
+- P10-4828 10af.live 1: create allocate list remove ids not reissued
+- P10-4829 10af.live 2: save load full roundtrip and upsert
+- P10-4830 10af.live 3: load degradations corrupt optional state
+- P10-4831 10af.live 4: load validation identity material lengths
+- P10-4832 10af.live 5: guarded mobile binding projection
+- P10-4833 10af.live 6: reset remove purge account scoped state
+- P10-4834 10af.live 7: integer wrap registration and tertiary
+- P10-4835 10af.codec 0: cert chain wire bytes and legacy verified
+- P10-4836 10af.codec 1: cert chain missing leaf and bad key length
+- P10-4837 10af.codec 2: client expiration json shape and corrupt rows
+- P10-4838 10af.codec 3: status privacy binding admission scoped tables
