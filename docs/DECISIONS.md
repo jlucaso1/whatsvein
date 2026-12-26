@@ -3110,3 +3110,22 @@ Parcel 11 slice 11an sealed at 14 appended checks
 PCM correlates with the reference decode above the oracle
 threshold and RMS stays in band. Sample-exact PCM and
 live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11ao declared: MLow diag params
+
+Slice 11ao appends to parcel 11 after the 11an seal (3943
+checks, P11-0001..P11-3943), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the oracle diagnostic
+parameter decode over the inbound capture:
+- Per-subframe snapshot keyed by packet/frame/subframe:
+  voiced flag, nrgres_dbq_q14 and fcbg_idx, with LSF state
+  threaded across packets and inactive/SID/std-Opus
+  packets skipped.
+- Exact match against the reference parameter dump under
+  the oracle match rules: voiced always, unvoiced
+  nrgres_dbq_q14 always, fcbg_idx where pulses exist.
+
+Declared out, honestly: sample-exact PCM and live-call
+proof. This slice does not close parcel 11.
