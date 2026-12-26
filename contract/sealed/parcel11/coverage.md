@@ -1236,3 +1236,26 @@ slice seals the first reference segment.
 - Fixtures are computed by `oracle/seal_11an.py` from
   `oracle/models_11an.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ao
+
+14 checks appended (P11-3944..P11-3957); parcel 11 total
+3957. Diagnostic parameter decode over the capture.
+
+| Area | Coverage |
+|---|---|
+| Diag | C: 97 active packets, 1164 subframe records. |
+| Match | C: 144 dump records exact under oracle rules. |
+| Skips | C: empty, inactive, SID and std-Opus packets. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Packet 66 of the
+reference dump is inactive, so the diagnostic skips it
+and 144 of 156 dump records match, as in the oracle.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11ao.py` from
+  `oracle/models_11ao.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -363,3 +363,7 @@ VoIP codec body, slice 11an: MLow PCM quality against
 the reference decode. Sample-exact PCM stays out; the
 sealed coverage names it.
 - `mlow_quality.blood` - RMS and delay-aligned correlation.
+VoIP codec body, slice 11ao: MLow diagnostic parameter
+decode over the inbound capture. Sample-exact PCM stays
+out; the sealed coverage names it.
+- `mlow_diag.blood` - per-subframe param snapshot.
