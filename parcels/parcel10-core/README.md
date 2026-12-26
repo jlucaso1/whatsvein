@@ -232,3 +232,9 @@ oracle pragma order, journal_mode WAL on open, reader-pool
 decline decision, and the 42-migration registry with
 pending computation in `sqlite_wal.blood`. Applying
 migration SQL and a real reader pool stay out.
+
+Slice 10q adds applying migrations: the 42 oracle up.sql
+bodies embedded in `sqlite_migrations_sql.blood`, ledger
+setup/read and transactional run_pending in
+`sqlite_migrate.blood`, wired into store open. Down
+migrations and a real reader pool stay out.

@@ -364,3 +364,17 @@ Slice 10p out, declared: applying migration SQL bodies
 over historical databases, remaining SQLite store tables,
 real reader pool, packed prekeys, live socket reuse and
 client orchestration tasks.
+
+## Slice 10q covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: 42 up.sql bodies embedded verbatim as statement lists, ledger setup/read in oracle shape, run_pending applying pending migrations in registry order each in its own transaction with ledger insert, store open running pending after pragmas and WAL. Down migrations and a real reader pool stay out. |
+Slice 10q divergences: statement whitespace collapsed and
+line comments dropped, so stored DDL text differs from the
+oracle only in comments; candidate files written before
+this slice without a ledger are not upgraded, where the
+oracle only ever opens ledgered files; SQLite still opens
+per operation instead of pooled connections.
+Slice 10q out, declared: down migrations, real reader
+pool, packed prekeys, live socket reuse and client
+orchestration tasks.
