@@ -1,0 +1,357 @@
+namespace parcel9_appstate
+
+pub struct SyncKeyEntry {
+    pub key_id: Vec<u8>,
+    pub key: AppStateSyncKey,
+}
+
+pub struct CollectionVersionEntry {
+    pub name: str,
+    pub state: HashState,
+}
+
+pub struct CollectionMacEntry {
+    pub name: str,
+    pub index_mac: Vec<u8>,
+    pub value_mac: Vec<u8>,
+}
+
+pub struct AppSyncMemoryState {
+    pub sync_keys: Vec<SyncKeyEntry>,
+    pub latest_sync_key_id: Option<Vec<u8>>,
+    pub versions: Vec<CollectionVersionEntry>,
+    pub macs: Vec<CollectionMacEntry>,
+    pub business_directory: Option<Vec<u8>>,
+}
+
+pub fn app_sync_memory_state_new() -> AppSyncMemoryState {
+    AppSyncMemoryState {
+        sync_keys: [],
+        latest_sync_key_id: Option.None,
+        versions: [],
+        macs: [],
+        business_directory: Option.None,
+    }
+}
+
+pub fn app_sync_memory_cell(
+) -> std.sync.Shared<std.sync.Mutex<AppSyncMemoryState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(app_sync_memory_state_new()))
+}
+
+priv fn mem_set_version(s: AppSyncMemoryState, name: str, state: HashState) -> AppSyncMemoryState {
+    let s = s.clone()
+    for i in 0..s.versions.len() {
+        if s.versions[i].name.clone() == name.clone() {
+            s.versions[i].state = state.clone()
+            return s
+        }
+    }
+    s.versions.push(CollectionVersionEntry { name: name.clone(), state: state.clone() })
+    s
+}
+
+priv fn mem_put_mac(s: AppSyncMemoryState, name: str, mac: AppStateMutationMAC) -> AppSyncMemoryState {
+    let s = s.clone()
+    for i in 0..s.macs.len() {
+        if s.macs[i].name.clone() == name.clone()
+            && s.macs[i].index_mac.clone() == mac.index_mac.clone() {
+            s.macs[i].value_mac = mac.value_mac.clone()
+            return s
+        }
+    }
+    s.macs.push(CollectionMacEntry {
+        name: name.clone(),
+        index_mac: mac.index_mac.clone(),
+        value_mac: mac.value_mac.clone(),
+    })
+    s
+}
+
+priv fn mem_delete_mac(s: AppSyncMemoryState, name: str, index_mac: Vec<u8>) -> AppSyncMemoryState {
+    let s = s.clone()
+    let kept: Vec<CollectionMacEntry> = []
+    for entry in s.macs.clone() {
+        if entry.name.clone() != name.clone()
+            || entry.index_mac.clone() != index_mac.clone() {
+            kept.push(entry.clone())
+        }
+    }
+    s.macs = kept
+    s
+}
+
+priv fn mem_clear_macs(s: AppSyncMemoryState, name: str) -> AppSyncMemoryState {
+    let s = s.clone()
+    let kept: Vec<CollectionMacEntry> = []
+    for entry in s.macs.clone() {
+        if entry.name.clone() != name.clone() {
+            kept.push(entry.clone())
+        }
+    }
+    s.macs = kept
+    s
+}
+
+priv fn mem_commit_patch(
+    s: AppSyncMemoryState,
+    name: str,
+    state: HashState,
+    removed: Vec<Vec<u8>>,
+    added: Vec<AppStateMutationMAC>,
+) -> AppSyncMemoryState {
+    let s = s.clone()
+    for index_mac in removed {
+        s = mem_delete_mac(s, name.clone(), index_mac.clone())
+    }
+    for mac in added {
+        s = mem_put_mac(s, name.clone(), mac.clone())
+    }
+    mem_set_version(s, name, state)
+}
+
+priv fn mem_commit_snapshot(
+    s: AppSyncMemoryState,
+    name: str,
+    state: HashState,
+    macs: Vec<AppStateMutationMAC>,
+) -> AppSyncMemoryState {
+    let s = s.clone()
+    s = mem_clear_macs(s, name.clone())
+    for mac in macs {
+        s = mem_put_mac(s, name.clone(), mac.clone())
+    }
+    mem_set_version(s, name, state)
+}
+
+/// One shared cell: every commit below is a single locked
+/// unit, so a version never becomes visible with only some
+/// of its MAC changes.
+pub layer AppSyncStore.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<AppSyncMemoryState>>,
+): AppSyncStore {
+    fn get_sync_key(key_id: Vec<u8>) -> Option<AppStateSyncKey> fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<AppStateSyncKey> = Option.None
+            for entry in s.sync_keys.clone() {
+                if entry.key_id.clone() == key_id.clone() {
+                    out = Option.Some(entry.key.clone())
+                }
+            }
+            out
+        }
+    }
+    fn set_sync_key(key_id: Vec<u8>, key: AppStateSyncKey) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            let replaced = false
+            for i in 0..s.sync_keys.len() {
+                if s.sync_keys[i].key_id.clone() == key_id.clone() {
+                    s.sync_keys[i].key = key.clone()
+                    replaced = true
+                }
+            }
+            if !replaced {
+                s.sync_keys.push(SyncKeyEntry { key_id: key_id.clone(), key: key.clone() })
+            }
+            s.latest_sync_key_id = Option.Some(key_id.clone())
+            ()
+        }
+    }
+    fn get_version(name: str) -> Option<HashState> fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<HashState> = Option.None
+            for entry in s.versions.clone() {
+                if entry.name.clone() == name.clone() {
+                    out = Option.Some(entry.state.clone())
+                }
+            }
+            out
+        }
+    }
+    fn delete_version(name: str) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            let kept: Vec<CollectionVersionEntry> = []
+            for entry in s.versions.clone() {
+                if entry.name.clone() != name.clone() {
+                    kept.push(entry.clone())
+                }
+            }
+            s.versions = kept
+            ()
+        }
+    }
+    fn set_version(name: str, state: HashState) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            s = mem_set_version(s.clone(), name.clone(), state.clone())
+            ()
+        }
+    }
+    fn put_mutation_macs(name: str, version: u64, macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        let _version = version
+        cell.with_mutex { mut s =>
+            for mac in macs.clone() {
+                s = mem_put_mac(s.clone(), name.clone(), mac.clone())
+            }
+            ()
+        }
+    }
+    fn get_mutation_mac(name: str, index_mac: Vec<u8>) -> Option<Vec<u8>> fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            let out: Option<Vec<u8>> = Option.None
+            for entry in s.macs.clone() {
+                if entry.name.clone() == name.clone()
+                    && entry.index_mac.clone() == index_mac.clone() {
+                    out = Option.Some(entry.value_mac.clone())
+                }
+            }
+            out
+        }
+    }
+    fn delete_mutation_macs(name: str, index_macs: Vec<Vec<u8>>) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            for index_mac in index_macs.clone() {
+                s = mem_delete_mac(s.clone(), name.clone(), index_mac.clone())
+            }
+            ()
+        }
+    }
+    fn commit_patch(name: str, state: HashState, removed_index_macs: Vec<Vec<u8>>, added: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            s = mem_commit_patch(s.clone(), name.clone(), state.clone(), removed_index_macs.clone(), added.clone())
+            ()
+        }
+    }
+    fn clear_mutation_macs(name: str) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            s = mem_clear_macs(s.clone(), name.clone())
+            ()
+        }
+    }
+    fn get_latest_sync_key_id() -> Option<Vec<u8>> fails { SyncStoreError } {
+        cell.with_mutex { mut s => s.latest_sync_key_id.clone() }
+    }
+    fn commit_snapshot(name: str, state: HashState, mutation_macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            s = mem_commit_snapshot(s.clone(), name.clone(), state.clone(), mutation_macs.clone())
+            ()
+        }
+    }
+    fn read_business_directory() -> Option<Vec<u8>> fails { SyncStoreError } {
+        cell.with_mutex { mut s => s.business_directory.clone() }
+    }
+    fn replace_business_directory_if_match(expected: Vec<u8>, replacement: Vec<u8>) -> bool fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            match s.business_directory.clone() {
+                Option.Some(current) => {
+                    if current.clone() == expected.clone() {
+                        s.business_directory = Option.Some(replacement.clone())
+                        true
+                    } else {
+                        false
+                    }
+                },
+                Option.None => false,
+            }
+        }
+    }
+    fn commit_with_directory(name: str, state: HashState, commit: AppStateCommit, directory: Option<Vec<u8>>) -> () fails { SyncStoreError } {
+        cell.with_mutex { mut s =>
+            match commit.clone() {
+                AppStateCommit.Patch { removed_index_macs, added } => {
+                    s = mem_commit_patch(s.clone(), name.clone(), state.clone(), removed_index_macs.clone(), added.clone())
+                },
+                AppStateCommit.Snapshot { mutation_macs } => {
+                    s = mem_commit_snapshot(s.clone(), name.clone(), state.clone(), mutation_macs.clone())
+                },
+                AppStateCommit.Version => {
+                    s = mem_set_version(s.clone(), name.clone(), state.clone())
+                },
+            }
+            match directory.clone() {
+                Option.Some(bytes) => {
+                    s.business_directory = Option.Some(bytes.clone())
+                },
+                Option.None => (),
+            }
+            ()
+        }
+    }
+}
+
+/// Failing layer for retry paths: every operation fails
+/// with the same message, nothing is persisted.
+pub layer AppSyncStore.Failing(move detail: str): AppSyncStore {
+    fn get_sync_key(key_id: Vec<u8>) -> Option<AppStateSyncKey> fails { SyncStoreError } {
+        let _x = key_id.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn set_sync_key(key_id: Vec<u8>, key: AppStateSyncKey) -> () fails { SyncStoreError } {
+        let _x = key_id.clone()
+        let _y = key.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn get_version(name: str) -> Option<HashState> fails { SyncStoreError } {
+        let _x = name.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn delete_version(name: str) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn set_version(name: str, state: HashState) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = state.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn put_mutation_macs(name: str, version: u64, macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = macs.clone()
+        let _z = version
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn get_mutation_mac(name: str, index_mac: Vec<u8>) -> Option<Vec<u8>> fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = index_mac.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn delete_mutation_macs(name: str, index_macs: Vec<Vec<u8>>) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = index_macs.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn commit_patch(name: str, state: HashState, removed_index_macs: Vec<Vec<u8>>, added: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = state.clone()
+        let _z = removed_index_macs.clone()
+        let _w = added.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn clear_mutation_macs(name: str) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn get_latest_sync_key_id() -> Option<Vec<u8>> fails { SyncStoreError } {
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn commit_snapshot(name: str, state: HashState, mutation_macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = state.clone()
+        let _z = mutation_macs.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn read_business_directory() -> Option<Vec<u8>> fails { SyncStoreError } {
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn replace_business_directory_if_match(expected: Vec<u8>, replacement: Vec<u8>) -> bool fails { SyncStoreError } {
+        let _x = expected.clone()
+        let _y = replacement.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+    fn commit_with_directory(name: str, state: HashState, commit: AppStateCommit, directory: Option<Vec<u8>>) -> () fails { SyncStoreError } {
+        let _x = name.clone()
+        let _y = state.clone()
+        let _z = commit.clone()
+        let _w = directory.clone()
+        fail SyncStoreError.Message(detail.clone())
+    }
+}

@@ -1,0 +1,326 @@
+namespace parcel9_appstate
+
+@derive(Eq)
+pub enum DispatchError {
+    Message(str),
+}
+
+pub fn DispatchError.message(e: DispatchError) -> str {
+    match e {
+        DispatchError.Message(detail) => detail.clone(),
+    }
+}
+
+/// One committed segment owed to the mutation consumer.
+/// Segments dispatch in commit order; the sequence is the
+/// ack identity.
+pub struct DispatchSegment {
+    pub seq: u64,
+    pub collection: WAPatchName,
+    pub version: u64,
+    pub mutations: Vec<DecodedMutation>,
+}
+
+pub service MutationDispatch {
+    fn dispatch(segment: DispatchSegment) -> () fails { DispatchError };
+}
+
+/// Ordered dispatch queue. Ack removes the head only, and
+/// only when the ack names the head sequence: an
+/// out-of-order ack is refused, never a reorder.
+pub struct DispatchQueue {
+    pub pending: Vec<DispatchSegment>,
+    pub next_seq: u64,
+    pub acked: u64,
+}
+
+pub fn dispatch_queue_new() -> DispatchQueue {
+    DispatchQueue { pending: [], next_seq: 1, acked: 0 }
+}
+
+pub struct Enqueued {
+    pub queue: DispatchQueue,
+    pub seq: u64,
+}
+
+pub fn DispatchQueue.enqueue(
+    queue: DispatchQueue,
+    collection: WAPatchName,
+    version: u64,
+    mutations: Vec<DecodedMutation>,
+) -> Enqueued {
+    let next = queue.clone()
+    let seq = queue.next_seq
+    next.pending.push(DispatchSegment {
+        seq,
+        collection: collection.clone(),
+        version,
+        mutations: mutations.clone(),
+    })
+    next.next_seq = seq + 1
+    Enqueued { queue: next.clone(), seq }
+}
+
+pub fn DispatchQueue.head(queue: DispatchQueue) -> Option<DispatchSegment> {
+    if queue.pending.is_empty() {
+        Option.None
+    } else {
+        Option.Some(queue.pending[0].clone())
+    }
+}
+
+@derive(Eq)
+pub enum AckOutcome {
+    Acked,
+    EmptyQueue,
+    OutOfOrder { expected: u64, got: u64 },
+}
+
+pub struct Acked {
+    pub queue: DispatchQueue,
+    pub outcome: AckOutcome,
+}
+
+pub fn DispatchQueue.ack(queue: DispatchQueue, seq: u64) -> Acked {
+    if queue.pending.is_empty() {
+        return Acked { queue: queue.clone(), outcome: AckOutcome.EmptyQueue }
+    }
+    let head_seq = queue.pending[0].seq
+    if head_seq != seq {
+        return Acked {
+            queue: queue.clone(),
+            outcome: AckOutcome.OutOfOrder { expected: head_seq, got: seq },
+        }
+    }
+    let next = queue.clone()
+    let kept: Vec<DispatchSegment> = []
+    for i in 1..queue.pending.len() {
+        kept.push(queue.pending[i].clone())
+    }
+    next.pending = kept
+    next.acked = queue.acked + 1
+    Acked { queue: next.clone(), outcome: AckOutcome.Acked }
+}
+
+pub struct DrainReport {
+    pub queue: DispatchQueue,
+    pub dispatched: u64,
+    pub failure: Option<str>,
+    pub owed: u64,
+}
+
+/// Drain head-first. A segment is acked only after its
+/// dispatch succeeds; the first failure stops the drain
+/// with that segment still at the head, so a retry
+/// redelivers it before anything behind it.
+pub fn dispatch_drain(
+    queue: DispatchQueue,
+) -> DrainReport needs { MutationDispatch } {
+    let current = queue.clone()
+    let dispatched: u64 = 0
+    loop {
+        match current.head() {
+            Option.None => {
+                return DrainReport {
+                    queue: current.clone(),
+                    dispatched,
+                    failure: Option.None,
+                    owed: 0,
+                }
+            },
+            Option.Some(segment) => {
+                let attempt = try {
+                    MutationDispatch.dispatch(segment.clone())?
+                    ""
+                } catch {
+                    e => e.message()
+                }
+                if attempt.clone() == "" {
+                    let acked = current.ack(segment.seq)
+                    current = acked.queue.clone()
+                    dispatched = dispatched + 1
+                } else {
+                    return DrainReport {
+                        queue: current.clone(),
+                        dispatched,
+                        failure: Option.Some(attempt.clone()),
+                        owed: current.pending.len(),
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Recording dispatch layer for tests and host adapters
+/// that collect before publishing.
+pub struct DispatchLog {
+    pub seqs: Vec<u64>,
+    pub collections: Vec<str>,
+    pub mutation_counts: Vec<u64>,
+}
+
+pub fn dispatch_log_new() -> DispatchLog {
+    DispatchLog { seqs: [], collections: [], mutation_counts: [] }
+}
+
+pub fn dispatch_log_cell(
+) -> std.sync.Shared<std.sync.Mutex<DispatchLog>> {
+    std.sync.Shared.new(std.sync.Mutex.new(dispatch_log_new()))
+}
+
+pub layer MutationDispatch.Recording(
+    move cell: std.sync.Shared<std.sync.Mutex<DispatchLog>>,
+): MutationDispatch {
+    fn dispatch(segment: DispatchSegment) -> () fails { DispatchError } {
+        cell.with_mutex { mut log =>
+            log.seqs.push(segment.seq)
+            log.collections.push(segment.collection.wire())
+            log.mutation_counts.push(segment.mutations.len())
+            ()
+        }
+    }
+}
+
+/// Fails the first `failures` dispatches, then records.
+/// Models a consumer that is down and recovers: the head
+/// segment must be redelivered, not skipped.
+pub struct FlakyDispatchState {
+    pub failures_left: u64,
+    pub log: DispatchLog,
+}
+
+pub fn flaky_dispatch_cell(
+    failures: u64,
+) -> std.sync.Shared<std.sync.Mutex<FlakyDispatchState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(FlakyDispatchState {
+        failures_left: failures,
+        log: dispatch_log_new(),
+    }))
+}
+
+pub layer MutationDispatch.Flaky(
+    move cell: std.sync.Shared<std.sync.Mutex<FlakyDispatchState>>,
+): MutationDispatch {
+    fn dispatch(segment: DispatchSegment) -> () fails { DispatchError } {
+        let failed = cell.with_mutex { mut state =>
+            if state.failures_left > 0 {
+                state.failures_left = state.failures_left - 1
+                true
+            } else {
+                state.log.seqs.push(segment.seq)
+                state.log.collections.push(segment.collection.wire())
+                state.log.mutation_counts.push(segment.mutations.len())
+                false
+            }
+        }
+        if failed {
+            fail DispatchError.Message("dispatch unavailable")
+        }
+        ()
+    }
+}
+
+/// One collection's processed segment ready to persist and
+/// dispatch, in run order.
+pub struct SyncSegmentInput {
+    pub collection: WAPatchName,
+    pub state: HashState,
+    pub commit: AppStateCommit,
+    pub mutations: Vec<DecodedMutation>,
+    pub error: Option<CollectionSyncError>,
+}
+
+pub struct CollectionRunResult {
+    pub collection: WAPatchName,
+    pub version: u64,
+    pub disposition: CollectionDisposition,
+    pub seq: Option<u64>,
+}
+
+pub struct SyncRunReport {
+    pub queue: DispatchQueue,
+    pub results: Vec<CollectionRunResult>,
+    pub committed: u64,
+    pub failure: Option<str>,
+    pub owed_dispatch: u64,
+}
+
+/// Ordered multi-collection run. Collections persist in
+/// input order; each committed segment enqueues for
+/// dispatch before the next collection starts. A store
+/// failure stops the run: earlier committed segments stay
+/// queued and owed, mirroring CommittedPatchListsError.
+/// A collection carrying a sync error is not persisted;
+/// its disposition decides refetch, retry or fatal, and a
+/// conflict with a persisted baseline counts as synced.
+pub fn sync_run_ordered(
+    queue: DispatchQueue,
+    segments: Vec<SyncSegmentInput>,
+) -> SyncRunReport needs { AppSyncStore } {
+    let current = queue.clone()
+    let results: Vec<CollectionRunResult> = []
+    let committed: u64 = 0
+    for segment in segments {
+        match segment.error.clone() {
+            Option.Some(error) => {
+                let baseline = try {
+                    match AppSyncStore.get_version(segment.collection.wire())? {
+                        Option.Some(state) => state.has_baseline(),
+                        Option.None => false,
+                    }
+                } catch {
+                    _e => false
+                }
+                results.push(CollectionRunResult {
+                    collection: segment.collection.clone(),
+                    version: segment.state.version,
+                    disposition: collection_disposition_from_error(error.clone(), baseline),
+                    seq: Option.None,
+                })
+            },
+            Option.None => {
+                let attempt = try {
+                    AppSyncStore.commit_with_directory(
+                        segment.collection.wire(),
+                        segment.state.clone(),
+                        segment.commit.clone(),
+                        Option.None,
+                    )?
+                    ""
+                } catch {
+                    e => e.message()
+                }
+                if attempt.clone() != "" {
+                    return SyncRunReport {
+                        queue: current.clone(),
+                        results: results.clone(),
+                        committed,
+                        failure: Option.Some(attempt.clone()),
+                        owed_dispatch: current.pending.len(),
+                    }
+                }
+                let enqueued = current.enqueue(
+                    segment.collection.clone(),
+                    segment.state.version,
+                    segment.mutations.clone(),
+                )
+                current = enqueued.queue.clone()
+                committed = committed + 1
+                results.push(CollectionRunResult {
+                    collection: segment.collection.clone(),
+                    version: segment.state.version,
+                    disposition: CollectionDisposition.Synced,
+                    seq: Option.Some(enqueued.seq),
+                })
+            },
+        }
+    }
+    SyncRunReport {
+        queue: current.clone(),
+        results: results.clone(),
+        committed,
+        failure: Option.None,
+        owed_dispatch: current.pending.len(),
+    }
+}

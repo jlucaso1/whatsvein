@@ -1,0 +1,239 @@
+namespace parcel9_appstate
+
+priv fn mac(index: u8, value: u8) -> AppStateMutationMAC {
+    AppStateMutationMAC { index_mac: [index], value_mac: [value] }
+}
+
+priv fn state_at(version: u64) -> HashState {
+    let state = hash_state_new()
+    state.version = version
+    state.bootstrapped = true
+    state
+}
+
+priv fn mutation(index: str) -> DecodedMutation {
+    DecodedMutation {
+        operation: 0,
+        index: [index.clone()],
+        index_bytes: Option.None,
+        value_present: true,
+        value_bytes: Option.None,
+        timestamp: Option.None,
+        padding: Option.None,
+        version: Option.None,
+        index_mac: [],
+        value_mac: [],
+    }
+}
+
+test "9d version absence is bootstrap, version zero record is synced" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { AppSyncStore.Memory(cell.share()) } {
+        assert collection_is_bootstrap("regular")?
+        AppSyncStore.set_version("regular", hash_state_new())?
+        assert !collection_is_bootstrap("regular")?
+        AppSyncStore.delete_version("regular")?
+        assert collection_is_bootstrap("regular")?
+    }
+}
+
+test "9d commit patch removals before additions, snapshot replaces" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { AppSyncStore.Memory(cell.share()) } {
+        AppSyncStore.commit_snapshot("regular", state_at(1), [mac(1, 10), mac(2, 20)])?
+        AppSyncStore.commit_patch("regular", state_at(2), [[1]], [mac(1, 11), mac(3, 30)])?
+        assert AppSyncStore.get_mutation_mac("regular", [1])? == Option.Some([11])
+        assert AppSyncStore.get_mutation_mac("regular", [2])? == Option.Some([20])
+        let version = AppSyncStore.get_version("regular")?
+        assert version.is_some()
+        AppSyncStore.commit_snapshot("regular", state_at(3), [mac(9, 90)])?
+        assert AppSyncStore.get_mutation_mac("regular", [1])?.is_none()
+        assert AppSyncStore.get_mutation_mac("regular", [9])? == Option.Some([90])
+        let batch = get_mutation_macs_batch("regular", [[9], [7], [9]])?
+        assert batch.len() == 1
+    }
+}
+
+test "9d sync keys track latest and directory commits atomically" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { AppSyncStore.Memory(cell.share()) } {
+        assert AppSyncStore.get_latest_sync_key_id()?.is_none()
+        let key = app_state_sync_key_default()
+        key.key_data = [1, 2, 3]
+        AppSyncStore.set_sync_key([7], key.clone())?
+        AppSyncStore.set_sync_key([8], key.clone())?
+        assert AppSyncStore.get_latest_sync_key_id()? == Option.Some([8])
+        assert AppSyncStore.read_business_directory()?.is_none()
+        AppSyncStore.commit_with_directory(
+            "regular",
+            state_at(4),
+            AppStateCommit.Version,
+            Option.Some([5, 6]),
+        )?
+        assert AppSyncStore.read_business_directory()? == Option.Some([5, 6])
+        assert !AppSyncStore.replace_business_directory_if_match([0], [9])?
+        assert AppSyncStore.replace_business_directory_if_match([5, 6], [9])?
+        assert AppSyncStore.read_business_directory()? == Option.Some([9])
+    }
+}
+
+test "9d retry backoff budget and key retry timing" {
+    assert retry_backoff_ms(0) == 1000
+    assert retry_backoff_ms(1) == 2000
+    assert retry_backoff_ms(11) == 2048000
+    assert retry_backoff_ms(12) == 3600000
+    assert retry_backoff_ms(100) == 3600000
+    let budget = retry_budget_new()
+    let first = budget.next_delay()
+    assert first.delay_ms == Option.Some(1000)
+    assert first.budget.rounds_remaining == 31
+    assert first.budget.attempts == 0
+    let spent = RetryBudget { attempts: 8, rounds_remaining: 32 }
+    assert spent.next_delay().delay_ms.is_none()
+    let rounds = RetryBudget { attempts: 0, rounds_remaining: 0 }
+    assert rounds.next_delay().delay_ms.is_none()
+    assert initial_key_retry_ms(0) == 1
+    assert initial_key_retry_ms(10000) == 5000
+    assert initial_key_retry_ms(100000) == 10000
+    assert next_key_retry_ms(10000) == 20000
+    assert next_key_retry_ms(40000) == 60000
+}
+
+test "9d scope outcome plan disposition and recovery gates" {
+    let scope = SyncScope { generation: 3, deadline_ms: Option.Some(100) }
+    assert scope.admits(3, 99).is_none()
+    assert scope.admits(4, 0) == Option.Some(ScopeLost.Retired)
+    assert scope.admits(3, 100) == Option.Some(ScopeLost.Expired)
+    assert scope.remaining_ms(130) == Option.Some(0)
+    assert scope.is_bootstrap()
+    let outcome = BatchedSyncOutcome {
+        synced: [WAPatchName.Regular],
+        fatal: [WAPatchName.CriticalBlock],
+        retryable: [WAPatchName.RegularLow],
+        skipped: [WAPatchName.RegularHigh],
+        reached_server: true,
+    }
+    assert !outcome.all_synced()
+    assert outcome.unsynced().len() == 3
+    let plan = critical_sync_plan_from_outcome(outcome.clone())
+    assert plan.stranded && plan.outstanding() && plan.retry.len() == 2
+    assert collection_disposition_from_error(
+        CollectionSyncError.Conflict { has_more: true }, false,
+    ) == CollectionDisposition.Refetch
+    assert collection_disposition_from_error(
+        CollectionSyncError.Conflict { has_more: false }, true,
+    ) == CollectionDisposition.Synced
+    assert collection_disposition_from_error(
+        CollectionSyncError.Conflict { has_more: false }, false,
+    ) == CollectionDisposition.Retryable
+    assert recovery_collection_admit(WAPatchName.Unknown).refusal
+        == Option.Some(SnapshotRecoveryRefusal.UnknownCollection)
+    assert recovery_collection_admit(WAPatchName.CriticalBlock).refusal
+        == Option.Some(SnapshotRecoveryRefusal.BlockList)
+    assert recovery_allowed_by_rollout(Option.None)
+    assert !recovery_allowed_by_rollout(Option.Some("False"))
+    assert recovery_allowed_by_rollout(Option.Some("1"))
+    assert ReservationWait.SkipBehindSync.blocked_by(SyncHolder.Sync)
+        == Option.Some(ReservationSkip.EquivalentSyncInFlight)
+    assert ReservationWait.SkipBehindSync.blocked_by(SyncHolder.PatchSend).is_none()
+    assert unaccounted_for(true, false) == Option.Some(Unaccounted.NotApplied)
+    assert unaccounted_for(false, false) == Option.Some(Unaccounted.Omitted)
+    assert unaccounted_for(false, true).is_none()
+}
+
+test "9d bootstrap word and collection retry state" {
+    let boot = bootstrap_state_new(true)
+    assert boot.is_armed() && boot.word == 1
+    let armed = boot.arm_for_pairing(5)
+    assert armed.word == 13 && armed.is_armed()
+    assert armed.settle(5, false).is_none()
+    let settled = armed.settle(6, true)
+    assert settled.is_some()
+    let state = collection_retry_state_new(SyncSettles.InitialSync, false)
+    let outcome = batched_sync_outcome_all_retryable([WAPatchName.Regular])
+    let observed = state.observe(outcome.clone())
+    assert observed.progress == RetryProgress.Pending
+    let done = observed.state.observe(batched_sync_outcome_default())
+    assert done.progress == RetryProgress.Complete {
+        bootstrap_outstanding: Option.Some(false),
+    }
+    let scope = SyncScope { generation: 1, deadline_ms: Option.None }
+    let rebound = state.rebind(scope, 2)
+    assert rebound.moved
+    assert rebound.state.settles == SyncSettles.JustTheCollections
+    let absorbed = rebound.state.absorb(SyncSettles.InitialSync, true)
+    assert absorbed.settles == SyncSettles.InitialSync && absorbed.stranded
+}
+
+test "9d dispatch queue ack order and flaky redelivery" {
+    let queue = dispatch_queue_new()
+    let one = queue.enqueue(WAPatchName.Regular, 1, [mutation("a")])
+    let two = one.queue.enqueue(WAPatchName.RegularLow, 2, [mutation("b"), mutation("c")])
+    assert one.seq == 1 && two.seq == 2
+    let refused = two.queue.ack(2)
+    assert refused.outcome == AckOutcome.OutOfOrder { expected: 1, got: 2 }
+    assert refused.queue.pending.len() == 2
+    let cell = flaky_dispatch_cell(1)
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { MutationDispatch.Flaky(cell.share()) } {
+        let failed = dispatch_drain(two.queue.clone())
+        assert failed.dispatched == 0
+        assert failed.owed == 2
+        assert failed.queue.head().is_some()
+        let drained = dispatch_drain(failed.queue.clone())
+        assert drained.dispatched == 2
+        assert drained.owed == 0
+        assert drained.queue.acked == 2
+        let log = cell.with_mutex { mut s => s.log.clone() }
+        assert log.seqs == [1, 2]
+        assert log.mutation_counts == [1, 2]
+    }
+    assert dispatch_queue_new().ack(1).outcome == AckOutcome.EmptyQueue
+}
+
+test "9d ordered run persists in order and prefix stays owed on failure" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    let segments: Vec<SyncSegmentInput> = [
+        SyncSegmentInput {
+            collection: WAPatchName.Regular,
+            state: state_at(1),
+            commit: AppStateCommit.Snapshot { mutation_macs: [mac(1, 10)] },
+            mutations: [mutation("a")],
+            error: Option.None,
+        },
+        SyncSegmentInput {
+            collection: WAPatchName.RegularLow,
+            state: state_at(1),
+            commit: AppStateCommit.Version,
+            mutations: [],
+            error: Option.Some(CollectionSyncError.Retry { code: 0, text: "later" }),
+        },
+        SyncSegmentInput {
+            collection: WAPatchName.RegularHigh,
+            state: state_at(2),
+            commit: AppStateCommit.Patch { removed_index_macs: [], added: [mac(2, 20)] },
+            mutations: [mutation("b")],
+            error: Option.None,
+        },
+    ]
+    provide { AppSyncStore.Memory(cell.share()) } {
+        let report = sync_run_ordered(dispatch_queue_new(), segments.clone())
+        assert report.committed == 2
+        assert report.failure.is_none()
+        assert report.owed_dispatch == 2
+        assert report.results.len() == 3
+        assert report.results[1].disposition == CollectionDisposition.Retryable
+        assert AppSyncStore.get_mutation_mac("regular", [1])? == Option.Some([10])
+        assert AppSyncStore.get_mutation_mac("regular_high", [2])? == Option.Some([20])
+    }
+    provide { AppSyncStore.Failing("store down") } {
+        let report = sync_run_ordered(dispatch_queue_new(), segments.clone())
+        assert report.committed == 0
+        assert report.failure == Option.Some("store down")
+        assert report.owed_dispatch == 0
+    }
+}

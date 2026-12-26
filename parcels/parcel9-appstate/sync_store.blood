@@ -1,0 +1,151 @@
+namespace parcel9_appstate
+
+@derive(Eq)
+pub enum SyncStoreError {
+    Message(str),
+}
+
+pub fn SyncStoreError.message(e: SyncStoreError) -> str {
+    match e {
+        SyncStoreError.Message(detail) => detail.clone(),
+    }
+}
+
+pub struct AppStateSyncKey {
+    pub key_data: Vec<u8>,
+    pub fingerprint: Vec<u8>,
+    pub timestamp: i64,
+}
+
+pub fn app_state_sync_key_default() -> AppStateSyncKey {
+    AppStateSyncKey { key_data: [], fingerprint: [], timestamp: 0 }
+}
+
+/// One cursor commit. Snapshot carries the full MAC set that
+/// replaces the collection baseline.
+pub enum AppStateCommit {
+    Patch { removed_index_macs: Vec<Vec<u8>>, added: Vec<AppStateMutationMAC> },
+    Snapshot { mutation_macs: Vec<AppStateMutationMAC> },
+    Version,
+}
+
+/// App-state persistence. `get_version` absence is the point:
+/// no record means bootstrap, a version 0 record means the
+/// collection synced and is legitimately empty. Commits are
+/// atomic units: version and MAC changes become visible
+/// together, removals before additions on index overlap.
+pub service AppSyncStore {
+    fn get_sync_key(key_id: Vec<u8>) -> Option<AppStateSyncKey> fails { SyncStoreError };
+    fn set_sync_key(key_id: Vec<u8>, key: AppStateSyncKey) -> () fails { SyncStoreError };
+    fn get_version(name: str) -> Option<HashState> fails { SyncStoreError };
+    fn delete_version(name: str) -> () fails { SyncStoreError };
+    fn set_version(name: str, state: HashState) -> () fails { SyncStoreError };
+    fn put_mutation_macs(name: str, version: u64, macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError };
+    fn get_mutation_mac(name: str, index_mac: Vec<u8>) -> Option<Vec<u8>> fails { SyncStoreError };
+    fn delete_mutation_macs(name: str, index_macs: Vec<Vec<u8>>) -> () fails { SyncStoreError };
+    fn commit_patch(name: str, state: HashState, removed_index_macs: Vec<Vec<u8>>, added: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError };
+    fn clear_mutation_macs(name: str) -> () fails { SyncStoreError };
+    fn get_latest_sync_key_id() -> Option<Vec<u8>> fails { SyncStoreError };
+    fn commit_snapshot(name: str, state: HashState, mutation_macs: Vec<AppStateMutationMAC>) -> () fails { SyncStoreError };
+    fn read_business_directory() -> Option<Vec<u8>> fails { SyncStoreError };
+    fn replace_business_directory_if_match(expected: Vec<u8>, replacement: Vec<u8>) -> bool fails { SyncStoreError };
+    fn commit_with_directory(name: str, state: HashState, commit: AppStateCommit, directory: Option<Vec<u8>>) -> () fails { SyncStoreError };
+}
+
+/// Oracle default batch lookup: per-item, stops on first
+/// error, absent indexes left out, duplicates collapse.
+pub fn get_mutation_macs_batch(
+    name: str,
+    index_macs: Vec<Vec<u8>>,
+) -> Vec<AppStateMutationMAC> needs { AppSyncStore } fails { SyncStoreError } {
+    let out: Vec<AppStateMutationMAC> = []
+    for index_mac in index_macs {
+        match AppSyncStore.get_mutation_mac(name.clone(), index_mac.clone())? {
+            Option.Some(value_mac) => {
+                let seen = out.clone()
+                let replaced = false
+                for i in 0..seen.len() {
+                    if seen[i].index_mac.clone() == index_mac.clone() {
+                        out[i].value_mac = value_mac.clone()
+                        replaced = true
+                    }
+                }
+                if !replaced {
+                    out.push(AppStateMutationMAC {
+                        index_mac: index_mac.clone(),
+                        value_mac: value_mac.clone(),
+                    })
+                }
+            },
+            Option.None => (),
+        }
+    }
+    out
+}
+
+/// Oracle default for backends without directory storage:
+/// delegate to the plain commit and drop the directory, so
+/// it can never get ahead of the cursor it belongs to.
+pub fn commit_with_directory_delegating(
+    name: str,
+    state: HashState,
+    commit: AppStateCommit,
+    directory: Option<Vec<u8>>,
+) -> () needs { AppSyncStore } fails { SyncStoreError } {
+    let _dropped = directory.clone()
+    match commit {
+        AppStateCommit.Patch { removed_index_macs, added } =>
+            AppSyncStore.commit_patch(name, state, removed_index_macs, added)?,
+        AppStateCommit.Snapshot { mutation_macs } =>
+            AppSyncStore.commit_snapshot(name, state, mutation_macs)?,
+        AppStateCommit.Version =>
+            AppSyncStore.set_version(name, state)?,
+    }
+    ()
+}
+
+/// Label materialization is parcel 10; the oracle default
+/// delegation drops the label commit and keeps the cursor
+/// commit atomic on its own.
+pub fn commit_patch_with_labels_default(
+    name: str,
+    state: HashState,
+    removed_index_macs: Vec<Vec<u8>>,
+    added: Vec<AppStateMutationMAC>,
+    label_commit: Option<str>,
+) -> () needs { AppSyncStore } fails { SyncStoreError } {
+    let _dropped = label_commit.clone()
+    AppSyncStore.commit_patch(name, state, removed_index_macs, added)?
+    ()
+}
+
+pub fn commit_snapshot_with_labels_default(
+    name: str,
+    state: HashState,
+    mutation_macs: Vec<AppStateMutationMAC>,
+    label_commit: Option<str>,
+) -> () needs { AppSyncStore } fails { SyncStoreError } {
+    let _dropped = label_commit.clone()
+    AppSyncStore.commit_snapshot(name, state, mutation_macs)?
+    ()
+}
+
+pub fn set_version_with_labels_default(
+    name: str,
+    state: HashState,
+    label_commit: Option<str>,
+) -> () needs { AppSyncStore } fails { SyncStoreError } {
+    let _dropped = label_commit.clone()
+    AppSyncStore.set_version(name, state)?
+    ()
+}
+
+/// Bootstrap is absence, not version 0.
+pub fn collection_is_bootstrap(
+    name: str,
+) -> bool needs { AppSyncStore } fails { SyncStoreError } {
+    match AppSyncStore.get_version(name)? {
+        Option.None => true,
+        Option.Some(_) => false,
+    }
+}

@@ -1,0 +1,540 @@
+namespace parcel9_appstate
+
+@derive(Eq)
+pub enum SyncOutcome {
+    Completed,
+    Deferred,
+}
+
+/// A deferred run keeps its trigger owed, even if earlier
+/// pages were committed.
+pub fn sync_outcome_still_owed(outcome: SyncOutcome) -> bool {
+    match outcome {
+        SyncOutcome.Completed => false,
+        SyncOutcome.Deferred => true,
+    }
+}
+
+pub struct SyncScope {
+    pub generation: u64,
+    pub deadline_ms: Option<u64>,
+}
+
+@derive(Eq)
+pub enum ScopeLost {
+    Retired,
+    Expired,
+}
+
+/// Admission is checked before effects. Committed mutations
+/// must still be published after retirement.
+pub fn SyncScope.admits(scope: SyncScope, generation: u64, now_ms: u64) -> Option<ScopeLost> {
+    if scope.generation != generation {
+        return Option.Some(ScopeLost.Retired)
+    }
+    match scope.deadline_ms {
+        Option.Some(deadline) => {
+            if now_ms >= deadline {
+                Option.Some(ScopeLost.Expired)
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn SyncScope.remaining_ms(scope: SyncScope, now_ms: u64) -> Option<u64> {
+    match scope.deadline_ms {
+        Option.Some(deadline) => {
+            if deadline > now_ms {
+                Option.Some(deadline - now_ms)
+            } else {
+                Option.Some(0)
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn SyncScope.is_bootstrap(scope: SyncScope) -> bool {
+    scope.deadline_ms.is_some()
+}
+
+pub struct ScopeRebind {
+    pub scope: SyncScope,
+    pub moved: bool,
+}
+
+pub fn SyncScope.rebind(scope: SyncScope, to: u64) -> ScopeRebind {
+    ScopeRebind {
+        scope: SyncScope { generation: to, deadline_ms: scope.deadline_ms },
+        moved: scope.generation != to,
+    }
+}
+
+@derive(Eq)
+pub enum SyncHolder {
+    Sync,
+    PatchSend,
+}
+
+@derive(Eq)
+pub enum ReservationSkip {
+    EquivalentSyncInFlight,
+    WaitTimedOut,
+}
+
+@derive(Eq)
+pub enum SyncSettles {
+    JustTheCollections,
+    InitialSync,
+}
+
+/// Only a matching fetch can discharge another fetch; a
+/// patch writer never does.
+@derive(Eq)
+pub enum ReservationWait {
+    SkipBehindSync,
+    Always,
+    TryOnce,
+}
+
+pub fn ReservationWait.blocked_by(wait: ReservationWait, holder: SyncHolder) -> Option<ReservationSkip> {
+    match wait {
+        ReservationWait.SkipBehindSync => {
+            match holder {
+                SyncHolder.Sync => Option.Some(ReservationSkip.EquivalentSyncInFlight),
+                SyncHolder.PatchSend => Option.None,
+            }
+        },
+        ReservationWait.TryOnce => Option.Some(ReservationSkip.WaitTimedOut),
+        ReservationWait.Always => Option.None,
+    }
+}
+
+pub struct BatchedSyncRequest {
+    pub rebuild: bool,
+    pub wait_for_holder: bool,
+}
+
+pub fn batched_sync_request_default() -> BatchedSyncRequest {
+    BatchedSyncRequest { rebuild: false, wait_for_holder: false }
+}
+
+@derive(Eq)
+pub enum StandDown {
+    Done,
+    Declined(ScopeLost),
+}
+
+/// Partial results distinguish permanent refusals, future
+/// retries and work covered by other holders.
+pub struct BatchedSyncOutcome {
+    pub synced: Vec<WAPatchName>,
+    pub fatal: Vec<WAPatchName>,
+    pub retryable: Vec<WAPatchName>,
+    pub skipped: Vec<WAPatchName>,
+    pub reached_server: bool,
+}
+
+pub fn batched_sync_outcome_default() -> BatchedSyncOutcome {
+    BatchedSyncOutcome {
+        synced: [],
+        fatal: [],
+        retryable: [],
+        skipped: [],
+        reached_server: false,
+    }
+}
+
+pub fn BatchedSyncOutcome.unsynced(outcome: BatchedSyncOutcome) -> Vec<WAPatchName> {
+    let out: Vec<WAPatchName> = []
+    for name in outcome.fatal.clone() {
+        out.push(name.clone())
+    }
+    for name in outcome.retryable.clone() {
+        out.push(name.clone())
+    }
+    for name in outcome.skipped.clone() {
+        out.push(name.clone())
+    }
+    out
+}
+
+pub fn BatchedSyncOutcome.all_synced(outcome: BatchedSyncOutcome) -> bool {
+    outcome.unsynced().is_empty()
+}
+
+pub fn batched_sync_outcome_all_retryable(requested: Vec<WAPatchName>) -> BatchedSyncOutcome {
+    let outcome = batched_sync_outcome_default()
+    outcome.retryable = requested.clone()
+    outcome
+}
+
+pub struct CriticalSyncPlan {
+    pub retry: Vec<WAPatchName>,
+    pub stranded: bool,
+}
+
+pub fn critical_sync_plan_from_outcome(outcome: BatchedSyncOutcome) -> CriticalSyncPlan {
+    let retry: Vec<WAPatchName> = []
+    for name in outcome.retryable.clone() {
+        retry.push(name.clone())
+    }
+    for name in outcome.skipped.clone() {
+        retry.push(name.clone())
+    }
+    CriticalSyncPlan { retry, stranded: !outcome.fatal.is_empty() }
+}
+
+pub fn CriticalSyncPlan.outstanding(plan: CriticalSyncPlan) -> bool {
+    plan.stranded || !plan.retry.is_empty()
+}
+
+pub const RETRY_BACKOFF_MIN_MS: u64 = 1000
+pub const RETRY_BACKOFF_MAX_MS: u64 = 3600000
+pub const RETRY_MAX_ATTEMPTS: u64 = 8
+pub const RETRY_MAX_ROUNDS: u64 = 32
+
+pub fn retry_backoff_ms(attempts: u64) -> u64 {
+    let delay = RETRY_BACKOFF_MIN_MS
+    let n = attempts
+    loop (i: u64 = 0) {
+        if i < n && delay < RETRY_BACKOFF_MAX_MS {
+            delay = delay * 2
+            continue(i + 1)
+        } else {
+            break
+        }
+    }
+    if delay > RETRY_BACKOFF_MAX_MS {
+        RETRY_BACKOFF_MAX_MS
+    } else {
+        delay
+    }
+}
+
+/// Waiting for a writer consumes a round but does not
+/// consume a server attempt.
+pub struct RetryBudget {
+    pub attempts: u64,
+    pub rounds_remaining: u64,
+}
+
+pub fn retry_budget_new() -> RetryBudget {
+    RetryBudget { attempts: 0, rounds_remaining: RETRY_MAX_ROUNDS }
+}
+
+pub struct RetryDelay {
+    pub budget: RetryBudget,
+    pub delay_ms: Option<u64>,
+}
+
+pub fn RetryBudget.next_delay(budget: RetryBudget) -> RetryDelay {
+    if budget.attempts >= RETRY_MAX_ATTEMPTS || budget.rounds_remaining == 0 {
+        return RetryDelay { budget: budget.clone(), delay_ms: Option.None }
+    }
+    let next = budget.clone()
+    next.rounds_remaining = budget.rounds_remaining - 1
+    RetryDelay { budget: next, delay_ms: Option.Some(retry_backoff_ms(budget.attempts)) }
+}
+
+pub fn RetryBudget.record_attempt(budget: RetryBudget) -> RetryBudget {
+    let next = budget.clone()
+    next.attempts = budget.attempts + 1
+    next
+}
+
+@derive(Eq)
+pub enum Unaccounted {
+    Omitted,
+    NotApplied,
+}
+
+pub fn unaccounted_for(responded: bool, answered: bool) -> Option<Unaccounted> {
+    if answered {
+        Option.None
+    } else if responded {
+        Option.Some(Unaccounted.NotApplied)
+    } else {
+        Option.Some(Unaccounted.Omitted)
+    }
+}
+
+pub fn initial_key_retry_ms(timeout_ms: u64) -> u64 {
+    let half = timeout_ms / 2
+    let floored = if half < 1 { 1 } else { half }
+    if floored > 10000 { 10000 } else { floored }
+}
+
+pub fn next_key_retry_ms(previous_ms: u64) -> u64 {
+    let doubled = previous_ms * 2
+    if doubled > 60000 { 60000 } else { doubled }
+}
+
+/// Bootstrap word: generation in the high bits, outstanding
+/// in bit 0. Applied with compare-and-swap by the caller.
+pub struct BootstrapState {
+    pub word: u64,
+}
+
+pub fn bootstrap_state_new(outstanding: bool) -> BootstrapState {
+    BootstrapState { word: if outstanding { 1 } else { 0 } }
+}
+
+pub fn BootstrapState.is_armed(state: BootstrapState) -> bool {
+    state.word % 2 == 1
+}
+
+pub fn BootstrapState.arm_for_pairing(state: BootstrapState, current_generation: u64) -> BootstrapState {
+    let generation = state.word / 2
+    let base = if generation > current_generation { generation } else { current_generation }
+    BootstrapState { word: (base + 1) * 2 + 1 }
+}
+
+pub fn BootstrapState.settle(
+    state: BootstrapState,
+    generation: u64,
+    outstanding: bool,
+) -> Option<BootstrapState> {
+    if state.word / 2 > generation {
+        Option.None
+    } else {
+        Option.Some(BootstrapState {
+            word: generation * 2 + if outstanding { 1 } else { 0 },
+        })
+    }
+}
+
+@derive(Eq)
+pub enum RetryProgress {
+    Pending,
+    Complete { bootstrap_outstanding: Option<bool> },
+}
+
+/// Fatal and skipped collections remain owed after the last
+/// retryable collection succeeds.
+pub struct CollectionRetryState {
+    pub settles: SyncSettles,
+    pub stranded: bool,
+}
+
+pub fn collection_retry_state_new(settles: SyncSettles, stranded: bool) -> CollectionRetryState {
+    CollectionRetryState { settles: settles.clone(), stranded }
+}
+
+pub struct RetryRebind {
+    pub state: CollectionRetryState,
+    pub scope: SyncScope,
+    pub moved: bool,
+}
+
+/// Work survives a reconnect; authority to settle its
+/// original bootstrap does not.
+pub fn CollectionRetryState.rebind(
+    state: CollectionRetryState,
+    scope: SyncScope,
+    generation: u64,
+) -> RetryRebind {
+    let rebound = scope.rebind(generation)
+    let next = state.clone()
+    if rebound.moved {
+        next.settles = SyncSettles.JustTheCollections
+    }
+    RetryRebind { state: next, scope: rebound.scope.clone(), moved: rebound.moved }
+}
+
+/// A bootstrap-settling duplicate still owes settlement
+/// after the merge, so InitialSync dominates; stranded is
+/// sticky.
+pub fn CollectionRetryState.absorb(
+    state: CollectionRetryState,
+    settles: SyncSettles,
+    stranded: bool,
+) -> CollectionRetryState {
+    let next = state.clone()
+    match settles {
+        SyncSettles.InitialSync => {
+            next.settles = SyncSettles.InitialSync
+        },
+        SyncSettles.JustTheCollections => (),
+    }
+    if stranded {
+        next.stranded = true
+    }
+    next
+}
+
+pub struct RetryObserve {
+    pub state: CollectionRetryState,
+    pub progress: RetryProgress,
+}
+
+pub fn CollectionRetryState.observe(
+    state: CollectionRetryState,
+    outcome: BatchedSyncOutcome,
+) -> RetryObserve {
+    let next = state.clone()
+    if !outcome.fatal.is_empty() || !outcome.skipped.is_empty() {
+        next.stranded = true
+    }
+    if outcome.retryable.is_empty() {
+        let outstanding: Option<bool> = match next.settles.clone() {
+            SyncSettles.InitialSync => Option.Some(next.stranded),
+            SyncSettles.JustTheCollections => Option.None,
+        }
+        RetryObserve {
+            state: next.clone(),
+            progress: RetryProgress.Complete { bootstrap_outstanding: outstanding },
+        }
+    } else {
+        RetryObserve { state: next.clone(), progress: RetryProgress.Pending }
+    }
+}
+
+@derive(Eq)
+pub enum CollectionDisposition {
+    Synced,
+    Refetch,
+    Retryable,
+    Fatal,
+}
+
+/// A conflict without more pages succeeds only if a
+/// baseline was actually persisted.
+pub fn collection_disposition_from_error(
+    error: CollectionSyncError,
+    has_baseline: bool,
+) -> CollectionDisposition {
+    match error {
+        CollectionSyncError.Conflict { has_more } => {
+            if has_more {
+                CollectionDisposition.Refetch
+            } else if has_baseline {
+                CollectionDisposition.Synced
+            } else {
+                CollectionDisposition.Retryable
+            }
+        },
+        CollectionSyncError.Retry { code, text } => {
+            let _code = code
+            let _text = text.clone()
+            CollectionDisposition.Retryable
+        },
+        CollectionSyncError.Fatal { code, text } => {
+            let _code = code
+            let _text = text.clone()
+            CollectionDisposition.Fatal
+        },
+    }
+}
+
+@derive(Eq)
+pub enum SnapshotRecoveryRefusal {
+    UnknownCollection,
+    BlockList,
+    TooManyRecords,
+}
+
+pub struct RecoveryCollection {
+    pub name: WAPatchName,
+}
+
+pub struct RecoveryAdmission {
+    pub admitted: Option<RecoveryCollection>,
+    pub refusal: Option<SnapshotRecoveryRefusal>,
+}
+
+pub fn recovery_collection_admit(name: WAPatchName) -> RecoveryAdmission {
+    match name {
+        WAPatchName.Unknown => RecoveryAdmission {
+            admitted: Option.None,
+            refusal: Option.Some(SnapshotRecoveryRefusal.UnknownCollection),
+        },
+        WAPatchName.CriticalBlock => RecoveryAdmission {
+            admitted: Option.None,
+            refusal: Option.Some(SnapshotRecoveryRefusal.BlockList),
+        },
+        _ => RecoveryAdmission {
+            admitted: Option.Some(RecoveryCollection { name: name.clone() }),
+            refusal: Option.None,
+        },
+    }
+}
+
+pub fn RecoveryCollection.admit_records(
+    collection: RecoveryCollection,
+    count: u64,
+    allowed: i64,
+) -> RecoveryAdmission {
+    if allowed > 0 && count > allowed.to_u64() {
+        RecoveryAdmission {
+            admitted: Option.None,
+            refusal: Option.Some(SnapshotRecoveryRefusal.TooManyRecords),
+        }
+    } else {
+        RecoveryAdmission {
+            admitted: Option.Some(collection.clone()),
+            refusal: Option.None,
+        }
+    }
+}
+
+pub const MAX_SYNC_PAGES: u64 = 500
+
+pub struct Pagination {
+    pub pages: u64,
+}
+
+pub fn pagination_new() -> Pagination {
+    Pagination { pages: 0 }
+}
+
+pub struct NextPage {
+    pub pagination: Pagination,
+    pub page: Option<u64>,
+}
+
+pub fn Pagination.next_page(pagination: Pagination) -> NextPage {
+    if pagination.pages == MAX_SYNC_PAGES {
+        return NextPage { pagination: pagination.clone(), page: Option.None }
+    }
+    let next = pagination.clone()
+    next.pages = pagination.pages + 1
+    NextPage { pagination: next.clone(), page: Option.Some(next.pages) }
+}
+
+@derive(Eq)
+pub enum RecoveryRequestKind {
+    NotNeeded,
+    BlockList,
+    Eligible,
+}
+
+/// Only snapshot MAC mismatch/missing asks the primary for
+/// recovery, and never for the block list.
+pub fn recovery_request_for(
+    name: WAPatchName,
+    mac_mismatch_or_missing: bool,
+) -> RecoveryRequestKind {
+    if !mac_mismatch_or_missing {
+        RecoveryRequestKind.NotNeeded
+    } else {
+        match name {
+            WAPatchName.CriticalBlock => RecoveryRequestKind.BlockList,
+            _ => RecoveryRequestKind.Eligible,
+        }
+    }
+}
+
+/// An absent rollout property is not a refusal for clients
+/// outside the rollout.
+pub fn recovery_allowed_by_rollout(value: Option<str>) -> bool {
+    match value {
+        Option.None => true,
+        Option.Some(text) => {
+            !(text.clone() == "0" || text.lower() == "false")
+        },
+    }
+}
