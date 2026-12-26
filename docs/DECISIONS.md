@@ -3682,3 +3682,34 @@ accumulation and fragment reassembly, RFC 5769 STUN
 vectors. The explicit-nonce AAD and renegotiation_info
 shapes now match an external peer. Browser/rtc-dtls and
 live relay stay out.
+
+## 2026-12-26 Parcel 10 slice 10y declared: live streaming download
+
+Slice 10y appends to parcel 10 after the 10x seal (4572
+checks, P10-001..P10-4572), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Slice 10x landed live socket
+reuse; this slice adds the live half of the slice 10n
+streaming model over that pooled transport:
+
+- A live streaming layer (`HttpStream.Live`) sharing the
+  pooled transport's idle pool cell and configuration:
+  GET only with the oracle refusal message, body bytes
+  drained from the decoder as they arrive in bounded
+  chunks, and the shared body cap reading as EOF with
+  truncation instead of an error or an unbounded sink.
+- Checkin under reuse rules at least as strict as the
+  pooled layer: fully consumed length, chunked or
+  no-body framing, no close token, HTTP/1.0 only with
+  keep-alive, no truncation, no leftover bytes and no
+  EOF completion; anything else closes the connection.
+  A stale pooled connection that fails before any
+  response head retries once on a fresh dial, like the
+  pooled execute path.
+- The pooled layer reports streaming support now that
+  the live streaming layer exists over its pool.
+
+Declared out, honestly: down migrations, wasa roots,
+chat labels, keepalive ping scheduling and stanza
+handler bodies. This slice does not close parcel 10.
