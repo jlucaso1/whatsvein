@@ -4008,3 +4008,91 @@ lag arithmetic mean and low-rate excitation tilt;
 mean error low 32.2, 120 ms 47.5, switch 27.2 LSB,
 exact under 9%, max 3678 LSB. Sample-exact PCM and
 live-call proof stay out.
+## 2026-12-26 Parcel 9 slice 9e declared: external blob download, key-request IQ
+
+Slice 9e appends to parcel 9 after the 9d seal (560 checks,
+P9-001..P9-560), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std only, every file under 800
+lines. Scope is the transport layer slice 9d declared out,
+disjoint from parcels 10 and 11. The whole path is typed
+state, not flags: a reference becomes a plan only after
+validation, a fetch only through the plan's pinned URLs,
+plaintext only after every integrity check, and a key
+request only inside its correlation window.
+
+- External blob plan: `ExternalBlobReference` validation
+  (media key, direct path, both SHA-256 digests present,
+  each key/digest exactly 32 bytes, declared size inside
+  the cap) into a typed plan carrying the pinned route
+  hosts (default `mmg.whatsapp.net` and
+  `mmg-fallback.whatsapp.net`), one signed URL per host
+  (direct path resolved against that host only, origin
+  change, userinfo, fragment, whitespace and malformed
+  escapes refused, `token` query is base64url without
+  padding of `file_enc_sha256`, the media-download
+  signature), the size cap (declared `file_size_bytes`
+  when present, else the slice cap of 64 MiB; a declared
+  size over the cap is refused before any fetch) and the
+  digests. The plan debug form redacts key and token.
+- Blob fetch as a `BlobFetch` service effect (`needs` /
+  `fails { BlobTransportError }`): one GET per attempt
+  with the plan cap handed to the transport, so an
+  oversized body is refused at the transport boundary,
+  never buffered whole and then judged. The driver walks
+  hosts in plan order under one retry budget (8 attempts,
+  backoff 1s doubling to 1h, the slice 9d budget shape;
+  `Retry-After` is a floor, capped at 1h): transport
+  failure and 5xx move to the next host, 401 refreshes
+  the route once per budget then stops, 403/404/410 and
+  429/507 stop, other statuses stop. Every attempt,
+  delay and host is accounted in a typed report; no
+  attempt is spent after the budget or the deadline.
+- Integrity before plaintext, in order: body length
+  against cap and declared size, `file_enc_sha256`
+  constant-time, truncated HMAC-SHA256 MAC (10 bytes)
+  over IV and ciphertext with the App State media keys
+  (HKDF-SHA256, zero salt, info `WhatsApp App State
+  Keys`, 112 bytes: IV, cipher key, MAC key), AES-256-CBC
+  decrypt with PKCS#7, then `file_sha256`
+  constant-time. Any mismatch is a typed refusal and no
+  plaintext escapes. Decoded forms: snapshot plaintext
+  as `SyncdSnapshot`, patch plaintext as the mutation
+  list, both through the sealed proto decoders.
+- Blob cache: keyed by `file_enc_sha256`, stores only
+  verified plaintext, TTL expiry on read (expired is a
+  miss and evicts), bounded entries and bytes with
+  oldest-first eviction, a hit spends no fetch attempt.
+  Cache state is one typed value the caller threads.
+- Key-request IQ transport: typed request construction
+  (IQ node, `w:sync:app:state` namespace, `set`, peer
+  device JID, request id, one `key` child per missing
+  key id in request order, duplicates collapsed, empty
+  request refused), peer finalization (current device
+  removed, sorted, deduped, primary fallback, primary
+  itself with no peers refused), 24h dedup window, 10s
+  per-peer timeout and 10s partial retry (the oracle
+  constants), correlation by request id and peer: a
+  response for another id or peer, a late response past
+  the deadline, and a duplicate response are typed
+  refusals that change nothing; error responses classify
+  fatal (400/404/405/406) versus retryable with backoff
+  floor capped at 1h. Delivery accounting: all peers,
+  some peers, or failed-all with the oracle message;
+  timed-out peers count as failures. Rotation: a newer
+  key id supersedes the pending request (the old id can
+  no longer correlate), and keys that arrived drop out
+  of the missing set, so a re-request asks only for what
+  is still missing.
+- Loopback layers for both transports (scripted fetch
+  and scripted IQ peer over shared cells) so sealed
+  checks exercise the full driver without public network
+  or a real account.
+
+Declared out, honestly: live sockets and TLS (parcel 10
+host transport), media-conn route refresh itself (the
+401 decision is modeled, the refresh IQ is parcel 8/10),
+peer-message encryption of the key share, label/WASA
+materialization and directory contents (parcel 10), and
+snapshot recovery transport. This slice does not close
+parcel 9's live-transport gap.
