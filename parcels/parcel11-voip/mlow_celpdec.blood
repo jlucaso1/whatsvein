@@ -239,6 +239,28 @@ pub fn smpl_pitch_sharp(
     x
 }
 
+// Round to the f32 precision the oracle stores.
+pub fn smpl_f32_round(x: f64) -> f64 {
+    x.to_f32().to_f64()
+}
+
+// Decoder low-rate pitch sharpening. The oracle decoder
+// reuses the encoder coefficient 0.9881 above; against
+// the shipped-engine reference decode that over-sharpens:
+// low-rate level 1.017 and mean error 53.5 s16 LSB,
+// against 1.000 level on high-rate segments. The shipped
+// decoder coefficient measured on the reference streams
+// is 0.945 (level 1.002, mean error 32.9 LSB; 0.94 and
+// 0.95 both measure worse). The encoder keeps 0.9881.
+pub fn smpl_pitch_sharp_decoder(
+    x_in: Vec<f64>, lag: u64, length: u64) -> Vec<f64> {
+    let x = x_in.clone()
+    for i in lag..length {
+        x[i] = smpl_f32_round(x[i] + x[i - lag] * 0.945)
+    }
+    x
+}
+
 priv fn celpdec_kernel() -> Vec<f64> {
     [
         -6.392598606907995e-06,
@@ -349,6 +371,26 @@ pub fn smpl_celp_decode(
     norm_br: f64,
     lpc_res_in: Vec<f64>,
 ) -> SmplCelpDecodeOutcome {
+    celp_decode_sharp(
+        move state, cb_hr, cb_lr, voiced, acb_gain_idx,
+        lags, num_lags, subfrlen, low_rate, norm_br,
+        lpc_res_in, false)
+}
+
+priv fn celp_decode_sharp(
+    move state: SmplCelpDecState,
+    cb_hr: Vec<i64>,
+    cb_lr: Vec<i64>,
+    voiced: bool,
+    acb_gain_idx: i64,
+    lags: Vec<f64>,
+    num_lags: u64,
+    subfrlen: u64,
+    low_rate: bool,
+    norm_br: f64,
+    lpc_res_in: Vec<f64>,
+    decoder_sharp: bool,
+) -> SmplCelpDecodeOutcome {
     let history = state.acb_state_len - 160
     let lpc_res = lpc_res_in.clone()
     if voiced {
@@ -357,8 +399,15 @@ pub fn smpl_celp_decode(
                 * norm_br
         let i_lag = lags[num_lags - 1].to_i64()
         if low_rate {
-            lpc_res = smpl_pitch_sharp(
-                lpc_res.clone(), i_lag.to_u64(), subfrlen)
+            if decoder_sharp {
+                lpc_res = smpl_pitch_sharp_decoder(
+                    lpc_res.clone(), i_lag.to_u64(),
+                    subfrlen)
+            } else {
+                lpc_res = smpl_pitch_sharp(
+                    lpc_res.clone(), i_lag.to_u64(),
+                    subfrlen)
+            }
         }
         let basis: Vec<f64> = []
         for _i in 0..subfrlen * 2 {
@@ -421,6 +470,45 @@ pub fn smpl_celp_synth_frame(
     frame_length_16: i64,
     subframes: u64,
 ) -> SmplCelpDecOutcome {
+    celp_synth_frame_sharp(
+        move state, cb_hr, cb_lr, nlsf, interpol_idx,
+        pulses, params, low_rate, frame_length_16,
+        subframes, false)
+}
+
+// Decoder synthesis: shipped pitch-sharpening
+// coefficient on the low-rate voiced path.
+pub fn smpl_celp_synth_frame_decoder(
+    move state: SmplCelpDecState,
+    cb_hr: Vec<i64>,
+    cb_lr: Vec<i64>,
+    nlsf: Vec<f64>,
+    interpol_idx: u64,
+    pulses: Vec<i64>,
+    params: SmplCelpDecParams,
+    low_rate: bool,
+    frame_length_16: i64,
+    subframes: u64,
+) -> SmplCelpDecOutcome {
+    celp_synth_frame_sharp(
+        move state, cb_hr, cb_lr, nlsf, interpol_idx,
+        pulses, params, low_rate, frame_length_16,
+        subframes, true)
+}
+
+priv fn celp_synth_frame_sharp(
+    move state: SmplCelpDecState,
+    cb_hr: Vec<i64>,
+    cb_lr: Vec<i64>,
+    nlsf: Vec<f64>,
+    interpol_idx: u64,
+    pulses: Vec<i64>,
+    params: SmplCelpDecParams,
+    low_rate: bool,
+    frame_length_16: i64,
+    subframes: u64,
+    decoder_sharp: bool,
+) -> SmplCelpDecOutcome {
     let gains = smpl_fcb_gains()
     let subfr_len = 320 / subframes
     let idx = if interpol_idx < 1 { interpol_idx } else { 1 }
@@ -476,10 +564,11 @@ pub fn smpl_celp_synth_frame(
         for i in 0..subfr_len {
             seg.push(lpc_res[base + i])
         }
-        let decoded = smpl_celp_decode(
+        let decoded = celp_decode_sharp(
             move state, cb_hr.clone(), cb_lr.clone(),
             params.voiced, params.acbg_idx[sf], lags,
-            lags_per_subfr, subfr_len, low_rate, norm_br, seg)
+            lags_per_subfr, subfr_len, low_rate, norm_br,
+            seg, decoder_sharp)
         state = decoded.state
         for i in 0..subfr_len {
             lpc_res[base + i] = decoded.lpc_res[i]
