@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao sealed checks
 
-3943 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an).
+3957 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4135,3 +4135,22 @@ Total: 3943 (appended 14 after P11-3929)
 - P11-3941 metrics_identity_repeat: pcm metrics identity repeat
 - P11-3942 quality_rms_only: pcm rms band frame0
 - P11-3943 quality_corr_only: pcm corr frame0
+
+## Slice 11ao
+
+Total: 3957 (appended 14 after P11-3943)
+
+- P11-3944 constants11ao: mlow diag constants
+- P11-3945 diag_full_match: diag dump full match
+- P11-3946 diag_counts: diag entry counts
+- P11-3947 diag_voiced_match: diag voiced match
+- P11-3948 diag_unvoiced_nrgres: diag unvoiced nrgres
+- P11-3949 diag_fcbg_pulses: diag fcbg where pulses
+- P11-3950 diag_first_packet: diag first packet exact
+- P11-3951 diag_last_packet: diag last packet exact
+- P11-3952 diag_skips: diag skips inactive sid opus
+- P11-3953 diag_empty: diag empty capture
+- P11-3954 diag_repeat: diag repeat deterministic
+- P11-3955 diag_keys: diag keys monotonic
+- P11-3956 diag_voiced_count: diag voiced count in dump
+- P11-3957 diag_coverage: diag dump packet coverage

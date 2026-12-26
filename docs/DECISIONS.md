@@ -3129,3 +3129,10 @@ parameter decode over the inbound capture:
 
 Declared out, honestly: sample-exact PCM and live-call
 proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11ao sealed at 14 appended checks
+(P11-3944..P11-3957; parcel 11 total 3957). Diagnostic
+parameter decode matches 144 reference dump records
+exactly under the oracle rules; inactive packet 66 is
+skipped as in the oracle. Sample-exact PCM and live
+proof stay out.
