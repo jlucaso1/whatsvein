@@ -4251,3 +4251,54 @@ resolve, label extraction, commit, mismatch, custom/all
 views, view states, ordering and JID parsing. Live
 sockets, snapshot recovery transport and label write-back
 stay out.
+
+## 2026-12-26 Parcel 10 slice 10ab declared: pending-inbound bounded and CAS in SQLite
+
+Slice 10ab appends to parcel 10 after the 10aa seal (4711
+checks, P10-001..P10-4711), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the pending-inbound
+bounded and compare-and-swap surface earlier SQLite slices
+declared out, on the oracle `pending_inbound_messages`
+rows of slice 10w:
+
+- Bounded read with the oracle CASE shape: length and
+  payload from one row snapshot, an oversized blob never
+  materializes, a non-BLOB payload is a validation error
+  distinct from an oversized one, and the limit is
+  inclusive. The record carries the sealed revision.
+- Group bounded read: sender bound refused before any
+  query, alias discovery over the bounded sender scan
+  (128-byte sender cap in SQL, LIMIT 401) and payload
+  read in one transaction, reusing the sealed
+  `pending_group_sender` rules; the physical spelling is
+  returned with the record.
+- Replace-if and delete-if as one immediate transaction
+  each: current revision read bounded (an oversized or
+  non-BLOB current row errors, never conflicts),
+  already-replaced is Applied even with a stale expected
+  revision, delete has no such shortcut, a revision
+  mismatch is Conflict with no write, and an oversized
+  replacement is refused before the transaction.
+- Insert-batch-if-missing: local-commit gate, oversized
+  row refused up front, empty batch Applied, insert
+  ON CONFLICT DO NOTHING per row in caller order, an
+  existing row with the same revision is Applied, a
+  different revision is Conflict, and rows already
+  inserted in the batch stay inserted on Conflict (the
+  oracle transaction commits).
+- Delete-batch-if: declined (none) under a commit
+  barrier or below two rows, otherwise one immediate
+  transaction deleting only revision-matching rows,
+  continuing past conflicts, outcome Conflict if any row
+  mismatched, deletions already made stay made.
+
+Insertion timestamps and the commit-barrier state are
+explicit inputs, like earlier slices. Declared out,
+honestly: the device row provisioning and serialization,
+wasa root state transitions and history JSON merge, chat
+label views and app-state commit coupling, message,
+notification, call and ib handler bodies, leases and
+retry/commit-barrier machinery itself. This slice does
+not close parcel 10.
