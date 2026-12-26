@@ -3488,3 +3488,8 @@ Declared out, honestly: down migrations, a real reader
 pool, the remaining store tables, live socket reuse and
 client orchestration tasks. This slice does not close
 parcel 10.
+
+Parcel 10 slice 10v sealed at 4 appended checks
+(P10-4556..P10-4559; parcel 10 total 4559). Lid mapping
+and base key rows over the migrated tables. Down
+migrations and reader pool stay out.
