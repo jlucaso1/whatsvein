@@ -646,7 +646,7 @@ def main() -> int:
         for kind, peer in peers.items():
             peer.stop()
             print(f"--- openssl {kind} ---\n"
-                  f"{peer.output()[-2000:]}")
+                  f"{peer.output()[-700:]}")
         if blood_proc.returncode != 0:
             return 1
         if f"passed={len(cases)}" not in out:
