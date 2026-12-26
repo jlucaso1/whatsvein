@@ -3822,3 +3822,47 @@ relay both ways, consent gate, refresh/delete/expiry,
 integrity and fingerprint rejection. SCTP against an
 external stack, browser interop, PCM sample-exactness,
 Opus foreign and live-call proof stay out.
+## 2026-12-26 Parcel 10 slice 10z declared: down migrations, wasa roots and chat labels
+
+Slice 10z appends to parcel 10 after the 10y seal (4582
+checks, P10-001..P10-4582), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. The oracle store only ever
+applies upgrades; its down.sql bodies are retained by
+the test-only Diesel harness, so this slice ports that
+harness surface, plus the two store tables earlier
+slices declared out that fit at row level:
+
+- The 42 oracle `down.sql` bodies embedded verbatim as
+  statement lists, aligned with the registry like the
+  up bodies of slice 10q.
+- Revert last, revert one version, and revert down to a
+  target version (empty target reverts all), each
+  migration in its own transaction with its ledger
+  delete, newest first. A failing down rolls that
+  migration back, leaves its ledger row, and surfaces
+  as a migration store error naming it; migrations
+  already reverted in the same call stay reverted, the
+  Diesel harness shape. Reverting what is not applied
+  is a no-op, and an applied version outside the
+  registry fails before anything is reverted.
+- wasa_active_roots at row level: load, upsert and
+  delete the oracle columns device-scoped, with the
+  partial active-root pair rejected on load like the
+  oracle decode. Root state transitions, history JSON
+  merge and secret hydration stay out.
+- chat_label_entries at row level: the lazy oracle DDL,
+  label and membership upserts with the oracle conflict
+  rules, delete label, remove membership, exists-aware
+  clear, entry listing, and the label_version /
+  label_flags projection columns on app_state_versions.
+  Label view building and app-state commit coupling
+  stay out.
+
+Declared out, honestly: the device row provisioning
+and serialization, pending-inbound bounded and CAS
+reads, wasa root state transitions and hydration,
+chat label views and commit coupling, keepalive ping
+scheduling and stanza handler bodies. This slice does
+not close parcel 10.
