@@ -521,3 +521,16 @@ live-call proof stay out; see `coverage.md`.
 - `checks/run_11av.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11au and 11av.
+# Sealed contract parcel 11 slice 11aw
+
+Append-only after P11-4055. Live TURN/STUN relay against
+an independent server oracle. SCTP external stack,
+browser interop and live-call proof stay out; see
+`coverage.md`.
+- `fixtures/voip11aw.json` - appended cases computed by
+  `oracle/seal_11aw.py` from `oracle/models_11aw.py`.
+- `oracle/turn_server_11aw.py` - independent minimal
+  TURN/STUN server (test oracle only).
+- `checks/run_11aw.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11av and 11aw.

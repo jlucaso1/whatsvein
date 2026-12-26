@@ -1444,3 +1444,30 @@ explicit nonce.
   shape an external peer accepts; the empty initial
   shape (`00`) changes hello lengths and Finished bytes.
   Check ids, kinds and counts are unchanged.
+
+## Slice 11aw
+
+16 checks appended (P11-4056..P11-4071); parcel 11 total
+4071. Live TURN/STUN relay against an independent server.
+
+| Area | Coverage |
+|---|---|
+| STUN | C: Binding against the live server, XOR-MAPPED-ADDRESS, bad FINGERPRINT rejected. |
+| Allocate | C: 401 long-term challenge, wrong password refused, 438 stale-nonce retry, server lifetime cap, bad MESSAGE-INTEGRITY rejected. |
+| Relay | C: CreatePermission, Send/Data indication echo, ChannelBind and ChannelData echo, 4000-byte payload both ways, bad channel number refused locally. |
+| Consent/expiry | C: peer data before permission dropped by the server, Refresh, Refresh(0) delete then 437, one-second grant expiring then Refresh 437. |
+
+## Out, declared
+
+SCTP against an external stack, browser/rtc-dtls interop,
+PCM sample-exactness, Opus foreign codec and live-call
+proof. The TURN server is a test oracle only
+(`oracle/turn_server_11aw.py`, Python stdlib, RFC-derived),
+never a repo dependency; the sealed runner fails if it
+cannot start rather than skipping.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11aw.py` from
+  `oracle/models_11aw.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -398,3 +398,12 @@ Browser/rtc-dtls and live relay stay out.
   client/server handshake and app-data exchange.
 - `parcel11_11av_tests.blood` - split/fragmented flights,
   external shapes, RFC 5769 STUN vectors, CRC-32c.
+VoIP transport, slice 11aw: live TURN/STUN client over
+connected UDP against an independent server: Binding,
+Allocate 401/438 challenge flow, permission and channel
+relay both ways, refresh, delete and expiry, integrity
+and fingerprint verified on responses. SCTP external
+stack and live-call proof stay out.
+- `turn_live.blood` - live TURN/STUN session driver.
+- `parcel11_11aw_tests.blood` - constants, transaction
+  ids, outcome defaults, error-code parse.

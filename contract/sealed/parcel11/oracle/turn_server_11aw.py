@@ -173,9 +173,21 @@ class TurnOracleServer:
             "peer_echoes": 0,
             "challenges": 0,
         }
+        self._connected: dict[int, tuple] = {}
+        self.error = ""
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, daemon=True)
+
+    def _send(self, sock, data, addr):
+        # Connected send: one client and one peer per
+        # server, so connecting each socket to its sole
+        # correspondent is exact, and it also works where
+        # unconnected sendto is unavailable.
+        if self._connected.get(id(sock)) != addr:
+            sock.connect(addr)
+            self._connected[id(sock)] = addr
+        sock.send(data)
 
     def start(self):
         self._thread.start()
@@ -273,11 +285,11 @@ class TurnOracleServer:
             reply = reply[:-8] + _attr(
                 ATTR_FINGERPRINT,
                 struct.pack(">I", crc & 0xFFFFFFFF))
-        self.sock.sendto(reply, addr)
+        self._send(self.sock, reply, addr)
         if self.mode == "early":
             # Peer data before any permission: the relay
             # must drop it, never forward to the client.
-            self.peer.sendto(b"early-peer-data", relayed)
+            self._send(self.peer, b"early-peer-data", relayed)
             ready, _, _ = select.select(
                 [self.relay], [], [], 0.5)
             if ready:
@@ -345,7 +357,7 @@ class TurnOracleServer:
         if peer[0] not in self.permissions:
             self.stats["dropped_no_permission"] += 1
             return
-        self.relay.sendto(attrs[ATTR_DATA][0], peer)
+        self._send(self.relay, attrs[ATTR_DATA][0], peer)
         self.stats["relayed_indications"] += 1
 
     def _on_client(self, packet, addr):
@@ -356,8 +368,8 @@ class TurnOracleServer:
                     ">H", packet[2:4])[0]
                 if self._live_allocation() \
                         and number in self.channels:
-                    self.relay.sendto(
-                        packet[4:4 + length],
+                    self._send(
+                        self.relay, packet[4:4 + length],
                         self.channels[number])
                     self.stats["relayed_channel"] += 1
                 return
@@ -385,7 +397,7 @@ class TurnOracleServer:
         elif kind == SEND_IND:
             self._on_send_indication(tx, attrs, addr)
         if reply is not None:
-            self.sock.sendto(reply, addr)
+            self._send(self.sock, reply, addr)
 
     def _on_relay(self, packet, addr):
         if not self._live_allocation() or self.client is None:
@@ -396,11 +408,11 @@ class TurnOracleServer:
                 framed = struct.pack(
                     ">HH", number, len(packet)) + packet \
                     + b"\x00" * pad
-                self.sock.sendto(framed, self.client)
+                self._send(self.sock, framed, self.client)
                 return
         if addr[0] in self.permissions:
             tx = bytes(range(12))
-            self.sock.sendto(_encode(DATA_IND, tx, [
+            self._send(self.sock, _encode(DATA_IND, tx, [
                 _attr(ATTR_XOR_PEER, _xor_addr(*addr)),
                 _attr(ATTR_DATA, packet),
             ], integrity=False), self.client)
@@ -418,10 +430,14 @@ class TurnOracleServer:
                     packet, addr = sock.recvfrom(8192)
                 except OSError:
                     continue
-                if sock is self.sock:
-                    self._on_client(packet, addr)
-                elif sock is self.peer:
-                    self.stats["peer_echoes"] += 1
-                    self.peer.sendto(packet, addr)
-                else:
-                    self._on_relay(packet, addr)
+                try:
+                    if sock is self.sock:
+                        self._on_client(packet, addr)
+                    elif sock is self.peer:
+                        self.stats["peer_echoes"] += 1
+                        self._send(self.peer, packet, addr)
+                    else:
+                        self._on_relay(packet, addr)
+                except Exception as exc:
+                    self.error = f"{type(exc).__name__}: {exc}"
+                    return
