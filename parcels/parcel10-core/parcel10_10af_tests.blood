@@ -1,0 +1,547 @@
+namespace parcel10_core
+
+priv fn p10af_fill32(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..32 {
+        out[i] = byte
+    }
+    out
+}
+
+priv fn p10af_fill64(byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..64 {
+        out[i] = byte
+    }
+    out
+}
+
+priv fn p10af_kp(byte: u8) -> DeviceKeyPair {
+    DeviceKeyPair {
+        public_key: p10af_fill32(byte + 100),
+        private_key: p10af_fill32(byte),
+    }
+}
+
+priv fn p10af_device() -> Device {
+    device_new_at(1700000000000, 4242, p10af_kp(1),
+        p10af_kp(2), p10af_kp(3), p10af_fill64(9),
+        p10af_fill32(7))
+}
+
+priv fn p10af_jid(text: str) -> Jid {
+    try {
+        parse_jid(text)?
+    } catch {
+        _ => empty_jid(Server.Pn)
+    }
+}
+
+priv fn p10af_full() -> Device {
+    let device = p10af_device()
+    device.pn = Option.Some(p10af_jid(
+        "5511999999999:4@s.whatsapp.net"))
+    device.lid = Option.Some(p10af_jid("123456:4@lid"))
+    device.push_name = "push"
+    device.account = Option.Some(
+        adv_signed_device_identity_encode(
+            AdvSignedDeviceIdentity {
+                details: Option.Some([1, 2]),
+                account_signature_key:
+                    Option.Some([3]),
+                account_signature: Option.Some([4]),
+                device_signature: Option.Some([5]),
+            }))
+    device.edge_routing_info = Option.Some([8, 8])
+    device.props_hash = Option.Some("hash")
+    device.next_pre_key_id = 41
+    device.first_unupload_pre_key_id = 40
+    device.server_has_prekeys = true
+    device.nct_salt = Option.Some([6, 6, 6])
+    device.status_privacy = Option.Some([8, 1, 16, 7])
+    device.server_cert_chain = Option.Some(
+        CachedServerCertChain {
+            intermediate: CachedNoiseCert {
+                key: p10af_fill32(11),
+                not_before: 100,
+                not_after: 200,
+            },
+            leaf: CachedNoiseCert {
+                key: p10af_fill32(12),
+                not_before: 0,
+                not_after: 300,
+            },
+            signature_verified: true,
+        })
+    device.login_counter = 5
+    device.lid_migrated = true
+    device.read_receipts_disabled = true
+    device.server_client_expiration = Option.Some(
+        ServerClientExpiration {
+            expires_at: 1893456000,
+            version: app_version(2, 3000, 1054751086),
+        })
+    device.mobile_session =
+        Option.Some("{\"schema_version\":1}")
+    device.app_version_last_fetched_ms = 123456789
+    device
+}
+
+priv fn p10af_raw(path: str, sql: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(sql.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn p10af_count(path: str, sql: str) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(sql.clone(), [])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    sqlite_int_cell(rows.cell(0, 0)) ?? -1
+}
+
+test "sqlite device provision fresh row and exists" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert !sqlite_device_exists(
+            config.clone(), 1)?
+        assert sqlite_load_device(config.clone())?
+            .is_none()
+        assert sqlite_provision_device(
+            config.clone(), p10af_full())? == 1
+        assert sqlite_device_exists(config.clone(), 1)?
+        let loaded = sqlite_load_device(config.clone())?
+        assert loaded.is_some()
+        let device = loaded.get()?
+        // Fresh layout blanks identity state.
+        assert device.pn.is_none()
+        assert device.lid.is_none()
+        assert device.account.is_none()
+        assert device.edge_routing_info.is_none()
+        assert device.props_hash.is_none()
+        assert device.nct_salt.is_none()
+        assert device.status_privacy.is_none()
+        assert device.server_cert_chain.is_none()
+        assert device.server_client_expiration.is_none()
+        assert device.login_counter == 0
+        assert !device.lid_migrated
+        assert !device.read_receipts_disabled
+        // Carried material.
+        assert device.registration_id == 4242
+        assert device.noise_key.private_key
+            == p10af_fill32(1)
+        assert device.noise_key.public_key
+            == p10af_fill32(101)
+        assert device.signed_pre_key_id == 1
+        assert device.signed_pre_key_signature
+            == p10af_fill64(9)
+        assert device.adv_secret_key == p10af_fill32(7)
+        assert device.push_name == "push"
+        assert device.next_pre_key_id == 41
+        assert device.first_unupload_pre_key_id == 40
+        assert device.server_has_prekeys
+        assert device.last_signed_pre_key_rotation_ms
+            == 1700000000000
+        assert device.mobile_session
+            == Option.Some("{\"schema_version\":1}")
+        assert device.client_profile == "web"
+        assert !device.nct_salt_sync_seen
+        // Provision again is an insert error.
+        let refused = try {
+            let _ = sqlite_provision_device(
+                config.clone(), p10af_device())?
+            ""
+        } catch {
+            e => StoreError.code(e)
+        }
+        assert refused == "Database"
+    }
+}
+
+test "sqlite device create allocate list remove ids" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let first = sqlite_create_device(
+            config.clone(), p10af_device())?
+        let second = sqlite_create_device(
+            config.clone(), p10af_device())?
+        assert second == first + 1
+        let linked_config =
+            sqlite_config_default(path.clone())
+        linked_config.device_id = second
+        sqlite_save_device(
+            linked_config, p10af_full())?
+        let listed = sqlite_list_devices(config.clone())?
+        assert listed.len() == 2
+        assert listed[0].id == first
+        assert !listed[0].linked
+        assert listed[0].pn.is_none()
+        assert listed[1].id == second
+        assert listed[1].linked
+        assert listed[1].push_name == "push"
+        assert listed[1].lid.is_some()
+        sqlite_remove_device(config.clone(), second)?
+        assert !sqlite_device_exists(
+            config.clone(), second)?
+        let third = sqlite_create_device(
+            config.clone(), p10af_device())?
+        assert third > second
+        let missing = try {
+            sqlite_remove_device(config.clone(), second)?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert missing.contains("not found")
+    }
+}
+
+test "sqlite device save load full roundtrip" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_save_device(config.clone(), p10af_full())?
+        let device = sqlite_load_device(
+            config.clone())?.get()?
+        assert device_summary(device.clone())
+            == device_summary(p10af_full())
+        assert device.pn.clone().get()?.render()
+            == "5511999999999:4@s.whatsapp.net"
+        assert device.lid.clone().get()?.render()
+            == "123456:4@lid"
+        assert device.account == p10af_full().account
+        assert device.status_privacy
+            == Option.Some([8, 1, 16, 7])
+        let chain = device.server_cert_chain
+            .clone().get()?
+        assert chain.signature_verified
+        assert chain.intermediate.key == p10af_fill32(11)
+        assert chain.intermediate.not_before == 100
+        assert chain.leaf.not_before == 0
+        assert chain.leaf.not_after == 300
+        let expiration = device.server_client_expiration
+            .clone().get()?
+        assert expiration.expires_at == 1893456000
+        assert expiration.version.tertiary
+            == 1054751086
+        assert device.login_counter == 5
+        assert device.lid_migrated
+        assert device.read_receipts_disabled
+        // Upsert replaces in place.
+        let renamed = p10af_full()
+        renamed.push_name = "renamed"
+        renamed.pn = Option.None
+        sqlite_save_device(config.clone(), renamed)?
+        let reloaded = sqlite_load_device(
+            config.clone())?.get()?
+        assert reloaded.push_name == "renamed"
+        assert reloaded.pn.is_none()
+        assert sqlite_list_devices(config.clone())?
+            .len() == 1
+        // Invalid binding refuses before writing.
+        let bad = p10af_full()
+        bad.mobile_session = Option.Some("not json")
+        let refused = try {
+            sqlite_save_device(config.clone(), bad)?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert refused.contains(
+            "invalid persisted mobile session binding")
+    }
+}
+
+test "sqlite device load degradations and validation" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_save_device(config.clone(), p10af_full())?
+        p10af_raw(path.clone(),
+            "UPDATE device SET pn = 'junk', lid = '', status_privacy = X'10', server_cert_chain = X'FF', server_client_expiration = 'junk', app_version_tertiary = -5")?
+        let device = sqlite_load_device(
+            config.clone())?.get()?
+        assert device.pn.is_none()
+        assert device.lid.is_none()
+        assert device.status_privacy.is_none()
+        assert device.server_cert_chain.is_none()
+        assert device.server_client_expiration.is_none()
+        assert device.app_version_tertiary == 0
+        // Status without a mode degrades too.
+        p10af_raw(path.clone(),
+            "UPDATE device SET status_privacy = X'120161'")?
+        assert sqlite_load_device(config.clone())?
+            .get()?.status_privacy.is_none()
+        // Account garbage is a serialization error.
+        p10af_raw(path.clone(),
+            "UPDATE device SET account = X'FF'")?
+        let account_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.code(e)
+        }
+        assert account_error == "Serialization"
+        p10af_raw(path.clone(),
+            "UPDATE device SET account = NULL, noise_key = X'0102'")?
+        let key_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert key_error.contains(
+            "Invalid KeyPair length: 2")
+        sqlite_save_device(config.clone(), p10af_full())?
+        p10af_raw(path.clone(),
+            "UPDATE device SET signed_pre_key_signature = X'01'")?
+        let sig_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert sig_error.contains(
+            "Invalid signed_pre_key_signature length")
+        sqlite_save_device(config.clone(), p10af_full())?
+        p10af_raw(path.clone(),
+            "UPDATE device SET adv_secret_key = X'01'")?
+        let adv_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert adv_error.contains(
+            "Invalid adv_secret_key length")
+    }
+}
+
+test "sqlite device guarded mobile binding" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_save_device(config.clone(), p10af_full())?
+        p10af_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = 'text'")?
+        let text_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert text_error.contains(
+            "oversized mobile session binding")
+        p10af_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = zeroblob(1048577)")?
+        let big_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert big_error.contains(
+            "oversized mobile session binding")
+        p10af_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = X'7B7D'")?
+        assert sqlite_load_device(config.clone())?
+            .get()?.mobile_session == Option.Some("{}")
+        p10af_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = X'5B5D'")?
+        let json_error = try {
+            let _ = sqlite_load_device(config.clone())?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert json_error.contains(
+            "invalid persisted mobile session binding")
+        p10af_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = NULL")?
+        assert sqlite_load_device(config.clone())?
+            .get()?.mobile_session.is_none()
+    }
+}
+
+test "sqlite device reset and remove purge scoped" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let first = sqlite_create_device(
+            config.clone(), p10af_device())?
+        let second = sqlite_create_device(
+            config.clone(), p10af_device())?
+        sqlite_ensure_chat_label_entries(config.clone())?
+        for id in [first, second] {
+            p10af_raw(path.clone(),
+                "INSERT INTO identities (address, key, device_id) VALUES ('a', X'01', ${id})")?
+            p10af_raw(path.clone(),
+                "INSERT INTO sessions (address, record, device_id) VALUES ('a', X'01', ${id})")?
+            p10af_raw(path.clone(),
+                "INSERT INTO app_state_keys (key_id, key_data, device_id) VALUES (X'01', X'02', ${id})")?
+            p10af_raw(path.clone(),
+                "INSERT INTO chat_label_entries (device_id, label_id, chat_jid, name) VALUES (${id}, 'l', '', 'n')")?
+        }
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m1", [1], 100)?
+        let pending_config =
+            sqlite_config_default(path.clone())
+        pending_config.device_id = second
+        sqlite_store_pending_inbound(
+            pending_config, "chat@g.us", "200@lid",
+            "m1", [1], 100)?
+        let reset = sqlite_reset_device(
+            config.clone(), first, p10af_full())?
+        assert reset == first
+        for table in ["identities", "sessions",
+                      "app_state_keys",
+                      "chat_label_entries",
+                      "pending_inbound_messages"] {
+            assert p10af_count(path.clone(),
+                "SELECT COUNT(*) FROM ${table} WHERE device_id = ${first}")? == 0
+            assert p10af_count(path.clone(),
+                "SELECT COUNT(*) FROM ${table} WHERE device_id = ${second}")? == 1
+        }
+        let first_config =
+            sqlite_config_default(path.clone())
+        first_config.device_id = first
+        let device = sqlite_load_device(first_config)?
+            .get()?
+        assert device.pn.is_none()
+        assert device.push_name == "push"
+        let missing = try {
+            let _ = sqlite_reset_device(
+                config.clone(), 999, p10af_device())?
+            ""
+        } catch {
+            e => StoreError.code(e)
+        }
+        assert missing == "DeviceNotFound"
+        sqlite_remove_device(config.clone(), second)?
+        assert p10af_count(path.clone(),
+            "SELECT COUNT(*) FROM identities WHERE device_id = ${second}")? == 0
+        assert sqlite_device_exists(config.clone(), first)?
+    }
+}
+
+test "sqlite device codecs exact shapes" {
+    let chain = CachedServerCertChain {
+        intermediate: CachedNoiseCert {
+            key: p10af_fill32(11),
+            not_before: 100,
+            not_after: 200,
+        },
+        leaf: CachedNoiseCert {
+            key: p10af_fill32(12),
+            not_before: 0,
+            not_after: 300,
+        },
+        signature_verified: false,
+    }
+    let encoded = sqlite_encode_server_cert_chain(
+        chain.clone())
+    // Leaf not_before is a proto3 default: omitted.
+    let decoded = sqlite_decode_server_cert_chain(
+        encoded.clone())?
+    assert !decoded.signature_verified
+    assert decoded.intermediate.not_before == 100
+    assert decoded.leaf.not_before == 0
+    assert sqlite_encode_server_cert_chain(decoded)
+        == encoded
+    let verified = chain.clone()
+    verified.signature_verified = true
+    assert sqlite_decode_server_cert_chain(
+        sqlite_encode_server_cert_chain(verified))?
+        .signature_verified
+    let missing_leaf = try {
+        let _ = sqlite_decode_server_cert_chain(
+            proto_encode_bytes_field(1,
+                sqlite_noise_cert_encode(
+                    chain.intermediate.clone())))?
+        ""
+    } catch {
+        e => store_error_detail(e)
+    }
+    assert missing_leaf.contains(
+        "server_cert_chain.leaf missing")
+    let expiration = ServerClientExpiration {
+        expires_at: 1893456000,
+        version: app_version(2, 3000, 1054751086),
+    }
+    assert sqlite_encode_client_expiration(expiration)
+        == "{\"expires_at\":1893456000,\"version\":[2,3000,1054751086]}"
+    let roundtrip = sqlite_decode_client_expiration(
+        sqlite_encode_client_expiration(expiration))
+    assert roundtrip.is_some()
+    assert roundtrip.get()?.expires_at == 1893456000
+    assert sqlite_decode_client_expiration(
+        "{\"expires_at\":1}").is_none()
+    assert sqlite_decode_client_expiration(
+        "{\"expires_at\":1,\"version\":[1,2]}")
+        .is_none()
+    assert sqlite_decode_client_expiration(
+        "{\"expires_at\":1.5,\"version\":[1,2,3]}")
+        .is_none()
+    assert sqlite_status_privacy_admitted([8, 1])
+    assert !sqlite_status_privacy_admitted([])
+    assert !sqlite_status_privacy_admitted([16, 1])
+    assert sqlite_account_scoped_tables().len() == 21
+    assert sqlite_account_scoped_tables()[0]
+        == "app_state_keys"
+    assert sqlite_account_scoped_tables()[20]
+        == "wasa_active_roots"
+}
+
+test "sqlite device integer wrap columns" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10af")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let device = p10af_device()
+        device.registration_id = 3000000000
+        device.app_version_tertiary = 4000000000
+        sqlite_save_device(config.clone(), device)?
+        let loaded = sqlite_load_device(
+            config.clone())?.get()?
+        assert loaded.registration_id == 3000000000
+        assert loaded.app_version_tertiary
+            == 4000000000
+        assert p10af_count(path.clone(),
+            "SELECT registration_id FROM device WHERE id = 1")?
+            == -1294967296
+    }
+}

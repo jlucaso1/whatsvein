@@ -1,0 +1,754 @@
+namespace parcel10_core
+
+// Device row provisioning and serialization in SQLite
+// (slice 10af), over the migrated device table. The fresh
+// device is an explicit input: entropy and key generation
+// stay host-side, like earlier slices. Leases, retry and
+// commit-barrier machinery stay out, declared in the log.
+
+// Insert-only device write, oracle DeviceWrite<false>
+// column order. A NULL id allocates through AUTOINCREMENT.
+pub const SQLITE_DEVICE_INSERT_SQL: str =
+    "INSERT INTO device (id, lid, pn, registration_id, noise_key, identity_key, signed_pre_key, signed_pre_key_id, signed_pre_key_signature, adv_secret_key, account, push_name, app_version_primary, app_version_secondary, app_version_tertiary, app_version_last_fetched_ms, edge_routing_info, props_hash, next_pre_key_id, first_unupload_pre_key_id, server_has_prekeys, nct_salt, mobile_session_binding, status_privacy, server_cert_chain, login_counter, lid_migrated, last_signed_pre_key_rotation_ms, read_receipts_disabled, server_client_expiration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+
+// Upsert device write, oracle DeviceWrite<true>: every
+// column replaces on id conflict.
+pub const SQLITE_DEVICE_UPSERT_SQL: str =
+    "INSERT INTO device (id, lid, pn, registration_id, noise_key, identity_key, signed_pre_key, signed_pre_key_id, signed_pre_key_signature, adv_secret_key, account, push_name, app_version_primary, app_version_secondary, app_version_tertiary, app_version_last_fetched_ms, edge_routing_info, props_hash, next_pre_key_id, first_unupload_pre_key_id, server_has_prekeys, nct_salt, mobile_session_binding, status_privacy, server_cert_chain, login_counter, lid_migrated, last_signed_pre_key_rotation_ms, read_receipts_disabled, server_client_expiration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET lid = excluded.lid, pn = excluded.pn, registration_id = excluded.registration_id, noise_key = excluded.noise_key, identity_key = excluded.identity_key, signed_pre_key = excluded.signed_pre_key, signed_pre_key_id = excluded.signed_pre_key_id, signed_pre_key_signature = excluded.signed_pre_key_signature, adv_secret_key = excluded.adv_secret_key, account = excluded.account, push_name = excluded.push_name, app_version_primary = excluded.app_version_primary, app_version_secondary = excluded.app_version_secondary, app_version_tertiary = excluded.app_version_tertiary, app_version_last_fetched_ms = excluded.app_version_last_fetched_ms, edge_routing_info = excluded.edge_routing_info, props_hash = excluded.props_hash, next_pre_key_id = excluded.next_pre_key_id, first_unupload_pre_key_id = excluded.first_unupload_pre_key_id, server_has_prekeys = excluded.server_has_prekeys, nct_salt = excluded.nct_salt, mobile_session_binding = excluded.mobile_session_binding, status_privacy = excluded.status_privacy, server_cert_chain = excluded.server_cert_chain, login_counter = excluded.login_counter, lid_migrated = excluded.lid_migrated, last_signed_pre_key_rotation_ms = excluded.last_signed_pre_key_rotation_ms, read_receipts_disabled = excluded.read_receipts_disabled, server_client_expiration = excluded.server_client_expiration"
+
+// Load projection, oracle LoadDevice column order with
+// the guarded mobile binding: a non-BLOB or over-bound
+// binding reads as the integer sentinel, never the bytes.
+pub const SQLITE_DEVICE_LOAD_SQL: str =
+    "SELECT id, lid, pn, registration_id, noise_key, identity_key, signed_pre_key, signed_pre_key_id, signed_pre_key_signature, adv_secret_key, account, push_name, app_version_primary, app_version_secondary, app_version_tertiary, app_version_last_fetched_ms, edge_routing_info, props_hash, next_pre_key_id, nct_salt, server_has_prekeys, server_cert_chain, login_counter, first_unupload_pre_key_id, lid_migrated, last_signed_pre_key_rotation_ms, read_receipts_disabled, server_client_expiration, status_privacy, CASE WHEN mobile_session_binding IS NULL THEN NULL WHEN typeof(mobile_session_binding) = 'blob' THEN CASE WHEN length(mobile_session_binding) <= ? THEN mobile_session_binding ELSE 0 END ELSE 0 END AS mobile_session_binding FROM device WHERE id = ? LIMIT 1"
+
+pub const SQLITE_DEVICE_LIST_SQL: str =
+    "SELECT id, pn, lid, push_name FROM device ORDER BY id ASC"
+
+pub const SQLITE_MAX_BINDING_BYTES: i64 = 1048576
+
+// Every table carrying a per-account device_id, oracle
+// teardown list. The device row itself is absent:
+// teardown deletes it separately.
+pub fn sqlite_account_scoped_tables() -> Vec<str> {
+    [
+        "app_state_keys",
+        "app_state_mutation_macs",
+        "app_state_versions",
+        "base_keys",
+        "device_registry",
+        "group_metadata",
+        "identities",
+        "kyber_prekeys",
+        "kyber_state",
+        "lid_pn_mapping",
+        "link_preview_settings",
+        "msg_secrets",
+        "pending_inbound_messages",
+        "prekeys",
+        "sender_key_devices",
+        "sender_keys",
+        "sent_messages",
+        "sessions",
+        "signed_prekeys",
+        "tc_tokens",
+        "wasa_active_roots",
+    ]
+}
+
+// One account in the database, as list reports it.
+// Linked mirrors device_is_registered: a parseable pn.
+pub struct StoredDeviceSummary {
+    pub id: i64,
+    pub pn: Option<Jid>,
+    pub lid: Option<Jid>,
+    pub push_name: str,
+    pub linked: bool,
+}
+
+priv fn sqlite_device_text_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        out.push(text.byte(i))
+    }
+    out
+}
+
+priv fn sqlite_device_array32(
+    bytes: Vec<u8>) -> [u8; 32] {
+    let out: [u8; 32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..32 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+priv fn sqlite_device_array64(
+    bytes: Vec<u8>) -> [u8; 64] {
+    let out: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..64 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+// Oracle `as i32` on a u32 column: wraps past 2^31.
+priv fn sqlite_device_i32(value: u32) -> i64 {
+    let wide = value.to_i64()
+    if wide > 2147483647 {
+        wide - 4294967296
+    } else {
+        wide
+    }
+}
+
+// Oracle `as u32` on an i32 column: wraps below zero.
+priv fn sqlite_device_u32(value: i64) -> u32 {
+    value.to_u64().to_u32()
+}
+
+priv fn sqlite_device_opt_blob_param(
+    value: Option<Vec<u8>>) -> bsqlite.OwnedVal {
+    match value {
+        Option.Some(bytes) =>
+            bsqlite.OwnedVal.blob(bytes.clone()),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn sqlite_device_bool_param(
+    value: bool) -> bsqlite.OwnedVal {
+    bsqlite.OwnedVal.Int(if value { 1 } else { 0 })
+}
+
+// --- row layout ---
+
+priv struct SqliteDeviceRow {
+    id: Option<i64>,
+    lid: str,
+    pn: str,
+    registration_id: i64,
+    noise_key: Vec<u8>,
+    identity_key: Vec<u8>,
+    signed_pre_key: Vec<u8>,
+    signed_pre_key_id: i64,
+    signed_pre_key_signature: Vec<u8>,
+    adv_secret_key: Vec<u8>,
+    account: Option<Vec<u8>>,
+    push_name: str,
+    app_version_primary: i64,
+    app_version_secondary: i64,
+    app_version_tertiary: i64,
+    app_version_last_fetched_ms: i64,
+    edge_routing_info: Option<Vec<u8>>,
+    props_hash: Option<str>,
+    next_pre_key_id: i64,
+    first_unupload_pre_key_id: i64,
+    server_has_prekeys: bool,
+    nct_salt: Option<Vec<u8>>,
+    mobile_session_binding: Option<Vec<u8>>,
+    status_privacy: Option<Vec<u8>>,
+    server_cert_chain: Option<Vec<u8>>,
+    login_counter: i64,
+    lid_migrated: bool,
+    last_signed_pre_key_rotation_ms: i64,
+    read_receipts_disabled: bool,
+    server_client_expiration: Option<str>,
+}
+
+priv fn sqlite_device_binding_bytes(
+    device: Device) -> Option<Vec<u8>> {
+    match device.mobile_session {
+        Option.Some(text) => Option.Some(
+            sqlite_device_text_bytes(text)),
+        Option.None => Option.None,
+    }
+}
+
+// Fresh account layout: identity columns blank or null,
+// counters zeroed, key material and version carried.
+priv fn sqlite_device_fresh_row(
+    id: Option<i64>, device: Device)
+    -> SqliteDeviceRow {
+    let signature: Vec<u8> = []
+    for i in 0..64 {
+        signature.push(
+            device.signed_pre_key_signature[i])
+    }
+    let adv: Vec<u8> = []
+    for i in 0..32 {
+        adv.push(device.adv_secret_key[i])
+    }
+    SqliteDeviceRow {
+        id,
+        lid: "",
+        pn: "",
+        registration_id: sqlite_device_i32(
+            device.registration_id),
+        noise_key: key_pair_serde_bytes(
+            device.noise_key.clone()),
+        identity_key: key_pair_serde_bytes(
+            device.identity_key.clone()),
+        signed_pre_key: key_pair_serde_bytes(
+            device.signed_pre_key.clone()),
+        signed_pre_key_id: sqlite_device_i32(
+            device.signed_pre_key_id),
+        signed_pre_key_signature: signature,
+        adv_secret_key: adv,
+        account: Option.None,
+        push_name: device.push_name.clone(),
+        app_version_primary: sqlite_device_i32(
+            device.app_version_primary),
+        app_version_secondary: sqlite_device_i32(
+            device.app_version_secondary),
+        app_version_tertiary:
+            device.app_version_tertiary.to_i64(),
+        app_version_last_fetched_ms:
+            device.app_version_last_fetched_ms,
+        edge_routing_info: Option.None,
+        props_hash: Option.None,
+        next_pre_key_id: sqlite_device_i32(
+            device.next_pre_key_id),
+        first_unupload_pre_key_id: sqlite_device_i32(
+            device.first_unupload_pre_key_id),
+        server_has_prekeys: device.server_has_prekeys,
+        nct_salt: Option.None,
+        mobile_session_binding:
+            sqlite_device_binding_bytes(device.clone()),
+        status_privacy: Option.None,
+        server_cert_chain: Option.None,
+        login_counter: 0,
+        lid_migrated: false,
+        last_signed_pre_key_rotation_ms:
+            device.last_signed_pre_key_rotation_ms,
+        read_receipts_disabled: false,
+        server_client_expiration: Option.None,
+    }
+}
+
+// Full save layout: every column from the device.
+priv fn sqlite_device_full_row(
+    id: i64, device: Device) -> SqliteDeviceRow {
+    let row = sqlite_device_fresh_row(
+        Option.Some(id), device.clone())
+    row.lid = match device.lid {
+        Option.Some(jid) => jid.render(),
+        Option.None => "",
+    }
+    row.pn = match device.pn {
+        Option.Some(jid) => jid.render(),
+        Option.None => "",
+    }
+    row.account = device.account.clone()
+    row.edge_routing_info =
+        device.edge_routing_info.clone()
+    row.props_hash = device.props_hash.clone()
+    row.nct_salt = device.nct_salt.clone()
+    row.status_privacy = device.status_privacy.clone()
+    row.server_cert_chain = match device
+        .server_cert_chain {
+        Option.Some(chain) => Option.Some(
+            sqlite_encode_server_cert_chain(
+                chain.clone())),
+        Option.None => Option.None,
+    }
+    row.login_counter = device.login_counter.to_i64()
+    row.lid_migrated = device.lid_migrated
+    row.read_receipts_disabled =
+        device.read_receipts_disabled
+    row.server_client_expiration = match device
+        .server_client_expiration {
+        Option.Some(expiration) => Option.Some(
+            sqlite_encode_client_expiration(
+                expiration.clone())),
+        Option.None => Option.None,
+    }
+    row
+}
+
+priv fn sqlite_device_row_params(
+    row: SqliteDeviceRow) -> Vec<bsqlite.OwnedVal> {
+    [
+        sqlite_opt_int_param(row.id),
+        bsqlite.OwnedVal.text(row.lid.clone()),
+        bsqlite.OwnedVal.text(row.pn.clone()),
+        bsqlite.OwnedVal.Int(row.registration_id),
+        bsqlite.OwnedVal.blob(row.noise_key.clone()),
+        bsqlite.OwnedVal.blob(row.identity_key.clone()),
+        bsqlite.OwnedVal.blob(row.signed_pre_key.clone()),
+        bsqlite.OwnedVal.Int(row.signed_pre_key_id),
+        bsqlite.OwnedVal.blob(
+            row.signed_pre_key_signature.clone()),
+        bsqlite.OwnedVal.blob(row.adv_secret_key.clone()),
+        sqlite_device_opt_blob_param(row.account.clone()),
+        bsqlite.OwnedVal.text(row.push_name.clone()),
+        bsqlite.OwnedVal.Int(row.app_version_primary),
+        bsqlite.OwnedVal.Int(row.app_version_secondary),
+        bsqlite.OwnedVal.Int(row.app_version_tertiary),
+        bsqlite.OwnedVal.Int(
+            row.app_version_last_fetched_ms),
+        sqlite_device_opt_blob_param(
+            row.edge_routing_info.clone()),
+        sqlite_opt_text_param(row.props_hash.clone()),
+        bsqlite.OwnedVal.Int(row.next_pre_key_id),
+        bsqlite.OwnedVal.Int(
+            row.first_unupload_pre_key_id),
+        sqlite_device_bool_param(row.server_has_prekeys),
+        sqlite_device_opt_blob_param(row.nct_salt.clone()),
+        sqlite_device_opt_blob_param(
+            row.mobile_session_binding.clone()),
+        sqlite_device_opt_blob_param(
+            row.status_privacy.clone()),
+        sqlite_device_opt_blob_param(
+            row.server_cert_chain.clone()),
+        bsqlite.OwnedVal.Int(row.login_counter),
+        sqlite_device_bool_param(row.lid_migrated),
+        bsqlite.OwnedVal.Int(
+            row.last_signed_pre_key_rotation_ms),
+        sqlite_device_bool_param(
+            row.read_receipts_disabled),
+        sqlite_opt_text_param(
+            row.server_client_expiration.clone()),
+    ]
+}
+
+priv fn sqlite_device_insert_db(
+    mut db: bsqlite.Database, row: SqliteDeviceRow)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec_params(
+            SQLITE_DEVICE_INSERT_SQL.clone(),
+            sqlite_device_row_params(row))?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn sqlite_device_begin_immediate(
+    mut db: bsqlite.Database)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// Commit an outcome, or roll back and re-fail its error.
+priv fn sqlite_device_settle(
+    mut db: bsqlite.Database,
+    outcome: Result<i64, StoreError>) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    match outcome {
+        Result.Ok(value) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            value
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}
+
+// Provision exactly the configured id with a fresh row.
+// An existing row is an insert error, not a reset.
+pub fn sqlite_provision_device(
+    config: SqliteConfig, device: Device) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_device_insert_db(mut db,
+        sqlite_device_fresh_row(
+            Option.Some(config.device_id),
+            device.clone()))?
+    config.device_id
+}
+
+// Allocate and provision a fresh account atomically;
+// SQLite allocates the id in the insert transaction, so
+// removed ids are not reissued.
+pub fn sqlite_create_device(
+    config: SqliteConfig, device: Device) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_device_begin_immediate(mut db)?
+    let outcome: Result<i64, StoreError> = try {
+        sqlite_device_insert_db(mut db,
+            sqlite_device_fresh_row(
+                Option.None, device.clone()))?
+        let rows = try {
+            db.query_params(
+                "SELECT last_insert_rowid()", [])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        Result.Ok(
+            sqlite_int_cell(rows.cell(0, 0)) ?? 0)
+    } catch {
+        e => Result.Err(e)
+    }
+    sqlite_device_settle(mut db, outcome)?
+}
+
+// Whether the device row exists; provisions nothing.
+pub fn sqlite_device_exists(
+    config: SqliteConfig, device_id: i64) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT COUNT(*) FROM device WHERE id = ?",
+            [bsqlite.OwnedVal.Int(device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    (sqlite_int_cell(rows.cell(0, 0)) ?? 0) > 0
+}
+
+priv fn sqlite_device_parse_jid(
+    text: str) -> Option<Jid> {
+    if text.is_empty() {
+        return Option.None
+    }
+    try {
+        Option.Some(parse_jid(text)?)
+    } catch {
+        _ => Option.None
+    }
+}
+
+// All accounts in the database, ordered by id.
+pub fn sqlite_list_devices(
+    config: SqliteConfig) -> Vec<StoredDeviceSummary>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(SQLITE_DEVICE_LIST_SQL.clone(),
+            [])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<StoredDeviceSummary> = []
+    for i in 0..rows.rows.len() {
+        let pn = sqlite_device_parse_jid(
+            sqlite_opt_text_cell(rows.cell(i, 1)) ?? "")
+        out.push(StoredDeviceSummary {
+            id: sqlite_int_cell(rows.cell(i, 0)) ?? 0,
+            pn: pn.clone(),
+            lid: sqlite_device_parse_jid(
+                sqlite_opt_text_cell(rows.cell(i, 2))
+                    ?? ""),
+            push_name: sqlite_opt_text_cell(
+                rows.cell(i, 3)) ?? "",
+            linked: pn.is_some(),
+        })
+    }
+    out
+}
+
+// Save the full device row as an upsert at the
+// configured id, creating the row when absent.
+pub fn sqlite_save_device(
+    config: SqliteConfig, device: Device)
+    needs { std.sys.Fs } fails { StoreError } {
+    match device.mobile_session {
+        Option.Some(text) => {
+            if !sqlite_mobile_binding_admitted(text) {
+                fail StoreError.Validation(
+                    "invalid persisted mobile session binding")
+            }
+        },
+        Option.None => {},
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            SQLITE_DEVICE_UPSERT_SQL.clone(),
+            sqlite_device_row_params(
+                sqlite_device_full_row(
+                    config.device_id,
+                    device.clone())))?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn sqlite_device_key_pair(
+    bytes: Vec<u8>) -> DeviceKeyPair
+    fails { StoreError } {
+    if bytes.len() != 64 {
+        fail StoreError.Validation(
+            "Invalid KeyPair length: ${bytes.len()}")
+    }
+    key_pair_from_serde_bytes(bytes)?
+}
+
+priv fn sqlite_device_cell_blob(
+    value: Option<view bsqlite.OwnedVal>)
+    -> Vec<u8> {
+    sqlite_blob_cell(value) ?? []
+}
+
+// Load the configured device row, or none. Corrupt
+// optional caches degrade to absent; identity material
+// validates with the oracle wording.
+pub fn sqlite_load_device(
+    config: SqliteConfig) -> Option<Device>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            SQLITE_DEVICE_LOAD_SQL.clone(),
+            [bsqlite.OwnedVal.Int(
+                 SQLITE_MAX_BINDING_BYTES),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    // Guarded binding: blob bytes, SQL null, or the
+    // integer sentinel for a refused binding.
+    let binding_cell = rows.cell(0, 29)
+    let mobile_session: Option<str> = match sqlite_blob_cell(
+        binding_cell) {
+        Option.Some(bytes) => {
+            let text = try {
+                std.text.from_utf8_slice(bytes)?
+            } catch {
+                _ => fail StoreError.Validation(
+                    "invalid persisted mobile session binding")
+            }
+            if !sqlite_mobile_binding_admitted(
+                text.clone()) {
+                fail StoreError.Validation(
+                    "invalid persisted mobile session binding")
+            }
+            Option.Some(text)
+        },
+        Option.None => {
+            if sqlite_int_cell(binding_cell).is_some() {
+                fail StoreError.Validation(
+                    "oversized mobile session binding")
+            }
+            Option.None
+        },
+    }
+    let signature = sqlite_device_cell_blob(
+        rows.cell(0, 8))
+    if signature.len() != 64 {
+        fail StoreError.Validation(
+            "Invalid signed_pre_key_signature length")
+    }
+    let adv = sqlite_device_cell_blob(rows.cell(0, 9))
+    if adv.len() != 32 {
+        fail StoreError.Validation(
+            "Invalid adv_secret_key length")
+    }
+    let account: Option<Vec<u8>> = match sqlite_blob_cell(
+        rows.cell(0, 10)) {
+        Option.Some(bytes) => {
+            let _decoded = try {
+                adv_signed_device_identity_decode(
+                    bytes.clone())?
+            } catch {
+                e => fail StoreError.Serialization(
+                    ProtoDecodeError.message(e))
+            }
+            Option.Some(bytes.clone())
+        },
+        Option.None => Option.None,
+    }
+    let status_privacy: Option<Vec<u8>> = match sqlite_blob_cell(
+        rows.cell(0, 28)) {
+        Option.Some(bytes) => {
+            if sqlite_status_privacy_admitted(
+                bytes.clone()) {
+                Option.Some(bytes.clone())
+            } else {
+                Option.None
+            }
+        },
+        Option.None => Option.None,
+    }
+    let server_cert_chain: Option<CachedServerCertChain> = match sqlite_blob_cell(
+        rows.cell(0, 21)) {
+        Option.Some(bytes) => try {
+            Option.Some(
+                sqlite_decode_server_cert_chain(
+                    bytes.clone())?)
+        } catch {
+            _ => Option.None
+        },
+        Option.None => Option.None,
+    }
+    let tertiary = sqlite_int_cell(rows.cell(0, 14))
+        ?? 0
+    Option.Some(Device {
+        mobile_session,
+        pn: sqlite_device_parse_jid(
+            sqlite_opt_text_cell(rows.cell(0, 2)) ?? ""),
+        lid: sqlite_device_parse_jid(
+            sqlite_opt_text_cell(rows.cell(0, 1)) ?? ""),
+        registration_id: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 3)) ?? 0),
+        noise_key: sqlite_device_key_pair(
+            sqlite_device_cell_blob(rows.cell(0, 4)))?,
+        identity_key: sqlite_device_key_pair(
+            sqlite_device_cell_blob(rows.cell(0, 5)))?,
+        signed_pre_key: sqlite_device_key_pair(
+            sqlite_device_cell_blob(rows.cell(0, 6)))?,
+        signed_pre_key_id: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 7)) ?? 0),
+        signed_pre_key_signature:
+            sqlite_device_array64(signature),
+        adv_secret_key: sqlite_device_array32(adv),
+        account,
+        push_name: sqlite_opt_text_cell(
+            rows.cell(0, 11)) ?? "",
+        app_version_primary: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 12)) ?? 0),
+        app_version_secondary: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 13)) ?? 0),
+        app_version_tertiary: if tertiary >= 0
+            && tertiary <= 4294967295 {
+            tertiary.to_u32()
+        } else {
+            0
+        },
+        app_version_last_fetched_ms:
+            sqlite_int_cell(rows.cell(0, 15)) ?? 0,
+        device_props: default_device_props(),
+        client_profile: "web",
+        edge_routing_info: sqlite_blob_cell(
+            rows.cell(0, 16)),
+        props_hash: sqlite_opt_text_cell(
+            rows.cell(0, 17)),
+        next_pre_key_id: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 18)) ?? 0),
+        first_unupload_pre_key_id: sqlite_device_u32(
+            sqlite_int_cell(rows.cell(0, 23)) ?? 0),
+        server_has_prekeys: sqlite_opt_bool_cell(
+            rows.cell(0, 20)) ?? false,
+        nct_salt: sqlite_blob_cell(rows.cell(0, 19)),
+        nct_salt_sync_seen: false,
+        status_privacy,
+        server_cert_chain,
+        login_counter: (sqlite_int_cell(
+            rows.cell(0, 22)) ?? 0).to_i32(),
+        lid_migrated: sqlite_opt_bool_cell(
+            rows.cell(0, 24)) ?? false,
+        last_signed_pre_key_rotation_ms:
+            sqlite_int_cell(rows.cell(0, 25)) ?? 0,
+        read_receipts_disabled: sqlite_opt_bool_cell(
+            rows.cell(0, 26)) ?? false,
+        server_client_expiration: match
+            sqlite_opt_text_cell(rows.cell(0, 27)) {
+            Option.Some(text) =>
+                sqlite_decode_client_expiration(text),
+            Option.None => Option.None,
+        },
+    })
+}
+
+// Delete every account-scoped row for the id, plus the
+// conditional label and retirement tables when present.
+priv fn sqlite_device_purge_db(
+    mut db: bsqlite.Database, device_id: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let tables = sqlite_account_scoped_tables()
+    for name in ["chat_label_entries",
+                 "group_retirement_intents"] {
+        let rows = try {
+            db.query_params(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?)",
+                [bsqlite.OwnedVal.text(name.clone())])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if (sqlite_int_cell(rows.cell(0, 0)) ?? 0) != 0 {
+            tables.push(name.clone())
+        }
+    }
+    for table in tables {
+        try {
+            let _ = db.exec_params(
+                "DELETE FROM ${table} WHERE device_id = ?",
+                [bsqlite.OwnedVal.Int(device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+    }
+}
+
+// One teardown transaction: delete the row (cascading
+// sibling foreign keys), purge scoped state, and
+// optionally recreate the fresh row under the same id.
+priv fn sqlite_device_teardown(
+    config: SqliteConfig, device_id: i64,
+    fresh: Option<Device>) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_device_begin_immediate(mut db)?
+    let outcome: Result<i64, StoreError> = try {
+        let deleted = try {
+            db.exec_params(
+                "DELETE FROM device WHERE id = ?",
+                [bsqlite.OwnedVal.Int(device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if deleted == 0 {
+            fail StoreError.DeviceNotFound(
+                device_id.to_i32())
+        }
+        sqlite_device_purge_db(mut db, device_id)?
+        match fresh {
+            Option.Some(device) =>
+                sqlite_device_insert_db(mut db,
+                    sqlite_device_fresh_row(
+                        Option.Some(device_id),
+                        device.clone()))?,
+            Option.None => {},
+        }
+        Result.Ok(device_id)
+    } catch {
+        e => Result.Err(e)
+    }
+    sqlite_device_settle(mut db, outcome)?
+}
+
+// Purge the account and recreate its row with fresh
+// keys under the same id. Missing id is DeviceNotFound.
+pub fn sqlite_reset_device(
+    config: SqliteConfig, device_id: i64,
+    device: Device) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_device_teardown(
+        config, device_id, Option.Some(device.clone()))?
+}
+
+// Purge the account and remove its row atomically.
+// Missing id is DeviceNotFound; the id is not reissued.
+pub fn sqlite_remove_device(
+    config: SqliteConfig, device_id: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _removed = sqlite_device_teardown(
+        config, device_id, Option.None)?
+}

@@ -1,0 +1,226 @@
+namespace parcel10_core
+
+// Device row serialization codecs (slice 10af): cert
+// chain wire protobuf, client expiration JSON, status
+// privacy and mobile binding admission at the row
+// boundary.
+
+// --- cert chain wire codec ---
+
+priv fn sqlite_noise_cert_encode(
+    cert: CachedNoiseCert) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    let key: Vec<u8> = []
+    for i in 0..32 {
+        key.push(cert.key[i])
+    }
+    if !key.is_empty() {
+        parts.push(proto_encode_bytes_field(1, key))
+    }
+    if cert.not_before != 0 {
+        parts.push(proto_encode_varint_field(
+            2, cert.not_before.to_u64()))
+    }
+    if cert.not_after != 0 {
+        parts.push(proto_encode_varint_field(
+            3, cert.not_after.to_u64()))
+    }
+    proto_join(parts)
+}
+
+// Oracle wire protobuf, proto3 defaults omitted.
+pub fn sqlite_encode_server_cert_chain(
+    chain: CachedServerCertChain) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = [
+        proto_encode_bytes_field(
+            1, sqlite_noise_cert_encode(
+                chain.intermediate.clone())),
+        proto_encode_bytes_field(
+            2, sqlite_noise_cert_encode(
+                chain.leaf.clone())),
+    ]
+    if chain.signature_verified {
+        parts.push(proto_encode_varint_field(3, 1))
+    }
+    proto_join(parts)
+}
+
+priv fn sqlite_noise_cert_decode(
+    bytes: Vec<u8>) -> CachedNoiseCert
+    fails { StoreError } {
+    let fields = try {
+        proto_read_fields(bytes)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let key = try {
+        proto_get_bytes(fields.clone(), 1)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let key_bytes = key ?? []
+    if key_bytes.len() != 32 {
+        fail StoreError.Serialization(
+            "noise_cert.key: expected 32 bytes, got ${key_bytes.len()}")
+    }
+    let not_before = try {
+        proto_get_i64(fields.clone(), 2)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let not_after = try {
+        proto_get_i64(fields, 3)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    CachedNoiseCert {
+        key: sqlite_device_array32(key_bytes),
+        not_before: not_before ?? 0,
+        not_after: not_after ?? 0,
+    }
+}
+
+// Absent verified flag (pre-field rows) reads false.
+pub fn sqlite_decode_server_cert_chain(
+    bytes: Vec<u8>) -> CachedServerCertChain
+    fails { StoreError } {
+    let fields = try {
+        proto_read_fields(bytes)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let intermediate = try {
+        proto_get_bytes(fields.clone(), 1)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let leaf = try {
+        proto_get_bytes(fields.clone(), 2)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    let verified = try {
+        proto_get_bool(fields, 3)?
+    } catch {
+        e => fail StoreError.Serialization(
+            ProtoDecodeError.message(e))
+    }
+    match intermediate {
+        Option.None => fail StoreError.Serialization(
+            "server_cert_chain.intermediate missing"),
+        Option.Some(_) => {},
+    }
+    match leaf {
+        Option.None => fail StoreError.Serialization(
+            "server_cert_chain.leaf missing"),
+        Option.Some(_) => {},
+    }
+    CachedServerCertChain {
+        intermediate: sqlite_noise_cert_decode(
+            intermediate ?? [])?,
+        leaf: sqlite_noise_cert_decode(leaf ?? [])?,
+        signature_verified: verified ?? false,
+    }
+}
+
+// --- client expiration JSON codec ---
+
+// Oracle serde shape: deadline plus version triple.
+pub fn sqlite_encode_client_expiration(
+    expiration: ServerClientExpiration) -> str {
+    "{\"expires_at\":${expiration.expires_at},\"version\":[${expiration.version.primary},${expiration.version.secondary},${expiration.version.tertiary}]}"
+}
+
+// A corrupt or newer-build row reads as no deadline.
+pub fn sqlite_decode_client_expiration(
+    text: str) -> Option<ServerClientExpiration> {
+    let value = try {
+        json_parse(sqlite_device_text_bytes(text))?
+    } catch {
+        _ => return Option.None
+    }
+    let expires: Option<i64> = match json_object_get(
+        value.clone(), "expires_at") {
+        Option.Some(field) =>
+            json_number_as_i64(field),
+        Option.None => Option.None,
+    }
+    let version: Option<AppVersion> = match json_object_get(value, "version") {
+        Option.Some(JsonValue.Array(items)) => {
+            if items.len() != 3 {
+                Option.None
+            } else {
+                let parts: Vec<u32> = []
+                for i in 0..3 {
+                    match json_number_as_u64(
+                        items[i].clone()) {
+                        Option.Some(number) => {
+                            if number > 4294967295 {
+                                return Option.None
+                            }
+                            parts.push(number.to_u32())
+                        },
+                        Option.None =>
+                            return Option.None,
+                    }
+                }
+                Option.Some(app_version(
+                    parts[0], parts[1], parts[2]))
+            }
+        },
+        _ => Option.None,
+    }
+    match expires {
+        Option.Some(deadline) => match version {
+            Option.Some(triple) => Option.Some(
+                ServerClientExpiration {
+                    expires_at: deadline,
+                    version: triple,
+                }),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Status privacy admission: stored proto bytes carrying
+// a mode. An action without one is absent optional
+// state, never an all-contacts substitute.
+pub fn sqlite_status_privacy_admitted(
+    bytes: Vec<u8>) -> bool {
+    let fields = try {
+        proto_read_fields(bytes)?
+    } catch {
+        _ => return false
+    }
+    let mode = try {
+        proto_get_varint(fields, 1)?
+    } catch {
+        _ => return false
+    }
+    mode.is_some()
+}
+
+// The sealed Device carries the binding as opaque text;
+// admission is a JSON object, field validation stays
+// with the mobile slices.
+pub fn sqlite_mobile_binding_admitted(
+    text: str) -> bool {
+    let value = try {
+        json_parse(sqlite_device_text_bytes(text))?
+    } catch {
+        _ => return false
+    }
+    match value {
+        JsonValue.Object(_) => true,
+        _ => false,
+    }
+}
+
