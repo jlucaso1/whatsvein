@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y sealed checks
 
-4572 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4582 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4574,3 +4574,13 @@
 - P10-4570 10x.pump None: host pump dispatches frames
 - P10-4571 10x.frame None: host frame encode bounds
 - P10-4572 invariant.10x.pool_bounds None: pool bounds invariant
+- P10-4573 10y.pure None: streaming gate and reusable head table
+- P10-4574 10y.live 1: live streaming chunks and reuse
+- P10-4575 10y.live 2: live streaming reuses pooled
+- P10-4576 10y.live 3: live streaming cap reads as eof
+- P10-4577 10y.live 4: live streaming error truncation
+- P10-4578 10y.live 5: live streaming close delimited
+- P10-4579 10y.live 6: live streaming stale retry
+- P10-4580 10y.live 7: live streaming interim head
+- P10-4581 10y.live 8: live streaming method gate
+- P10-4582 invariant.10y.supports_streaming None: pooled streaming support invariant

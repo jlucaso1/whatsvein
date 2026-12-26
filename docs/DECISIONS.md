@@ -3713,3 +3713,10 @@ streaming model over that pooled transport:
 Declared out, honestly: down migrations, wasa roots,
 chat labels, keepalive ping scheduling and stanza
 handler bodies. This slice does not close parcel 10.
+
+Parcel 10 slice 10y sealed at 10 appended checks
+(P10-4573..P10-4582; parcel 10 total 4582). Live
+streaming chunks, pooled reuse both ways, cap-as-EOF,
+error truncation, close-delimited, stale retry, interim
+head and method gate over loopback; TLS streaming in
+candidate tests. Down migrations stay out.
