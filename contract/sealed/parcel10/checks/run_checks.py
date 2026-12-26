@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10w.
+"""Sealed-check runner for parcel 10 slices 10a through 10x.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -38,6 +38,7 @@ from gen_10t import gen_10t  # noqa: E402
 from gen_10u import gen_10u  # noqa: E402
 from gen_10v import gen_10v  # noqa: E402
 from gen_10w import gen_10w  # noqa: E402
+from gen_10x import gen_10x  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -268,6 +269,199 @@ priv fn fx_http_loopback_upload(
     (outcome.1, outcome.0)
 }}
 
+priv fn fx_host_read_head(
+    conn: std.os.Fd, carry: str,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let incoming = std.bytes.Bytes.new()
+    let seen = carry.clone()
+    while !seen.contains("\r\n\r\n") {{
+        incoming.clear()
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {{
+            break
+        }}
+        seen.push(try {{
+            incoming.to_str()?
+        }} catch {{
+            _ => ""
+        }})
+    }}
+    seen
+}}
+
+priv fn fx_host_serve_conn(
+    move conn: std.os.Fd, responses: Vec<str>, start: u64,
+) -> u64 needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let index = start
+    let carry = ""
+    while index < responses.len() {{
+        let seen = fx_host_read_head(conn, carry)?
+        if seen.is_empty() {{
+            break
+        }}
+        let head_end = (seen.find("\r\n\r\n")
+            ?? seen.len()) + 4
+        carry = seen[head_end..seen.len()].clone()
+        let response = responses[index].clone()
+        index += 1
+        if response.is_empty() {{
+            break
+        }}
+        std.sys.Net.send(
+            conn, parcel10_core.bytes_of_str(response))?
+        if response.contains("connection: close") {{
+            break
+        }}
+    }}
+    index
+}}
+
+priv fn fx_host_serve_pool(
+    responses: Vec<str>, channel: std.sync.Channel<str>,
+) -> u64 needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let accepts: u64 = 0
+    let index: u64 = 0
+    while index < responses.len() {{
+        let conn = std.sys.Net.accept(listener)?
+        accepts += 1
+        index = fx_host_serve_conn(move conn, responses, index)?
+    }}
+    accepts
+}}
+
+priv fn fx_host_pool_client(
+    channel: std.sync.Channel<str>, count: u64,
+    cell: std.sync.Shared<std.sync.Mutex<
+        Vec<parcel10_core.HttpPoolLiveEntry>>>,
+) -> str needs {{ parcel10_core.HttpClient }} fails {{
+    parcel10_core.HttpError, std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let bodies = ""
+    let idle_after: u64 = 0
+    for i in 0..count {{
+        let response = parcel10_core.http_execute(
+            parcel10_core.http_request_get(
+                "http://127.0.0.1:${{port}}/r${{i}}"))?
+        bodies.push(std.text.from_utf8_slice(response.body)
+            ?? "?")
+        bodies.push(";")
+        idle_after = parcel10_core.http_pool_live_idle(cell)
+    }}
+    "${{bodies}}idle=${{idle_after}}"
+}}
+
+priv fn fx_host_pool_exchange(
+    responses: Vec<str>, count: u64,
+    cell: std.sync.Shared<std.sync.Mutex<
+        Vec<parcel10_core.HttpPoolLiveEntry>>>,
+) -> (str, u64) needs {{
+    std.sys.Net, std.tasks.Tasks, parcel10_core.HttpClient,
+}} fails {{
+    parcel10_core.HttpError, std.sys.IoError,
+    std.sync.ChannelClosed,
+}} {{
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {{
+        all {{
+            fx_host_serve_pool(responses, channel)?,
+            fx_host_pool_client(channel, count, cell)?,
+        }}
+    }}
+    (outcome.1, outcome.0)
+}}
+
+priv fn fx_host_pump_peer(
+    channel: std.sync.Channel<str>,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let frames = try {{
+        parcel10_core.host_frame_encode(
+            parcel10_core.bytes_of_str("ping"))?
+    }} catch {{
+        _ => []
+    }}
+    for payload in ["one", "stop"] {{
+        let encoded = try {{
+            parcel10_core.host_frame_encode(
+                parcel10_core.bytes_of_str(payload))?
+        }} catch {{
+            _ => []
+        }}
+        for byte in encoded {{
+            frames.push(byte)
+        }}
+    }}
+    std.sys.Net.send(conn, frames)?
+    let incoming = std.bytes.Bytes.new()
+    let reply = ""
+    while reply.len() < 7 {{
+        incoming.clear()
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {{
+            break
+        }}
+        reply.push(try {{
+            incoming.to_str()?
+        }} catch {{
+            _ => ""
+        }})
+    }}
+    reply
+}}
+
+priv fn fx_host_pump_client(
+    channel: std.sync.Channel<str>,
+) -> parcel10_core.HostPumpReport needs {{
+    parcel10_core.HostHandler, std.sys.Net, std.sys.Dns,
+    std.sys.Poll, std.sys.Clock,
+}} fails {{
+    parcel10_core.HostError, std.sys.IoError,
+    std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let addr = try {{
+        std.sys.SocketAddr.parse_ip(
+            "127.0.0.1",
+            (std.num.parse_u64(port) ?? 0).to_u16())?
+    }} catch {{
+        e => fail parcel10_core.HostError.Transport("addr: ${{e}}")
+    }}
+    let fd = try {{
+        std.sys.Net.connect(addr, Option.None)?
+    }} catch {{
+        e => fail parcel10_core.HostError.Transport(
+            "connect: ${{e}}")
+    }}
+    let (open, report) = parcel10_core.host_pump(
+        move fd, 0, 10000)?
+    std.sys.Net.close_quiet(move open)
+    report
+}}
+
 """
 
 
@@ -332,6 +526,7 @@ class Fixtures:
         self.msg_secret = json.loads((contract / "fixtures/sqlite_msg_secret.json").read_text())
         self.lid_base = json.loads((contract / "fixtures/sqlite_lid_base.json").read_text())
         self.tables = json.loads((contract / "fixtures/sqlite_tables.json").read_text())
+        self.host = json.loads((contract / "fixtures/host_orchestration.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -395,6 +590,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10v(fx.lid_base, check)
     if kind.startswith(("10w.", "invariant.10w.")):
         return gen_10w(fx.tables, check)
+    if kind.startswith(("10x.", "invariant.10x.")):
+        return gen_10x(fx.host, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

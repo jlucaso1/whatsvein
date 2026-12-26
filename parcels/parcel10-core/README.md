@@ -271,3 +271,9 @@ sender-key-devices/retirement/device registry in
 messages in `sqlite_message_tables.blood`, and
 app-state/link-preview/business-directory in
 `sqlite_app_tables.blood`. Down migrations stay out.
+
+Slice 10x adds live host orchestration: pooled HTTP
+socket reuse in `http_pool_live.blood` and the
+`HostHandler` frame pump in `host_orchestration.blood`.
+Noise session, stanza handlers and keepalive scheduling
+stay out.

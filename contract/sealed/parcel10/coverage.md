@@ -450,3 +450,17 @@ entries, device provisioning/serialization, pending
 bounded/CAS, app-state wire decode and label commit
 coupling, down migrations, live socket reuse and client
 orchestration tasks.
+
+## Slice 10x covered
+| Oracle file | Status |
+|---|---|
+| `http_clients/ureq-client`, `wacore/src/net.rs` | C: live socket reuse in the pooled `HttpClient` layer over plain and TLS connections, keep-alive wire mode, reuse only after clean framing without `connection: close`, pool bounds 3 idle / 2 per host / lazy 15 s expiry, one fresh redial when a reused socket fails before any response byte. |
+| `src/client/node_io.rs` host dispatch | P+C: `HostHandler` capability and bounded frame pump over a live socket with 3-byte transport framing, reply frames, stop, clean EOF, partial-frame and deadline outcomes. Handler bodies stay host-side. |
+Slice 10x divergences: the pump dispatches whole
+transport frames; noise decryption and stanza routing
+stay with the session engine and host handlers. Pool
+eviction drops the oldest idle connection; a request
+carrying `connection: close` bypasses the pool.
+Slice 10x out, declared: noise handshake and session
+engines, stanza handler bodies, keepalive ping
+scheduling, down migrations, wasa roots, chat labels.
