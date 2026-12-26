@@ -3288,3 +3288,20 @@ bodies over historical databases, the remaining store
 tables, a real reader pool, packed prekeys, and live
 socket reuse and client orchestration tasks. This slice
 does not close parcel 10.
+
+## 2026-12-25 Parcel 10 slice 10p sealed: 31 checks appended
+
+Slice 10p is sealed append-only after P10-4448: 31 checks
+(P10-4449..P10-4479, parcel total 4479), computed by
+`contract/sealed/parcel10/oracle/seal_10p.py` from an
+independent Python model of the oracle WAL setup and
+migration registry. Delivered: oracle pragma order,
+journal_mode WAL on open read back from a real file and
+persisting across reopen, reader-pool decline decision,
+shared-cache detection, 42-migration registry and pending
+filter. Engine limit recorded: pkg/bsqlite rejects
+temp_store and journal_size_limit, so the applied pragma
+set skips exactly those two. Declared out: applying
+migration SQL, remaining store tables, real reader pool,
+packed prekeys, live socket reuse and client
+orchestration tasks.

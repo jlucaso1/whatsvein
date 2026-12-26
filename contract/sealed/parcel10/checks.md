@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p sealed checks
 
-4448 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4479 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4450,3 +4450,34 @@
 - P10-4446 invariant.10o.wrap_roundtrip None: prekey id wrap roundtrip invariant
 - P10-4447 invariant.10o.mark_never_resurrects None: mark uploaded never resurrects invariant
 - P10-4448 invariant.10o.device_isolation None: prekey device isolation invariant
+- P10-4449 10p.pragma 0: sqlite pragma oracle order
+- P10-4450 10p.pragma 1: sqlite pragma oracle order
+- P10-4451 10p.pragma 2: sqlite pragma oracle order
+- P10-4452 10p.pragma 3: sqlite pragma oracle order
+- P10-4453 10p.pragma 4: sqlite pragma oracle order
+- P10-4454 10p.pragma 5: sqlite pragma oracle order
+- P10-4455 10p.wal_live 0: journal mode wal on real file
+- P10-4456 10p.wal_live 1: wal persists across reopen
+- P10-4457 10p.decline 0: reader pool decline decision
+- P10-4458 10p.decline 1: reader pool decline decision
+- P10-4459 10p.decline 2: reader pool decline decision
+- P10-4460 10p.decline 3: reader pool decline decision
+- P10-4461 10p.decline 4: reader pool decline decision
+- P10-4462 10p.decline 5: reader pool decline decision
+- P10-4463 10p.decline 6: reader pool decline decision
+- P10-4464 10p.shared_cache 0: shared cache detection
+- P10-4465 10p.shared_cache 1: shared cache detection
+- P10-4466 10p.shared_cache 2: shared cache detection
+- P10-4467 10p.shared_cache 3: shared cache detection
+- P10-4468 10p.shared_cache 4: shared cache detection
+- P10-4469 10p.shared_cache 5: shared cache detection
+- P10-4470 10p.registry 0: migration registry count
+- P10-4471 10p.registry 1: migration registry first
+- P10-4472 10p.registry 2: migration registry last
+- P10-4473 10p.pending 0: pending migrations filter
+- P10-4474 10p.pending 1: pending migrations filter
+- P10-4475 10p.pending 2: pending migrations filter
+- P10-4476 10p.pending 3: pending migrations filter
+- P10-4477 10p.pending 4: pending migrations filter
+- P10-4478 invariant.10p.pending_partition None: pending partitions the registry invariant
+- P10-4479 invariant.10p.decline_only_without_wal None: readers decline only without wal invariant
