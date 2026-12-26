@@ -130,8 +130,10 @@ def gen_10x(fx, check):
             f"== {fx['max_idle_per_host']}",
             f"assert {P}.HTTP_MAX_IDLE_AGE_MS "
             f"== {fx['max_idle_age_ms']}",
-            f"let cell = {P}.http_pool_live_new()",
-        "defer std.sync.Shared.release_mutex(move cell)",
-            f"assert {P}.http_pool_live_idle(cell) == 0",
+            "provide { std.sys.Host } {",
+            f"    let cell = {P}.http_pool_live_new()",
+            f"    assert {P}.http_pool_live_idle(cell) == 0",
+            f"    {P}.http_pool_live_release(move cell)",
+            "}",
         ]
     raise AssertionError(kind)
