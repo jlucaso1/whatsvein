@@ -298,11 +298,13 @@ def live(case: int, fx) -> list[str]:
         ]
     elif case == 11:
         lines += [
+            "    let seed: Vec<(str, str, str, Vec<u8>)> = []",
             "    for i in 0..400 {",
-            f"        {P}.sqlite_store_pending_inbound("
-            f"cfg.clone(), {q(CHAT)}, \"s${{i}}@lid\", "
-            '"m1", [1], 100)?',
+            f"        seed.push(({q(CHAT)}, \"s${{i}}@lid\", "
+            '"m1", [1]))',
             "    }",
+            f"    {P}.sqlite_store_pending_inbound_batch("
+            "cfg.clone(), seed.clone(), 100)?",
             f"    assert {P}.sqlite_read_pending_inbound_group_bounded("
             f"cfg.clone(), {key()}, 8)?.is_none()",
             store("s400@lid", "m1", "[1]"),
