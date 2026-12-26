@@ -3674,3 +3674,11 @@ loopback:
 Declared out, honestly: browser/rtc-dtls interop, a live
 TURN/STUN server or relay, SCTP against an external stack,
 and live-call proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11av sealed at 14 appended checks
+(P11-4042..P11-4055; parcel 11 total 4055). External
+DTLS peer interop against OpenSSL both ways, flight
+accumulation and fragment reassembly, RFC 5769 STUN
+vectors. The explicit-nonce AAD and renegotiation_info
+shapes now match an external peer. Browser/rtc-dtls and
+live relay stay out.

@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap+11aq+11ar+11as+11at+11au+11av sealed checks
 
-4041 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au).
+4055 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap, 14 in 11aq, 14 in 11ar, 14 in 11as, 14 in 11at, 14 in 11au, 14 in 11av).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4268,3 +4268,22 @@ Total: 4041 (appended 14 after P11-4027)
 - P11-4039 switch_rms: switch rms lsb
 - P11-4040 switch_exact: switch exact fraction
 - P11-4041 switch_lowseg_mean: switch low segment mean abs lsb
+
+## Slice 11av
+
+Total: 4055 (appended 14 after P11-4041)
+
+- P11-4042 constants11av: external peer constants
+- P11-4043 openssl_client_established: dtls client vs openssl server
+- P11-4044 openssl_client_app: dtls client app data vs openssl
+- P11-4045 openssl_client_no_cr: dtls client vs openssl without cert request
+- P11-4046 openssl_server_established: dtls server vs openssl client
+- P11-4047 openssl_server_app: dtls server app data vs openssl
+- P11-4048 openssl_server_no_cert: dtls server vs openssl without client cert
+- P11-4049 flight_split: peer flight split over datagrams
+- P11-4050 flight_fragmented: peer flight fragmented certificate
+- P11-4051 no_cr_shape: server flight without certificate request
+- P11-4052 empty_cert_shape: client flight with empty certificate
+- P11-4053 stun_rfc5769_request: rfc5769 stun sample request
+- P11-4054 stun_rfc5769_response: rfc5769 stun sample ipv4 response
+- P11-4055 flight_cap_alert: flight accumulator cap and alert
