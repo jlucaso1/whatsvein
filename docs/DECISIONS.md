@@ -3462,29 +3462,29 @@ Parcel 10 slice 10u sealed at 5 appended checks
 rows over the migrated table with forever-expiry merge.
 Down migrations and reader pool stay out.
 
-## 2026-12-26 Parcel 10 slice 10v declared: live host orchestration
+## 2026-12-26 Parcel 10 slice 10v declared: lid mappings and base keys in SQLite
 
 Slice 10v appends to parcel 10 after the 10u seal (4555
 checks, P10-001..P10-4555), against oracle pin
 `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
 executed. Blood 0.0.22, std and official packages only,
-every file under 800 lines. Scope is the live host-side
-orchestration earlier slices declared out:
-- Live HTTP socket reuse: a pooled `HttpClient` layer
-  over real plain and TLS connections, keep-alive wire
-  mode, reuse only after a cleanly framed response with
-  no `Connection: close`, the slice 10n pool bounds
-  (3 idle, 2 per host, lazy 15 s expiry), and one fresh
-  redial when a reused connection fails before any
-  response byte arrives.
-- Client orchestration task: a `HostHandler` capability
-  (`needs`/`fails`) and a bounded frame pump over a live
-  socket using the 3-byte big-endian transport framing,
-  dispatching each frame to the handler and writing
-  reply frames back, with stop, clean-EOF, partial-frame
-  and deadline outcomes in a typed report.
+every file under 800 lines. Scope is the lid_pn_mapping
+and base_keys store surfaces over the migrated tables:
+- Ensure the device row the lid table foreign-keys to
+  (fresh empty row, conflict is a no-op); the full device
+  save/load surface stays out.
+- Put lid mappings transactionally (empty batch is a
+  no-op); on conflict phone, learning source and
+  updated_at replace while created_at is preserved.
+- Get by lid, get by phone newest updated_at first, and
+  get all, device-scoped.
+- Save a base key (conflict replaces only the key,
+  created_at preserved), has-same check, delete, and
+  delete expired by created_at before the cutoff cast
+  to i32, returning the deleted count. The created_at
+  wall-clock stamp is an explicit input.
 
-Declared out, honestly: the noise handshake and session
-engines, stanza handler bodies, keepalive ping
-scheduling, down migrations, and a real reader pool.
-This slice does not close parcel 10.
+Declared out, honestly: down migrations, a real reader
+pool, the remaining store tables, live socket reuse and
+client orchestration tasks. This slice does not close
+parcel 10.
