@@ -3205,3 +3205,24 @@ Parcel 11 slice 11ar sealed at 14 appended checks
 and rate-switch streams correlate above 0.999 with
 level in band; 120 ms above 0.95. Sample-exact PCM
 and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11as declared: MLow PCM diff budget
+
+Slice 11as appends to parcel 11 after the 11ar seal (3999
+checks, P11-0001..P11-3999), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the per-sample PCM error
+budget against the shipped-engine reference decode, the
+step from correlation bands toward sample-exact PCM:
+- Low-rate, 120 ms and rate-switch streams decoded as
+  sequences through one decoder shell.
+- Max/mean/RMS absolute error in s16 LSB, plus the exact
+  and within-1-LSB sample fractions after rounding the
+  candidate output to s16, each sealed inside a measured
+  bound with headroom.
+
+Declared out, honestly: sample-exact PCM itself (the
+candidate float path rides in f64 where the oracle uses
+f32, so a nonzero LSB budget remains) and live-call
+proof. This slice does not close parcel 11.
