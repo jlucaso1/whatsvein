@@ -4598,3 +4598,15 @@ proofs are explicit inputs), preparation/publication/
 finalization orchestration and leases, and readiness
 gating over the live slot. This slice does not close
 parcel 9.
+
+Parcel 9 slice 9h sealed at 18 appended checks
+(P9-609..P9-626; parcel 9 total 626). Directory JSON
+shape and round-trip, strict decode defaults and
+refusals, announced merge renumbering, alias currency,
+rank refresh, agent/chat parse, pending-agent
+announcement, removal, clear tombstones with alternate
+and preparation variants, assign/unassign mutation
+bytes and blank refusal, roster, assigned chats and
+describe variants. Live sockets, snapshot recovery
+transport, key-share encryption and preparation/
+publication orchestration stay out.
