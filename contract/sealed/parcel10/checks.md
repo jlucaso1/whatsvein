@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa sealed checks
 
-4639 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4711 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4641,3 +4641,75 @@
 - P10-4637 10z.live 4: wasa root row roundtrip
 - P10-4638 10z.live 5: chat label entries and projection
 - P10-4639 invariant.10z.down_align_registry None: down bodies align registry invariant
+- P10-4640 10aa.constants None: keepalive constants
+- P10-4641 10aa.interval 0: keepalive interval draw
+- P10-4642 10aa.interval 1: keepalive interval draw
+- P10-4643 10aa.interval 2: keepalive interval draw
+- P10-4644 10aa.interval 3: keepalive interval draw
+- P10-4645 10aa.interval 4: keepalive interval draw
+- P10-4646 10aa.interval 5: keepalive interval draw
+- P10-4647 10aa.dead_socket 0: dead socket predicate
+- P10-4648 10aa.dead_socket 1: dead socket predicate
+- P10-4649 10aa.dead_socket 2: dead socket predicate
+- P10-4650 10aa.dead_socket 3: dead socket predicate
+- P10-4651 10aa.dead_socket 4: dead socket predicate
+- P10-4652 10aa.dead_socket 5: dead socket predicate
+- P10-4653 10aa.dead_socket 6: dead socket predicate
+- P10-4654 10aa.dead_socket 7: dead socket predicate
+- P10-4655 10aa.elapsed 0: elapsed since anchor
+- P10-4656 10aa.elapsed 1: elapsed since anchor
+- P10-4657 10aa.elapsed 2: elapsed since anchor
+- P10-4658 10aa.classify 0: iq error classification and benign teardown
+- P10-4659 10aa.classify 1: iq error classification and benign teardown
+- P10-4660 10aa.classify 2: iq error classification and benign teardown
+- P10-4661 10aa.classify 3: iq error classification and benign teardown
+- P10-4662 10aa.classify 4: iq error classification and benign teardown
+- P10-4663 10aa.classify 5: iq error classification and benign teardown
+- P10-4664 10aa.classify 6: iq error classification and benign teardown
+- P10-4665 10aa.classify 7: iq error classification and benign teardown
+- P10-4666 10aa.classify 8: iq error classification and benign teardown
+- P10-4667 10aa.classify 9: iq error classification and benign teardown
+- P10-4668 10aa.classify 10: iq error classification and benign teardown
+- P10-4669 10aa.classify 11: iq error classification and benign teardown
+- P10-4670 10aa.classify 12: iq error classification and benign teardown
+- P10-4671 10aa.classify 13: iq error classification and benign teardown
+- P10-4672 10aa.reason 0: connect failure reason table
+- P10-4673 10aa.reason 1: connect failure reason table
+- P10-4674 10aa.reason 2: connect failure reason table
+- P10-4675 10aa.reason 3: connect failure reason table
+- P10-4676 10aa.reason 4: connect failure reason table
+- P10-4677 10aa.reason 5: connect failure reason table
+- P10-4678 10aa.reason 6: connect failure reason table
+- P10-4679 10aa.reason 7: connect failure reason table
+- P10-4680 10aa.reason 8: connect failure reason table
+- P10-4681 10aa.reason 9: connect failure reason table
+- P10-4682 10aa.reason 10: connect failure reason table
+- P10-4683 10aa.reason 11: connect failure reason table
+- P10-4684 10aa.reason 12: connect failure reason table
+- P10-4685 10aa.reason 13: connect failure reason table
+- P10-4686 10aa.reason 14: connect failure reason table
+- P10-4687 10aa.reason 15: connect failure reason table
+- P10-4688 10aa.temp_ban 0: temp ban reason table
+- P10-4689 10aa.temp_ban 1: temp ban reason table
+- P10-4690 10aa.temp_ban 2: temp ban reason table
+- P10-4691 10aa.temp_ban 3: temp ban reason table
+- P10-4692 10aa.temp_ban 4: temp ban reason table
+- P10-4693 10aa.temp_ban 5: temp ban reason table
+- P10-4694 10aa.scenario 0: activity anchor arming
+- P10-4695 10aa.scenario 1: recv batch refresh rules
+- P10-4696 10aa.scenario 2: health failed probe authorization
+- P10-4697 10aa.scenario 3: health outcome settlement
+- P10-4698 10aa.scenario 4: maintenance cadence
+- P10-4699 10aa.scenario 5: probe gate pending watchdog
+- P10-4700 10aa.scenario 6: ping spec and time offset
+- P10-4701 10aa.scenario 7: loop tick begin exits
+- P10-4702 10aa.scenario 8: loop tick complete recycle
+- P10-4703 10aa.scenario 9: retention and session plans
+- P10-4704 10aa.scenario 10: presence body
+- P10-4705 10aa.scenario 11: chatstate body and errors
+- P10-4706 10aa.scenario 12: iq ping pong delegation
+- P10-4707 10aa.scenario 13: connect failure body
+- P10-4708 10aa.scenario 14: stream error and success bodies
+- P10-4709 10aa.scenario 15: typed dispatch through sink
+- P10-4710 invariant.10aa.router None: router table invariant
+- P10-4711 invariant.10aa.interval_range None: interval range invariant

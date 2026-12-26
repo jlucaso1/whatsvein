@@ -3941,3 +3941,13 @@ sealed in earlier slices), pair IQ handling, success
 post-authentication orchestration, sockets, tasks,
 timers, entropy and the event bus itself. This slice
 does not close parcel 10.
+
+Parcel 10 slice 10aa sealed at 72 appended checks
+(P10-4640..P10-4711; parcel 10 total 4711). Keepalive
+scheduling whole (interval, watchdog arming and boundary,
+health, maintenance cadence, probe gate, error
+classification, loop tick settlement, retention plan) and
+stanza handler bodies (router, presence, chatstate, iq
+pong, connect failure, stream-error extraction, success
+admission, typed dispatch through the sink effect).
+Message, notification, call and ib bodies stay delegated.
