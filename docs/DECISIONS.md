@@ -3232,3 +3232,25 @@ Parcel 11 slice 11as sealed at 14 appended checks
 PCM error budget sealed in s16 LSB: mean error tens of
 LSB, exact-sample fraction under a tenth. Sample-exact
 PCM and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11at declared: transport loopback interop
+
+Slice 11at appends to parcel 11 after the 11as seal (4013
+checks, P11-0001..P11-4013), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the transport stack over
+real UDP loopback sockets on 127.0.0.1, one datagram per
+flight, instead of in-memory byte passing:
+- DTLS client/server handshake pumped flight by flight
+  over a socket pair until both endpoints establish,
+  then application data both ways over the same sockets.
+- ICE binding request/success, TURN channel-data and an
+  SCTP packet each round-tripped whole over UDP loopback
+  and parsed back with integrity checks.
+
+Declared out, honestly: interop against an external peer
+(rtc-dtls, a browser, a live TURN/STUN server or relay)
+and live-call proof. Loopback proves the candidate stack
+against real sockets, not against a third party. This
+slice does not close parcel 11.
