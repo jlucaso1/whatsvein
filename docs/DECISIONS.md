@@ -4496,3 +4496,13 @@ the projection (parcel 10), and directory contents. The
 patch send itself (encryption, node, ack) stays with the
 sync engine and host; this slice proves the mutations
 handed to it, not a live account write.
+
+Parcel 9 slice 9g sealed at 16 appended checks
+(P9-593..P9-608; parcel 9 total 608). Create/write/delete
+and association mutation bytes, refusal order, index
+building and escaping, guarded batch, guard/confirmation
+verdicts, inbound dispatch for edit/association/message/
+sublist, timestamp fallbacks and write-to-dispatch
+round-trip. Live sockets, snapshot recovery transport,
+guarded rebuild orchestration and directory contents stay
+out.
