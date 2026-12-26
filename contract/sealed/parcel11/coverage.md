@@ -1471,3 +1471,43 @@ cannot start rather than skipping.
 - Fixtures are computed by `oracle/seal_11aw.py` from
   `oracle/models_11aw.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ax
+
+14 checks appended (P11-4072..P11-4085); parcel 11 total
+4085. PCM diff budget after the decoder HP postfilter
+lag arithmetic mean (oracle energy-weighted mean
+measured worse on every stream) and the rate-dependent
+voiced excitation tilt (low-rate 0.86/0.14, high-rate
+sharpening 0.01), tighter than 11au.
+
+| Area | Coverage |
+|---|---|
+| Low-rate | C: max < 3800, mean < 34, rms < 64 LSB. |
+| 120 ms | C: max < 210, mean < 49, rms < 61 LSB. |
+| Switch | C: max < 1150, mean < 29, rms < 45 LSB. |
+| Exact | C: exact fraction > 0.0102..0.084 by stream. |
+| Switch low | C: low segment mean < 30 LSB. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Measured mean error
+is 32.2 LSB low-rate, 46.6 LSB at 120 ms and 27.1 LSB
+on rate-switch, exact under 9%, max 3678 LSB from the
+unvoiced-onset first subframe. Sensitivity audit: f32
+rounding inside recursive synthesis moves no s16
+sample; scalar ACB/FCB/noise gains, high-boost,
+harmonic strength/feedback, pitch sharpening, lag
+offset and LPC bandwidth all sit at sharp optima, so
+the remaining budget is excitation fine structure, not
+float width or scalar tuning.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11ax.py` from
+  `oracle/models_11ax.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
+- The decoder HP lag mean and excitation tilt diverge
+  from the oracle pin on shipped-engine reference
+  evidence recorded in `docs/DECISIONS.md`; the shared
+  synthesis path keeps the oracle coefficients.

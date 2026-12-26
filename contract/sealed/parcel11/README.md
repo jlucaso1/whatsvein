@@ -534,3 +534,14 @@ browser interop and live-call proof stay out; see
 - `checks/run_11aw.py` - sealed runner for the appended
   checks; `checks/run_checks.py` dispatches 11a through
   11av and 11aw.
+# Sealed contract parcel 11 slice 11ax
+
+Append-only after P11-4071. MLow PCM diff budget after
+the decoder HP lag mean and excitation tilt correction.
+Sample-exact PCM and live-call proof stay out; see
+`coverage.md`.
+- `fixtures/voip11ax.json` - appended cases computed by
+  `oracle/seal_11ax.py` from `oracle/models_11ax.py`.
+- `checks/run_11ax.py` - sealed runner for the appended
+  checks; `checks/run_checks.py` dispatches 11a through
+  11aw and 11ax.
