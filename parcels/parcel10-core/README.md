@@ -282,3 +282,15 @@ Slice 10y adds live streaming download over the pooled
 transport: bounded chunk drain, cap-as-EOF truncation
 and strict checkin in `http_stream_live.blood`. Down
 migrations stay out.
+
+Slice 10z adds down migrations, wasa roots and chat
+labels in `sqlite_migrations_down.blood` and
+`sqlite_wasa_labels.blood`. Keepalive scheduling and
+stanza handler bodies stay out.
+
+Slice 10aa adds keepalive ping scheduling in
+`keepalive.blood` and `keepalive_loop.blood`, and stanza
+handler bodies with typed dispatch in
+`stanza_handlers.blood`, `stanza_failure.blood` and
+`stanza_dispatch.blood`. Message, notification, call and
+ib bodies stay delegated.

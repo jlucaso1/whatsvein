@@ -478,3 +478,24 @@ execute on leftover bytes and HTTP/1.0 persistence.
 Slice 10y out, declared: down migrations, wasa roots,
 chat labels, keepalive ping scheduling and stanza
 handler bodies.
+
+## Slice 10z covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` down migrations, wasa roots, chat labels | P+C: down bodies verbatim with revert last/one/down-to, wasa root rows, chat label entries and projection columns. Device row, pending CAS, wasa transitions and label views stay out. |
+
+## Slice 10aa covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/protocol/keepalive.rs`, `wacore/src/protocol/health.rs`, `wacore/src/iq/keepalive.rs`, `src/keepalive.rs`, `wacore/src/stats.rs` watchdog anchors | P: interval draw, dead-socket predicate and arming, connection health, maintenance cadence, probe gate, IQ error classification and benign teardown, ping spec, RTT-midpoint server-time offset, loop tick begin/complete as typed state, retention cutoff plan, session-maintenance gate, cache sweep order. Sockets, tasks, timers and entropy stay host-side; readings and the draw are explicit inputs. |
+| `src/handlers/router.rs`, `basic.rs`, `iq.rs`, `presence.rs`, `chatstate.rs`, `wacore/src/iq/chatstate.rs`, `wacore/src/stanza/connect_failure.rs`, stream-error and success admission in `src/client/node_io.rs` | P: router fallback and modeled tags, presence and chatstate bodies with typed parse errors, iq shutdown/ping/pong/delegation, connect-failure parse and reason/temp-ban tables with event choice, stream-error extraction into the sealed decision table, success admission gates, typed dispatch effect with memory layer. Message, notification, call and ib bodies stay delegated; pair IQ handling and post-authentication orchestration stay out. |
+Slice 10aa divergences: monotonic readings are explicit
+milliseconds; the interval draw is an explicit uniform
+input; presence `last` keeps parsed seconds without the
+oracle timestamp range drop; chatstate registration count
+saturates at zero; dispatch events are summary strings
+through the sink effect.
+Slice 10aa out, declared: message, notification, call and
+ib handler bodies, pair IQ handling, success
+post-authentication orchestration, device row, pending
+CAS, wasa transitions and label views.
