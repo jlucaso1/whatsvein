@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u sealed checks
 
-4550 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4555 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4552,3 +4552,8 @@
 - P10-4548 10t.live 3: tc token delete expired
 - P10-4549 10t.live 4: tc token device scope
 - P10-4550 invariant.10t.empty_many None: tc token empty get many invariant
+- P10-4551 10u.live 0: msg secret put get merge delete
+- P10-4552 10u.live 1: msg secret forever expiry
+- P10-4553 10u.live 2: msg secret delete expired
+- P10-4554 10u.live 3: msg secret device scope
+- P10-4555 invariant.10u.empty_batch None: msg secret empty batch invariant
