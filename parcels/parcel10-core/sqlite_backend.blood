@@ -5,11 +5,11 @@ namespace parcel10_core
 // oracle-shaped tables, transactionally. Connection
 // defaults mirror the oracle store config (busy timeout
 // 30 s, synchronous NORMAL, 512 KiB page cache, foreign
-// keys on, one writer and one reader). The full multi-table
-// store, migrations and reader pool stay out; this layer
-// carries identities, sessions, sender_keys, group_metadata
-// and, since slice 10o, prekeys and signed_prekeys for one
-// device id.
+// keys on, one writer and one reader). Open runs pending
+// migrations (slice 10q) onto the full oracle schema; the
+// reader pool stays out. This layer carries identities,
+// sessions, sender_keys, group_metadata and, since slice
+// 10o, prekeys and signed_prekeys for one device id.
 
 pub const SQLITE_BUSY_TIMEOUT_MS: u64 = 30000
 pub const SQLITE_CACHE_SIZE_KIB: u64 = 512
@@ -137,7 +137,9 @@ pub fn sqlite_store_error(
     }
 }
 
-priv fn sqlite_open(
+// Raw open: pragmas and WAL only, no schema. Migration
+// entry points use this so the ledger decides the schema.
+priv fn sqlite_open_raw(
     config: SqliteConfig) -> bsqlite.Database
     needs { std.sys.Fs } fails { StoreError } {
     let db = try {
@@ -172,6 +174,28 @@ priv fn sqlite_open(
         } catch {
             e => Option.Some(sqlite_store_error(e))
         }
+    }
+    match failure {
+        Option.Some(error) => {
+            bsqlite.Database.close(move db)
+            fail error
+        },
+        Option.None => move db,
+    }
+}
+
+// Store open, oracle shape: pragmas, WAL, pending
+// migrations, then the batch-table DDL as a no-op guard
+// over the migrated schema.
+priv fn sqlite_open(
+    config: SqliteConfig) -> bsqlite.Database
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    let failure: Option<StoreError> = try {
+        let _ = sqlite_run_pending_on(mut db)?
+        Option.None
+    } catch {
+        e => Option.Some(e)
     }
     for statement in sqlite_schema_statements() {
         if failure.is_none() {

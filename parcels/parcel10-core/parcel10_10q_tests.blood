@@ -1,0 +1,50 @@
+namespace parcel10_core
+
+test "sqlite migration bodies align with registry" {
+    let registry = sqlite_migrations()
+    let bodies = sqlite_migration_statements()
+    assert bodies.len() == registry.len()
+    assert bodies.len() == 42
+    let total: u64 = 0
+    for body in bodies {
+        assert !body.is_empty()
+        total = total + body.len()
+    }
+    assert total == 149
+}
+
+test "sqlite run pending fresh and reopen" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10q")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_applied_migrations(config.clone())?
+            .is_empty()
+        assert sqlite_run_pending_migrations(
+            config.clone())? == 42
+        let applied = sqlite_applied_migrations(
+            config.clone())?
+        assert applied.len() == 42
+        assert applied[0] == "20261220000000"
+        assert applied[41] == "20250814035031"
+        assert sqlite_run_pending_migrations(config)? == 0
+    }
+}
+
+test "sqlite open migrates and store still works" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10q")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let rows = sqlite_backend_roundtrip(
+            config.clone(), "identities",
+            [("alice", [1, 2, 3])], ["alice"])?
+        assert rows.len() == 1
+        assert rows[0].1 == [1, 2, 3]
+        assert sqlite_applied_migrations(config.clone())?
+            .len() == 42
+        assert sqlite_journal_mode(config)?.lower() == "wal"
+    }
+}

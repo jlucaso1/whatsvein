@@ -1,0 +1,152 @@
+namespace parcel10_core
+
+// Applying migrations (slice 10q): ledger setup, applied
+// read, and run_pending over the embedded oracle up.sql
+// bodies, each migration in its own transaction with its
+// ledger insert. Down migrations stay out.
+
+// Diesel ledger shape, created if absent before any read.
+pub const SQLITE_LEDGER_DDL: str =
+    "CREATE TABLE IF NOT EXISTS __diesel_schema_migrations (version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+
+priv fn sqlite_migration_error(
+    name: str, error: bsqlite.Error) -> StoreError {
+    StoreError.Migration(
+        "Failed to run ${name} with: ${bsqlite.error_text(error)}")
+}
+
+priv fn sqlite_ledger_setup(
+    mut db: bsqlite.Database)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec(SQLITE_LEDGER_DDL.clone())?
+    } catch {
+        e => fail StoreError.Migration(
+            "migration ledger setup failed: ${bsqlite.error_text(e)}")
+    }
+}
+
+// Applied versions, oracle read shape: version desc.
+priv fn sqlite_applied_on(
+    mut db: bsqlite.Database) -> Vec<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_ledger_setup(mut db)?
+    let rows = try {
+        db.query_params(
+            "SELECT version FROM __diesel_schema_migrations ORDER BY version DESC",
+            [])?
+    } catch {
+        e => fail StoreError.Migration(
+            "migration ledger read failed: ${bsqlite.error_text(e)}")
+    }
+    let out: Vec<str> = []
+    for i in 0..rows.rows.len() {
+        match rows.cell(i, 0) {
+            Option.Some(value) => match value.clone() {
+                bsqlite.OwnedVal.Text(bytes) => out.push(
+                    std.text.from_utf8_slice(bytes) ?? ""),
+                _ => {},
+            },
+            Option.None => {},
+        }
+    }
+    out.clone()
+}
+
+// One migration: statements plus ledger insert in a single
+// transaction; any failure rolls the whole migration back.
+priv fn sqlite_apply_migration(
+    mut db: bsqlite.Database, version: str, name: str,
+    statements: Vec<str>)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec("BEGIN")?
+    } catch {
+        e => fail sqlite_migration_error(name.clone(), e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for statement in statements {
+        if failure.is_none() {
+            failure = try {
+                let _ = db.exec(statement.clone())?
+                Option.None
+            } catch {
+                e => Option.Some(sqlite_migration_error(
+                    name.clone(), e))
+            }
+        }
+    }
+    if failure.is_none() {
+        failure = try {
+            let _ = db.exec_params(
+                "INSERT INTO __diesel_schema_migrations (version) VALUES (?)",
+                [bsqlite.OwnedVal.text(version.clone())])?
+            Option.None
+        } catch {
+            e => Option.Some(sqlite_migration_error(
+                name.clone(), e))
+        }
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_migration_error(name, e)
+            }
+        },
+    }
+}
+
+// run_pending on an open connection: pending migrations in
+// registry order, returns how many applied.
+priv fn sqlite_run_pending_on(
+    mut db: bsqlite.Database) -> u64
+    needs { std.sys.Fs } fails { StoreError } {
+    let applied = sqlite_applied_on(mut db)?
+    let registry = sqlite_migrations()
+    let bodies = sqlite_migration_statements()
+    let count: u64 = 0
+    for i in 0..registry.len() {
+        let seen = false
+        for version in applied {
+            if version == registry[i].0 {
+                seen = true
+            }
+        }
+        if !seen {
+            sqlite_apply_migration(
+                mut db, registry[i].0.clone(),
+                registry[i].1.clone(), bodies[i].clone())?
+            count = count + 1
+        }
+    }
+    count
+}
+
+// Applied migration versions in the file, version desc.
+pub fn sqlite_applied_migrations(
+    config: SqliteConfig) -> Vec<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_applied_on(mut db)?
+}
+
+// Apply every pending migration; returns how many ran.
+// Reopening a migrated file applies nothing.
+pub fn sqlite_run_pending_migrations(
+    config: SqliteConfig) -> u64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_run_pending_on(mut db)?
+}
