@@ -4169,3 +4169,76 @@ fragmentation, RTO retransmission, duplicate/reorder
 handling, heartbeat, shutdown both ways, ABORT rules,
 FORWARD-TSN. usrsctp/kernel/browser interop, PCM
 sample-exactness and live-call proof stay out.
+
+## 2026-12-26 Parcel 9 slice 9f declared: label and WASA materialization
+
+Slice 9f appends to parcel 9 after the 9e seal (576
+checks, P9-1..P9-576), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Parcel 10 coverage assigns WASA
+roots and labels to parcel 9; 10z sealed their sqlite
+rows and left transitions and label views out. This slice
+closes that materialization gap: the pure state the
+`regular` and `regular_high` collections materialize into,
+threaded as typed values the caller owns.
+
+Scope:
+
+- WASA root state (`WasaRootState::apply_transition`):
+  AppState updates select only explicit ACTIVE entries,
+  skip empty and duplicate ids (first wins), choose the
+  highest epoch with first entry winning ties, retain
+  inactive listed entries, retire omitted ids and
+  sender-changed rows, keep retired ids revoked until
+  relisted, and reject replayed revisions
+  (mutation index before complete at one version) and
+  stale epochs; live updates reject empty ids, non-newer
+  timestamps, retired ids and known-but-inactive ids,
+  and retire the previous sender row on sender change.
+  AppState epoch and live timestamp order independently;
+  removing the active selection retains ordering state.
+  Entry validation from the wire action (missing id or
+  secret, empty id, non-32-byte secret skipped; epoch
+  defaults to 0; only status ACTIVE selects), ordered
+  per-bot revision assignment (last mutation for a bot
+  is complete, earlier aliases keep their mutation
+  index), `wasa_root_secret` extraction (SET only, bot
+  server, non-empty user, device stripped), Muse bot
+  identity, message-secret expiry/timestamp merges, and
+  the root manager: single resync claim with release on
+  no progress, pending-write replay before newer updates,
+  cache-only transition when the backend does not support
+  durable roots, DB failure counting, and active-root
+  resolution refusals (not synced, secret not found,
+  missing secret).
+- Chat labels (`types/labels.rs`, `extract_label_ops`,
+  in-memory label commit): label_edit and label_jid
+  extraction from validated SET mutations (deleted flag
+  deletes, labeled flag adds or removes membership,
+  missing actions and unparsable chat JIDs skipped,
+  action timestamp carried), commit application
+  (replace or fresh genesis clears, version mismatch
+  clears and drops the commit, order_index preserved
+  when an upsert omits it, delete cascades memberships),
+  custom-label classification (CUSTOM type, legacy
+  omission, predefined and Meta AI exclusions), label
+  ordering (order_index with none last, numeric ids
+  before non-numeric, lexical tie-break), membership
+  ordering, and view assembly (uninitialized on missing
+  or mismatched version, partial on mac mismatch,
+  unbootstrapped or incomplete, synced otherwise;
+  custom-only filtering of labels and memberships;
+  unparsable membership JIDs dropped), plus view
+  lookups (label by id, chats for label, labels for
+  chat, synced/verified version, complete-empty).
+
+Declared out, honestly: live sockets and TLS for
+appstate sync (parcel 10 host transport), snapshot
+recovery transport, media-conn refresh, peer-message
+encryption of the key share, sqlite persistence of the
+projection (parcel 10, sealed in 10z), the guarded
+labels rebuild orchestration and label write-back
+mutations (`features/labels.rs` send path), and
+directory contents. This slice does not close parcel
+9's live-transport gap.
