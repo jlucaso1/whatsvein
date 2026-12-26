@@ -375,3 +375,6 @@ VoIP codec body, slice 11aq: MLow capture quality over
 the full inbound sequence. Sample-exact PCM stays out;
 the sealed coverage names it.
 - `mlow_capture.blood` - sequence decode, gap/band/envelope.
+VoIP codec body, slice 11ar: MLow stream quality for
+low-rate, 120 ms and rate-switch sequences.
+- `mlow_capture.blood` - window corr/level, s16le PCM.

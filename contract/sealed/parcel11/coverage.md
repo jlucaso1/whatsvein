@@ -1306,3 +1306,24 @@ slice 11an; this slice seals envelope and bands.
 - Fixtures are computed by `oracle/seal_11aq.py` from
   `oracle/models_11aq.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ar
+
+14 checks appended (P11-3986..P11-3999); parcel 11 total
+3999. Shipped-engine streams as decoder sequences.
+
+| Area | Coverage |
+|---|---|
+| Low-rate | C: corr > 0.999, level 0.97..1.03. |
+| 120 ms | C: corr > 0.95, level 0.97..1.03. |
+| Switch | C: whole + both windows corr > 0.999. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11ar.py` from
+  `oracle/models_11ar.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.
