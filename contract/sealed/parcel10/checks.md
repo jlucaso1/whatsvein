@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad sealed checks
 
-4748 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4805 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4750,3 +4750,60 @@
 - P10-4746 10ac.live 6: clear selection keeps live state revision order
 - P10-4747 10ac.live 7: device scope equal epoch first active wins
 - P10-4748 invariant.10ac.supports None: sqlite wasa support over trait default
+- P10-4749 10ad.constants None: ib constants
+- P10-4750 10ad.vocabulary 0: bulletin vocabulary
+- P10-4751 10ad.vocabulary 1: bulletin vocabulary
+- P10-4752 10ad.vocabulary 2: bulletin vocabulary
+- P10-4753 10ad.vocabulary 3: bulletin vocabulary
+- P10-4754 10ad.vocabulary 4: bulletin vocabulary
+- P10-4755 10ad.vocabulary 5: bulletin vocabulary
+- P10-4756 10ad.vocabulary 6: bulletin vocabulary
+- P10-4757 10ad.vocabulary 7: bulletin vocabulary
+- P10-4758 10ad.vocabulary 8: bulletin vocabulary
+- P10-4759 10ad.vocabulary 9: bulletin vocabulary
+- P10-4760 10ad.vocabulary 10: bulletin vocabulary
+- P10-4761 10ad.vocabulary 11: bulletin vocabulary
+- P10-4762 10ad.dirty_type 0: dirty type table
+- P10-4763 10ad.dirty_type 1: dirty type table
+- P10-4764 10ad.dirty_type 2: dirty type table
+- P10-4765 10ad.dirty_type 3: dirty type table
+- P10-4766 10ad.dirty_type 4: dirty type table
+- P10-4767 10ad.timestamp 0: dirty timestamp parse
+- P10-4768 10ad.timestamp 1: dirty timestamp parse
+- P10-4769 10ad.timestamp 2: dirty timestamp parse
+- P10-4770 10ad.timestamp 3: dirty timestamp parse
+- P10-4771 10ad.timestamp 4: dirty timestamp parse
+- P10-4772 10ad.timestamp 5: dirty timestamp parse
+- P10-4773 10ad.timestamp 6: dirty timestamp parse
+- P10-4774 10ad.count 0: offline count narrowing
+- P10-4775 10ad.count 1: offline count narrowing
+- P10-4776 10ad.count 2: offline count narrowing
+- P10-4777 10ad.count 3: offline count narrowing
+- P10-4778 10ad.count 4: offline count narrowing
+- P10-4779 10ad.count 5: offline count narrowing
+- P10-4780 10ad.count 6: offline count narrowing
+- P10-4781 10ad.count 7: offline count narrowing
+- P10-4782 10ad.count 8: offline count narrowing
+- P10-4783 10ad.scenario 0: dirty split by barrier with skips
+- P10-4784 10ad.scenario 1: dirty event gated on handler presence
+- P10-4785 10ad.scenario 2: offline preview wrap and first batch gate
+- P10-4786 10ad.scenario 3: offline complete and flush decision
+- P10-4787 10ad.scenario 4: edge routing store gate
+- P10-4788 10ad.scenario 5: warn once unsupported and unknown children
+- P10-4789 10ad.scenario 6: client expiration set
+- P10-4790 10ad.scenario 7: client expiration unusable never clears
+- P10-4791 10ad.scenario 8: client expiration clear applied
+- P10-4792 10ad.scenario 9: client expiration clear other build silent
+- P10-4793 10ad.scenario 10: client expiration clear nothing held
+- P10-4794 10ad.scenario 11: clean dirty node grouped and empty
+- P10-4795 10ad.scenario 12: dirty batch admission gates
+- P10-4796 10ad.scenario 13: dirty batch refresh withholds groups
+- P10-4797 10ad.scenario 14: dirty batch timed out split
+- P10-4798 10ad.scenario 15: dirty batch completion wait stop
+- P10-4799 10ad.scenario 16: dirty batch clean warning and resync owed
+- P10-4800 10ad.scenario 17: resync retention decisions
+- P10-4801 10ad.scenario 18: typed dispatch and host effect
+- P10-4802 10ad.scenario 19: live framed clean exchange socket reuse
+- P10-4803 10ad.scenario 20: live clean reply timeout is failure
+- P10-4804 invariant.10ad.collections None: resync collections invariant
+- P10-4805 invariant.10ad.barrier None: dirty barrier invariant

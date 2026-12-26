@@ -4514,3 +4514,12 @@ immediate transaction with retire and secret merge,
 rejection hydration, and active-secret hydration, live
 against real SQLite. Chat label views, device row and
 handler bodies stay out.
+Parcel 10 slice 10ad sealed at 57 appended checks
+(P10-4749..P10-4805; parcel 10 total 4805). Bulletin
+vocabulary, dirty parse and clean node, bulletin body
+actions, dirty-batch admission/split/withholding/resync
+decisions, typed dispatch with host effect, and live
+framed clean exchange over loopback with socket reuse
+and timeout failure. Message, notification and call
+bodies, pair IQ and post-authentication orchestration
+stay out.
