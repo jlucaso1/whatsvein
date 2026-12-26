@@ -1,0 +1,457 @@
+namespace parcel10_core
+
+// Pending-inbound bounded reads and compare-and-swap in
+// SQLite (slice 10ab), over the pending_inbound_messages
+// rows of slice 10w. Insertion timestamps and the
+// commit-barrier state arrive as explicit inputs; leases
+// and the retry machinery stay host-side, declared in
+// the slice log.
+
+// The oracle bounded payload query: length and payload
+// from one row snapshot, and the CASE keeps an oversized
+// blob out of the value buffer entirely.
+pub const SQLITE_PENDING_BOUNDED_SQL: str =
+    "SELECT CASE WHEN typeof(message) = 'blob' THEN length(message) ELSE NULL END AS byte_len, CASE WHEN typeof(message) = 'blob' THEN CASE WHEN length(message) <= ? THEN message ELSE NULL END ELSE NULL END AS payload FROM pending_inbound_messages WHERE device_id = ? AND chat = ? AND sender = ? AND id = ?"
+
+// The oracle bounded sender scan for group alias
+// discovery: an oversized TEXT sender never materializes,
+// and the scan stops one past the sealed sender cap.
+pub const SQLITE_PENDING_SENDERS_SQL: str =
+    "SELECT CASE WHEN length(CAST(sender AS BLOB)) <= 128 THEN sender ELSE NULL END AS sender FROM pending_inbound_messages WHERE device_id = ? AND chat = ? AND id = ? LIMIT 401"
+
+// Insert-if-missing, oracle conflict shape.
+pub const SQLITE_PENDING_INSERT_MISSING_SQL: str =
+    "INSERT INTO pending_inbound_messages (chat, sender, id, message, device_id, inserted_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (chat, sender, id, device_id) DO NOTHING"
+
+priv fn sqlite_pending_limit(max_bytes: u64) -> i64 {
+    if max_bytes > 9223372036854775807 {
+        9223372036854775807
+    } else {
+        max_bytes.to_i64()
+    }
+}
+
+// One bounded payload read on an open connection. Absent
+// row reads as none; a non-BLOB payload and an oversized
+// payload are distinct validation errors, oracle wording.
+priv fn sqlite_pending_read_bounded_db(
+    mut db: bsqlite.Database, device_id: i64, chat: str,
+    sender: str, id: str, max_bytes: u64)
+    -> Option<Vec<u8>>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = try {
+        db.query_params(
+            SQLITE_PENDING_BOUNDED_SQL.clone(),
+            [bsqlite.OwnedVal.Int(
+                 sqlite_pending_limit(max_bytes)),
+             bsqlite.OwnedVal.Int(device_id),
+             bsqlite.OwnedVal.text(chat.clone()),
+             bsqlite.OwnedVal.text(sender.clone()),
+             bsqlite.OwnedVal.text(id.clone())])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    let byte_len = sqlite_int_cell(rows.cell(0, 0))
+    if byte_len.is_none() {
+        fail StoreError.Validation(
+            "pending inbound payload is not a BLOB")
+    }
+    match sqlite_blob_cell(rows.cell(0, 1)) {
+        Option.Some(bytes) => Option.Some(bytes.clone()),
+        Option.None => fail StoreError.Validation(
+            "pending inbound payload length Some(${byte_len ?? 0}) exceeds limit ${max_bytes}"),
+    }
+}
+
+// The current revision on an open connection, bounded
+// the same way: missing row is the missing revision, an
+// oversized or non-BLOB row errors instead of conflicting.
+priv fn sqlite_pending_revision_db(
+    mut db: bsqlite.Database, device_id: i64, chat: str,
+    sender: str, id: str, max_bytes: u64)
+    -> PendingInboundRevision
+    needs { std.sys.Fs } fails { StoreError } {
+    match sqlite_pending_read_bounded_db(
+        mut db, device_id, chat, sender, id,
+        max_bytes)? {
+        Option.Some(bytes) =>
+            pending_revision_for_bytes(bytes.clone()),
+        Option.None => pending_revision_missing(),
+    }
+}
+
+priv fn sqlite_pending_begin(
+    mut db: bsqlite.Database, immediate: bool)
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = db.exec(if immediate {
+            "BEGIN IMMEDIATE"
+        } else {
+            "BEGIN"
+        })?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// Commit an outcome, or roll back and re-fail its error.
+// A Conflict outcome commits: rows already written in the
+// batch stay written, the oracle transaction shape.
+priv fn sqlite_pending_settle_mutation(
+    mut db: bsqlite.Database,
+    outcome: Result<PendingInboundMutation, StoreError>)
+    -> PendingInboundMutation
+    needs { std.sys.Fs } fails { StoreError } {
+    match outcome {
+        Result.Ok(value) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            value
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}
+
+// Bounded read: the record and its revision, or none.
+// The limit is inclusive.
+pub fn sqlite_read_pending_inbound_bounded(
+    config: SqliteConfig, key: PendingInboundKey,
+    max_bytes: u64) -> Option<PendingInboundRecord>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    match sqlite_pending_read_bounded_db(
+        mut db, config.device_id, key.chat.clone(),
+        key.sender.clone(), key.id.clone(), max_bytes)? {
+        Option.Some(bytes) => Option.Some(
+            pending_inbound_record_new(bytes.clone())),
+        Option.None => Option.None,
+    }
+}
+
+// Group bounded read: alias discovery and the payload
+// read share one transaction snapshot, so they cannot
+// observe different external-writer states. The physical
+// sender spelling returns with the record.
+pub fn sqlite_read_pending_inbound_group_bounded(
+    config: SqliteConfig, key: PendingInboundKey,
+    max_bytes: u64)
+    -> Option<(str, PendingInboundRecord)>
+    needs { std.sys.Fs } fails { StoreError } {
+    if key.sender.len() > 128 {
+        fail StoreError.Validation(
+            "group pending sender exceeds bound")
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, false)?
+    let outcome: Result<
+        Option<(str, PendingInboundRecord)>, StoreError> =
+        try {
+            let rows = try {
+                db.query_params(
+                    SQLITE_PENDING_SENDERS_SQL.clone(),
+                    [bsqlite.OwnedVal.Int(
+                         config.device_id),
+                     bsqlite.OwnedVal.text(
+                         key.chat.clone()),
+                     bsqlite.OwnedVal.text(
+                         key.id.clone())])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            let senders: Vec<Option<str>> = []
+            for i in 0..rows.rows.len() {
+                senders.push(
+                    sqlite_opt_text_cell(rows.cell(i, 0)))
+            }
+            match pending_group_sender(
+                senders.clone(), key.sender.clone())? {
+                Option.None => Result.Ok(Option.None),
+                Option.Some(physical) => {
+                    match sqlite_pending_read_bounded_db(
+                        mut db, config.device_id,
+                        key.chat.clone(),
+                        physical.clone(), key.id.clone(),
+                        max_bytes)? {
+                        Option.Some(bytes) =>
+                            Result.Ok(Option.Some((
+                                physical.clone(),
+                                pending_inbound_record_new(
+                                    bytes.clone())))),
+                        Option.None =>
+                            Result.Ok(Option.None),
+                    }
+                },
+            }
+        } catch {
+            e => Result.Err(e)
+        }
+    match outcome {
+        Result.Ok(value) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            value.clone()
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}
+
+// Replace-if: one immediate transaction. An oversized
+// replacement refuses before it; already-replaced is
+// Applied even when the expected revision is stale; a
+// revision mismatch is Conflict with no write.
+pub fn sqlite_replace_pending_inbound_if(
+    config: SqliteConfig, key: PendingInboundKey,
+    expected: PendingInboundRevision,
+    replacement: PendingInboundPayload, max_bytes: u64,
+    inserted_at: i64) -> PendingInboundMutation
+    needs { std.sys.Fs } fails { StoreError } {
+    if replacement.bytes.len() > max_bytes {
+        fail StoreError.Validation(
+            "pending inbound replacement length ${replacement.bytes.len()} exceeds limit ${max_bytes}")
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<
+        PendingInboundMutation, StoreError> = try {
+        let revision = sqlite_pending_revision_db(
+            mut db, config.device_id, key.chat.clone(),
+            key.sender.clone(), key.id.clone(),
+            max_bytes)?
+        if pending_revision_eq(
+            revision.clone(),
+            replacement.revision.clone()) {
+            Result.Ok(PendingInboundMutation.Applied)
+        } else if !pending_revision_eq(
+            revision.clone(), expected.clone()) {
+            Result.Ok(PendingInboundMutation.Conflict)
+        } else {
+            try {
+                let _ = db.exec_params(
+                    "INSERT OR REPLACE INTO pending_inbound_messages (chat, sender, id, message, device_id, inserted_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    [bsqlite.OwnedVal.text(
+                         key.chat.clone()),
+                     bsqlite.OwnedVal.text(
+                         key.sender.clone()),
+                     bsqlite.OwnedVal.text(
+                         key.id.clone()),
+                     bsqlite.OwnedVal.blob(
+                         replacement.bytes.clone()),
+                     bsqlite.OwnedVal.Int(
+                         config.device_id),
+                     bsqlite.OwnedVal.Int(inserted_at)])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            Result.Ok(PendingInboundMutation.Applied)
+        }
+    } catch {
+        e => Result.Err(e)
+    }
+    sqlite_pending_settle_mutation(mut db, outcome)?
+}
+
+// Delete-if: one immediate transaction, and no
+// already-deleted shortcut beyond the revision rule
+// itself: a missing row only matches the missing
+// revision.
+pub fn sqlite_delete_pending_inbound_if(
+    config: SqliteConfig, key: PendingInboundKey,
+    expected: PendingInboundRevision, max_bytes: u64)
+    -> PendingInboundMutation
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<
+        PendingInboundMutation, StoreError> = try {
+        let revision = sqlite_pending_revision_db(
+            mut db, config.device_id, key.chat.clone(),
+            key.sender.clone(), key.id.clone(),
+            max_bytes)?
+        if !pending_revision_eq(
+            revision.clone(), expected.clone()) {
+            Result.Ok(PendingInboundMutation.Conflict)
+        } else {
+            try {
+                let _ = db.exec_params(
+                    "DELETE FROM pending_inbound_messages WHERE chat = ? AND sender = ? AND id = ? AND device_id = ?",
+                    [bsqlite.OwnedVal.text(
+                         key.chat.clone()),
+                     bsqlite.OwnedVal.text(
+                         key.sender.clone()),
+                     bsqlite.OwnedVal.text(
+                         key.id.clone()),
+                     bsqlite.OwnedVal.Int(
+                         config.device_id)])?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            Result.Ok(PendingInboundMutation.Applied)
+        }
+    } catch {
+        e => Result.Err(e)
+    }
+    sqlite_pending_settle_mutation(mut db, outcome)?
+}
+
+// The insert batch needs a local commit, so a commit
+// barrier declines it, oracle shape.
+pub fn sqlite_supports_pending_insert_batch(
+    commit_barrier: bool) -> bool {
+    !commit_barrier
+}
+
+// Insert-batch-if-missing: caller order in one immediate
+// transaction. An existing row with the same revision is
+// Applied; a different revision is Conflict and rows
+// already inserted in the batch stay inserted.
+pub fn sqlite_insert_pending_batch_if_missing(
+    config: SqliteConfig,
+    rows_in: Vec<(PendingInboundKey,
+                   PendingInboundPayload)>,
+    max_bytes: u64, inserted_at: i64,
+    commit_barrier: bool) -> PendingInboundMutation
+    needs { std.sys.Fs } fails { StoreError } {
+    if !sqlite_supports_pending_insert_batch(
+        commit_barrier) {
+        fail StoreError.InvalidConfig(
+            "pending insert batch requires local commit")
+    }
+    for row in rows_in {
+        if row.1.bytes.len() > max_bytes {
+            fail StoreError.Validation(
+                "pending insert batch contains an oversized row")
+        }
+    }
+    if rows_in.is_empty() {
+        return PendingInboundMutation.Applied
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<
+        PendingInboundMutation, StoreError> = try {
+        let result = PendingInboundMutation.Applied
+        for row in rows_in {
+            if result == PendingInboundMutation.Applied {
+                let inserted = try {
+                    db.exec_params(
+                        SQLITE_PENDING_INSERT_MISSING_SQL
+                            .clone(),
+                        [bsqlite.OwnedVal.text(
+                             row.0.chat.clone()),
+                         bsqlite.OwnedVal.text(
+                             row.0.sender.clone()),
+                         bsqlite.OwnedVal.text(
+                             row.0.id.clone()),
+                         bsqlite.OwnedVal.blob(
+                             row.1.bytes.clone()),
+                         bsqlite.OwnedVal.Int(
+                             config.device_id),
+                         bsqlite.OwnedVal.Int(
+                             inserted_at)])?
+                } catch {
+                    e => fail sqlite_store_error(e)
+                }
+                if inserted == 0 {
+                    let revision =
+                        sqlite_pending_revision_db(
+                            mut db, config.device_id,
+                            row.0.chat.clone(),
+                            row.0.sender.clone(),
+                            row.0.id.clone(),
+                            max_bytes)?
+                    if !pending_revision_eq(
+                        revision.clone(),
+                        row.1.revision.clone()) {
+                        result =
+                            PendingInboundMutation.Conflict
+                    }
+                }
+            }
+        }
+        Result.Ok(result)
+    } catch {
+        e => Result.Err(e)
+    }
+    sqlite_pending_settle_mutation(mut db, outcome)?
+}
+
+// Delete-batch-if: declined under a commit barrier or
+// below two rows, so per-row recovery stays possible;
+// otherwise one immediate transaction deleting only
+// revision-matching rows and continuing past conflicts.
+pub fn sqlite_delete_pending_inbound_batch_if(
+    config: SqliteConfig,
+    rows_in: Vec<(PendingInboundKey,
+                   PendingInboundRevision)>,
+    max_bytes: u64, commit_barrier: bool)
+    -> Option<PendingInboundMutation>
+    needs { std.sys.Fs } fails { StoreError } {
+    if commit_barrier || rows_in.len() < 2 {
+        return Option.None
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<
+        PendingInboundMutation, StoreError> = try {
+        let result = PendingInboundMutation.Applied
+        for row in rows_in {
+            let revision = sqlite_pending_revision_db(
+                mut db, config.device_id,
+                row.0.chat.clone(), row.0.sender.clone(),
+                row.0.id.clone(), max_bytes)?
+            if !pending_revision_eq(
+                revision.clone(), row.1.clone()) {
+                result = PendingInboundMutation.Conflict
+            } else {
+                try {
+                    let _ = db.exec_params(
+                        "DELETE FROM pending_inbound_messages WHERE chat = ? AND sender = ? AND id = ? AND device_id = ?",
+                        [bsqlite.OwnedVal.text(
+                             row.0.chat.clone()),
+                         bsqlite.OwnedVal.text(
+                             row.0.sender.clone()),
+                         bsqlite.OwnedVal.text(
+                             row.0.id.clone()),
+                         bsqlite.OwnedVal.Int(
+                             config.device_id)])?
+                } catch {
+                    e => fail sqlite_store_error(e)
+                }
+            }
+        }
+        Result.Ok(result)
+    } catch {
+        e => Result.Err(e)
+    }
+    Option.Some(sqlite_pending_settle_mutation(
+        mut db, outcome)?)
+}

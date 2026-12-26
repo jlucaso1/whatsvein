@@ -1,0 +1,375 @@
+namespace parcel10_core
+
+priv fn p10ab_key(
+    chat: str, sender: str, id: str) -> PendingInboundKey {
+    PendingInboundKey {
+        chat: chat.clone(),
+        sender: sender.clone(),
+        id: id.clone(),
+    }
+}
+
+priv fn p10ab_raw(path: str, sql: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(sql.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+test "sqlite pending bounded read limits and blob gate" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let key = p10ab_key(
+            "chat@g.us", "200@lid", "m1")
+        assert sqlite_read_pending_inbound_bounded(
+            config.clone(), key.clone(), 8)?.is_none()
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m1",
+            [1, 2, 3, 4], 100)?
+        let record = sqlite_read_pending_inbound_bounded(
+            config.clone(), key.clone(), 4)?
+        assert record.is_some()
+        assert record.clone().get()?.bytes
+            == [1, 2, 3, 4]
+        assert pending_revision_eq(
+            record.clone().get()?.revision.clone(),
+            pending_revision_for_bytes([1, 2, 3, 4]))
+        let oversized = try {
+            let _ = sqlite_read_pending_inbound_bounded(
+                config.clone(), key.clone(), 3)?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert oversized.contains(
+            "pending inbound payload length Some(4) exceeds limit 3")
+        p10ab_raw(path.clone(),
+            "UPDATE pending_inbound_messages SET message = 'text'")?
+        let not_blob = try {
+            let _ = sqlite_read_pending_inbound_bounded(
+                config.clone(), key.clone(), 8)?
+            ""
+        } catch {
+            e => StoreError.message(e)
+        }
+        assert not_blob.contains(
+            "pending inbound payload is not a BLOB")
+        // Device scope: another device reads none.
+        let other = sqlite_config_default(path.clone())
+        other.device_id = 2
+        assert sqlite_read_pending_inbound_bounded(
+            other, key, 8)?.is_none()
+    }
+}
+
+test "sqlite pending group bounded alias discovery" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200:3@lid", "m1",
+            [9, 9], 100)?
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "300@lid", "m1",
+            [7], 100)?
+        let found =
+            sqlite_read_pending_inbound_group_bounded(
+                config.clone(),
+                p10ab_key("chat@g.us", "200@lid", "m1"),
+                8)?
+        assert found.is_some()
+        assert found.clone().get()?.0 == "200:3@lid"
+        assert found.clone().get()?.1.bytes == [9, 9]
+        assert sqlite_read_pending_inbound_group_bounded(
+            config.clone(),
+            p10ab_key("chat@g.us", "400@lid", "m1"),
+            8)?.is_none()
+        // Ambiguous aliases refuse.
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200:4@lid", "m1",
+            [8], 100)?
+        let ambiguous = try {
+            let _ =
+                sqlite_read_pending_inbound_group_bounded(
+                    config.clone(),
+                    p10ab_key(
+                        "chat@g.us", "200@lid", "m1"),
+                    8)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert ambiguous
+        // Oversized sender refuses before the scan.
+        let long_sender = ""
+        for _i in 0..129 {
+            long_sender.push("a")
+        }
+        let refused = try {
+            let _ =
+                sqlite_read_pending_inbound_group_bounded(
+                    config.clone(),
+                    p10ab_key(
+                        "chat@g.us", long_sender, "m1"),
+                    8)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert refused
+    }
+}
+
+test "sqlite pending replace and delete if cas" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let key = p10ab_key(
+            "chat@g.us", "200@lid", "m1")
+        // Insert over missing with the missing revision.
+        assert sqlite_replace_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_missing(),
+            pending_inbound_payload_new([1, 2]), 8,
+            100)? == PendingInboundMutation.Applied
+        // Already replaced: Applied with a stale expected.
+        assert sqlite_replace_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_missing(),
+            pending_inbound_payload_new([1, 2]), 8,
+            101)? == PendingInboundMutation.Applied
+        // Conflict leaves the row untouched.
+        assert sqlite_replace_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_for_bytes([5]),
+            pending_inbound_payload_new([3]), 8,
+            102)? == PendingInboundMutation.Conflict
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m1")? == Option.Some([1, 2])
+        // Matching revision replaces.
+        assert sqlite_replace_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_for_bytes([1, 2]),
+            pending_inbound_payload_new([3, 4, 5]), 8,
+            103)? == PendingInboundMutation.Applied
+        // Oversized replacement refuses up front.
+        let oversized = try {
+            let _ = sqlite_replace_pending_inbound_if(
+                config.clone(), key.clone(),
+                pending_revision_for_bytes([3, 4, 5]),
+                pending_inbound_payload_new(
+                    [1, 2, 3, 4, 5, 6, 7, 8, 9]), 8,
+                104)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert oversized
+        // Delete-if: conflict, then applied, then the
+        // missing revision matches the absent row.
+        assert sqlite_delete_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_for_bytes([1, 2]),
+            8)? == PendingInboundMutation.Conflict
+        assert sqlite_delete_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_for_bytes([3, 4, 5]),
+            8)? == PendingInboundMutation.Applied
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m1")?.is_none()
+        assert sqlite_delete_pending_inbound_if(
+            config.clone(), key.clone(),
+            pending_revision_for_bytes([3, 4, 5]),
+            8)? == PendingInboundMutation.Conflict
+        assert sqlite_delete_pending_inbound_if(
+            config, key, pending_revision_missing(),
+            8)? == PendingInboundMutation.Applied
+    }
+}
+
+test "sqlite pending cas oversized current errors" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let key = p10ab_key(
+            "chat@g.us", "200@lid", "m1")
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m1",
+            [1, 2, 3, 4, 5], 100)?
+        let refused = try {
+            let _ = sqlite_delete_pending_inbound_if(
+                config.clone(), key.clone(),
+                pending_revision_for_bytes(
+                    [1, 2, 3, 4, 5]), 4)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert refused
+        assert sqlite_get_pending_inbound(
+            config, "chat@g.us", "200@lid", "m1")?
+            == Option.Some([1, 2, 3, 4, 5])
+    }
+}
+
+test "sqlite pending insert batch if missing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_supports_pending_insert_batch(false)
+        assert !sqlite_supports_pending_insert_batch(true)
+        let barrier = try {
+            let _ =
+                sqlite_insert_pending_batch_if_missing(
+                    config.clone(), [], 8, 100, true)?
+            false
+        } catch {
+            e => StoreError.code(e) == "InvalidConfig"
+        }
+        assert barrier
+        assert sqlite_insert_pending_batch_if_missing(
+            config.clone(), [], 8, 100, false)?
+            == PendingInboundMutation.Applied
+        let oversized = try {
+            let _ =
+                sqlite_insert_pending_batch_if_missing(
+                    config.clone(),
+                    [(p10ab_key(
+                          "chat@g.us", "200@lid", "m1"),
+                      pending_inbound_payload_new(
+                          [1, 2, 3, 4, 5, 6, 7, 8, 9]))],
+                    8, 100, false)?
+            false
+        } catch {
+            e => StoreError.code(e) == "Validation"
+        }
+        assert oversized
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m2",
+            [2], 100)?
+        // Same revision existing row: Applied, new row in.
+        assert sqlite_insert_pending_batch_if_missing(
+            config.clone(),
+            [(p10ab_key("chat@g.us", "200@lid", "m1"),
+              pending_inbound_payload_new([1])),
+             (p10ab_key("chat@g.us", "200@lid", "m2"),
+              pending_inbound_payload_new([2]))],
+            8, 101, false)?
+            == PendingInboundMutation.Applied
+        // Different revision: Conflict, and the row
+        // inserted earlier in the batch stays inserted.
+        assert sqlite_insert_pending_batch_if_missing(
+            config.clone(),
+            [(p10ab_key("chat@g.us", "200@lid", "m3"),
+              pending_inbound_payload_new([3])),
+             (p10ab_key("chat@g.us", "200@lid", "m2"),
+              pending_inbound_payload_new([9]))],
+            8, 102, false)?
+            == PendingInboundMutation.Conflict
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m3")? == Option.Some([3])
+        assert sqlite_get_pending_inbound(
+            config, "chat@g.us", "200@lid", "m2")?
+            == Option.Some([2])
+    }
+}
+
+test "sqlite pending delete batch if" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ab")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m1",
+            [1], 100)?
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m2",
+            [2], 100)?
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m3",
+            [3], 100)?
+        // Declined below two rows and under a barrier.
+        assert sqlite_delete_pending_inbound_batch_if(
+            config.clone(),
+            [(p10ab_key("chat@g.us", "200@lid", "m1"),
+              pending_revision_for_bytes([1]))],
+            8, false)?.is_none()
+        assert sqlite_delete_pending_inbound_batch_if(
+            config.clone(),
+            [(p10ab_key("chat@g.us", "200@lid", "m1"),
+              pending_revision_for_bytes([1])),
+             (p10ab_key("chat@g.us", "200@lid", "m2"),
+              pending_revision_for_bytes([2]))],
+            8, true)?.is_none()
+        // Mixed batch: matching rows delete, the conflict
+        // row stays, outcome Conflict.
+        let outcome =
+            sqlite_delete_pending_inbound_batch_if(
+                config.clone(),
+                [(p10ab_key(
+                      "chat@g.us", "200@lid", "m1"),
+                  pending_revision_for_bytes([1])),
+                 (p10ab_key(
+                      "chat@g.us", "200@lid", "m2"),
+                  pending_revision_for_bytes([9])),
+                 (p10ab_key(
+                      "chat@g.us", "200@lid", "m3"),
+                  pending_revision_for_bytes([3]))],
+                8, false)?
+        assert outcome
+            == Option.Some(
+                PendingInboundMutation.Conflict)
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m1")?.is_none()
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m2")? == Option.Some([2])
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid",
+            "m3")?.is_none()
+        // All matching: Applied.
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m4",
+            [4], 100)?
+        let applied =
+            sqlite_delete_pending_inbound_batch_if(
+                config.clone(),
+                [(p10ab_key(
+                      "chat@g.us", "200@lid", "m2"),
+                  pending_revision_for_bytes([2])),
+                 (p10ab_key(
+                      "chat@g.us", "200@lid", "m4"),
+                  pending_revision_for_bytes([4]))],
+                8, false)?
+        assert applied
+            == Option.Some(
+                PendingInboundMutation.Applied)
+        assert sqlite_get_pending_inbound(
+            config, "chat@g.us", "200@lid", "m2")?
+            .is_none()
+    }
+}
