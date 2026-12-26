@@ -699,7 +699,7 @@ priv fn fx10ad_clean_peer(
         let reply = try {{
             parcel10_core.host_frame_encode(
                 parcel10_core.bytes_of_str(
-                    "<iq id=\"clean-${{round}}\" type=\"result\"/>"))?
+                    "<iq id=\\"clean-${{round}}\\" type=\\"result\\"/>"))?
         }} catch {{
             _ => []
         }}
@@ -790,12 +790,12 @@ priv fn fx10ad_timeout_client(
 ) -> str needs {{
     std.sys.Net, std.sys.Poll, std.sys.Clock,
 }} fails {{ std.sync.ChannelClosed }} {{
-    let fd = fx10ad_connect(channel)?
     let bits: Vec<parcel10_core.DirtyBit> = [
         parcel10_core.dirty_bit_new(
             parcel10_core.DirtyType.Groups),
     ]
     try {{
+        let fd = fx10ad_connect(channel)?
         let outcome = parcel10_core.ib_clean_live(
             move fd, bits, "clean-9", 300)?
         std.sys.Net.close_quiet(move outcome.0)
