@@ -1,0 +1,320 @@
+namespace parcel10_core
+
+// Wasa history JSON (slice 10ac): the root_history text
+// at the oracle serde shape, encode and strict decode.
+
+// --- history JSON ---
+
+// The oracle serde shape: known map and retired set in
+// sorted order, last_app_state omitted when absent,
+// progress as "Complete" or {"Mutation": index}.
+pub fn wasa_history_to_json(
+    history: WasaRootHistory) -> str {
+    let known_entries: Vec<(str, JsonValue)> = []
+    for pair in wasa_sort_known(history.known.clone()) {
+        known_entries.push((pair.0.clone(),
+            JsonValue.String(pair.1.clone())))
+    }
+    let retired_items: Vec<JsonValue> = []
+    for id in wasa_sort_retired(history.retired.clone()) {
+        retired_items.push(JsonValue.String(id.clone()))
+    }
+    let entries: Vec<(str, JsonValue)> = [
+        ("known", JsonValue.Object(known_entries.clone())),
+        ("retired", JsonValue.Array(retired_items.clone())),
+    ]
+    match history.last_app_state.clone() {
+        Option.Some(revision) => {
+            let progress = match revision.progress {
+                WasaAppStateProgress.Mutation(index) =>
+                    JsonValue.Object([("Mutation",
+                        JsonValue.Number("${index}"))]),
+                WasaAppStateProgress.Complete =>
+                    JsonValue.String("Complete"),
+            }
+            entries.push(("last_app_state",
+                JsonValue.Object([
+                    ("version", JsonValue.Number(
+                        "${revision.version}")),
+                    ("progress", progress.clone()),
+                ])))
+        },
+        Option.None => {},
+    }
+    json_render(JsonValue.Object(entries.clone()))
+}
+
+priv fn wasa_history_json_error(
+    reason: str) -> StoreError {
+    StoreError.Serialization(
+        "invalid wasa_active_roots.root_history JSON: ${reason}")
+}
+
+priv fn wasa_revision_from_json(
+    value: JsonValue) -> WasaAppStateRevision
+    fails { StoreError } {
+    let entries = match value.clone() {
+        JsonValue.Object(entries) => entries.clone(),
+        _ => fail wasa_history_json_error(
+            "last_app_state is not an object"),
+    }
+    let version: Option<u64> = Option.None
+    let progress: Option<WasaAppStateProgress> =
+        Option.None
+    for entry in entries {
+        if entry.0 == "version" {
+            if version.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `version`")
+            }
+            version = match json_number_as_u64(
+                entry.1.clone()) {
+                Option.Some(number) =>
+                    Option.Some(number),
+                Option.None => fail wasa_history_json_error(
+                    "version is not an unsigned integer"),
+            }
+        } else if entry.0 == "progress" {
+            if progress.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `progress`")
+            }
+            progress = Option.Some(
+                match entry.1.clone() {
+                    JsonValue.String(name) => {
+                        if name == "Complete" {
+                            WasaAppStateProgress.Complete
+                        } else {
+                            fail wasa_history_json_error(
+                                "unknown progress variant")
+                        }
+                    },
+                    JsonValue.Object(variants) => {
+                        if variants.len() != 1
+                            || variants[0].0 != "Mutation" {
+                            fail wasa_history_json_error(
+                                "unknown progress variant")
+                        }
+                        match json_number_as_u64(
+                            variants[0].1.clone()) {
+                            Option.Some(index) =>
+                                WasaAppStateProgress.Mutation(index),
+                            Option.None =>
+                                fail wasa_history_json_error(
+                                    "Mutation index is not an unsigned integer"),
+                        }
+                    },
+                    _ => fail wasa_history_json_error(
+                        "progress is not a variant"),
+                })
+        }
+    }
+    match version {
+        Option.Some(number) =>
+            match progress.clone() {
+                Option.Some(value) =>
+                    WasaAppStateRevision {
+                        version: number,
+                        progress: value.clone(),
+                    },
+                Option.None => fail wasa_history_json_error(
+                    "missing field `progress`"),
+            },
+        Option.None => fail wasa_history_json_error(
+            "missing field `version`"),
+    }
+}
+
+
+// The value parser collapses duplicate object keys, so
+// duplicate struct fields are counted on the raw text:
+// keys at the top object depth, decoded so escaped
+// spellings count too.
+priv fn wasa_history_duplicate_field(
+    text: str) -> Option<str> {
+    let depth: i64 = 0
+    let seen_known = false
+    let seen_retired = false
+    let seen_last = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 34 {
+            let start = i
+            i += 1
+            while i < text.len() && text.byte(i) != 34 {
+                if text.byte(i) == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+            let token = text[start..i + 1].clone()
+            i += 1
+            if depth == 1 {
+                let look = i
+                while look < text.len()
+                    && (text.byte(look) == 32
+                        || text.byte(look) == 9
+                        || text.byte(look) == 10
+                        || text.byte(look) == 13) {
+                    look += 1
+                }
+                if look < text.len()
+                    && text.byte(look) == 58 {
+                    let key = try {
+                        json_as_str(json_parse(
+                            std.bytes.of_str(
+                                token.clone()))?)
+                    } catch {
+                        _ => Option.None
+                    }
+                    match key.clone() {
+                        Option.Some(name) => {
+                            if name == "known" {
+                                if seen_known {
+                                    return Option.Some(name)
+                                }
+                                seen_known = true
+                            } else if name == "retired" {
+                                if seen_retired {
+                                    return Option.Some(name)
+                                }
+                                seen_retired = true
+                            } else if name
+                                == "last_app_state" {
+                                if seen_last {
+                                    return Option.Some(name)
+                                }
+                                seen_last = true
+                            }
+                        },
+                        Option.None => {},
+                    }
+                }
+            }
+            continue
+        }
+        if c == 123 || c == 91 {
+            depth += 1
+        } else if c == 125 || c == 93 {
+            depth -= 1
+        }
+        i += 1
+    }
+    Option.None
+}
+
+// Decode the stored history. Strict where serde is:
+// missing known/retired, duplicate struct fields, wrong
+// value types and malformed JSON fail; unknown fields
+// are ignored, duplicate map keys keep the last value,
+// and retired duplicates collapse.
+pub fn wasa_history_from_json(text: str)
+    -> WasaRootHistory fails { StoreError } {
+    match wasa_history_duplicate_field(text.clone()) {
+        Option.Some(name) =>
+            fail wasa_history_json_error(
+                "duplicate field `${name}`"),
+        Option.None => {},
+    }
+    let value = try {
+        json_parse(std.bytes.of_str(text.clone()))?
+    } catch {
+        _ => fail wasa_history_json_error("malformed JSON")
+    }
+    let entries = match value.clone() {
+        JsonValue.Object(entries) => entries.clone(),
+        _ => fail wasa_history_json_error(
+            "history is not an object"),
+    }
+    let known: Option<Vec<(str, str)>> = Option.None
+    let retired: Option<Vec<str>> = Option.None
+    let last_app_state: Option<WasaAppStateRevision> =
+        Option.None
+    let seen_last = false
+    for entry in entries {
+        if entry.0 == "known" {
+            if known.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `known`")
+            }
+            let pairs = match entry.1.clone() {
+                JsonValue.Object(pairs) => pairs.clone(),
+                _ => fail wasa_history_json_error(
+                    "known is not an object"),
+            }
+            let collected: Vec<(str, str)> = []
+            for pair in pairs {
+                let sender = match json_as_str(
+                    pair.1.clone()) {
+                    Option.Some(sender) => sender.clone(),
+                    Option.None =>
+                        fail wasa_history_json_error(
+                            "known value is not a string"),
+                }
+                let kept: Vec<(str, str)> = []
+                for existing in collected {
+                    if existing.0 != pair.0 {
+                        kept.push(existing.clone())
+                    }
+                }
+                kept.push((pair.0.clone(), sender.clone()))
+                collected = kept.clone()
+            }
+            known = Option.Some(wasa_sort_known(
+                collected.clone()))
+        } else if entry.0 == "retired" {
+            if retired.is_some() {
+                fail wasa_history_json_error(
+                    "duplicate field `retired`")
+            }
+            let items = match entry.1.clone() {
+                JsonValue.Array(items) => items.clone(),
+                _ => fail wasa_history_json_error(
+                    "retired is not an array"),
+            }
+            let collected: Vec<str> = []
+            for item in items {
+                match json_as_str(item.clone()) {
+                    Option.Some(id) =>
+                        collected.push(id.clone()),
+                    Option.None =>
+                        fail wasa_history_json_error(
+                            "retired entry is not a string"),
+                }
+            }
+            retired = Option.Some(wasa_sort_retired(
+                collected.clone()))
+        } else if entry.0 == "last_app_state" {
+            if seen_last {
+                fail wasa_history_json_error(
+                    "duplicate field `last_app_state`")
+            }
+            seen_last = true
+            match entry.1.clone() {
+                JsonValue.Null => {},
+                _ => {
+                    last_app_state = Option.Some(
+                        wasa_revision_from_json(
+                            entry.1.clone())?)
+                },
+            }
+        }
+    }
+    match known.clone() {
+        Option.Some(known_value) =>
+            match retired.clone() {
+                Option.Some(retired_value) =>
+                    WasaRootHistory {
+                        known: known_value.clone(),
+                        retired: retired_value.clone(),
+                        last_app_state:
+                            last_app_state.clone(),
+                    },
+                Option.None => fail wasa_history_json_error(
+                    "missing field `retired`"),
+            },
+        Option.None => fail wasa_history_json_error(
+            "missing field `known`"),
+    }
+}
