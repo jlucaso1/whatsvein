@@ -35,7 +35,7 @@ def gen_check_9d(case, expect):
             f'${{{P}.retry_backoff_ms(11)}},${{{P}.retry_backoff_ms(12)}},'
             f'${{{P}.retry_backoff_ms(100)}},${{{P}.initial_key_retry_ms(0)}},'
             f'${{{P}.initial_key_retry_ms(10000)}},${{{P}.initial_key_retry_ms(100000)}},'
-            f'${{{P}.next_key_retry_ms(10000)}},${{{P}.next_key_retry_ms(40000)}}}" == {expect}'
+            f'${{{P}.next_key_retry_ms(10000)}},${{{P}.next_key_retry_ms(40000)}}" == {expect}'
         )
     elif kind == "sync.budget":
         body = (
@@ -220,3 +220,7 @@ def gen_check_9d(case, expect):
     else:
         return None
     return body
+
+
+if __name__ == "__main__":
+    print("gen_9d: slice 9d check bodies (imported by run_checks)")
