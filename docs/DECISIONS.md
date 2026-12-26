@@ -3612,6 +3612,7 @@ mean PCM error 53.5 to 32.9 s16 LSB and level 1.017 to
 1.002 from the shipped-measured pitch-sharpening
 coefficient; switch mean 36.5 to 27.6 LSB; 120 ms
 unchanged. Sample-exact PCM and live proof stay out.
+
 ## 2026-12-26 Parcel 10 slice 10x declared: live host orchestration
 
 Slice 10x appends to parcel 10 after the 10w seal (4565
@@ -3644,3 +3645,32 @@ Parcel 10 slice 10x sealed at 7 appended checks
 HTTP reuse with stale redial and the HostHandler frame
 pump over loopback sockets. Noise session, stanza
 handlers and keepalive scheduling stay out.
+
+## 2026-12-26 Parcel 11 slice 11av declared: external DTLS peer interop
+
+Slice 11av appends to parcel 11 after the 11au seal (4041
+checks, P11-0001..P11-4041), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies in the repo, std
+only, every file under 800 lines. Scope is DTLS interop
+against an independent peer instead of Blood-to-Blood
+loopback:
+- A connected-UDP peer pump for the DTLS endpoint, client
+  and server, accumulating datagrams into a flight and
+  reassembling fragmented handshake messages before the
+  endpoint sees them, with a flight size cap.
+- Handshake shapes an external peer actually sends: a
+  server flight without CertificateRequest, and a client
+  flight with an empty Certificate and no
+  CertificateVerify.
+- The sealed runner drives OpenSSL `s_server`/`s_client`
+  (DTLS 1.2, ECDHE-ECDSA-AES128-GCM-SHA256, use_srtp) as
+  the independent peer oracle over 127.0.0.1. OpenSSL is a
+  test oracle only, never a repo dependency; if it is
+  absent the runner fails rather than skipping.
+- RFC 5769 STUN sample request/response vectors and the
+  CRC-32c check value as independent wire vectors.
+
+Declared out, honestly: browser/rtc-dtls interop, a live
+TURN/STUN server or relay, SCTP against an external stack,
+and live-call proof. This slice does not close parcel 11.
