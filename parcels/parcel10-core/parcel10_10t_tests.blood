@@ -1,0 +1,168 @@
+namespace parcel10_core
+
+priv fn tc_entry(
+    token: Vec<u8>, token_timestamp: i64,
+    sender_timestamp: Option<i64>) -> TcTokenEntry {
+    TcTokenEntry {
+        token: token.clone(), token_timestamp,
+        sender_timestamp,
+    }
+}
+
+test "sqlite tc token put get delete" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10t")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")?.is_none()
+        sqlite_put_tc_token(
+            config.clone(), "a@s.whatsapp.net",
+            tc_entry([1, 2], 100, Option.Some(90)), 1000)?
+        sqlite_put_tc_token(
+            config.clone(), "b@s.whatsapp.net",
+            tc_entry([3], 200, Option.None), 1000)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token == [1, 2]
+                assert value.token_timestamp == 100
+                assert value.sender_timestamp
+                    == Option.Some(90)
+            },
+            Option.None => assert false,
+        }
+        sqlite_put_tc_token(
+            config.clone(), "a@s.whatsapp.net",
+            tc_entry([9], 300, Option.None), 1001)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token == [9]
+                assert value.sender_timestamp.is_none()
+            },
+            Option.None => assert false,
+        }
+        let many = sqlite_get_tc_tokens(config.clone(), [
+            "b@s.whatsapp.net", "missing@s.whatsapp.net",
+            "b@s.whatsapp.net",
+        ])?
+        assert many.len() == 3
+        assert many[0].is_some()
+        assert many[1].is_none()
+        assert many[2].is_some()
+        assert sqlite_all_tc_token_jids(config.clone())?
+            == ["a@s.whatsapp.net", "b@s.whatsapp.net"]
+        sqlite_delete_tc_token(
+            config.clone(), "a@s.whatsapp.net")?
+        assert sqlite_get_tc_token(
+            config, "a@s.whatsapp.net")?.is_none()
+    }
+}
+
+test "sqlite tc token received guard and touch" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10t")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_touch_tc_token_sender_timestamp(
+            config.clone(), "a@s.whatsapp.net", 500, 1000)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token.is_empty()
+                assert value.token_timestamp == 500
+                assert value.sender_timestamp
+                    == Option.Some(500)
+            },
+            Option.None => assert false,
+        }
+        // Placeholder accepts an older first real token.
+        sqlite_store_received_tc_token(
+            config.clone(), "a@s.whatsapp.net", [1], 100,
+            1001)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token == [1]
+                assert value.token_timestamp == 100
+                assert value.sender_timestamp
+                    == Option.Some(500)
+            },
+            Option.None => assert false,
+        }
+        // Older received token does not replace.
+        sqlite_store_received_tc_token(
+            config.clone(), "a@s.whatsapp.net", [2], 99,
+            1002)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) =>
+                assert value.token == [1],
+            Option.None => assert false,
+        }
+        // Equal timestamp replaces.
+        sqlite_store_received_tc_token(
+            config.clone(), "a@s.whatsapp.net", [3], 100,
+            1003)?
+        // Sender bucket never regresses.
+        sqlite_touch_tc_token_sender_timestamp(
+            config.clone(), "a@s.whatsapp.net", 400, 1004)?
+        match sqlite_get_tc_token(
+            config.clone(), "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token == [3]
+                assert value.sender_timestamp
+                    == Option.Some(500)
+            },
+            Option.None => assert false,
+        }
+        sqlite_touch_tc_token_sender_timestamp(
+            config.clone(), "a@s.whatsapp.net", 600, 1005)?
+        match sqlite_get_tc_token(config, "a@s.whatsapp.net")? {
+            Option.Some(value) => {
+                assert value.token == [3]
+                assert value.sender_timestamp
+                    == Option.Some(600)
+            },
+            Option.None => assert false,
+        }
+    }
+}
+
+test "sqlite tc token delete expired" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10t")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        // Both stale: deleted.
+        sqlite_put_tc_token(
+            config.clone(), "both@s.whatsapp.net",
+            tc_entry([1], 10, Option.Some(10)), 1000)?
+        // Token stale, sender recent: kept.
+        sqlite_put_tc_token(
+            config.clone(), "sender@s.whatsapp.net",
+            tc_entry([1], 10, Option.Some(900)), 1000)?
+        // Token recent, sender stale: kept.
+        sqlite_put_tc_token(
+            config.clone(), "token@s.whatsapp.net",
+            tc_entry([1], 900, Option.Some(10)), 1000)?
+        // Empty token recent stamp, sender null: deleted.
+        sqlite_put_tc_token(
+            config.clone(), "empty@s.whatsapp.net",
+            tc_entry([], 900, Option.None), 1000)?
+        // At the cutoff is not expired: kept.
+        sqlite_put_tc_token(
+            config.clone(), "edge@s.whatsapp.net",
+            tc_entry([1], 100, Option.Some(100)), 1000)?
+        assert sqlite_delete_expired_tc_tokens(
+            config.clone(), 100, 100)? == 2
+        assert sqlite_all_tc_token_jids(config)?
+            == ["edge@s.whatsapp.net",
+                "sender@s.whatsapp.net",
+                "token@s.whatsapp.net"]
+    }
+}

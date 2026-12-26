@@ -1,0 +1,224 @@
+namespace parcel10_core
+
+// Tc tokens in SQLite (slice 10t): the tc_tokens store
+// surface over the migrated table, oracle shapes. The
+// updated_at wall-clock stamp is an explicit input.
+
+priv fn sqlite_tc_entry(
+    token: Option<view bsqlite.OwnedVal>,
+    token_timestamp: Option<view bsqlite.OwnedVal>,
+    sender_timestamp: Option<view bsqlite.OwnedVal>)
+    -> TcTokenEntry {
+    TcTokenEntry {
+        token: match sqlite_blob_cell(token) {
+            Option.Some(bytes) => bytes.clone(),
+            Option.None => [],
+        },
+        token_timestamp: match token_timestamp {
+            Option.Some(cell) => cell.as_i64() ?? 0,
+            Option.None => 0,
+        },
+        sender_timestamp: match sender_timestamp {
+            Option.Some(cell) => cell.as_i64(),
+            Option.None => Option.None,
+        },
+    }
+}
+
+priv const SQLITE_TC_SELECT: str =
+    "SELECT token, token_timestamp, sender_timestamp FROM tc_tokens"
+
+pub fn sqlite_get_tc_token(
+    config: SqliteConfig, jid: str)
+    -> Option<TcTokenEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "${SQLITE_TC_SELECT} WHERE jid = ? AND device_id = ?",
+            [bsqlite.OwnedVal.text(jid.clone()),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(sqlite_tc_entry(
+            rows.cell(0, 0), rows.cell(0, 1),
+            rows.cell(0, 2)))
+    }
+}
+
+// One answer per requested jid, in request order, absent
+// and duplicate jids preserved. An empty request never
+// touches the file, like the oracle.
+pub fn sqlite_get_tc_tokens(
+    config: SqliteConfig, jids: Vec<str>)
+    -> Vec<Option<TcTokenEntry>>
+    needs { std.sys.Fs } fails { StoreError } {
+    if jids.is_empty() {
+        return []
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<Option<TcTokenEntry>> = []
+    for jid in jids {
+        let rows = try {
+            db.query_params(
+                "${SQLITE_TC_SELECT} WHERE jid = ? AND device_id = ?",
+                [bsqlite.OwnedVal.text(jid.clone()),
+                 bsqlite.OwnedVal.Int(config.device_id)])?
+        } catch {
+            e => fail sqlite_store_error(e)
+        }
+        if rows.rows.is_empty() {
+            out.push(Option.None)
+        } else {
+            out.push(Option.Some(sqlite_tc_entry(
+                rows.cell(0, 0), rows.cell(0, 1),
+                rows.cell(0, 2))))
+        }
+    }
+    out.clone()
+}
+
+// Full upsert: every column lands, sender_timestamp
+// included, null when absent.
+pub fn sqlite_put_tc_token(
+    config: SqliteConfig, jid: str, entry: TcTokenEntry,
+    now: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let sender = match entry.sender_timestamp {
+        Option.Some(value) => bsqlite.OwnedVal.Int(value),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+    sqlite_write_rows(
+        config.clone(),
+        "INSERT INTO tc_tokens (jid, token, token_timestamp, sender_timestamp, device_id, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(jid, device_id) DO UPDATE SET token = excluded.token, token_timestamp = excluded.token_timestamp, sender_timestamp = excluded.sender_timestamp, updated_at = excluded.updated_at",
+        [[bsqlite.OwnedVal.text(jid.clone()),
+          bsqlite.OwnedVal.blob(entry.token.clone()),
+          bsqlite.OwnedVal.Int(entry.token_timestamp),
+          sender,
+          bsqlite.OwnedVal.Int(config.device_id),
+          bsqlite.OwnedVal.Int(now)]])?
+}
+
+pub fn sqlite_delete_tc_token(
+    config: SqliteConfig, jid: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "DELETE FROM tc_tokens WHERE jid = ? AND device_id = ?",
+        [[bsqlite.OwnedVal.text(jid.clone()),
+          bsqlite.OwnedVal.Int(config.device_id)]])?
+}
+
+pub fn sqlite_all_tc_token_jids(
+    config: SqliteConfig) -> Vec<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT jid FROM tc_tokens WHERE device_id = ? ORDER BY jid",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<str> = []
+    for i in 0..rows.rows.len() {
+        match rows.cell(i, 0) {
+            Option.Some(value) => match value.clone() {
+                bsqlite.OwnedVal.Text(bytes) => out.push(
+                    std.text.from_utf8_slice(bytes) ?? ""),
+                _ => {},
+            },
+            Option.None => {},
+        }
+    }
+    out.clone()
+}
+
+// Remove a row only when its received token is
+// expired-or-absent and its sender bucket is
+// expired-or-absent, so recent sender state survives an
+// expired received token and vice versa. A null
+// sender_timestamp counts as stale.
+pub fn sqlite_delete_expired_tc_tokens(
+    config: SqliteConfig, token_cutoff: i64,
+    sender_cutoff: i64) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let where_clause =
+        "(length(token) = 0 OR token_timestamp < ?) AND (sender_timestamp IS NULL OR sender_timestamp < ?) AND device_id = ?"
+    let params = [
+        bsqlite.OwnedVal.Int(token_cutoff),
+        bsqlite.OwnedVal.Int(sender_cutoff),
+        bsqlite.OwnedVal.Int(config.device_id),
+    ]
+    let counted = try {
+        db.query_params(
+            "SELECT COUNT(*) FROM tc_tokens WHERE ${where_clause}",
+            params.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let deleted: i64 = if counted.rows.is_empty() {
+        0
+    } else {
+        match counted.cell(0, 0) {
+            Option.Some(cell) => cell.as_i64() ?? 0,
+            Option.None => 0,
+        }
+    }
+    try {
+        let _ = db.exec_params(
+            "DELETE FROM tc_tokens WHERE ${where_clause}",
+            params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    deleted.to_u32()
+}
+
+// Store a received token: a sender-only placeholder
+// accepts the first real token at any timestamp,
+// otherwise only a not-older timestamp replaces. The
+// sender bucket is never touched.
+pub fn sqlite_store_received_tc_token(
+    config: SqliteConfig, jid: str, token: Vec<u8>,
+    token_timestamp: i64, now: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "INSERT INTO tc_tokens (jid, token, token_timestamp, sender_timestamp, device_id, updated_at) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(jid, device_id) DO UPDATE SET token = excluded.token, token_timestamp = excluded.token_timestamp, updated_at = excluded.updated_at WHERE length(tc_tokens.token) = 0 OR excluded.token_timestamp >= tc_tokens.token_timestamp",
+        [[bsqlite.OwnedVal.text(jid.clone()),
+          bsqlite.OwnedVal.blob(token.clone()),
+          bsqlite.OwnedVal.Int(token_timestamp),
+          bsqlite.OwnedVal.Int(config.device_id),
+          bsqlite.OwnedVal.Int(now)]])?
+}
+
+// Touch only the sender bucket, advance-only, so a stored
+// real token is never overwritten and the bucket never
+// regresses. Absent rows land as the empty-token
+// placeholder stamped with the sender timestamp.
+pub fn sqlite_touch_tc_token_sender_timestamp(
+    config: SqliteConfig, jid: str,
+    sender_timestamp: i64, now: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "INSERT INTO tc_tokens (jid, token, token_timestamp, sender_timestamp, device_id, updated_at) VALUES (?, X'', ?, ?, ?, ?) ON CONFLICT(jid, device_id) DO UPDATE SET sender_timestamp = MAX(COALESCE(sender_timestamp, ?), ?), updated_at = ?",
+        [[bsqlite.OwnedVal.text(jid.clone()),
+          bsqlite.OwnedVal.Int(sender_timestamp),
+          bsqlite.OwnedVal.Int(sender_timestamp),
+          bsqlite.OwnedVal.Int(config.device_id),
+          bsqlite.OwnedVal.Int(now),
+          bsqlite.OwnedVal.Int(sender_timestamp),
+          bsqlite.OwnedVal.Int(sender_timestamp),
+          bsqlite.OwnedVal.Int(now)]])?
+}
