@@ -1,0 +1,794 @@
+namespace parcel9_appstate
+
+// Key-request IQ transport: typed construction, peer
+// finalization, dedup, correlation by request id and peer,
+// timeout, delivery accounting and rotation. A response
+// outside its correlation window is a typed refusal that
+// changes nothing.
+
+pub const KEY_REQUEST_DEDUP_MS: u64 = 86400000
+pub const KEY_REQUEST_TIMEOUT_MS: u64 = 10000
+pub const KEY_REQUEST_PARTIAL_RETRY_MS: u64 = 10000
+pub const KEY_REQUEST_NAMESPACE: str = "w:sync:app:state"
+
+pub enum KeyRequestError {
+    NoPeerDevices,
+    NoOwnJid,
+    EmptyKeyIds,
+    InvalidRequestId,
+    EmptyKeyId,
+}
+
+pub fn KeyRequestError.code(e: KeyRequestError) -> str {
+    match e {
+        KeyRequestError.NoPeerDevices => "NoPeerDevices",
+        KeyRequestError.NoOwnJid => "NoOwnJid",
+        KeyRequestError.EmptyKeyIds => "EmptyKeyIds",
+        KeyRequestError.InvalidRequestId => "InvalidRequestId",
+        KeyRequestError.EmptyKeyId => "EmptyKeyId",
+    }
+}
+pub fn KeyRequestError.message(e: KeyRequestError) -> str {
+    match e {
+        KeyRequestError.NoPeerDevices =>
+            "no peer devices available for app-state key request",
+        KeyRequestError.NoOwnJid =>
+            "no own JID available for app-state key request",
+        KeyRequestError.EmptyKeyIds =>
+            "app-state key request names no missing keys",
+        KeyRequestError.InvalidRequestId =>
+            "app-state key request id is empty",
+        KeyRequestError.EmptyKeyId =>
+            "app-state key request names an empty key id",
+    }
+}
+pub struct KeyPeer {
+    pub user: str,
+    pub device: u64,
+}
+pub fn KeyPeer.render(peer: KeyPeer) -> str {
+    if peer.device == 0 {
+        "${peer.user}@s.whatsapp.net"
+    } else {
+        "${peer.user}:${peer.device}@s.whatsapp.net"
+    }
+}
+/// Sibling devices take the primary user; the current
+/// device is removed, devices sort and dedupe, an empty
+/// list falls back to the primary unless this is the
+/// primary, which has nobody to ask.
+pub fn key_request_peer_devices(
+    peer_devices: Vec<u64>,
+    current_device: u64,
+    primary_device: u64,
+) -> Option<Vec<u64>> {
+    let kept: Vec<u64> = []
+    for device in peer_devices {
+        if device != current_device && !kept.contains(device) {
+            kept.push(device)
+        }
+    }
+    kept.sort()
+    if kept.is_empty() && current_device != primary_device {
+        kept.push(primary_device)
+    }
+    if kept.is_empty() {
+        Option.None
+    } else {
+        Option.Some(kept.clone())
+    }
+}
+pub fn key_request_peers(
+    user: str,
+    peer_devices: Vec<u64>,
+    current_device: u64,
+    primary_device: u64,
+) -> Vec<KeyPeer> fails { KeyRequestError } {
+    if user.is_empty() {
+        fail KeyRequestError.NoOwnJid
+    }
+    let devices = match key_request_peer_devices(
+        peer_devices.clone(), current_device, primary_device) {
+        Option.Some(value) => value.clone(),
+        Option.None => fail KeyRequestError.NoPeerDevices,
+    }
+    let out: Vec<KeyPeer> = []
+    for device in devices {
+        out.push(KeyPeer { user: user.clone(), device })
+    }
+    out
+}
+pub struct KeyRequest {
+    pub id: str,
+    pub peers: Vec<KeyPeer>,
+    pub key_ids: Vec<Vec<u8>>,
+    pub sent_ms: u64,
+    pub deadline_ms: u64,
+}
+
+/// Duplicates collapse in request order; an empty request
+/// is refused before anything is sent.
+pub fn key_request_new(
+    id: str,
+    user: str,
+    peer_devices: Vec<u64>,
+    current_device: u64,
+    primary_device: u64,
+    key_ids: Vec<Vec<u8>>,
+    now_ms: u64,
+) -> KeyRequest fails { KeyRequestError } {
+    if id.is_empty() {
+        fail KeyRequestError.InvalidRequestId
+    }
+    let unique: Vec<Vec<u8>> = []
+    for key_id in key_ids.clone() {
+        if key_id.is_empty() {
+            fail KeyRequestError.EmptyKeyId
+        }
+        if !unique.contains(key_id.clone()) {
+            unique.push(key_id.clone())
+        }
+    }
+    if unique.is_empty() {
+        fail KeyRequestError.EmptyKeyIds
+    }
+    KeyRequest {
+        id: id.clone(),
+        peers: key_request_peers(
+            user.clone(), peer_devices.clone(),
+            current_device, primary_device)?,
+        key_ids: unique.clone(),
+        sent_ms: now_ms,
+        deadline_ms: now_ms + KEY_REQUEST_TIMEOUT_MS,
+    }
+}
+
+/// One IQ per peer: `w:sync:app:state`, `set`, the peer
+/// device as target, one `key` child per missing key id.
+pub fn key_request_node(request: KeyRequest, peer: KeyPeer) -> Node {
+    let children: Vec<Node> = []
+    for key_id in request.key_ids.clone() {
+        children.push(Node {
+            tag: "key",
+            attrs: [],
+            content: NodeContent.Bytes(key_id.clone()),
+        })
+    }
+    Node {
+        tag: "iq",
+        attrs: [
+            Attr { key: "id", value: request.id.clone() },
+            Attr { key: "xmlns", value: KEY_REQUEST_NAMESPACE.clone() },
+            Attr { key: "type", value: "set" },
+            Attr { key: "to", value: peer.render() },
+        ],
+        content: NodeContent.Nodes(children),
+    }
+}
+
+@derive(Eq)
+pub enum KeyRequestPhase {
+    Idle,
+    InFlight,
+    Settled,
+}
+
+pub struct KeyRequestState {
+    pub phase: KeyRequestPhase,
+    pub pending: Option<KeyRequest>,
+    pub last_request_ms: Option<u64>,
+    pub last_key_ids: Vec<Vec<u8>>,
+    pub answered_peers: Vec<str>,
+    pub failed_peers: Vec<str>,
+    pub delivered_key_ids: Vec<Vec<u8>>,
+    pub superseded_ids: Vec<str>,
+    pub partial_retry_at_ms: Option<u64>,
+    pub generation: u64,
+}
+
+pub fn key_request_state_new() -> KeyRequestState {
+    KeyRequestState {
+        phase: KeyRequestPhase.Idle,
+        pending: Option.None,
+        last_request_ms: Option.None,
+        last_key_ids: [],
+        answered_peers: [],
+        failed_peers: [],
+        delivered_key_ids: [],
+        superseded_ids: [],
+        partial_retry_at_ms: Option.None,
+        generation: 0,
+    }
+}
+
+@derive(Eq)
+pub enum KeyRequestAdmission {
+    Admitted,
+    Deduped { retry_at_ms: u64 },
+    Superseded { old_id: str },
+}
+
+pub fn KeyRequestAdmission.code(admission: KeyRequestAdmission) -> str {
+    match admission {
+        KeyRequestAdmission.Admitted => "Admitted",
+        KeyRequestAdmission.Deduped { .. } => "Deduped",
+        KeyRequestAdmission.Superseded { .. } => "Superseded",
+    }
+}
+
+pub struct KeyRequestAdmitted {
+    pub state: KeyRequestState,
+    pub admission: KeyRequestAdmission,
+}
+
+priv fn key_ids_equal(a: Vec<Vec<u8>>, b: Vec<Vec<u8>>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for key_id in a.clone() {
+        if !b.contains(key_id.clone()) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn key_request_start(
+    state: KeyRequestState,
+    request: KeyRequest,
+    admission: KeyRequestAdmission,
+) -> KeyRequestAdmitted {
+    let next = state.clone()
+    next.phase = KeyRequestPhase.InFlight
+    next.pending = Option.Some(request.clone())
+    next.last_request_ms = Option.Some(request.sent_ms)
+    next.last_key_ids = request.key_ids.clone()
+    next.answered_peers = []
+    next.failed_peers = []
+    next.partial_retry_at_ms = Option.None
+    KeyRequestAdmitted { state: next.clone(), admission: admission.clone() }
+}
+
+/// Admission: the same missing set inside the 24h dedup
+/// window is suppressed; a different set supersedes the
+/// pending request, whose id can no longer correlate.
+/// Delivered keys survive both.
+pub fn key_request_admit(
+    state: KeyRequestState,
+    request: KeyRequest,
+    now_ms: u64,
+) -> KeyRequestAdmitted {
+    match state.pending.clone() {
+        Option.Some(pending) => {
+            if state.phase == KeyRequestPhase.InFlight
+                && !key_ids_equal(
+                    pending.key_ids.clone(), request.key_ids.clone()) {
+                let next = state.clone()
+                next.superseded_ids.push(pending.id.clone())
+                next.generation = state.generation + 1
+                return key_request_start(
+                    next.clone(), request.clone(),
+                    KeyRequestAdmission.Superseded {
+                        old_id: pending.id.clone() })
+            }
+        },
+        Option.None => {},
+    }
+    match state.last_request_ms {
+        Option.Some(last) => {
+            if now_ms >= last && now_ms - last < KEY_REQUEST_DEDUP_MS
+                && key_ids_equal(
+                    state.last_key_ids.clone(), request.key_ids.clone()) {
+                return KeyRequestAdmitted {
+                    state: state.clone(),
+                    admission: KeyRequestAdmission.Deduped {
+                        retry_at_ms: last + KEY_REQUEST_DEDUP_MS },
+                }
+            }
+        },
+        Option.None => {},
+    }
+    key_request_start(state.clone(), request.clone(),
+        KeyRequestAdmission.Admitted)
+}
+
+/// Partial retry bypasses dedup only at or after its
+/// scheduled time, and only for keys still missing.
+pub fn key_request_admit_retry(
+    state: KeyRequestState,
+    request: KeyRequest,
+    now_ms: u64,
+) -> KeyRequestAdmitted {
+    match state.partial_retry_at_ms {
+        Option.Some(retry_at) => {
+            if now_ms < retry_at {
+                return KeyRequestAdmitted {
+                    state: state.clone(),
+                    admission: KeyRequestAdmission.Deduped {
+                        retry_at_ms: retry_at },
+                }
+            }
+        },
+        Option.None => {},
+    }
+    let missing = key_request_missing(state.clone(), request.key_ids.clone())
+    if missing.is_empty() {
+        return KeyRequestAdmitted {
+            state: state.clone(),
+            admission: KeyRequestAdmission.Deduped {
+                retry_at_ms: now_ms },
+        }
+    }
+    let trimmed = request.clone()
+    trimmed.key_ids = missing.clone()
+    key_request_start(state.clone(), trimmed.clone(),
+        KeyRequestAdmission.Admitted)
+}
+
+/// Keys that arrived drop out; the rest keep request order.
+pub fn key_request_missing(
+    state: KeyRequestState,
+    requested: Vec<Vec<u8>>,
+) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for key_id in requested.clone() {
+        if !state.delivered_key_ids.contains(key_id.clone())
+            && !out.contains(key_id.clone()) {
+            out.push(key_id.clone())
+        }
+    }
+    out
+}
+
+pub enum KeyResponseKind {
+    Keys(Vec<Vec<u8>>),
+    Error { code: u64, text: str, backoff_ms: Option<u64> },
+    Timeout,
+}
+
+pub struct KeyResponse {
+    pub id: str,
+    pub peer: KeyPeer,
+    pub kind: KeyResponseKind,
+}
+
+@derive(Eq)
+pub enum KeyRefusal {
+    NoPending,
+    UnknownId,
+    SupersededId,
+    WrongPeer,
+    Duplicate,
+    Late,
+}
+
+pub fn KeyRefusal.code(refusal: KeyRefusal) -> str {
+    match refusal {
+        KeyRefusal.NoPending => "NoPending",
+        KeyRefusal.UnknownId => "UnknownId",
+        KeyRefusal.SupersededId => "SupersededId",
+        KeyRefusal.WrongPeer => "WrongPeer",
+        KeyRefusal.Duplicate => "Duplicate",
+        KeyRefusal.Late => "Late",
+    }
+}
+
+pub enum KeyResponseOutcome {
+    Accepted { delivered: u64, remaining: u64 },
+    PeerFailed { fatal: bool, retry_after_ms: u64 },
+    Refused(KeyRefusal),
+}
+
+pub fn KeyResponseOutcome.code(outcome: KeyResponseOutcome) -> str {
+    match outcome {
+        KeyResponseOutcome.Accepted { .. } => "Accepted",
+        KeyResponseOutcome.PeerFailed { .. } => "PeerFailed",
+        KeyResponseOutcome.Refused(refusal) =>
+            "Refused:${refusal.code()}",
+    }
+}
+
+pub struct KeyCorrelated {
+    pub state: KeyRequestState,
+    pub outcome: KeyResponseOutcome,
+}
+
+priv fn key_refused(
+    state: KeyRequestState,
+    refusal: KeyRefusal,
+) -> KeyCorrelated {
+    KeyCorrelated {
+        state: state.clone(),
+        outcome: KeyResponseOutcome.Refused(refusal.clone()),
+    }
+}
+
+priv fn key_settle_if_done(state: KeyRequestState, now_ms: u64) -> KeyRequestState {
+    let next = state.clone()
+    match state.pending.clone() {
+        Option.Some(pending) => {
+            let done = next.answered_peers.len()
+                + next.failed_peers.len()
+            if done >= pending.peers.len() {
+                next.phase = KeyRequestPhase.Settled
+                let missing = key_request_missing(
+                    next.clone(), pending.key_ids.clone())
+                if !missing.is_empty() && !next.answered_peers.is_empty() {
+                    next.partial_retry_at_ms = Option.Some(
+                        now_ms + KEY_REQUEST_PARTIAL_RETRY_MS)
+                }
+            }
+        },
+        Option.None => {},
+    }
+    next
+}
+
+/// Correlate one response. Wrong id, wrong peer, duplicate
+/// and late responses change nothing. Only requested keys
+/// count as delivered.
+pub fn key_request_correlate(
+    state: KeyRequestState,
+    response: KeyResponse,
+    now_ms: u64,
+) -> KeyCorrelated {
+    let pending = match state.pending.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => return key_refused(state.clone(), KeyRefusal.NoPending),
+    }
+    if state.superseded_ids.contains(response.id.clone()) {
+        return key_refused(state.clone(), KeyRefusal.SupersededId)
+    }
+    if response.id.clone() != pending.id.clone() {
+        return key_refused(state.clone(), KeyRefusal.UnknownId)
+    }
+    let peer_name = response.peer.render()
+    let known = false
+    for peer in pending.peers.clone() {
+        if peer.render() == peer_name.clone() {
+            known = true
+        }
+    }
+    if !known {
+        return key_refused(state.clone(), KeyRefusal.WrongPeer)
+    }
+    if state.answered_peers.contains(peer_name.clone())
+        || state.failed_peers.contains(peer_name.clone()) {
+        return key_refused(state.clone(), KeyRefusal.Duplicate)
+    }
+    if now_ms > pending.deadline_ms {
+        return key_refused(state.clone(), KeyRefusal.Late)
+    }
+    let next = state.clone()
+    match response.kind.clone() {
+        KeyResponseKind.Keys(keys) => {
+            next.answered_peers.push(peer_name.clone())
+            for key_id in keys.clone() {
+                if pending.key_ids.contains(key_id.clone())
+                    && !next.delivered_key_ids.contains(key_id.clone()) {
+                    next.delivered_key_ids.push(key_id.clone())
+                }
+            }
+            let settled = key_settle_if_done(next.clone(), now_ms)
+            let remaining = key_request_missing(
+                settled.clone(), pending.key_ids.clone()).len()
+            KeyCorrelated {
+                state: settled.clone(),
+                outcome: KeyResponseOutcome.Accepted {
+                    delivered: settled.delivered_key_ids.len(),
+                    remaining,
+                },
+            }
+        },
+        KeyResponseKind.Error { code, text, backoff_ms } => {
+            let _text = text.clone()
+            next.failed_peers.push(peer_name.clone())
+            let fatal = code == 400 || code == 404
+                || code == 405 || code == 406
+            let floor = match backoff_ms {
+                Option.Some(value) => {
+                    if value > RETRY_BACKOFF_MAX_MS {
+                        RETRY_BACKOFF_MAX_MS
+                    } else {
+                        value
+                    }
+                },
+                Option.None => 0,
+            }
+            KeyCorrelated {
+                state: key_settle_if_done(next.clone(), now_ms),
+                outcome: KeyResponseOutcome.PeerFailed {
+                    fatal, retry_after_ms: floor },
+            }
+        },
+        KeyResponseKind.Timeout => {
+            next.failed_peers.push(peer_name.clone())
+            KeyCorrelated {
+                state: key_settle_if_done(next.clone(), now_ms),
+                outcome: KeyResponseOutcome.PeerFailed {
+                    fatal: false, retry_after_ms: 0 },
+            }
+        },
+    }
+}
+
+pub struct KeyExpired {
+    pub state: KeyRequestState,
+    pub timed_out: u64,
+}
+
+/// At the deadline every unanswered peer counts as a
+/// timed-out failure; before it nothing changes.
+pub fn key_request_expire(
+    state: KeyRequestState,
+    now_ms: u64,
+) -> KeyExpired {
+    match state.pending.clone() {
+        Option.None => KeyExpired { state: state.clone(), timed_out: 0 },
+        Option.Some(pending) => {
+            if state.phase != KeyRequestPhase.InFlight
+                || now_ms < pending.deadline_ms {
+                return KeyExpired { state: state.clone(), timed_out: 0 }
+            }
+            let next = state.clone()
+            let timed_out: u64 = 0
+            for peer in pending.peers.clone() {
+                let name = peer.render()
+                if !next.answered_peers.contains(name.clone())
+                    && !next.failed_peers.contains(name.clone()) {
+                    next.failed_peers.push(name.clone())
+                    timed_out = timed_out + 1
+                }
+            }
+            KeyExpired {
+                state: key_settle_if_done(next.clone(), now_ms),
+                timed_out,
+            }
+        },
+    }
+}
+
+@derive(Eq)
+pub enum KeyDelivery {
+    NoRequest,
+    Pending { answered: u64, failed: u64, total: u64 },
+    AllPeers,
+    SomePeers,
+    FailedAll { peers: u64 },
+}
+
+pub fn KeyDelivery.code(delivery: KeyDelivery) -> str {
+    match delivery {
+        KeyDelivery.NoRequest => "NoRequest",
+        KeyDelivery.Pending { .. } => "Pending",
+        KeyDelivery.AllPeers => "AllPeers",
+        KeyDelivery.SomePeers => "SomePeers",
+        KeyDelivery.FailedAll { .. } => "FailedAll",
+    }
+}
+
+pub fn KeyDelivery.message(delivery: KeyDelivery) -> str {
+    match delivery {
+        KeyDelivery.FailedAll { peers } =>
+            "app-state key request failed for all ${peers} peer device(s)",
+        _ => delivery.code(),
+    }
+}
+
+/// Every peer failing is the failure; a partial failure
+/// still delivers to some peers. Timed-out peers are in
+/// the failed set, so they count as failures here.
+pub fn key_request_delivery(state: KeyRequestState) -> KeyDelivery {
+    match state.pending.clone() {
+        Option.None => KeyDelivery.NoRequest,
+        Option.Some(pending) => {
+            let total = pending.peers.len()
+            let answered = state.answered_peers.len()
+            let failed = state.failed_peers.len()
+            if answered + failed < total {
+                KeyDelivery.Pending { answered, failed, total }
+            } else if failed == 0 {
+                KeyDelivery.AllPeers
+            } else if answered == 0 {
+                KeyDelivery.FailedAll { peers: total }
+            } else {
+                KeyDelivery.SomePeers
+            }
+        },
+    }
+}
+
+pub enum KeyTransportError {
+    Unavailable(str),
+    Timeout,
+}
+
+pub fn KeyTransportError.code(e: KeyTransportError) -> str {
+    match e {
+        KeyTransportError.Unavailable(_) => "Unavailable",
+        KeyTransportError.Timeout => "Timeout",
+    }
+}
+
+pub fn KeyTransportError.message(e: KeyTransportError) -> str {
+    match e {
+        KeyTransportError.Unavailable(detail) => detail.clone(),
+        KeyTransportError.Timeout => "app-state key request timed out",
+    }
+}
+
+/// Send one IQ node to one peer and await its correlated
+/// response inside the timeout.
+pub service KeyRequestIq {
+    fn send(node: Node, peer: KeyPeer, timeout_ms: u64) -> KeyResponse
+        fails { KeyTransportError };
+}
+
+pub struct KeyDispatchReport {
+    pub state: KeyRequestState,
+    pub admission: KeyRequestAdmission,
+    pub outcomes: Vec<str>,
+    pub delivery: KeyDelivery,
+    pub missing: Vec<Vec<u8>>,
+}
+
+/// Admit, then send to each peer in order and correlate
+/// every response. A transport failure counts that peer
+/// as failed; it never aborts the remaining peers.
+pub fn key_request_dispatch(
+    state: KeyRequestState,
+    request: KeyRequest,
+    now_ms: u64,
+) -> KeyDispatchReport needs { KeyRequestIq } {
+    let admitted = key_request_admit(state.clone(), request.clone(), now_ms)
+    let current = admitted.state.clone()
+    let outcomes: Vec<str> = []
+    match admitted.admission.clone() {
+        KeyRequestAdmission.Deduped { .. } => {
+            return KeyDispatchReport {
+                state: current.clone(),
+                admission: admitted.admission.clone(),
+                outcomes: outcomes.clone(),
+                delivery: key_request_delivery(current.clone()),
+                missing: key_request_missing(
+                    current.clone(), request.key_ids.clone()),
+            }
+        },
+        _ => {},
+    }
+    for peer in request.peers.clone() {
+        let node = key_request_node(request.clone(), peer.clone())
+        let response = try {
+            KeyRequestIq.send(node.clone(), peer.clone(),
+                KEY_REQUEST_TIMEOUT_MS)?
+        } catch {
+            e => KeyResponse {
+                id: request.id.clone(),
+                peer: peer.clone(),
+                kind: match e {
+                    KeyTransportError.Timeout => KeyResponseKind.Timeout,
+                    KeyTransportError.Unavailable(detail) =>
+                        KeyResponseKind.Error {
+                            code: 0, text: detail.clone(),
+                            backoff_ms: Option.None },
+                },
+            }
+        }
+        let correlated = key_request_correlate(
+            current.clone(), response.clone(), now_ms)
+        current = correlated.state.clone()
+        outcomes.push(correlated.outcome.code())
+    }
+    KeyDispatchReport {
+        state: current.clone(),
+        admission: admitted.admission.clone(),
+        outcomes: outcomes.clone(),
+        delivery: key_request_delivery(current.clone()),
+        missing: key_request_missing(
+            current.clone(), request.key_ids.clone()),
+    }
+}
+
+/// Scripted loopback peer: each step answers one send and
+/// every node is recorded by id, target and key count.
+pub struct KeyScriptStep {
+    pub response: Option<KeyResponse>,
+    pub error: Option<str>,
+}
+
+pub fn key_step_keys(
+    id: str,
+    peer: KeyPeer,
+    keys: Vec<Vec<u8>>,
+) -> KeyScriptStep {
+    KeyScriptStep {
+        response: Option.Some(KeyResponse {
+            id: id.clone(), peer: peer.clone(),
+            kind: KeyResponseKind.Keys(keys.clone()),
+        }),
+        error: Option.None,
+    }
+}
+
+pub fn key_step_error(
+    id: str,
+    peer: KeyPeer,
+    code: u64,
+    text: str,
+) -> KeyScriptStep {
+    KeyScriptStep {
+        response: Option.Some(KeyResponse {
+            id: id.clone(), peer: peer.clone(),
+            kind: KeyResponseKind.Error {
+                code, text: text.clone(), backoff_ms: Option.None },
+        }),
+        error: Option.None,
+    }
+}
+
+pub fn key_step_transport(detail: str) -> KeyScriptStep {
+    KeyScriptStep {
+        response: Option.None,
+        error: Option.Some(detail.clone()),
+    }
+}
+
+pub struct KeyScriptState {
+    pub steps: Vec<KeyScriptStep>,
+    pub next: u64,
+    pub sent_ids: Vec<str>,
+    pub sent_tos: Vec<str>,
+    pub sent_key_counts: Vec<u64>,
+    pub sent_timeouts: Vec<u64>,
+}
+
+pub fn key_script_cell(
+    steps: Vec<KeyScriptStep>,
+) -> std.sync.Shared<std.sync.Mutex<KeyScriptState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(KeyScriptState {
+        steps: steps.clone(), next: 0, sent_ids: [], sent_tos: [],
+        sent_key_counts: [], sent_timeouts: [],
+    }))
+}
+
+pub layer KeyRequestIq.Scripted(
+    move cell: std.sync.Shared<std.sync.Mutex<KeyScriptState>>,
+): KeyRequestIq {
+    fn send(node: Node, peer: KeyPeer, timeout_ms: u64) -> KeyResponse
+        fails { KeyTransportError } {
+        let _peer = peer.clone()
+        let step = cell.with_mutex { mut state =>
+            state.sent_ids.push(node_attr(node.clone(), "id") ?? "")
+            state.sent_tos.push(node_attr(node.clone(), "to") ?? "")
+            state.sent_key_counts.push(node_children(node.clone()).len())
+            state.sent_timeouts.push(timeout_ms)
+            if state.next < state.steps.len() {
+                let taken = state.steps[state.next].clone()
+                state.next = state.next + 1
+                Option.Some(taken)
+            } else {
+                Option.None
+            }
+        }
+        match step {
+            Option.None =>
+                fail KeyTransportError.Unavailable("script exhausted"),
+            Option.Some(taken) => {
+                match taken.error.clone() {
+                    Option.Some(detail) => {
+                        if detail == "timeout" {
+                            fail KeyTransportError.Timeout
+                        }
+                        fail KeyTransportError.Unavailable(detail.clone())
+                    },
+                    Option.None => {},
+                }
+                match taken.response.clone() {
+                    Option.Some(response) => response.clone(),
+                    Option.None => fail KeyTransportError.Unavailable(
+                        "script step has no response"),
+                }
+            },
+        }
+    }
+}

@@ -1,0 +1,583 @@
+namespace parcel9_appstate
+
+// External blob download: a reference becomes a plan only
+// after validation, a fetch only through the plan's pinned
+// URLs, and plaintext only after every integrity check.
+// The driver is a typed state machine over the `BlobFetch`
+// effect; delays are accounted in the report for the host
+// to sleep, never slept here.
+
+pub const BLOB_MAX_BYTES: u64 = 67108864
+pub const BLOB_MAC_LEN: u64 = 10
+pub const BLOB_MAX_ATTEMPTS: u64 = 8
+pub const BLOB_CACHE_TTL_MS: u64 = 3600000
+pub const BLOB_CACHE_MAX_ENTRIES: u64 = 8
+pub const BLOB_CACHE_MAX_BYTES: u64 = 67108864
+
+pub enum BlobError {
+    MissingMediaKey,
+    MissingDirectPath,
+    MissingFileSha256,
+    MissingFileEncSha256,
+    InvalidMediaKeyLength(u64),
+    InvalidFileSha256Length(u64),
+    InvalidFileEncSha256Length(u64),
+    DeclaredSizeOverCap(u64),
+    InvalidDirectPath,
+    OriginChanged,
+    NoHosts,
+    InvalidHost(str),
+    BodyOverCap(u64),
+    DeclaredSizeMismatch { declared: u64, got: u64 },
+    EncryptedSha256Mismatch,
+    PlaintextSha256Mismatch,
+    PayloadTooShort,
+    InvalidMac,
+    DecryptionFailed,
+    EmptyPlaintext,
+    DecodeFailed(str),
+}
+
+pub fn BlobError.code(e: BlobError) -> str {
+    match e {
+        BlobError.MissingMediaKey => "MissingMediaKey",
+        BlobError.MissingDirectPath => "MissingDirectPath",
+        BlobError.MissingFileSha256 => "MissingFileSha256",
+        BlobError.MissingFileEncSha256 => "MissingFileEncSha256",
+        BlobError.InvalidMediaKeyLength(_) => "InvalidMediaKeyLength",
+        BlobError.InvalidFileSha256Length(_) => "InvalidFileSha256Length",
+        BlobError.InvalidFileEncSha256Length(_) => "InvalidFileEncSha256Length",
+        BlobError.DeclaredSizeOverCap(_) => "DeclaredSizeOverCap",
+        BlobError.InvalidDirectPath => "InvalidDirectPath",
+        BlobError.OriginChanged => "OriginChanged",
+        BlobError.NoHosts => "NoHosts",
+        BlobError.InvalidHost(_) => "InvalidHost",
+        BlobError.BodyOverCap(_) => "BodyOverCap",
+        BlobError.DeclaredSizeMismatch { .. } => "DeclaredSizeMismatch",
+        BlobError.EncryptedSha256Mismatch => "EncryptedSha256Mismatch",
+        BlobError.PlaintextSha256Mismatch => "PlaintextSha256Mismatch",
+        BlobError.PayloadTooShort => "PayloadTooShort",
+        BlobError.InvalidMac => "InvalidMac",
+        BlobError.DecryptionFailed => "DecryptionFailed",
+        BlobError.EmptyPlaintext => "EmptyPlaintext",
+        BlobError.DecodeFailed(_) => "DecodeFailed",
+    }
+}
+
+pub fn BlobError.message(e: BlobError) -> str {
+    match e {
+        BlobError.MissingMediaKey =>
+            "missing external blob reference media key",
+        BlobError.MissingDirectPath =>
+            "missing external blob reference direct path",
+        BlobError.MissingFileSha256 =>
+            "missing external blob reference file SHA256",
+        BlobError.MissingFileEncSha256 =>
+            "missing external blob reference file enc SHA256",
+        BlobError.InvalidMediaKeyLength(n) =>
+            "media_key must contain 32 bytes, got ${n}",
+        BlobError.InvalidFileSha256Length(n) =>
+            "file_sha256 must contain 32 bytes, got ${n}",
+        BlobError.InvalidFileEncSha256Length(n) =>
+            "file_enc_sha256 must contain 32 bytes, got ${n}",
+        BlobError.DeclaredSizeOverCap(n) =>
+            "declared external blob size ${n} exceeds the cap",
+        BlobError.InvalidDirectPath => "invalid media direct path",
+        BlobError.OriginChanged =>
+            "media direct path changes the route origin",
+        BlobError.NoHosts => "no media route hosts",
+        BlobError.InvalidHost(host) => "invalid media route host ${host}",
+        BlobError.BodyOverCap(cap) =>
+            "external blob body exceeds ${cap} bytes",
+        BlobError.DeclaredSizeMismatch { declared, got } =>
+            "external blob size mismatch: declared ${declared}, got ${got}",
+        BlobError.EncryptedSha256Mismatch =>
+            "SHA-256 mismatch for encrypted media bytes",
+        BlobError.PlaintextSha256Mismatch =>
+            "SHA-256 mismatch for decrypted media bytes",
+        BlobError.PayloadTooShort =>
+            "downloaded file is too short to contain MAC",
+        BlobError.InvalidMac => "invalid MAC signature",
+        BlobError.DecryptionFailed => "AES-CBC decryption failed",
+        BlobError.EmptyPlaintext => "empty plaintext after decrypt",
+        BlobError.DecodeFailed(detail) => "decode failed: ${detail}",
+    }
+}
+
+/// A validated download: pinned hosts, one signed URL per
+/// host, the cap handed to the transport, and the digests
+/// plaintext must satisfy. Constructed only by
+/// `blob_plan_new`, so an unvalidated reference cannot be
+/// fetched.
+pub struct BlobPlan {
+    pub hosts: Vec<str>,
+    pub urls: Vec<str>,
+    pub direct_path: str,
+    pub media_key: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub declared_size: Option<u64>,
+    pub cap: u64,
+}
+
+pub fn blob_default_hosts() -> Vec<str> {
+    ["mmg.whatsapp.net", "mmg-fallback.whatsapp.net"]
+}
+
+/// Download signature: base64url without padding of the
+/// encrypted digest, carried as the `token` query value.
+pub fn blob_token(file_enc_sha256: [u8]) -> str {
+    let alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = ""
+    let i: u64 = 0
+    while i + 3 <= file_enc_sha256.len() {
+        let n = file_enc_sha256[i].to_u64() * 65536
+            + file_enc_sha256[i + 1].to_u64() * 256
+            + file_enc_sha256[i + 2].to_u64()
+        for shift in [18u64, 12, 6, 0] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+        i += 3
+    }
+    let rest = file_enc_sha256.len() - i
+    if rest == 1 {
+        let n = file_enc_sha256[i].to_u64() * 65536
+        for shift in [18u64, 12] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    } else if rest == 2 {
+        let n = file_enc_sha256[i].to_u64() * 65536
+            + file_enc_sha256[i + 1].to_u64() * 256
+        for shift in [18u64, 12, 6] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    }
+    out
+}
+
+priv fn blob_is_alnum(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn blob_is_hex(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+/// Signed references arrive already encoded: malformed
+/// escapes, whitespace, backslashes and fragments are
+/// refused instead of repaired.
+priv fn blob_path_valid(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 37 {
+            if i + 2 >= text.len()
+                || !blob_is_hex(text.byte(i + 1))
+                || !blob_is_hex(text.byte(i + 2)) {
+                return false
+            }
+            i += 3
+        } else if blob_is_alnum(c) || c == 45 || c == 46 || c == 95
+            || c == 126 || c == 47 || c == 63 || c == 38 || c == 61
+            || c == 43 || c == 44 || c == 59 || c == 58 || c == 64
+            || c == 33 || c == 36 || c == 39 || c == 40 || c == 41
+            || c == 42 {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn blob_find(text: str, needle: str) -> Option<u64> {
+    let i: u64 = 0
+    while i + needle.len() <= text.len() {
+        if text[i..i + needle.len()] == needle {
+            return Option.Some(i)
+        }
+        i += 1
+    }
+    Option.None
+}
+
+priv fn blob_host_valid(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false
+    }
+    let name = host.clone()
+    match blob_find(host.clone(), ":") {
+        Option.Some(pos) => {
+            name = host[0..pos].clone()
+            let port = host[pos + 1..host.len()]
+            if port.is_empty() || port.len() > 5 {
+                return false
+            }
+            let value: u64 = 0
+            for i in 0..port.len() {
+                let c = port.byte(i)
+                if c < 48 || c > 57 {
+                    return false
+                }
+                value = value * 10 + (c - 48).to_u64()
+            }
+            if value == 0 || value > 65535 {
+                return false
+            }
+        },
+        Option.None => {},
+    }
+    if name.is_empty() || name.starts_with(".") || name.ends_with(".")
+        || name.starts_with("-") || name.ends_with("-") {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !blob_is_alnum(c) && c != 46 && c != 45 {
+            return false
+        }
+        if c == 46 && i + 1 < name.len() && name.byte(i + 1) == 46 {
+            return false
+        }
+    }
+    true
+}
+
+/// Resolve the direct path against one pinned host. An
+/// absolute or protocol-relative reference must name that
+/// same host over https; anything else is an origin change,
+/// never a redirect to follow. Dot segments are refused.
+priv fn blob_url_for_host(
+    host: str,
+    direct_path: str,
+    token: str,
+) -> str fails { BlobError } {
+    let rest = direct_path.clone()
+    match blob_find(rest.clone(), "://") {
+        Option.Some(pos) => {
+            let scheme = rest[0..pos].lower()
+            if scheme != "https" {
+                fail BlobError.OriginChanged
+            }
+            rest = rest[pos + 3..rest.len()].clone()
+            let slash = blob_find(rest.clone(), "/")
+            let authority = match slash {
+                Option.Some(end) => rest[0..end].clone(),
+                Option.None => rest.clone(),
+            }
+            if authority.lower() != host.lower() {
+                fail BlobError.OriginChanged
+            }
+            rest = match slash {
+                Option.Some(end) => rest[end..rest.len()].clone(),
+                Option.None => "/".clone(),
+            }
+        },
+        Option.None => {
+            if rest.starts_with("//") {
+                let after = rest[2..rest.len()].clone()
+                let slash = blob_find(after.clone(), "/")
+                let authority = match slash {
+                    Option.Some(end) => after[0..end].clone(),
+                    Option.None => after.clone(),
+                }
+                if authority.lower() != host.lower() {
+                    fail BlobError.OriginChanged
+                }
+                rest = match slash {
+                    Option.Some(end) => after[end..after.len()].clone(),
+                    Option.None => "/".clone(),
+                }
+            }
+        },
+    }
+    if rest.contains("@") {
+        fail BlobError.OriginChanged
+    }
+    let path = rest.clone()
+    let query: Option<str> = Option.None
+    match blob_find(rest.clone(), "?") {
+        Option.Some(pos) => {
+            path = rest[0..pos].clone()
+            query = Option.Some(rest[pos + 1..rest.len()].clone())
+        },
+        Option.None => {},
+    }
+    if path.is_empty() || path == "/" {
+        fail BlobError.InvalidDirectPath
+    }
+    let normalized = if path.starts_with("/") {
+        path.clone()
+    } else {
+        "/${path}"
+    }
+    let start: u64 = 0
+    for i in 0..normalized.len() + 1 {
+        if i == normalized.len() || normalized.byte(i) == 47 {
+            let segment = normalized[start..i]
+            if segment == ".." || segment == "." {
+                fail BlobError.InvalidDirectPath
+            }
+            start = i + 1
+        }
+    }
+    let signed_query = match query {
+        Option.Some(existing) => {
+            if existing == "token" || existing.starts_with("token=")
+                || existing.contains("&token=") {
+                fail BlobError.InvalidDirectPath
+            }
+            if existing.is_empty() {
+                "token=${token}"
+            } else {
+                "${existing}&token=${token}"
+            }
+        },
+        Option.None => "token=${token}",
+    }
+    "https://${host}${normalized}?${signed_query}"
+}
+
+pub fn blob_plan_new(
+    reference: ExternalBlobReference,
+    hosts: Vec<str>,
+) -> BlobPlan fails { BlobError } {
+    let media_key = match reference.media_key.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => fail BlobError.MissingMediaKey,
+    }
+    let direct_path = match reference.direct_path.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => fail BlobError.MissingDirectPath,
+    }
+    let file_sha256 = match reference.file_sha256.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => fail BlobError.MissingFileSha256,
+    }
+    let file_enc_sha256 = match reference.file_enc_sha256.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => fail BlobError.MissingFileEncSha256,
+    }
+    if media_key.len() != 32 {
+        fail BlobError.InvalidMediaKeyLength(media_key.len())
+    }
+    if file_sha256.len() != 32 {
+        fail BlobError.InvalidFileSha256Length(file_sha256.len())
+    }
+    if file_enc_sha256.len() != 32 {
+        fail BlobError.InvalidFileEncSha256Length(file_enc_sha256.len())
+    }
+    if !blob_path_valid(direct_path.clone()) {
+        fail BlobError.InvalidDirectPath
+    }
+    if hosts.is_empty() {
+        fail BlobError.NoHosts
+    }
+    let cap = BLOB_MAX_BYTES
+    match reference.file_size_bytes {
+        Option.Some(size) => {
+            if size > BLOB_MAX_BYTES {
+                fail BlobError.DeclaredSizeOverCap(size)
+            }
+            cap = size
+        },
+        Option.None => {},
+    }
+    let token = blob_token(file_enc_sha256.clone())
+    let urls: Vec<str> = []
+    for host in hosts.clone() {
+        if !blob_host_valid(host.clone()) {
+            fail BlobError.InvalidHost(host.clone())
+        }
+        urls.push(blob_url_for_host(
+            host.clone(), direct_path.clone(), token.clone())?)
+    }
+    BlobPlan {
+        hosts: hosts.clone(),
+        urls,
+        direct_path: direct_path.clone(),
+        media_key: media_key.clone(),
+        file_sha256: file_sha256.clone(),
+        file_enc_sha256: file_enc_sha256.clone(),
+        declared_size: reference.file_size_bytes,
+        cap,
+    }
+}
+
+pub fn blob_plan_default(
+    reference: ExternalBlobReference,
+) -> BlobPlan fails { BlobError } {
+    blob_plan_new(reference, blob_default_hosts())?
+}
+
+/// Redacted: neither the media key nor the signed token
+/// ever renders.
+pub fn blob_plan_debug(plan: BlobPlan) -> str {
+    let hosts = ""
+    for i in 0..plan.hosts.len() {
+        if i != 0 {
+            hosts.push(", ")
+        }
+        hosts.push(plan.hosts[i].clone())
+    }
+    let declared = match plan.declared_size {
+        Option.Some(size) => "${size}",
+        Option.None => "none",
+    }
+    "BlobPlan { hosts: [${hosts}], cap: ${plan.cap}, declared_size: ${declared}, media_key: \"<redacted>\", token: \"<redacted>\" }"
+}
+
+pub struct BlobMediaKeys {
+    pub iv: Vec<u8>,
+    pub cipher_key: Vec<u8>,
+    pub mac_key: Vec<u8>,
+}
+
+/// HKDF-SHA256, zero salt, App State media info, 112 bytes:
+/// IV, cipher key, MAC key; the tail is unused.
+pub fn blob_media_keys(media_key: [u8]) -> BlobMediaKeys {
+    let prk = std.crypto.hkdf_sha256_extract(b"", media_key)
+    let okm = std.bytes.Bytes.zeroed(112)
+    let view = okm.slice_mut(0, 112)
+    try {
+        std.crypto.hkdf_sha256_expand_into(
+            prk, b"WhatsApp App State Keys", mut view)?
+    } catch {
+        _ => {}
+    }
+    let all = okm.view_of()
+    BlobMediaKeys {
+        iv: all[0..16].to_vec(),
+        cipher_key: all[16..48].to_vec(),
+        mac_key: all[48..80].to_vec(),
+    }
+}
+
+priv fn blob_mac10(keys: BlobMediaKeys, ciphertext: [u8]) -> Vec<u8> {
+    let full = hmac_sha256_of(
+        keys.mac_key.clone(), [keys.iv.clone(), ciphertext.to_vec()])
+    full[0..10].to_vec()
+}
+
+pub struct BlobSealed {
+    pub body: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+}
+
+/// Seal plaintext as an external blob. Exists so loopback
+/// oracles and host adapters build references through the
+/// same keys the verifier checks.
+pub fn blob_seal_plaintext(plaintext: [u8], media_key: [u8]) -> BlobSealed {
+    let keys = blob_media_keys(media_key)
+    let ciphertext = aes256_cbc_encrypt(
+        keys.cipher_key.clone(), keys.iv.clone(), plaintext)
+    let body = ciphertext.clone()
+    for byte in blob_mac10(keys, ciphertext.clone()) {
+        body.push(byte)
+    }
+    BlobSealed {
+        body: body.clone(),
+        file_sha256: std.crypto.sha256(plaintext).to_vec(),
+        file_enc_sha256: std.crypto.sha256(body.clone()).to_vec(),
+    }
+}
+
+/// Integrity before plaintext, in order: cap, declared
+/// size, encrypted digest, MAC, decrypt, plaintext digest.
+/// No plaintext escapes a refusal.
+pub fn blob_verify_and_decrypt(
+    plan: BlobPlan,
+    body: [u8],
+) -> Vec<u8> fails { BlobError } {
+    if body.len() > plan.cap {
+        fail BlobError.BodyOverCap(plan.cap)
+    }
+    match plan.declared_size {
+        Option.Some(size) => {
+            if body.len() != size {
+                fail BlobError.DeclaredSizeMismatch {
+                    declared: size, got: body.len() }
+            }
+        },
+        Option.None => {},
+    }
+    if !ct_bytes_eq(std.crypto.sha256(body), plan.file_enc_sha256.clone()) {
+        fail BlobError.EncryptedSha256Mismatch
+    }
+    if body.len() <= BLOB_MAC_LEN {
+        fail BlobError.PayloadTooShort
+    }
+    let ciphertext = body[0..body.len() - BLOB_MAC_LEN].to_vec()
+    let received_mac = body[body.len() - BLOB_MAC_LEN..body.len()].to_vec()
+    let keys = blob_media_keys(plan.media_key.clone())
+    if !ct_bytes_eq(blob_mac10(keys.clone(), ciphertext.clone()), received_mac) {
+        fail BlobError.InvalidMac
+    }
+    let plaintext = try {
+        aes256_cbc_decrypt(
+            keys.cipher_key.clone(), keys.iv.clone(), ciphertext.clone())?
+    } catch {
+        _ => fail BlobError.DecryptionFailed
+    }
+    if plaintext.is_empty() {
+        fail BlobError.EmptyPlaintext
+    }
+    if !ct_bytes_eq(
+        std.crypto.sha256(plaintext.clone()), plan.file_sha256.clone()) {
+        fail BlobError.PlaintextSha256Mismatch
+    }
+    plaintext
+}
+
+pub fn blob_decode_snapshot(
+    plan: BlobPlan,
+    body: [u8],
+) -> SyncdSnapshot fails { BlobError } {
+    let plaintext = blob_verify_and_decrypt(plan, body)?
+    try {
+        decode_syncd_snapshot(plaintext)?
+    } catch {
+        e => fail BlobError.DecodeFailed(e.message())
+    }
+}
+
+/// Patch plaintext is the mutation list wrapper: repeated
+/// field 1, each a `SyncdMutation`. Unknown fields refuse
+/// instead of being silently dropped.
+pub fn blob_decode_mutations(
+    plan: BlobPlan,
+    body: [u8],
+) -> Vec<SyncdMutation> fails { BlobError } {
+    let plaintext = blob_verify_and_decrypt(plan, body)?
+    let fields = try {
+        decode_fields(plaintext.clone())?
+    } catch {
+        e => fail BlobError.DecodeFailed(e.message())
+    }
+    let out: Vec<SyncdMutation> = []
+    for field in fields {
+        if field.num != 1 {
+            fail BlobError.DecodeFailed("unexpected field ${field.num}")
+        }
+        match field.value.clone() {
+            RawValue.Len(bytes) => {
+                let mutation = try {
+                    decode_syncd_mutation(bytes.clone())?
+                } catch {
+                    e => fail BlobError.DecodeFailed(e.message())
+                }
+                out.push(mutation)
+            },
+            _ => fail BlobError.DecodeFailed("mutation field is not bytes"),
+        }
+    }
+    out
+}

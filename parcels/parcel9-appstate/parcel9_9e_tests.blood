@@ -1,0 +1,326 @@
+namespace parcel9_appstate
+
+priv fn media_key_9e() -> Vec<u8> {
+    let key: Vec<u8> = []
+    for i in 0..32 {
+        key.push((i + 1).to_u8())
+    }
+    key
+}
+
+priv fn sealed_ref_9e(plaintext: Vec<u8>) -> (ExternalBlobReference, BlobSealed) {
+    let sealed = blob_seal_plaintext(plaintext.clone(), media_key_9e())
+    let reference = ExternalBlobReference {
+        media_key: Option.Some(media_key_9e()),
+        direct_path: Option.Some("/v/t62.7118-24/blob.enc?ccb=11-4"),
+        handle: Option.None,
+        file_size_bytes: Option.Some(sealed.body.len()),
+        file_sha256: Option.Some(sealed.file_sha256.clone()),
+        file_enc_sha256: Option.Some(sealed.file_enc_sha256.clone()),
+    }
+    (reference, sealed)
+}
+
+test "9e plan pins hosts, signs token, redacts debug" {
+    let pair = sealed_ref_9e([1, 2, 3, 4, 5])
+    let plan = blob_plan_default(pair.0.clone())?
+    assert plan.hosts == blob_default_hosts()
+    assert plan.urls.len() == 2
+    assert plan.urls[0].starts_with(
+        "https://mmg.whatsapp.net/v/t62.7118-24/blob.enc?ccb=11-4&token=")
+    assert plan.urls[1].starts_with("https://mmg-fallback.whatsapp.net/")
+    assert plan.cap == pair.1.body.len()
+    let debug = blob_plan_debug(plan.clone())
+    assert debug.contains("<redacted>")
+    assert !debug.contains(blob_token(plan.file_enc_sha256.clone()))
+}
+
+test "9e plan refuses missing, short, oversized and origin change" {
+    let pair = sealed_ref_9e([9, 9, 9])
+    let bad = pair.0.clone()
+    bad.media_key = Option.None
+    let refused = try {
+        blob_plan_default(bad.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused == "MissingMediaKey"
+    let short = pair.0.clone()
+    short.file_enc_sha256 = Option.Some([1, 2, 3])
+    let refused_short = try {
+        blob_plan_default(short.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused_short == "InvalidFileEncSha256Length"
+    let huge = pair.0.clone()
+    huge.file_size_bytes = Option.Some(BLOB_MAX_BYTES + 1)
+    let refused_huge = try {
+        blob_plan_default(huge.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused_huge == "DeclaredSizeOverCap"
+    let evil = pair.0.clone()
+    evil.direct_path = Option.Some("https://evil.example/blob.enc")
+    let refused_evil = try {
+        blob_plan_default(evil.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused_evil == "OriginChanged"
+    let frag = pair.0.clone()
+    frag.direct_path = Option.Some("/v/blob.enc#frag")
+    let refused_frag = try {
+        blob_plan_default(frag.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused_frag == "InvalidDirectPath"
+}
+
+test "9e integrity order refuses tamper before plaintext" {
+    let pair = sealed_ref_9e([10, 20, 30, 40])
+    let plan = blob_plan_default(pair.0.clone())?
+    assert blob_verify_and_decrypt(plan.clone(), pair.1.body.clone())?
+        == [10, 20, 30, 40]
+    let tampered = pair.1.body.clone()
+    tampered[0] = tampered[0] ^ 1
+    let refused = try {
+        blob_verify_and_decrypt(plan.clone(), tampered.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused == "EncryptedSha256Mismatch"
+    let wrong_plain = pair.0.clone()
+    wrong_plain.file_sha256 = Option.Some(std.crypto.sha256([0]).to_vec())
+    let wrong_plan = blob_plan_default(wrong_plain.clone())?
+    let refused_plain = try {
+        blob_verify_and_decrypt(wrong_plan.clone(), pair.1.body.clone())?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused_plain == "PlaintextSha256Mismatch"
+}
+
+test "9e download walks hosts, accounts delays, caches verified" {
+    let pair = sealed_ref_9e([7, 7, 7, 7, 7, 7])
+    let plan = blob_plan_default(pair.0.clone())?
+    let cell = blob_script_cell([
+        blob_step_transport("down"),
+        blob_step_status_retry_after(503, 5000),
+        blob_step_ok(pair.1.body.clone()),
+        blob_step_ok(pair.1.body.clone()),
+    ])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { BlobFetch.Scripted(cell.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 1000, Option.None, false)
+        assert report.outcome == BlobOutcome.Downloaded
+        assert report.plaintext == Option.Some([7, 7, 7, 7, 7, 7])
+        assert report.attempts.len() == 3
+        assert report.attempts[0].host == "mmg.whatsapp.net"
+        assert report.attempts[1].host == "mmg-fallback.whatsapp.net"
+        assert report.attempts[2].host == "mmg.whatsapp.net"
+        assert report.delays_ms == [1000, 5000]
+        let state = cell.with_mutex { mut s => s.clone() }
+        assert state.caps == [plan.cap, plan.cap, plan.cap]
+        let hit = blob_download(
+            plan.clone(), report.cache.clone(), 2000, Option.None, false)
+        assert hit.outcome == BlobOutcome.CacheHit
+        assert hit.attempts.is_empty()
+        assert hit.cache.hits == 1
+        let expired = blob_download(
+            plan.clone(), report.cache.clone(),
+            1000 + BLOB_CACHE_TTL_MS + 10000, Option.None, false)
+        assert expired.outcome == BlobOutcome.Downloaded
+        assert expired.attempts.len() == 1
+    }
+}
+
+test "9e download stops on auth, throttle, cap and budget" {
+    let pair = sealed_ref_9e([1, 1, 1])
+    let plan = blob_plan_default(pair.0.clone())?
+    let cell = blob_script_cell([blob_step_status(401)])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { BlobFetch.Scripted(cell.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 0, Option.None, false)
+        assert report.outcome == BlobOutcome.RouteRefreshNeeded
+        assert report.attempts.len() == 1
+    }
+    let cell2 = blob_script_cell([blob_step_status(401)])
+    defer std.sync.Shared.release_mutex(move cell2)
+    provide { BlobFetch.Scripted(cell2.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 0, Option.None, true)
+        assert report.outcome == BlobOutcome.Refused
+    }
+    let cell3 = blob_script_cell([blob_step_over_cap()])
+    defer std.sync.Shared.release_mutex(move cell3)
+    provide { BlobFetch.Scripted(cell3.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 0, Option.None, false)
+        assert report.outcome == BlobOutcome.Refused
+        assert report.attempts.len() == 1
+    }
+    let steps: Vec<BlobScriptStep> = []
+    for _i in 0..12 {
+        steps.push(blob_step_status(503))
+    }
+    let cell4 = blob_script_cell(steps.clone())
+    defer std.sync.Shared.release_mutex(move cell4)
+    provide { BlobFetch.Scripted(cell4.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 0, Option.None, false)
+        assert report.outcome == BlobOutcome.BudgetExhausted
+        assert report.attempts.len() == BLOB_MAX_ATTEMPTS
+        assert report.delays_ms.len() == BLOB_MAX_ATTEMPTS - 1
+    }
+    let cell5 = blob_script_cell([
+        blob_step_status(503), blob_step_ok(pair.1.body.clone())])
+    defer std.sync.Shared.release_mutex(move cell5)
+    provide { BlobFetch.Scripted(cell5.share()) } {
+        let report = blob_download(
+            plan.clone(), blob_cache_new(), 0, Option.Some(500), false)
+        assert report.outcome == BlobOutcome.DeadlineExceeded
+        assert report.attempts.len() == 1
+    }
+}
+
+test "9e cache bounds evict oldest and expired" {
+    let cache = blob_cache_with_limits(2, 10, 1000)
+    let cache = cache.insert([1], [1, 1, 1], 0)
+    let cache = cache.insert([2], [2, 2, 2], 10)
+    let cache = cache.insert([3], [3, 3, 3], 20)
+    assert cache.entries.len() == 2
+    assert cache.lookup([1], 30).plaintext.is_none()
+    assert cache.lookup([3], 30).plaintext == Option.Some([3, 3, 3])
+    assert cache.lookup([3], 2000).plaintext.is_none()
+    let big = cache.insert([9], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 30)
+    assert big.lookup([9], 40).plaintext.is_none()
+}
+
+test "9e key request peers, node shape and dedup" {
+    assert key_request_peer_devices([3, 1, 3, 2], 2, 0)
+        == Option.Some([1, 3])
+    assert key_request_peer_devices([], 1, 0) == Option.Some([0])
+    assert key_request_peer_devices([], 0, 0).is_none()
+    let request = key_request_new(
+        "req-1", "5511", [2, 1], 0, 0, [[7], [8], [7]], 1000)?
+    assert request.key_ids.len() == 2
+    assert request.deadline_ms == 1000 + KEY_REQUEST_TIMEOUT_MS
+    let node = key_request_node(request.clone(), request.peers[0].clone())
+    assert node.tag == "iq"
+    assert node_attr(node.clone(), "xmlns")
+        == Option.Some("w:sync:app:state")
+    assert node_attr(node.clone(), "type") == Option.Some("set")
+    assert node_attr(node.clone(), "to")
+        == Option.Some("5511:1@s.whatsapp.net")
+    assert node_children(node.clone()).len() == 2
+    let state = key_request_state_new()
+    let admitted = key_request_admit(state.clone(), request.clone(), 1000)
+    assert admitted.admission == KeyRequestAdmission.Admitted
+    let again = key_request_admit(
+        admitted.state.clone(), request.clone(), 2000)
+    assert again.admission.code() == "Deduped"
+}
+
+test "9e key correlation refuses wrong, duplicate, late, superseded" {
+    let request = key_request_new(
+        "req-1", "5511", [1, 2], 0, 0, [[7], [8]], 0)?
+    let admitted = key_request_admit(
+        key_request_state_new(), request.clone(), 0)
+    let peer1 = request.peers[0].clone()
+    let peer2 = request.peers[1].clone()
+    let wrong = key_request_correlate(
+        admitted.state.clone(),
+        KeyResponse { id: "other", peer: peer1.clone(),
+            kind: KeyResponseKind.Keys([[7]]) }, 10)
+    assert wrong.outcome.code() == "Refused:UnknownId"
+    let stranger = key_request_correlate(
+        admitted.state.clone(),
+        KeyResponse { id: "req-1",
+            peer: KeyPeer { user: "5511", device: 9 },
+            kind: KeyResponseKind.Keys([[7]]) }, 10)
+    assert stranger.outcome.code() == "Refused:WrongPeer"
+    let late = key_request_correlate(
+        admitted.state.clone(),
+        KeyResponse { id: "req-1", peer: peer1.clone(),
+            kind: KeyResponseKind.Keys([[7]]) },
+        KEY_REQUEST_TIMEOUT_MS + 1)
+    assert late.outcome.code() == "Refused:Late"
+    let first = key_request_correlate(
+        admitted.state.clone(),
+        KeyResponse { id: "req-1", peer: peer1.clone(),
+            kind: KeyResponseKind.Keys([[7], [99]]) }, 10)
+    assert first.outcome.code() == "Accepted"
+    assert key_request_missing(first.state.clone(), [[7], [8]]) == [[8]]
+    let duplicate = key_request_correlate(
+        first.state.clone(),
+        KeyResponse { id: "req-1", peer: peer1.clone(),
+            kind: KeyResponseKind.Keys([[8]]) }, 20)
+    assert duplicate.outcome.code() == "Refused:Duplicate"
+    let rotated = key_request_new(
+        "req-2", "5511", [1, 2], 0, 0, [[8], [9]], 30)?
+    let superseded = key_request_admit(
+        first.state.clone(), rotated.clone(), 30)
+    assert superseded.admission.code() == "Superseded"
+    assert superseded.state.generation == 1
+    let stale = key_request_correlate(
+        superseded.state.clone(),
+        KeyResponse { id: "req-1", peer: peer2.clone(),
+            kind: KeyResponseKind.Keys([[8]]) }, 40)
+    assert stale.outcome.code() == "Refused:SupersededId"
+}
+
+test "9e key dispatch delivery, expiry and partial retry" {
+    let request = key_request_new(
+        "req-1", "5511", [1, 2], 0, 0, [[7], [8]], 0)?
+    let cell = key_script_cell([
+        key_step_keys("req-1", request.peers[0].clone(), [[7]]),
+        key_step_transport("timeout"),
+    ])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { KeyRequestIq.Scripted(cell.share()) } {
+        let report = key_request_dispatch(
+            key_request_state_new(), request.clone(), 0)
+        assert report.outcomes == ["Accepted", "PeerFailed"]
+        assert report.delivery == KeyDelivery.SomePeers
+        assert report.missing == [[8]]
+        let sent = cell.with_mutex { mut s => s.clone() }
+        assert sent.sent_ids == ["req-1", "req-1"]
+        assert sent.sent_key_counts == [2, 2]
+        assert sent.sent_timeouts
+            == [KEY_REQUEST_TIMEOUT_MS, KEY_REQUEST_TIMEOUT_MS]
+        let early = key_request_new(
+            "req-2", "5511", [1, 2], 0, 0, [[8]], 100)?
+        let refused = key_request_admit_retry(
+            report.state.clone(), early.clone(), 100)
+        assert refused.admission.code() == "Deduped"
+        let retry = key_request_new(
+            "req-3", "5511", [1, 2], 0, 0, [[7], [8]],
+            KEY_REQUEST_PARTIAL_RETRY_MS)?
+        let admitted = key_request_admit_retry(
+            report.state.clone(), retry.clone(),
+            KEY_REQUEST_PARTIAL_RETRY_MS)
+        assert admitted.admission == KeyRequestAdmission.Admitted
+        assert admitted.state.pending.is_some()
+    }
+    let admitted = key_request_admit(
+        key_request_state_new(), request.clone(), 0)
+    let expired = key_request_expire(
+        admitted.state.clone(), KEY_REQUEST_TIMEOUT_MS)
+    assert expired.timed_out == 2
+    assert key_request_delivery(expired.state.clone())
+        == KeyDelivery.FailedAll { peers: 2 }
+    assert key_request_delivery(expired.state.clone()).message()
+        == "app-state key request failed for all 2 peer device(s)"
+}

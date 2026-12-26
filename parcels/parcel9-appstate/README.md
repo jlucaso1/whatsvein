@@ -22,3 +22,9 @@ defaults), `sync_memory` (atomic in-memory backend),
 `sync_engine` (scope, outcome, retry budget/backoff,
 disposition, recovery gates) and `sync_dispatch` (ordered
 dispatch queue, ack, ordered multi-collection run).
+Slice 9e adds `blob_download` (validated external blob plan,
+signed pinned URLs, integrity before plaintext), `blob_fetch`
+(verified-plaintext cache, budgeted host-walking driver,
+scripted loopback fetch) and `key_request` (typed IQ
+construction, peer finalization, dedup, correlation, timeout,
+delivery, rotation, scripted loopback peer).
