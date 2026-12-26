@@ -3176,3 +3176,9 @@ decoded as one sequence through the decoder shell:
 
 Declared out, honestly: sample-exact PCM and live-call
 proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11aq sealed at 14 appended checks
+(P11-3972..P11-3985; parcel 11 total 3985). Full
+capture decodes as one sequence inside the oracle
+quality bands with envelope correlation above 0.8.
+Sample-exact PCM and live proof stay out.
