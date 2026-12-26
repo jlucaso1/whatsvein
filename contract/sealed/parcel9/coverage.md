@@ -43,3 +43,12 @@ unknown-field budget across a message tree is not fully modeled;
 cannot reconstruct the oracle `AttrList` debug form exactly; the
 snapshot `mac_mismatch_fatal` reset lives in the sync layer, not the
 processor, so the processor keeps the flag.
+
+Slice 9d (appended after P9-546): async sync, persistence and
+dispatch from `wacore/src/appstate_sync.rs`,
+`wacore/src/sync_engine/app_state.rs` and `AppSyncStore`
+(`wacore/src/store/traits.rs`, in-memory backend). Oracle read,
+not executed; expectations transcribed from its rules.
+Still out: label/WASA materialization and directory contents
+(parcel 10), external blob downloads, key-request IQ, live
+sockets, snapshot recovery transport.

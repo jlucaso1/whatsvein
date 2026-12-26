@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from preludes import PRELUDE, PRELUDE_9B, PRELUDE_9C
+from gen_9d import PRELUDE_9D, gen_check_9d
 
 P = "parcel9_appstate"
 
@@ -516,6 +517,8 @@ def gen_check(case: dict) -> list[str]:
         if body is None:
             body = gen_check_9c(case, expect)
         if body is None:
+            body = gen_check_9d(case, expect)
+        if body is None:
             raise ValueError(f"unknown kind {kind}")
     return body.split("\n")
 
@@ -547,7 +550,7 @@ def main() -> int:
         if len(checks) != len(wanted):
             print(f"unknown check ids: {wanted - {c['id'] for c in checks}}", file=sys.stderr)
             return 2
-    lines = [PRELUDE + PRELUDE_9B + PRELUDE_9C]
+    lines = [PRELUDE + PRELUDE_9B + PRELUDE_9C + PRELUDE_9D]
     for check in checks:
         case = fixtures[check["fixture"]][check["index"]]
         assert case["kind"] == check["kind"]

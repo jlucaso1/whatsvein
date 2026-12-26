@@ -9,7 +9,9 @@ here. The verifier decides pass or fail. `checks/run_checks.py` is the
 sealed runner. It generates one Blood test per check from the fixtures
 and runs it in the verifier overlay.
 
-Slices: 9a schemas, 9b validation, 9c patches. Inventory and declared
+Slices: 9a schemas, 9b validation, 9c patches, 9d async
+sync/persistence/dispatch (`fixtures/sync.json`, sealed by
+`oracle/seal_9d.py`, bodies in `checks/gen_9d.py`). Inventory and declared
 gaps are in `coverage.md`.
 
 ## Files
