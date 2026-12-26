@@ -1353,3 +1353,28 @@ claiming exactness.
 - Fixtures are computed by `oracle/seal_11as.py` from
   `oracle/models_11as.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11at
+
+14 checks appended (P11-4014..P11-4027); parcel 11 total
+4027. Transport loopback interop over real UDP sockets.
+
+| Area | Coverage |
+|---|---|
+| DTLS | C: handshake pumped over socket pair, 6 flights. |
+| App data | C: protect/unprotect both ways over UDP. |
+| ICE/TURN | C: binding + channel-data echo and parse. |
+| SCTP | C: packet echo, checksum and parse. |
+
+## Out, declared
+
+External-peer interop (rtc-dtls, browser, live TURN/STUN
+server or relay), live-call proof. A host that refuses
+UDP bind reports blocked (slice 11d precedent); CI
+executes the real socket path.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11at.py` from
+  `oracle/models_11at.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -381,3 +381,7 @@ low-rate, 120 ms and rate-switch sequences.
 VoIP codec body, slice 11as: MLow PCM diff budget in
 s16 LSB for low-rate, 120 ms and rate-switch sequences.
 - `mlow_capture.blood` - per-sample diff stats.
+VoIP transport body, slice 11at: DTLS/ICE/TURN/SCTP
+loopback interop over real UDP sockets.
+- `interop_loopback.blood` - handshake pump, app data,
+  datagram echo.
