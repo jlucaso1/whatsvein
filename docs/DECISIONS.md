@@ -3612,3 +3612,29 @@ mean PCM error 53.5 to 32.9 s16 LSB and level 1.017 to
 1.002 from the shipped-measured pitch-sharpening
 coefficient; switch mean 36.5 to 27.6 LSB; 120 ms
 unchanged. Sample-exact PCM and live proof stay out.
+## 2026-12-26 Parcel 10 slice 10x declared: live host orchestration
+
+Slice 10x appends to parcel 10 after the 10w seal (4565
+checks, P10-001..P10-4565), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the live host-side
+orchestration earlier slices declared out:
+- Live HTTP socket reuse: a pooled `HttpClient` layer
+  over real plain and TLS connections, keep-alive wire
+  mode, reuse only after a cleanly framed response with
+  no `Connection: close`, the slice 10n pool bounds
+  (3 idle, 2 per host, lazy 15 s expiry), and one fresh
+  redial when a reused connection fails before any
+  response byte arrives.
+- Client orchestration task: a `HostHandler` capability
+  (`needs`/`fails`) and a bounded frame pump over a live
+  socket using the 3-byte big-endian transport framing,
+  dispatching each frame to the handler and writing
+  reply frames back, with stop, clean-EOF, partial-frame
+  and deadline outcomes in a typed report.
+
+Declared out, honestly: the noise handshake and session
+engines, stanza handler bodies, keepalive ping
+scheduling, down migrations, wasa roots and chat labels.
+This slice does not close parcel 10.
