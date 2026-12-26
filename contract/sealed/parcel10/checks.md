@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t sealed checks
 
-4544 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4550 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4546,3 +4546,9 @@
 - P10-4542 10s.live 4: kyber reserve wrap and size refusal
 - P10-4543 10s.live 5: kyber set plan without state row
 - P10-4544 invariant.10s.supports_kyber None: supports kyber prekeys invariant
+- P10-4545 10t.live 0: tc token put get many delete
+- P10-4546 10t.live 1: tc token received guard
+- P10-4547 10t.live 2: tc token touch sender advance only
+- P10-4548 10t.live 3: tc token delete expired
+- P10-4549 10t.live 4: tc token device scope
+- P10-4550 invariant.10t.empty_many None: tc token empty get many invariant

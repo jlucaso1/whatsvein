@@ -3425,3 +3425,9 @@ Declared out, honestly: down migrations, a real reader
 pool, the remaining store tables, live socket reuse and
 client orchestration tasks. This slice does not close
 parcel 10.
+
+Parcel 10 slice 10t sealed at 6 appended checks
+(P10-4545..P10-4550; parcel 10 total 4550). Tc token
+rows over the migrated table, received guard and
+advance-only sender touch. Down migrations and reader
+pool stay out.
