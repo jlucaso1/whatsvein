@@ -3305,3 +3305,31 @@ set skips exactly those two. Declared out: applying
 migration SQL, remaining store tables, real reader pool,
 packed prekeys, live socket reuse and client
 orchestration tasks.
+
+## 2026-12-26 Parcel 10 slice 10q declared: applying migrations
+
+Slice 10q appends to parcel 10 after the 10p seal (4479
+checks, P10-001..P10-4479), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is applying the
+migration SQL bodies, the step 10p declared out:
+- The 42 oracle `up.sql` bodies embedded verbatim as
+  statement lists, in registry order.
+- Ledger setup and read in oracle shape:
+  `__diesel_schema_migrations` created if absent,
+  applied versions read back ordered by version desc.
+- `run_pending`: pending migrations applied in registry
+  order, each in its own transaction with its ledger
+  insert, a failure rolling that migration back and
+  surfacing as a migration store error naming it.
+- Store open runs pending migrations after pragmas and
+  WAL, like the oracle, so a fresh file lands on the
+  full oracle schema and reopening applies nothing.
+
+Declared out, honestly: down migrations, a real reader
+pool, packed prekeys, live socket reuse and client
+orchestration tasks, and upgrading candidate files
+written before this slice without a ledger (the oracle
+only ever opens ledgered files). This slice does not
+close parcel 10.
