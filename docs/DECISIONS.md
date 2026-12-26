@@ -3226,3 +3226,9 @@ Declared out, honestly: sample-exact PCM itself (the
 candidate float path rides in f64 where the oracle uses
 f32, so a nonzero LSB budget remains) and live-call
 proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11as sealed at 14 appended checks
+(P11-4000..P11-4013; parcel 11 total 4013). Per-sample
+PCM error budget sealed in s16 LSB: mean error tens of
+LSB, exact-sample fraction under a tenth. Sample-exact
+PCM and live proof stay out.
