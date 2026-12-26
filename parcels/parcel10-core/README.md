@@ -309,3 +309,10 @@ JSON encode/decode at the oracle serde shape) and
 transaction with retire and secret upsert merge,
 rejection hydration, active-secret hydration). Chat
 label views and app-state commit coupling stay out.
+Slice 10ad adds the ib handler body in `ib_handler.blood`
+(bulletin vocabulary, dirty bits and clean IQ, offline
+preview and completion, edge routing, client expiration,
+warn-once unsupported children) and the dirty-batch
+decision core with the `IbHost` effect and live framed
+clean exchange in `ib_dirty_batch.blood`. Message,
+notification and call bodies stay delegated.

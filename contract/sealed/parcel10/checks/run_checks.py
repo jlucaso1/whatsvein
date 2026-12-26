@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10ac.
+"""Sealed-check runner for parcel 10 slices 10a through 10ad.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -45,6 +45,7 @@ from gen_10z import gen_10z  # noqa: E402
 from gen_10aa import gen_10aa  # noqa: E402
 from gen_10ab import gen_10ab  # noqa: E402
 from gen_10ac import gen_10ac  # noqa: E402
+from gen_10ad import gen_10ad  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -638,6 +639,172 @@ priv fn fx10y_run(
 }}
 
 
+// Slice 10ad live clean exchange: an independent peer
+// reads framed clean IQs and answers each with a framed
+// result; the client reuses one socket for two cleans
+// with an empty batch between them.
+
+priv fn fx10ad_read_frame(
+    conn: std.os.Fd, carry: Vec<u8>,
+) -> (str, Vec<u8>) needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let incoming = std.bytes.Bytes.new()
+    let seen = carry.clone()
+    while true {{
+        if seen.len() >= 3 {{
+            let frame_len = (seen[0].to_u64() << 16)
+                | (seen[1].to_u64() << 8)
+                | seen[2].to_u64()
+            if seen.len() >= 3 + frame_len {{
+                return (
+                    std.text.from_utf8_slice(
+                        seen.slice(3, 3 + frame_len)) ?? "",
+                    seen.slice(3 + frame_len, seen.len()))
+            }}
+        }}
+        incoming.clear()
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {{
+            return ("", seen.clone())
+        }}
+        for byte in incoming.view_of() {{
+            seen.push(byte)
+        }}
+    }}
+    ("", seen.clone())
+}}
+
+priv fn fx10ad_clean_peer(
+    channel: std.sync.Channel<str>,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let seen = ""
+    let carry: Vec<u8> = []
+    for round in 1..3 {{
+        let frame = fx10ad_read_frame(conn, carry)?
+        seen.push(frame.0.clone())
+        seen.push("|")
+        carry = frame.1.clone()
+        let reply = try {{
+            parcel10_core.host_frame_encode(
+                parcel10_core.bytes_of_str(
+                    "<iq id=\"clean-${{round}}\" type=\"result\"/>"))?
+        }} catch {{
+            _ => []
+        }}
+        std.sys.Net.send(conn, reply)?
+    }}
+    seen
+}}
+
+priv fn fx10ad_connect(
+    channel: std.sync.Channel<str>,
+) -> std.os.Fd needs {{ std.sys.Net }} fails {{
+    parcel10_core.HostError, std.sync.ChannelClosed,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let addr = try {{
+        std.sys.SocketAddr.parse_ip(
+            "127.0.0.1",
+            (std.num.parse_u64(port) ?? 0).to_u16())?
+    }} catch {{
+        e => fail parcel10_core.HostError.Transport(
+            "addr: ${{e}}")
+    }}
+    try {{
+        std.sys.Net.connect(addr, Option.None)?
+    }} catch {{
+        e => fail parcel10_core.HostError.Transport(
+            "connect: ${{e}}")
+    }}
+}}
+
+priv fn fx10ad_clean_client(
+    channel: std.sync.Channel<str>,
+) -> str needs {{
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+}} fails {{ parcel10_core.HostError, std.sync.ChannelClosed }} {{
+    let fd = fx10ad_connect(channel)?
+    let bits: Vec<parcel10_core.DirtyBit> = [
+        parcel10_core.dirty_bit_with_timestamp(
+            parcel10_core.DirtyType.Groups, 7),
+        parcel10_core.dirty_bit_new(
+            parcel10_core.DirtyType.SyncdAppState),
+    ]
+    let (open, first) = parcel10_core.ib_clean_live(
+        move fd, bits, "clean-1", 10000)?
+    let (open, empty) = parcel10_core.ib_clean_live(
+        move open, [], "clean-empty", 10000)?
+    let bits: Vec<parcel10_core.DirtyBit> = [
+        parcel10_core.dirty_bit_new(
+            parcel10_core.DirtyType.AccountSync),
+    ]
+    let (open, second) = parcel10_core.ib_clean_live(
+        move open, bits, "clean-2", 10000)?
+    std.sys.Net.close_quiet(move open)
+    "accepted=${{first.accepted}};empty=${{empty.accepted && empty.sent_bytes == 0}};reused=${{second.accepted}}"
+}}
+
+priv fn fx10ad_silent_peer(
+    channel: std.sync.Channel<str>,
+) -> str needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let frame = fx10ad_read_frame(conn, [])?
+    // Never answer; wait for the client deadline to close.
+    let incoming = std.bytes.Bytes.new()
+    while true {{
+        incoming.clear()
+        let received = std.sys.Net.recv_upto(
+            conn, mut incoming, 65536)?
+        if received == 0 {{
+            break
+        }}
+    }}
+    frame.0.clone()
+}}
+
+priv fn fx10ad_timeout_client(
+    channel: std.sync.Channel<str>,
+) -> str needs {{
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+}} fails {{ std.sync.ChannelClosed }} {{
+    let fd = fx10ad_connect(channel)?
+    let bits: Vec<parcel10_core.DirtyBit> = [
+        parcel10_core.dirty_bit_new(
+            parcel10_core.DirtyType.Groups),
+    ]
+    try {{
+        let outcome = parcel10_core.ib_clean_live(
+            move fd, bits, "clean-9", 300)?
+        std.sys.Net.close_quiet(move outcome.0)
+        "accepted=${{outcome.1.accepted}}"
+    }} catch {{
+        e => parcel10_core.HostError.code(e),
+    }}
+}}
+
 """
 
 
@@ -708,6 +875,7 @@ class Fixtures:
         self.keepalive_handlers = json.loads((contract / "fixtures/keepalive_handlers.json").read_text())
         self.pending_cas = json.loads((contract / "fixtures/sqlite_pending_cas.json").read_text())
         self.wasa = json.loads((contract / "fixtures/sqlite_wasa.json").read_text())
+        self.ib_handler = json.loads((contract / "fixtures/ib_handler.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -783,6 +951,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10ab(fx.pending_cas, check)
     if kind.startswith(("10ac.", "invariant.10ac.")):
         return gen_10ac(fx.wasa, check)
+    if kind.startswith(("10ad.", "invariant.10ad.")):
+        return gen_10ad(fx.ib_handler, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

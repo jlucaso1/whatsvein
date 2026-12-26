@@ -528,3 +528,16 @@ Slice 10ac out, declared: chat label views and app-state
 commit coupling, device row provisioning and
 serialization, message, notification, call and ib
 handler bodies.
+## Slice 10ad covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/stanza/ib.rs`, `wacore/src/iq/dirty.rs`, `src/handlers/ib.rs` | P+C: bulletin vocabulary with unknown fallback, dirty bit parse and grouped clean IQ, bulletin body as typed actions (dirty barrier split, handler-gated event, edge routing gate, offline preview wrapping counts and first-batch gate, offline completion and flush decision, client expiration set/clear/silent rules, warn-once tos and recovery-nonce without payload, unknown skip), dirty-batch decision core (scope admission, timed-out newsletter split, groups refresh withholding, bound clean warning, syncd resync retention), `IbHost` effect with memory layer, typed dispatch routing ib to the body, and a live framed clean exchange over loopback with socket reuse, empty batch sending nothing, and reply timeout as failure. |
+Slice 10ad divergences: scope, shutdown, handler
+presence, held expiration, version, wall time and batch
+observations are explicit inputs; warn-once assumes WARN
+logging enabled; the live reply check is over the
+rendered node, the binary stanza codec stays parcel 1.
+Slice 10ad out, declared: message, notification and
+call handler bodies, pair IQ and post-authentication
+orchestration, real server or account proof, app-state
+resync execution (parcel 9).
