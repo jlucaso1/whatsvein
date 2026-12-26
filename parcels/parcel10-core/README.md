@@ -247,3 +247,9 @@ Slice 10s adds kyber prekeys in SQLite: rows, latest
 last-resort, id reservation, set plan and pq-migrated in
 `sqlite_kyber.blood`. Down migrations and a real reader
 pool stay out.
+
+Slice 10t adds tc tokens in SQLite: get, get-many in
+request order, put, delete, all jids, delete-expired,
+store-received guard and touch-sender advance-only in
+`sqlite_tc.blood`. Down migrations and a real reader
+pool stay out.

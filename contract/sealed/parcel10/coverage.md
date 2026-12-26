@@ -396,3 +396,15 @@ surfaces as a Database store error where the oracle
 propagates diesel NotFound.
 Slice 10s out, declared: down migrations, real reader
 pool, live socket reuse and client orchestration tasks.
+
+## Slice 10t covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: tc_tokens get, get-many in request order, put upsert, delete, all jids, delete-expired with both-buckets-stale rule and count, store-received placeholder/timestamp guard, touch sender advance-only with placeholder insert, all device-scoped. |
+Slice 10t divergences: updated_at wall-clock stamps are
+explicit inputs; get-many queries per jid on one open
+instead of chunked IN lists, same answers; all-jids is
+ordered by jid where the oracle leaves order unspecified.
+Slice 10t out, declared: down migrations, real reader
+pool, remaining store tables, live socket reuse and
+client orchestration tasks.
