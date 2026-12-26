@@ -1439,3 +1439,8 @@ explicit nonce.
 - Fixtures are computed by `oracle/seal_11av.py` from
   `oracle/models_11av.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+- Slice 11h flight fixtures were resealed in 11av: the
+  renegotiation_info body they pinned (`01 00`) is not a
+  shape an external peer accepts; the empty initial
+  shape (`00`) changes hello lengths and Finished bytes.
+  Check ids, kinds and counts are unchanged.

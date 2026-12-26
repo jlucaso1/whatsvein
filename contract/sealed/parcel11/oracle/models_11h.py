@@ -195,7 +195,7 @@ def _ext(ext_type: int, body: bytes) -> bytes:
 
 
 def _client_extensions() -> bytes:
-    return (_ext(65281, b"\x01\x00")
+    return (_ext(65281, b"\x00")
             + _ext(10, struct.pack(">HH", 2, 23))
             + _ext(11, b"\x01\x00")
             + _ext(13, struct.pack(">HH", 2, 0x0403))
@@ -203,7 +203,7 @@ def _client_extensions() -> bytes:
 
 
 def _server_extensions() -> bytes:
-    return (_ext(65281, b"\x01\x00")
+    return (_ext(65281, b"\x00")
             + _ext(11, b"\x01\x00")
             + _ext(14, struct.pack(">HHB", 2, 1, 0)))
 
