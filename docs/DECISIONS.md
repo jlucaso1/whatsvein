@@ -3261,3 +3261,30 @@ handshake and app data, ICE, TURN and SCTP over real
 UDP loopback sockets; bind-refusing hosts report
 blocked, CI runs the real path. External-peer interop
 and live proof stay out.
+
+## 2026-12-25 Parcel 10 slice 10p declared: SQLite WAL and migration registry
+
+Slice 10p appends to parcel 10 after the 10o seal (4448
+checks, P10-001..P10-4448), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the WAL and
+migration-registry layer of the SQLite store:
+- Per-connection pragmas in oracle order and set:
+  busy_timeout, synchronous, cache_size, temp_store,
+  foreign_keys, journal_size_limit 32 MiB.
+- `PRAGMA journal_mode = WAL` on open, before schema,
+  with the mode actually in effect readable back from a
+  real database file.
+- Reader-pool decline decision mirroring the oracle:
+  readers only under WAL, never under shared cache,
+  with the oracle decline reasons.
+- The 42-migration registry (version and name, oracle
+  order) with pending-migration computation against an
+  applied-version set, the `run_pending` filter shape.
+
+Declared out, honestly: applying the migration SQL
+bodies over historical databases, the remaining store
+tables, a real reader pool, packed prekeys, and live
+socket reuse and client orchestration tasks. This slice
+does not close parcel 10.
