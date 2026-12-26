@@ -3367,3 +3367,27 @@ batches persist present records at their ids with
 removed slots skipped, singular store/remove beside
 them. Down migrations, reader pool and kyber rows
 stay out.
+
+## 2026-12-26 Parcel 10 slice 10s declared: kyber prekeys in SQLite
+
+Slice 10s appends to parcel 10 after the 10r seal (4537
+checks, P10-001..P10-4537), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the kyber prekey
+store surface over the migrated kyber tables:
+- Store rows transactionally: insert-or-nothing, a resent
+  identical record is a no-op, a different record under
+  an in-use id fails InvalidConfig and rolls back, the
+  uploaded flag always lands false.
+- Load one row, mark uploaded and remove by id set,
+  latest last-resort row by created_at desc, id desc
+  filtered on uploaded.
+- Reserve id ranges over kyber_state with the oracle
+  wrap at the 2^24-1 limit and size validation, set-plan
+  load/store, and the pq-migrated flag load/store with
+  its classic-clear shape.
+
+Declared out, honestly: down migrations, a real reader
+pool, live socket reuse and client orchestration tasks.
+This slice does not close parcel 10.
