@@ -294,3 +294,9 @@ handler bodies with typed dispatch in
 `stanza_handlers.blood`, `stanza_failure.blood` and
 `stanza_dispatch.blood`. Message, notification, call and
 ib bodies stay delegated.
+
+Slice 10ab adds pending-inbound bounded and CAS in
+SQLite in `sqlite_pending_cas.blood`: bounded and group
+bounded reads, replace-if/delete-if, insert-batch-if-
+missing and delete-batch-if. Device row, wasa
+transitions and label views stay out.

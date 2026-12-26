@@ -499,3 +499,18 @@ Slice 10aa out, declared: message, notification, call and
 ib handler bodies, pair IQ handling, success
 post-authentication orchestration, device row, pending
 CAS, wasa transitions and label views.
+
+## Slice 10ab covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage/src/bounded_pending_query.rs`, pending surface in `sqlite_store.rs`, `InsertMissingPending` in `upsert_queries.rs`, `pending_group_sender` in `wacore/src/store/traits.rs` | P+C: bounded read with the CASE shape (non-BLOB distinct from oversized, inclusive limit), group bounded alias discovery in one transaction, replace-if/delete-if immediate-transaction CAS with the already-replaced shortcut, insert-batch-if-missing with local-commit gate and partial commit on conflict, delete-batch-if declined under barrier or below two rows with continue-past-conflict. Insertion timestamps and commit-barrier state are explicit inputs; leases and retry machinery stay host-side. |
+Slice 10ab divergences: the hashed current revision is
+computed from the bounded payload in Blood instead of in
+the Diesel value buffer, so an in-limit payload
+materializes where the oracle hashes in place; the
+oversized and non-BLOB refusal is identical. Insert
+timestamps are always written explicitly.
+Slice 10ab out, declared: device row provisioning and
+serialization, wasa transitions and history JSON merge,
+chat label views and app-state coupling, message,
+notification, call and ib handler bodies.
