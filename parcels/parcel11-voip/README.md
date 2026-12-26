@@ -408,6 +408,6 @@ stack and live-call proof stay out.
 - `parcel11_11aw_tests.blood` - constants, transaction
   ids, outcome defaults, error-code parse.
 VoIP codec body, slice 11ax: MLow PCM diff reduction II,
-decoder HP lag arithmetic mean and rate-dependent
-voiced excitation tilt. Sample-exact PCM stays out.
+decoder HP lag arithmetic mean and low-rate voiced
+excitation tilt. Sample-exact PCM stays out.
 - `parcel11_11ax_tests.blood` - tilt and HP lag helpers.

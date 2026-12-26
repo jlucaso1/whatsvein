@@ -1,6 +1,6 @@
 """Independent model for parcel 11 slice 11ax: MLow
 PCM diff budget after the decoder HP lag arithmetic
-mean and rate-dependent excitation tilt correction.
+mean and low-rate excitation tilt correction.
 
 Frames and reference PCM are the oracle testdata records
 at the pin, read not executed, shared with slices

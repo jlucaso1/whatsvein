@@ -1477,9 +1477,10 @@ cannot start rather than skipping.
 14 checks appended (P11-4072..P11-4085); parcel 11 total
 4085. PCM diff budget after the decoder HP postfilter
 lag arithmetic mean (oracle energy-weighted mean
-measured worse on every stream) and the rate-dependent
-voiced excitation tilt (low-rate 0.86/0.14, high-rate
-sharpening 0.01), tighter than 11au.
+measured worse on every stream) and the low-rate
+voiced excitation tilt 0.86/0.14, tighter than 11au.
+A measured high-rate sharpening tilt is not adopted:
+it breaks the sealed 11ah exact decode totals.
 
 | Area | Coverage |
 |---|---|
@@ -1492,7 +1493,7 @@ sharpening 0.01), tighter than 11au.
 ## Out, declared
 
 Sample-exact PCM, live-call proof. Measured mean error
-is 32.2 LSB low-rate, 46.6 LSB at 120 ms and 27.1 LSB
+is 32.2 LSB low-rate, 47.5 LSB at 120 ms and 27.2 LSB
 on rate-switch, exact under 9%, max 3678 LSB from the
 unvoiced-onset first subframe. Sensitivity audit: f32
 rounding inside recursive synthesis moves no s16

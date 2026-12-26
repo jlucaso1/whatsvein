@@ -3978,19 +3978,20 @@ class, not relaxing bounds:
   measures worse than the plain arithmetic mean on all
   three streams (mean error low 32.9 to 32.7, 120 ms
   48.1 to 47.5, switch 27.6 to 27.4 LSB).
-- The voiced excitation tilt is rate-dependent in the
-  shipped decoder: low-rate smoothing 0.84/0.16 measures
-  over-smoothed (0.86/0.14 better on low and switch) and
-  the high-rate path carries a small sharpening tilt
-  (x + 0.01*(x - prev)) instead of none (120 ms mean
-  47.5 to 46.6 LSB combined). Both stay decoder-gated
-  like the 11au pitch sharpening; the shared synthesis
-  path keeps the oracle coefficients.
+- The low-rate voiced excitation tilt smoothing
+  0.84/0.16 measures over-smoothed; 0.86/0.14 is better
+  on low and switch. A measured high-rate sharpening
+  tilt (x + 0.01*(x - prev), 120 ms mean 47.5 to 46.6
+  LSB) is not adopted: it breaks the sealed 11ah exact
+  decode totals (P11-3853..P11-3855). Both adopted
+  corrections stay decoder-gated like the 11au pitch
+  sharpening; the shared synthesis path keeps the
+  oracle coefficients.
 - Combined measured budget: low mean 32.9 to 32.2, rms
   62.2 to 61.1, exact 7.07% to 7.08%; 120 ms mean 48.1
-  to 46.6, rms 59.9 to 58.3, exact 1.09% to 1.07%;
-  switch mean 27.6 to 27.1, rms 43.7 to 42.9, exact
-  8.63% to 8.65%, low segment mean 28.8 to 28.3 LSB.
+  to 47.5, rms 59.9 to 59.4, exact 1.09% to 1.15%;
+  switch mean 27.6 to 27.2, rms 43.7 to 43.1, exact
+  8.63% to 8.66%, low segment mean 28.8 to 28.3 LSB.
   The diff budget is resealed tighter than 11au.
 
 Declared out, honestly: sample-exact PCM itself (mean
@@ -4000,3 +4001,10 @@ subframe; the remaining budget is excitation fine
 structure the oracle algorithm does not reproduce
 against the shipped engine) and live-call proof. This
 slice does not close parcel 11.
+
+Parcel 11 slice 11ax sealed at 14 appended checks
+(P11-4072..P11-4085; parcel 11 total 4085). Decoder HP
+lag arithmetic mean and low-rate excitation tilt;
+mean error low 32.2, 120 ms 47.5, switch 27.2 LSB,
+exact under 9%, max 3678 LSB. Sample-exact PCM and
+live-call proof stay out.
