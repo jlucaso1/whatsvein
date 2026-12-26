@@ -1,0 +1,112 @@
+namespace parcel11_voip
+
+// MLow capture quality (slice 11aq): sequence decode
+// through the decoder shell plus the oracle quality
+// metrics over the whole capture: near-zero gap
+// fraction, Goertzel band energy and per-packet RMS
+// envelope. Float paths ride in f64 where the oracle
+// uses f32; thresholds are the oracle harness bands.
+
+pub fn mlow_decode_capture(
+    mut shell: MlowDecoderShell,
+    frames: Vec<Vec<u8>>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for frame in frames {
+        let pcm = mlow_decoder_shell_decode(
+            mut shell, frame)
+        for v in pcm {
+            out.push(v)
+        }
+    }
+    out
+}
+
+pub fn mlow_pcm_near_zero_fraction(x: Vec<f64>) -> f64 {
+    let zeros: u64 = 0
+    let total: u64 = 0
+    let base: u64 = 0
+    while base < x.len() {
+        let end = base + 960
+        if end > x.len() {
+            end = x.len()
+        }
+        let ss: f64 = 0.0
+        for i in base..end {
+            ss += x[i] * x[i]
+        }
+        let chunk_rms = std.f64.sqrt(
+            ss / (end - base).to_f64())
+        if chunk_rms >= 0.003 {
+            for i in base..end {
+                let v = x[i]
+                if v < 0.0001 && v > -0.0001 {
+                    zeros += 1
+                }
+                total += 1
+            }
+        }
+        base = end
+    }
+    if total == 0 {
+        return 0.0
+    }
+    zeros.to_f64() / total.to_f64()
+}
+
+pub fn mlow_pcm_goertzel(
+    x: Vec<f64>, freq_hz: f64) -> f64 {
+    let w = 2.0 * 3.141592653589793 * freq_hz / 16000.0
+    let c = 2.0 * std.f64.cos(w)
+    let s1: f64 = 0.0
+    let s2: f64 = 0.0
+    for v in x {
+        let s0 = v + c * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    s1 * s1 + s2 * s2 - c * s1 * s2
+}
+
+pub struct MlowBandEnergy {
+    pub lo: f64,
+    pub mid: f64,
+    pub hi: f64,
+}
+
+pub fn mlow_pcm_band_energy(x: Vec<f64>) -> MlowBandEnergy {
+    let lo: f64 = 0.0
+    let mid: f64 = 0.0
+    let hi: f64 = 0.0
+    let f: f64 = 100.0
+    while f < 7900.0 {
+        let p = mlow_pcm_goertzel(x.clone(), f)
+        if f < 700.0 {
+            lo += p
+        } else if f < 4000.0 {
+            mid += p
+        } else {
+            hi += p
+        }
+        f += 100.0
+    }
+    MlowBandEnergy { lo: lo, mid: mid, hi: hi }
+}
+
+pub fn mlow_pcm_packet_rms(x: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let base: u64 = 0
+    while base < x.len() {
+        let end = base + 960
+        if end > x.len() {
+            end = x.len()
+        }
+        let ss: f64 = 0.0
+        for i in base..end {
+            ss += x[i] * x[i]
+        }
+        out.push(std.f64.sqrt(
+            ss / (end - base).to_f64()))
+        base = end
+    }
+    out
+}
