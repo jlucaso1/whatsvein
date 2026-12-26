@@ -557,3 +557,17 @@ Slice 10ae out, declared: async runtime and
 blocking-worker plumbing, connection-init hooks, device
 row provisioning and serialization, message, notification
 and call handler bodies, real server or account proof.
+## Slice 10af covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage/src/database.rs`, `sqlite_store.rs` device surface, `upsert_queries.rs` DeviceWrite/LoadDevice, `bounded_mobile_binding.rs`, `wire.rs` cert chain | P+C: fresh-row layout, provision exact id, AUTOINCREMENT create, exists, list summaries, full save upsert and load with oracle degradations and length validation, guarded 1 MiB mobile binding projection, cert chain wire codec, client expiration JSON, status privacy mode admission, reset/remove with account-scoped purge including conditional label and retirement tables. |
+Slice 10af divergences: the fresh device is an explicit
+input (entropy host-side); the sealed Device carries the
+mobile binding as opaque text, so admission is a JSON
+object and binding field validation against keys stays
+with the mobile slices; key-pair decode checks length
+only, not curve-point validity; status privacy admission
+checks proto shape and mode presence, not nested fields.
+Slice 10af out, declared: wasa transitions and history JSON merge, chat
+label views, message, notification, call and ib handler
+bodies.

@@ -325,3 +325,8 @@ permit/backoff/cancellation events, the `CommitBarrier`
 effect with site routing and local-commit gates, and live
 barrier/locked-database proof over real SQLite. Message,
 notification and call bodies stay delegated.
+Slice 10af adds device row provisioning and
+serialization in `sqlite_device.blood` and
+`sqlite_device_codec.blood`: fresh-row layout, provision,
+create, list, save, load, reset and remove with scoped
+purge. Wasa transitions and label views stay out.
