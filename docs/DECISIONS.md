@@ -3431,3 +3431,28 @@ Parcel 10 slice 10t sealed at 6 appended checks
 rows over the migrated table, received guard and
 advance-only sender touch. Down migrations and reader
 pool stay out.
+
+## 2026-12-26 Parcel 10 slice 10u declared: msg secrets in SQLite
+
+Slice 10u appends to parcel 10 after the 10t seal (4550
+checks, P10-001..P10-4550), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the msg_secrets
+store surface over the migrated table:
+- Put a batch transactionally, returning the stored
+  count; an empty batch stores nothing and returns 0.
+  On conflict the secret replaces, expiry merges with
+  zero meaning forever (either side zero stays zero,
+  otherwise the later deadline wins), and message_ts
+  only advances.
+- Get the stored secret by chat, sender and message id,
+  device-scoped: message_ts 0 reads as absent, a blob
+  that is not 32 bytes fails InvalidMessageSecret.
+- Delete expired rows (expires_at non-zero and at or
+  before the cutoff), returning the deleted count.
+
+Declared out, honestly: down migrations, a real reader
+pool, the remaining store tables, live socket reuse and
+client orchestration tasks. This slice does not close
+parcel 10.
