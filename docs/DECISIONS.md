@@ -3160,3 +3160,19 @@ Parcel 11 slice 11ap sealed at 14 appended checks
 internal frames match the shipped-wasm wire records
 exactly under the oracle branch rules, range state
 included. Sample-exact PCM and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11aq declared: MLow capture quality
+
+Slice 11aq appends to parcel 11 after the 11ap seal (3971
+checks, P11-0001..P11-3971), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the full inbound capture
+decoded as one sequence through the decoder shell:
+- Output length matches the reference decode exactly.
+- RMS, near-zero gap fraction and Goertzel band ratios
+  stay inside the oracle quality thresholds.
+- Per-packet RMS envelope tracks the reference envelope.
+
+Declared out, honestly: sample-exact PCM and live-call
+proof. This slice does not close parcel 11.
