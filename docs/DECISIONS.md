@@ -3879,3 +3879,65 @@ shapes translate at execution inside the same
 transaction while the sealed bodies stay verbatim.
 Device row, pending CAS, wasa transitions and label
 views stay out.
+
+## 2026-12-26 Parcel 10 slice 10aa declared: keepalive scheduling and stanza handler bodies
+
+Slice 10aa appends to parcel 10 after the 10z seal (4639
+checks, P10-001..P10-4639), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std only, every file under 800
+lines. Scope is the pair earlier slices declared out
+together, as one typed state layer each:
+
+- Keepalive ping scheduling whole: the WA Web interval
+  (uniform 15-30 s, draw explicit), 20 s response deadline
+  and dead-socket watchdog anchored on the first send
+  since the last receive (continued sends never push it
+  out, a receive at or after the anchor cancels, the
+  deadline instant itself is not dead), activity arming
+  with stale-anchor re-arm and unauthenticated batches
+  never refreshing receive time, connection health
+  (recent-activity skip restoring failures, failed-probe
+  deadline authorizing watchdog reconnect only for the
+  same unanswered anchor, three transient failures
+  terminal), maintenance cadence (retention every 12
+  ticks, session ~6 h and engine ~1 h at the interval
+  midpoint), the pending-waiter probe gate, IQ error
+  classification (fatal vs transient, benign teardown
+  narrower than fatal), the `w:p` ping spec and pong
+  acceptance, RTT-midpoint server-time offset with
+  checked arithmetic, the loop tick as typed state
+  (shutdown, not-connected and retired-generation exits
+  before any maintenance, maintenance and ack-waiter
+  sweep before the probe decision, outcome settlement
+  with recycle on watchdog or terminal failures), the
+  retention cutoff plan (startup subset leaves pending
+  inbound alone) and the session-maintenance generation
+  gate.
+- Stanza handler bodies that are self-contained over the
+  stanza node model, with typed dispatch: the router
+  fallback table and modeled-tag set, presence (valid
+  `from` required, unavailable only on the exact type,
+  `last` parsed as seconds), chatstate (typed parse
+  errors with self-echo distinguished, activity from the
+  first child with the permissive idle fallback, user
+  and group sources, event and dispatch projections,
+  registration counting), iq (shutdown settles handled,
+  server ping owes the exact pong node, late result vs
+  unhandled classification), failure (connect-failure
+  stanza parse with absence distinct from zero, reason
+  taxonomy with logged-out and reconnect predicates,
+  event choice including the temporary-ban fit gate),
+  stream-error body extraction into the sealed decision
+  table, success admission gates (expected disconnect
+  and unauthenticated claim) with lid and server-time
+  extraction, the required-`from` helper, and a dispatch
+  effect with a memory layer recording dispatched events
+  so every routed body runs end to end.
+
+Declared out, honestly: message, notification, call and
+ib handler bodies (subsystem-scale, their decision cores
+sealed in earlier slices), pair IQ handling, success
+post-authentication orchestration, sockets, tasks,
+timers, entropy and the event bus itself. This slice
+does not close parcel 10.
