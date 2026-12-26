@@ -3772,3 +3772,10 @@ and snapshot recovery transport. Crypto patch processing
 stays the sealed 9c processor; this slice persists and
 dispatches its processed segments. This slice does not
 close parcel 9's transport gaps.
+
+Parcel 9 slice 9d sealed at 14 appended checks
+(P9-547..P9-560; parcel 9 total 560). Ordered dispatch
+with head-only ack and flaky redelivery, atomic in-memory
+persistence, retry budget/backoff and scope/disposition
+gates. Label/WASA contents, downloads and live transport
+stay out.

@@ -67,7 +67,12 @@ def main() -> int:
         {"fixture": "sync", "id": f"P9-{547 + i}",
          "index": i, "kind": case["kind"]}
         for i, case in enumerate(fx)]
-    write_json(CONTRACT / "checks.json", {"checks": checks})
+    ordered = [{"fixture": c["fixture"], "id": c["id"],
+                "index": c["index"], "kind": c["kind"]}
+               for c in checks]
+    (CONTRACT / "checks.json").write_text(
+        json.dumps({"checks": ordered}, indent=2) + "\n",
+        encoding="utf-8")
     lines = ["# Checks parcel 9", ""]
     lines += [f"- {c['id']} {c['kind']} {c['fixture']}[{c['index']}]"
               for c in checks]
@@ -88,6 +93,7 @@ def main() -> int:
             "bytes": path.stat().st_size,
             "sha256": hashlib.sha256(
                 path.read_bytes()).hexdigest()})
+    entries.sort(key=lambda e: e["path"])
     manifest = {
         "contract": "parcel9",
         "oracle": {
@@ -108,7 +114,9 @@ def main() -> int:
         "total_bytes": sum(e["bytes"] for e in entries),
         "files": entries,
     }
-    write_json(CONTRACT / "MANIFEST.json", manifest)
+    (CONTRACT / "MANIFEST.json").write_text(
+        json.dumps(manifest, indent=1) + "\n",
+        encoding="utf-8")
     sha_lines = [f"{e['sha256']}  {e['path']}" for e in entries]
     sha_lines.append(
         f"{hashlib.sha256((CONTRACT / 'MANIFEST.json').read_bytes()).hexdigest()}"
