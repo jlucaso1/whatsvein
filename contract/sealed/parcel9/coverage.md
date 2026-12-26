@@ -64,3 +64,17 @@ policy declared in `docs/DECISIONS.md`. Still out: live
 sockets/TLS, media-conn refresh itself, peer-message
 encryption of the key share, label/WASA contents and
 snapshot recovery transport.
+
+Slice 9f (appended after P9-576): label and WASA
+materialization. WASA root transitions
+(`WasaRootState::apply_transition`: ACTIVE-only selection,
+epoch tie first-wins, replay/stale rejection, omission
+retirement, live ordering and refusals), entry validation,
+ordered per-bot revisions, root manager (resync claim,
+pending replay, cache-only fallback, resolution refusals),
+label extraction, commit application, ordering and view
+assembly. Oracle read, not executed; expectations
+transcribed from its rules. Still out: live sockets/TLS,
+snapshot recovery transport, media-conn refresh,
+key-share encryption, guarded labels rebuild and label
+write-back, directory contents.
