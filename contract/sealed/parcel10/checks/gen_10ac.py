@@ -186,7 +186,7 @@ def live(case: int, fx) -> list[str]:
             "    assert applied.hydrated.state.active"
             ".clone().get()?.root_id == \"root-a\"",
             "    assert applied.hydrated.state.epoch"
-            " == Option.Some(5)",
+            " == Option.Some(6)",
             f"    assert {P}.secret_eq(applied.hydrated"
             f".active_secret.clone().get()?, {secret(1)})",
             f"    let row = {P}.sqlite_get_wasa_root("
