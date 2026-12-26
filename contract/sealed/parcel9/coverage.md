@@ -78,3 +78,17 @@ transcribed from its rules. Still out: live sockets/TLS,
 snapshot recovery transport, media-conn refresh,
 key-share encryption, guarded labels rebuild and label
 write-back, directory contents.
+
+Slice 9g (appended after P9-592): label write-back and
+inbound dispatch. Write mutations from `features/labels.rs`
+(create/write/delete label, chat and message association,
+guarded batch) with exact JSON index bytes and
+SyncActionValue protobuf bytes, refusal order and messages,
+guard capture and write-confirmation verdicts, and the
+inbound dispatch verdict (label_edit, label_jid,
+label_message, label_sublist; skipped/malformed/unclaimed;
+legacy timestamp fallbacks). Oracle read, not executed;
+expectations transcribed from its rules. Still out: live
+sockets/TLS, snapshot recovery transport, media-conn
+refresh, key-share encryption, guarded labels rebuild
+orchestration, directory contents.

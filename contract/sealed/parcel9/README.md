@@ -16,7 +16,10 @@ blob download and key-request IQ transport
 (`fixtures/transport.json`, sealed by `oracle/seal_9e.py`,
 bodies in `checks/gen_9e.py`), 9f label and WASA
 materialization (`fixtures/materialization.json`, sealed
-by `oracle/seal_9f.py`, bodies in `checks/gen_9f.py`). Inventory and declared
+by `oracle/seal_9f.py`, bodies in `checks/gen_9f.py`), 9g
+label write-back and inbound dispatch
+(`fixtures/writeback.json`, sealed by `oracle/seal_9g.py`,
+bodies in `checks/gen_9g.py`). Inventory and declared
 gaps are in `coverage.md`.
 
 ## Files
