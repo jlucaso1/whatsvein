@@ -4506,3 +4506,11 @@ sublist, timestamp fallbacks and write-to-dispatch
 round-trip. Live sockets, snapshot recovery transport,
 guarded rebuild orchestration and directory contents stay
 out.
+
+Parcel 10 slice 10ac sealed at 20 appended checks
+(P10-4729..P10-4748; parcel 10 total 4748). History JSON
+serde shape with strict decode, wasa apply in one
+immediate transaction with retire and secret merge,
+rejection hydration, and active-secret hydration, live
+against real SQLite. Chat label views, device row and
+handler bodies stay out.

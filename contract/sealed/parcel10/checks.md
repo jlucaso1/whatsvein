@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac sealed checks
 
-4728 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4748 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4730,3 +4730,23 @@
 - P10-4726 10ab.live 11: group sender scan cap boundary
 - P10-4727 10ab.live 12: bounded integer payload is not a blob
 - P10-4728 invariant.10ab.supports_batch None: insert batch support follows commit barrier
+- P10-4729 10ac.sql 0: wasa store query shape
+- P10-4730 10ac.sql 1: wasa store query shape
+- P10-4731 10ac.sql 2: wasa store query shape
+- P10-4732 10ac.sql 3: wasa store query shape
+- P10-4733 10ac.sql 4: wasa store query shape
+- P10-4734 10ac.json 0: history json sorted mutation shape
+- P10-4735 10ac.json 1: history json empty omit and complete
+- P10-4736 10ac.json 2: history json lenient decode rules
+- P10-4737 10ac.json 3: history json strict decode errors
+- P10-4738 10ac.json 4: revision ordering mutation before complete
+- P10-4739 10ac.json 5: history json escaped strings canonical
+- P10-4740 10ac.live 0: appstate apply hydrate row and secrets
+- P10-4741 10ac.live 1: replay and stale epoch rejected without writes
+- P10-4742 10ac.live 2: omission retires sender change live revoked
+- P10-4743 10ac.live 3: live ordering known inactive sender move
+- P10-4744 10ac.live 4: secret merge zero expiry later message ts
+- P10-4745 10ac.live 5: hydrate missing bad secret history partial
+- P10-4746 10ac.live 6: clear selection keeps live state revision order
+- P10-4747 10ac.live 7: device scope equal epoch first active wins
+- P10-4748 invariant.10ac.supports None: sqlite wasa support over trait default
