@@ -3638,3 +3638,9 @@ Declared out, honestly: the noise handshake and session
 engines, stanza handler bodies, keepalive ping
 scheduling, down migrations, wasa roots and chat labels.
 This slice does not close parcel 10.
+
+Parcel 10 slice 10x sealed at 7 appended checks
+(P10-4566..P10-4572; parcel 10 total 4572). Pooled live
+HTTP reuse with stale redial and the HostHandler frame
+pump over loopback sockets. Noise session, stanza
+handlers and keepalive scheduling stay out.

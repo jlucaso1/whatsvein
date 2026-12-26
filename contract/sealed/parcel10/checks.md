@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x sealed checks
 
-4565 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4572 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4567,3 +4567,10 @@
 - P10-4563 10w.live 1: sent and pending messages
 - P10-4564 10w.live 1: app tables link preview business directory
 - P10-4565 invariant.10w.devices_json None: devices_json oracle shape invariant
+- P10-4566 10x.wire None: keep-alive wire and reusable decision
+- P10-4567 10x.pool_reuse None: pooled reuse over one socket
+- P10-4568 10x.pool_close None: pooled drops connection close
+- P10-4569 10x.pool_stale None: pooled redials stale socket
+- P10-4570 10x.pump None: host pump dispatches frames
+- P10-4571 10x.frame None: host frame encode bounds
+- P10-4572 invariant.10x.pool_bounds None: pool bounds invariant
