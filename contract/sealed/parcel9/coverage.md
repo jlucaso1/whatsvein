@@ -92,3 +92,20 @@ expectations transcribed from its rules. Still out: live
 sockets/TLS, snapshot recovery transport, media-conn
 refresh, key-share encryption, guarded labels rebuild
 orchestration, directory contents.
+
+Slice 9h (appended after P9-608): directory contents.
+Business directory model from `features/assignments.rs`
+(agents, chat entries with sequence and live-order tag,
+pending/previous comparisons), announced merge with
+renumbering and dispatched-clear tagging, current-owner
+and currency across alias pairs, announced-owner rank
+refresh, durable JSON shape byte-exact with strict
+serde-style decode, mutation parse from SyncActionValue
+bytes, change application verdicts with events,
+pending-agent announcement, clear tombstones, roster
+reads and the assignment write mutation. Oracle read, not
+executed; expectations transcribed from its rules. Still
+out: live sockets/TLS, snapshot recovery transport,
+media-conn refresh, key-share encryption, guarded labels
+rebuild orchestration, alias cache resolution,
+preparation/publication/finalization orchestration.
