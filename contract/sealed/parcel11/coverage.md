@@ -1259,3 +1259,27 @@ and 144 of 156 dump records match, as in the oracle.
 - Fixtures are computed by `oracle/seal_11ao.py` from
   `oracle/models_11ao.py` independently of the candidate;
   the Rust oracle was read, not executed, for this slice.
+
+## Slice 11ap
+
+14 checks appended (P11-3958..P11-3971); parcel 11 total
+3971. Wire parameters against the shipped-wasm records.
+
+| Area | Coverage |
+|---|---|
+| Wire | C: 330 internal frames, LSF/pulses exact. |
+| Gains | C: ACB/energy/FCB exact under oracle rules. |
+| Entropy | C: full range-decoder state exact per frame. |
+
+## Out, declared
+
+Sample-exact PCM, live-call proof. Branch fields match
+only on their branch, as in the oracle: energy on
+unvoiced frames, ACB/lags/contour on voiced frames,
+FCB where pulses exist.
+
+## Divergences
+
+- Fixtures are computed by `oracle/seal_11ap.py` from
+  `oracle/models_11ap.py` independently of the candidate;
+  the Rust oracle was read, not executed, for this slice.

@@ -367,3 +367,7 @@ VoIP codec body, slice 11ao: MLow diagnostic parameter
 decode over the inbound capture. Sample-exact PCM stays
 out; the sealed coverage names it.
 - `mlow_diag.blood` - per-subframe param snapshot.
+VoIP codec body, slice 11ap: MLow wire parameter decode
+against the shipped-wasm records. Sample-exact PCM stays
+out; the sealed coverage names it.
+- `mlow_wire.blood` - per-frame wire parameter snapshot.
