@@ -3391,3 +3391,9 @@ store surface over the migrated kyber tables:
 Declared out, honestly: down migrations, a real reader
 pool, live socket reuse and client orchestration tasks.
 This slice does not close parcel 10.
+
+Parcel 10 slice 10s sealed at 7 appended checks
+(P10-4538..P10-4544; parcel 10 total 4544). Kyber rows
+and state over the migrated tables, reservation wrapping
+at the id limit. Down migrations and reader pool stay
+out.

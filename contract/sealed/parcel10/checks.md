@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s sealed checks
 
-4537 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4544 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4539,3 +4539,10 @@
 - P10-4535 10r.singular 0: singular prekey store remove
 - P10-4536 10r.singular 1: singular remove missing no-op
 - P10-4537 invariant.10r.packed_records_roundtrip None: packed records roundtrip invariant
+- P10-4538 10s.live 0: kyber store load mark remove
+- P10-4539 10s.live 1: kyber resent identical conflict
+- P10-4540 10s.live 2: kyber latest last resort
+- P10-4541 10s.live 3: kyber reserve plan migrated
+- P10-4542 10s.live 4: kyber reserve wrap and size refusal
+- P10-4543 10s.live 5: kyber set plan without state row
+- P10-4544 invariant.10s.supports_kyber None: supports kyber prekeys invariant
