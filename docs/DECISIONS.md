@@ -3136,3 +3136,21 @@ parameter decode matches 144 reference dump records
 exactly under the oracle rules; inactive packet 66 is
 skipped as in the oracle. Sample-exact PCM and live
 proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11ap declared: MLow wire params
+
+Slice 11ap appends to parcel 11 after the 11ao seal (3957
+checks, P11-0001..P11-3957), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is every wire parameter of
+the shipped-wasm stream:
+- All 110 packets decode three internal frames each with
+  LSF state threaded, inactive packets included.
+- LSF indices, interpolation, pulse positions and counts,
+  ACB/FCB gain indices, energy Q14, pitch lags, contour
+  and the full range-decoder state match the reference
+  records exactly, FCB where pulses exist.
+
+Declared out, honestly: sample-exact PCM and live-call
+proof. This slice does not close parcel 11.
