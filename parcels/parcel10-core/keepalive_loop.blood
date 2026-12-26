@@ -1,0 +1,344 @@
+namespace parcel10_core
+
+// Keepalive loop tick settlement, retention cutoff plan,
+// session-maintenance gate and cache sweep order. The
+// scheduling core lives in keepalive.blood; this file is
+// the per-tick orchestration the host loop executes.
+
+// --- Loop tick as typed state ---
+
+pub struct KeepaliveLoop {
+    pub generation: u64,
+    pub health: ConnectionHealth,
+    pub maintenance: MaintenanceSchedule,
+    pub sent_msg_ttl_secs: u64,
+}
+
+pub fn keepalive_loop_new(
+    generation: u64,
+    sent_msg_ttl_secs: u64) -> KeepaliveLoop {
+    KeepaliveLoop {
+        generation,
+        health: connection_health_new(),
+        maintenance: maintenance_schedule_new(),
+        sent_msg_ttl_secs,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum KeepaliveTickAction {
+    ExitShutdown,
+    ExitNotConnected,
+    ExitGenerationRetired,
+    SkipRestored,
+    SkipQuiet,
+    ReconnectWatchdog,
+    Probe,
+}
+
+pub fn KeepaliveTickAction.code(
+    action: KeepaliveTickAction) -> str {
+    match action {
+        KeepaliveTickAction.ExitShutdown => "ExitShutdown",
+        KeepaliveTickAction.ExitNotConnected =>
+            "ExitNotConnected",
+        KeepaliveTickAction.ExitGenerationRetired =>
+            "ExitGenerationRetired",
+        KeepaliveTickAction.SkipRestored => "SkipRestored",
+        KeepaliveTickAction.SkipQuiet => "SkipQuiet",
+        KeepaliveTickAction.ReconnectWatchdog =>
+            "ReconnectWatchdog",
+        KeepaliveTickAction.Probe => "Probe",
+    }
+}
+
+pub struct KeepaliveTickBegin {
+    pub action: KeepaliveTickAction,
+    pub due: MaintenanceDue,
+    pub drop_expired_ack_waiters: bool,
+    pub previous_failures: u64,
+}
+
+// One tick in oracle order: shutdown wins the sleep race,
+// then not-connected and retired-generation exits (the
+// connected flag alone cannot tell whose socket it is),
+// then maintenance and the ack-waiter sweep, then the
+// health decision. Exits run no maintenance.
+pub fn keepalive_tick_begin(
+    loop_state: KeepaliveLoop, shutdown_fired: bool,
+    socket_connected: bool, current_generation: u64,
+    now_ms: u64, activity: KeepaliveActivity)
+    -> (KeepaliveLoop, KeepaliveTickBegin) {
+    let no_due = MaintenanceDue {
+        retention: false, session: false, engine: false,
+    }
+    if shutdown_fired {
+        return (loop_state.clone(), KeepaliveTickBegin {
+            action: KeepaliveTickAction.ExitShutdown,
+            due: no_due,
+            drop_expired_ack_waiters: false,
+            previous_failures: loop_state.health.failures,
+        })
+    }
+    if !socket_connected {
+        return (loop_state.clone(), KeepaliveTickBegin {
+            action: KeepaliveTickAction.ExitNotConnected,
+            due: no_due,
+            drop_expired_ack_waiters: false,
+            previous_failures: loop_state.health.failures,
+        })
+    }
+    if current_generation != loop_state.generation {
+        return (loop_state.clone(), KeepaliveTickBegin {
+            action: KeepaliveTickAction.ExitGenerationRetired,
+            due: no_due,
+            drop_expired_ack_waiters: false,
+            previous_failures: loop_state.health.failures,
+        })
+    }
+    let ticked = maintenance_schedule_tick(
+        loop_state.maintenance.clone(),
+        keepalive_maintenance_ticks(),
+        keepalive_engine_ticks())
+    let previous_failures = loop_state.health.failures
+    let decided = connection_health_before_probe(
+        loop_state.health.clone(), now_ms,
+        activity.last_received_ms, activity.first_send_ms)
+    let out = loop_state.clone()
+    out.maintenance = ticked.0
+    out.health = decided.0
+    let action = match decided.1 {
+        KeepaliveHealthAction.Skip => {
+            if previous_failures > 0 {
+                KeepaliveTickAction.SkipRestored
+            } else {
+                KeepaliveTickAction.SkipQuiet
+            }
+        },
+        KeepaliveHealthAction.Reconnect =>
+            KeepaliveTickAction.ReconnectWatchdog,
+        KeepaliveHealthAction.Probe =>
+            KeepaliveTickAction.Probe,
+        KeepaliveHealthAction.Stop =>
+            KeepaliveTickAction.ExitShutdown,
+    }
+    (out, KeepaliveTickBegin {
+        action,
+        due: ticked.1,
+        drop_expired_ack_waiters: true,
+        previous_failures,
+    })
+}
+
+@derive(Copy, Eq)
+pub enum KeepaliveLoopAction {
+    Continue,
+    ContinueRestored,
+    ContinueSkipped,
+    ExitFatal,
+    ReconnectTerminal,
+    ReconnectWatchdog,
+}
+
+pub fn KeepaliveLoopAction.code(
+    action: KeepaliveLoopAction) -> str {
+    match action {
+        KeepaliveLoopAction.Continue => "Continue",
+        KeepaliveLoopAction.ContinueRestored =>
+            "ContinueRestored",
+        KeepaliveLoopAction.ContinueSkipped =>
+            "ContinueSkipped",
+        KeepaliveLoopAction.ExitFatal => "ExitFatal",
+        KeepaliveLoopAction.ReconnectTerminal =>
+            "ReconnectTerminal",
+        KeepaliveLoopAction.ReconnectWatchdog =>
+            "ReconnectWatchdog",
+    }
+}
+
+pub struct KeepaliveTickComplete {
+    pub action: KeepaliveLoopAction,
+    pub failures: u64,
+    pub previous_failures: u64,
+    pub recycle_generation: Option<u64>,
+}
+
+// Outcome settlement in oracle order: skipped continues
+// without the watchdog check, fatal exits, terminal
+// transient failures recycle, and an ok or non-terminal
+// transient outcome still recycles when the watchdog
+// expired during the attempt. Recycle names the loop's
+// own generation, never the current one.
+pub fn keepalive_tick_complete(
+    loop_state: KeepaliveLoop,
+    outcome: KeepaliveProbeOutcome, now_ms: u64,
+    received_before_ms: Option<u64>,
+    activity_after: KeepaliveActivity)
+    -> (KeepaliveLoop, KeepaliveTickComplete) {
+    let previous_failures = loop_state.health.failures
+    let decided = connection_health_probe_completed(
+        loop_state.health.clone(), outcome, now_ms,
+        received_before_ms, activity_after.last_received_ms,
+        activity_after.first_send_ms)
+    let out = loop_state.clone()
+    out.health = decided.0
+    let failures = out.health.failures
+    let recycle = Option.Some(loop_state.generation)
+    let action = match outcome {
+        KeepaliveProbeOutcome.Skipped =>
+            KeepaliveLoopAction.ContinueSkipped,
+        KeepaliveProbeOutcome.FatalFailure =>
+            KeepaliveLoopAction.ExitFatal,
+        KeepaliveProbeOutcome.TransientFailure => {
+            if keepalive_failures_are_terminal(failures) {
+                KeepaliveLoopAction.ReconnectTerminal
+            } else if decided.1
+                == KeepaliveHealthAction.Reconnect {
+                KeepaliveLoopAction.ReconnectWatchdog
+            } else {
+                KeepaliveLoopAction.Continue
+            }
+        },
+        KeepaliveProbeOutcome.Ok => {
+            if decided.1 == KeepaliveHealthAction.Reconnect {
+                KeepaliveLoopAction.ReconnectWatchdog
+            } else if previous_failures > 0 {
+                KeepaliveLoopAction.ContinueRestored
+            } else {
+                KeepaliveLoopAction.Continue
+            }
+        },
+    }
+    let recycle_generation: Option<u64> = match action {
+        KeepaliveLoopAction.ReconnectTerminal => recycle,
+        KeepaliveLoopAction.ReconnectWatchdog => recycle,
+        _ => Option.None,
+    }
+    (out, KeepaliveTickComplete {
+        action,
+        failures,
+        previous_failures,
+        recycle_generation,
+    })
+}
+
+// --- Retention and session maintenance plans ---
+
+pub struct KeepaliveRetentionPlan {
+    pub sent_cutoff_secs: Option<i64>,
+    pub pending_cutoff_secs: Option<i64>,
+    pub base_key_cutoff_secs: i64,
+    pub msg_secret_cutoff_secs: Option<i64>,
+}
+
+priv fn keepalive_cutoff(now_secs: i64, ttl_secs: u64) -> i64 {
+    let ttl = if ttl_secs > 9223372036854775807 {
+        9223372036854775807
+    } else {
+        ttl_secs.to_i64()
+    }
+    if now_secs < -9223372036854775807 - 1 + ttl {
+        return -9223372036854775807 - 1
+    }
+    now_secs - ttl
+}
+
+// One sequential pass: sent messages (ttl 0 disables),
+// pending inbound (only on the keepalive tick, never at
+// startup, where redelivery may still replay it), base
+// keys, and msg secrets by their per-row deadlines.
+pub fn keepalive_retention_plan(
+    now_secs: i64, sent_msg_ttl_secs: u64,
+    sweep_pending_inbound: bool,
+    prune_msg_secrets: bool) -> KeepaliveRetentionPlan {
+    KeepaliveRetentionPlan {
+        sent_cutoff_secs: if sent_msg_ttl_secs > 0 {
+            Option.Some(keepalive_cutoff(
+                now_secs, sent_msg_ttl_secs))
+        } else {
+            Option.None
+        },
+        pending_cutoff_secs: if sweep_pending_inbound {
+            Option.Some(keepalive_cutoff(
+                now_secs,
+                KEEPALIVE_PENDING_INBOUND_TTL_SECS))
+        } else {
+            Option.None
+        },
+        base_key_cutoff_secs: keepalive_cutoff(
+            now_secs, KEEPALIVE_BASE_KEY_TTL_SECS),
+        msg_secret_cutoff_secs: if prune_msg_secrets {
+            Option.Some(now_secs)
+        } else {
+            Option.None
+        },
+    }
+}
+
+pub struct KeepaliveSessionMaintenance {
+    pub rotate_signed_prekey: bool,
+    pub prune_tc_tokens: bool,
+    pub report_errors: bool,
+}
+
+// Only the rotation is generation-gated (it uploads over
+// this connection); the tc-token prune is a local delete
+// correct on any generation. Errors stay quiet while
+// shutting down.
+pub fn keepalive_session_maintenance(
+    captured_generation: u64, current_generation: u64,
+    shutting_down: bool) -> KeepaliveSessionMaintenance {
+    KeepaliveSessionMaintenance {
+        rotate_signed_prekey:
+            captured_generation == current_generation,
+        prune_tc_tokens: true,
+        report_errors: !shutting_down,
+    }
+}
+
+// Cache maintenance sweep order on the retention tick;
+// the group cache is swept only when already built, never
+// built by maintenance itself.
+pub fn keepalive_cache_sweep_order(
+    group_cache_built: bool) -> Vec<str> {
+    let order: Vec<str> = [
+        "recent_messages",
+        "message_retry_counts",
+        "session_recreate_history",
+        "undecryptable_dispatched",
+        "dispatched_messages",
+        "pdo_pending_requests",
+        "pdo_requested",
+        "device_registry_cache",
+        "sender_key_device_cache",
+        "lid_pn_cache",
+    ]
+    if group_cache_built {
+        order.push("group_cache")
+    }
+    order
+}
+
+pub struct KeepaliveMemoEntry {
+    pub group: str,
+    pub identity: u64,
+    pub strong_count: u64,
+}
+
+// Orphaned group memos: no strong owners left. Removal is
+// by identity, so a concurrent replacement survives.
+pub fn keepalive_orphaned_memos(
+    entries: Vec<KeepaliveMemoEntry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in entries {
+        if entry.strong_count == 0 {
+            out.push("${entry.group}:${entry.identity}")
+        }
+    }
+    out
+}
+
+pub fn keepalive_memo_removal_admitted(
+    current_identity: u64, orphan_identity: u64) -> bool {
+    current_identity == orphan_identity
+}

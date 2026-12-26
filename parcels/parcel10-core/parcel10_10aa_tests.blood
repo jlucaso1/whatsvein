@@ -1,0 +1,561 @@
+namespace parcel10_core
+
+priv fn p10aa_node(
+    tag: str, attrs: Vec<StanzaAttr>,
+    children: Vec<StanzaNode>) -> StanzaNode {
+    stanza_node(tag.clone(), attrs.clone(), children.clone())
+}
+
+priv fn p10aa_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+test "keepalive interval draw stays in range" {
+    assert keepalive_interval_ms(0) == 15000
+    assert keepalive_interval_ms(15000) == 30000
+    assert keepalive_interval_ms(15001) == 15000
+    assert keepalive_maintenance_ticks() == 981
+    assert keepalive_engine_ticks() == 163
+    assert keepalive_ticks_for(22) == 1
+}
+
+test "dead socket boundary is exact" {
+    assert !keepalive_is_dead_socket(
+        Option.None, Option.None, 999999)
+    assert !keepalive_is_dead_socket(
+        Option.Some(100000), Option.None, 120000)
+    assert keepalive_is_dead_socket(
+        Option.Some(100000), Option.None, 120001)
+    assert !keepalive_is_dead_socket(
+        Option.Some(100000), Option.Some(100000), 999999)
+    assert keepalive_is_dead_socket(
+        Option.Some(100000), Option.Some(99000), 130000)
+    assert keepalive_elapsed_since(
+        Option.Some(100), 130) == Option.Some(30)
+    assert keepalive_elapsed_since(
+        Option.Some(130), 100) == Option.Some(0)
+    assert keepalive_elapsed_since(
+        Option.None, 100).is_none()
+}
+
+test "activity anchor arms once and re-arms when stale" {
+    let activity = keepalive_activity_new()
+    let activity = keepalive_record_frame_sent(
+        activity, 10, 1000)
+    assert activity.first_send_ms == Option.Some(1000)
+    let activity = keepalive_record_frame_sent(
+        activity, 10, 5000)
+    assert activity.first_send_ms == Option.Some(1000)
+    assert activity.frames_sent == 2
+    assert activity.bytes_sent == 20
+    let activity = keepalive_mark_received(activity, 6000)
+    assert activity.first_send_ms.is_none()
+    assert activity.last_received_ms == Option.Some(6000)
+    let activity = keepalive_record_frame_sent(
+        activity, 10, 7000)
+    assert activity.first_send_ms == Option.Some(7000)
+    // A stale anchor at the receive instant re-arms.
+    let stale = activity.clone()
+    stale.first_send_ms = Option.Some(6000)
+    let stale = keepalive_arm_deadline(stale, 8000)
+    assert stale.first_send_ms == Option.Some(8000)
+}
+
+test "unauthenticated batches never refresh receive time" {
+    let activity = keepalive_mark_received(
+        keepalive_activity_new(), 1000)
+    let activity = keepalive_record_frame_sent(
+        activity, 10, 2000)
+    let activity = keepalive_record_recv_batch(
+        activity, 50, 3, false, 9000)
+    assert activity.last_received_ms == Option.Some(1000)
+    assert activity.first_send_ms == Option.Some(2000)
+    assert activity.frames_received == 3
+    let activity = keepalive_record_recv_batch(
+        activity, 50, 1, true, 9500)
+    assert activity.last_received_ms == Option.Some(1000)
+    let activity = keepalive_record_recv_batch(
+        activity, 50, 2, true, 9900)
+    assert activity.last_received_ms == Option.Some(9900)
+    assert activity.first_send_ms.is_none()
+}
+
+test "health skip restores and failed probe authorizes" {
+    let health = connection_health_new()
+    let failed = connection_health_probe_completed(
+        health, KeepaliveProbeOutcome.TransientFailure,
+        10000, Option.None, Option.None, Option.Some(1000))
+    assert failed.0.failures == 1
+    assert failed.1 == KeepaliveHealthAction.Skip
+    // Same unanswered anchor past the watchdog reconnects.
+    let before = connection_health_before_probe(
+        failed.0.clone(), 21000, Option.None,
+        Option.Some(1000))
+    assert before.1 == KeepaliveHealthAction.Probe
+    let before = connection_health_before_probe(
+        failed.0.clone(), 21001, Option.None,
+        Option.Some(1000))
+    assert before.1 == KeepaliveHealthAction.Reconnect
+    // A different anchor does not.
+    let before = connection_health_before_probe(
+        failed.0.clone(), 99000, Option.None,
+        Option.Some(50000))
+    assert before.1 == KeepaliveHealthAction.Probe
+    // Recent activity skips and restores.
+    let before = connection_health_before_probe(
+        failed.0.clone(), 30000, Option.Some(25000),
+        Option.Some(26000))
+    assert before.1 == KeepaliveHealthAction.Skip
+    assert before.0.failures == 0
+}
+
+test "health outcomes settle in oracle order" {
+    let health = connection_health_new()
+    let skipped = connection_health_probe_completed(
+        health.clone(), KeepaliveProbeOutcome.Skipped,
+        999999, Option.None, Option.None, Option.Some(1))
+    assert skipped.1 == KeepaliveHealthAction.Skip
+    assert skipped.0.failures == 0
+    let fatal = connection_health_probe_completed(
+        health.clone(), KeepaliveProbeOutcome.FatalFailure,
+        999999, Option.None, Option.None, Option.Some(1))
+    assert fatal.1 == KeepaliveHealthAction.Stop
+    // Error response is receive activity: no anchor kept.
+    let answered = connection_health_probe_completed(
+        health.clone(),
+        KeepaliveProbeOutcome.TransientFailure, 30000,
+        Option.None, Option.Some(29000), Option.Some(1000))
+    assert answered.0.failed_probe_deadline_ms.is_none()
+    // Three transient failures are terminal.
+    let state = health.clone()
+    for i in 1..4 {
+        let done = connection_health_probe_completed(
+            state.clone(),
+            KeepaliveProbeOutcome.TransientFailure,
+            i * 30000, Option.None, Option.None,
+            Option.None)
+        state = done.0
+        if i < 3 {
+            assert done.1 == KeepaliveHealthAction.Skip
+        } else {
+            assert done.1 == KeepaliveHealthAction.Reconnect
+        }
+    }
+    assert keepalive_failures_are_terminal(3)
+    assert !keepalive_failures_are_terminal(2)
+}
+
+test "maintenance cadence counters" {
+    let schedule = maintenance_schedule_new()
+    for tick in 1..121 {
+        let done = maintenance_schedule_tick(
+            schedule.clone(), 30, 20)
+        schedule = done.0
+        assert done.1.retention == (tick % 12 == 0)
+        assert done.1.session == (tick % 30 == 0)
+        assert done.1.engine == (tick % 20 == 0)
+    }
+}
+
+test "iq error classification and benign teardown" {
+    assert keepalive_classify_error(
+        KeepaliveIqError.Timeout)
+        == KeepaliveProbeOutcome.TransientFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.ServerError)
+        == KeepaliveProbeOutcome.TransientFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.ParseError)
+        == KeepaliveProbeOutcome.TransientFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.UnclassifiedOther)
+        == KeepaliveProbeOutcome.TransientFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.Socket)
+        == KeepaliveProbeOutcome.FatalFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.UnclassifiedTransport)
+        == KeepaliveProbeOutcome.FatalFailure
+    assert keepalive_classify_error(
+        KeepaliveIqError.DuplicateRequestId)
+        == KeepaliveProbeOutcome.FatalFailure
+    assert keepalive_is_benign_teardown(
+        KeepaliveIqError.NotConnected)
+    assert keepalive_is_benign_teardown(
+        KeepaliveIqError.Disconnected)
+    assert !keepalive_is_benign_teardown(
+        KeepaliveIqError.Socket)
+    assert !keepalive_is_benign_teardown(
+        KeepaliveIqError.EncodeError)
+    assert !keepalive_is_benign_teardown(
+        KeepaliveIqError.Timeout)
+}
+
+test "probe gate defers pending but probes watchdog" {
+    let activity = keepalive_mark_received(
+        keepalive_activity_new(), 100000)
+    assert keepalive_probe_gate(
+        false, false, activity.clone(), 100000)
+        == KeepaliveProbeGate.FatalNotConnected
+    assert keepalive_probe_gate(
+        true, false, activity.clone(), 100000)
+        == KeepaliveProbeGate.Probe
+    assert keepalive_probe_gate(
+        true, true, activity.clone(), 110000)
+        == KeepaliveProbeGate.SkippedPending
+    // Silent at the interval maximum probes anyway.
+    assert keepalive_probe_gate(
+        true, true, activity.clone(), 130000)
+        == KeepaliveProbeGate.Probe
+    // Watchdog expired with a recent-ish receive probes.
+    let armed = keepalive_record_frame_sent(
+        activity.clone(), 10, 101000)
+    assert keepalive_probe_gate(
+        true, true, armed.clone(), 121001)
+        == KeepaliveProbeGate.Probe
+    // No receive ever probes.
+    assert keepalive_probe_gate(
+        true, true, keepalive_activity_new(), 1000)
+        == KeepaliveProbeGate.Probe
+}
+
+test "ping spec and server time offset" {
+    let ping = keepalive_ping_default()
+    assert ping.xmlns == "w:p"
+    assert ping.query_type == "get"
+    assert ping.to == "s.whatsapp.net"
+    assert ping.timeout_ms == Option.Some(20000)
+    assert !ping.has_content
+    assert keepalive_ping(Option.None).timeout_ms.is_none()
+    // Midpoint: start 100000 ms, rtt 2000, server 102 s.
+    assert keepalive_server_time_offset_ms(
+        Option.Some("102"), 100000, 2000)
+        == Option.Some(1000)
+    assert keepalive_server_time_offset_ms(
+        Option.None, 100000, 2000).is_none()
+    assert keepalive_server_time_offset_ms(
+        Option.Some("0"), 100000, 2000).is_none()
+    assert keepalive_server_time_offset_ms(
+        Option.Some("soon"), 100000, 2000).is_none()
+    assert keepalive_server_time_offset_ms(
+        Option.Some("9999999999999999"), 0, 0).is_none()
+}
+
+test "loop tick exits before maintenance" {
+    let loop_state = keepalive_loop_new(7, 3600)
+    let activity = keepalive_activity_new()
+    let begun = keepalive_tick_begin(
+        loop_state.clone(), true, true, 7, 100000,
+        activity.clone())
+    assert begun.1.action
+        == KeepaliveTickAction.ExitShutdown
+    assert !begun.1.drop_expired_ack_waiters
+    let begun = keepalive_tick_begin(
+        loop_state.clone(), false, false, 7, 100000,
+        activity.clone())
+    assert begun.1.action
+        == KeepaliveTickAction.ExitNotConnected
+    let begun = keepalive_tick_begin(
+        loop_state.clone(), false, true, 8, 100000,
+        activity.clone())
+    assert begun.1.action
+        == KeepaliveTickAction.ExitGenerationRetired
+    assert begun.0.maintenance.retention == 0
+    let begun = keepalive_tick_begin(
+        loop_state.clone(), false, true, 7, 100000,
+        activity.clone())
+    assert begun.1.action == KeepaliveTickAction.Probe
+    assert begun.1.drop_expired_ack_waiters
+    assert begun.0.maintenance.retention == 1
+}
+
+test "loop tick completion recycles on watchdog" {
+    let loop_state = keepalive_loop_new(7, 3600)
+    let activity = keepalive_record_frame_sent(
+        keepalive_activity_new(), 10, 1000)
+    let done = keepalive_tick_complete(
+        loop_state.clone(), KeepaliveProbeOutcome.Ok,
+        30000, Option.None, activity.clone())
+    assert done.1.action
+        == KeepaliveLoopAction.ReconnectWatchdog
+    assert done.1.recycle_generation == Option.Some(7)
+    let done = keepalive_tick_complete(
+        loop_state.clone(), KeepaliveProbeOutcome.Skipped,
+        30000, Option.None, activity.clone())
+    assert done.1.action
+        == KeepaliveLoopAction.ContinueSkipped
+    assert done.1.recycle_generation.is_none()
+    let done = keepalive_tick_complete(
+        loop_state.clone(),
+        KeepaliveProbeOutcome.FatalFailure,
+        30000, Option.None, activity.clone())
+    assert done.1.action == KeepaliveLoopAction.ExitFatal
+}
+
+test "retention plan and session maintenance gate" {
+    let plan = keepalive_retention_plan(
+        1000000, 3600, true, true)
+    assert plan.sent_cutoff_secs == Option.Some(996400)
+    assert plan.pending_cutoff_secs == Option.Some(395200)
+    assert plan.base_key_cutoff_secs == 996400
+    assert plan.msg_secret_cutoff_secs
+        == Option.Some(1000000)
+    let startup = keepalive_retention_plan(
+        1000000, 0, false, false)
+    assert startup.sent_cutoff_secs.is_none()
+    assert startup.pending_cutoff_secs.is_none()
+    assert startup.msg_secret_cutoff_secs.is_none()
+    let session = keepalive_session_maintenance(3, 4, false)
+    assert !session.rotate_signed_prekey
+    assert session.prune_tc_tokens
+    assert session.report_errors
+    let session = keepalive_session_maintenance(4, 4, true)
+    assert session.rotate_signed_prekey
+    assert !session.report_errors
+    assert keepalive_cache_sweep_order(false).len() == 10
+    assert keepalive_cache_sweep_order(true).len() == 11
+}
+
+test "router fallback and modeled tags" {
+    assert stanza_fallback_handler(
+        Option.Some(StanzaTag.ChatState))
+        == Option.Some(HandlerKind.ChatState)
+    assert stanza_fallback_handler(
+        Option.Some(StanzaTag.Message)).is_none()
+    assert stanza_fallback_handler(Option.None).is_none()
+    assert stanza_tag_modeled(
+        Option.Some(StanzaTag.Presence))
+    assert stanza_tag_modeled(
+        Option.Some(StanzaTag.Success))
+    assert !stanza_tag_modeled(
+        Option.Some(StanzaTag.ErrorStanza))
+    assert !stanza_tag_modeled(
+        Option.Some(StanzaTag.Status))
+    assert !stanza_tag_modeled(Option.None)
+    assert stanza_handler_for(
+        Option.Some(StanzaTag.Iq))
+        == Option.Some(HandlerKind.Iq)
+}
+
+test "presence body" {
+    let node = p10aa_node("presence", [
+        p10aa_attr("from", "12025550100@s.whatsapp.net"),
+        p10aa_attr("type", "unavailable"),
+        p10aa_attr("last", "1700000000"),
+    ], [])
+    match handle_presence_stanza(node.clone()) {
+        PresenceOutcome.Dispatched(event) => {
+            assert event.status
+                == PresenceStatus.Unavailable
+            assert event.last_seen_secs
+                == Option.Some(1700000000)
+            assert event.from.render()
+                == "12025550100@s.whatsapp.net"
+        },
+        PresenceOutcome.DroppedMissingFrom => assert false,
+    }
+    let future = p10aa_node("presence", [
+        p10aa_attr("from", "12025550100@s.whatsapp.net"),
+        p10aa_attr("type", "future-value"),
+        p10aa_attr("last", "soon"),
+    ], [])
+    match handle_presence_stanza(future.clone()) {
+        PresenceOutcome.Dispatched(event) => {
+            assert event.status == PresenceStatus.Available
+            assert event.last_seen_secs.is_none()
+        },
+        PresenceOutcome.DroppedMissingFrom => assert false,
+    }
+    let missing = p10aa_node("presence", [], [])
+    assert handle_presence_stanza(missing.clone()).code()
+        == "Presence:DroppedMissingFrom"
+    let required = stanza_require_from(
+        missing.clone(), "Presence")
+    assert required.warning == Option.Some(
+        "Presence missing required 'from' attribute")
+}
+
+test "chatstate body and parse errors" {
+    let group = p10aa_node("chatstate", [
+        p10aa_attr("from", "123456789-1234567890@g.us"),
+        p10aa_attr("participant",
+            "12025550100@s.whatsapp.net"),
+    ], [p10aa_node("composing", [
+        p10aa_attr("media", "audio")], [])])
+    let outcome = handle_chatstate_stanza(group.clone(), true)
+    assert outcome.code()
+        == "ChatPresence:123456789-1234567890@g.us:recording_audio"
+    let stanza = parse_chatstate_stanza(group.clone())?
+    let dispatch = chatstate_dispatch(stanza, true)
+    assert dispatch.is_group
+    assert dispatch.sender.render()
+        == "12025550100@s.whatsapp.net"
+    assert dispatch.dispatched
+    let echo = p10aa_node("chatstate", [
+        p10aa_attr("to", "12025550100@s.whatsapp.net"),
+    ], [p10aa_node("composing", [], [])])
+    assert handle_chatstate_stanza(echo.clone(), true).code()
+        == "Chatstate:IgnoredSelfEcho"
+    let missing = p10aa_node("chatstate", [], [])
+    assert handle_chatstate_stanza(
+        missing.clone(), true).code()
+        == "Chatstate:ParseFailed:missing required attribute 'from'"
+    let wrong = p10aa_node("message", [
+        p10aa_attr("from", "12025550100@s.whatsapp.net"),
+    ], [])
+    assert handle_chatstate_stanza(wrong.clone(), true).code()
+        == "Chatstate:ParseFailed:expected <chatstate>, got <message>"
+    let unknown = p10aa_node("chatstate", [
+        p10aa_attr("from", "12025550100@s.whatsapp.net"),
+    ], [p10aa_node("unknown_state", [], [])])
+    assert handle_chatstate_stanza(
+        unknown.clone(), false).code()
+        == "Chatstate:NoHandler"
+    assert stanza_render(chat_activity_child_node(
+        ChatActivity.RecordingAudio))
+        == "<composing media=\"audio\"/>"
+    let registration = chatstate_register(
+        ChatstateRegistration { count: 0 })
+    assert registration.count == 1
+    assert chatstate_unregister(registration).count == 0
+}
+
+test "iq body ping pong and delegation" {
+    let ping = p10aa_node("iq", [
+        p10aa_attr("from", "s.whatsapp.net"),
+        p10aa_attr("id", "ping-1"),
+        p10aa_attr("type", "get"),
+        p10aa_attr("xmlns", "urn:xmpp:ping"),
+    ], [])
+    let handled = handle_iq_stanza(
+        ping.clone(), false, false, true)
+    assert handled.outcome == IqOutcome.PongSent
+    assert handled.handled
+    match handled.pong.clone() {
+        Option.Some(pong) => assert stanza_render(pong)
+            == "<iq to=\"s.whatsapp.net\" type=\"result\" id=\"ping-1\"/>",
+        Option.None => assert false,
+    }
+    let handled = handle_iq_stanza(
+        ping.clone(), true, false, true)
+    assert handled.outcome == IqOutcome.ShutdownSettled
+    let result = p10aa_node("iq", [
+        p10aa_attr("type", "result")], [])
+    let handled = handle_iq_stanza(
+        result.clone(), false, false, true)
+    assert handled.outcome == IqOutcome.LateResult
+    assert !handled.handled
+    let handled = handle_iq_stanza(
+        result.clone(), false, true, true)
+    assert handled.outcome == IqOutcome.DelegatedHandled
+}
+
+test "connect failure body" {
+    let banned = p10aa_node("failure", [
+        p10aa_attr("reason", "402"),
+        p10aa_attr("code", "101"),
+        p10aa_attr("expire", "21600"),
+        p10aa_attr("message", "banned"),
+    ], [])
+    let handled = handle_failure_stanza(banned.clone())
+    assert handled.event == FailureEvent.TemporaryBan
+    assert handled.stop_reconnect
+    assert handled.temp_ban_expire_secs
+        == Option.Some(21600)
+    match handled.temp_ban_reason.clone() {
+        Option.Some(reason) => assert reason.code()
+            == "SentToTooManyPeople",
+        Option.None => assert false,
+    }
+    let incomplete = p10aa_node("failure", [
+        p10aa_attr("reason", "402")], [])
+    assert handle_failure_stanza(incomplete.clone()).event
+        == FailureEvent.ConnectFailure
+    let unavailable = p10aa_node("failure", [
+        p10aa_attr("reason", "503")], [])
+    let handled = handle_failure_stanza(
+        unavailable.clone())
+    assert handled.clear_expected_disconnect
+    assert !handled.stop_reconnect
+    let unknown = p10aa_node("failure", [
+        p10aa_attr("reason", "600"),
+        p10aa_attr("logout_message_locale", "en"),
+    ], [])
+    let handled = handle_failure_stanza(unknown.clone())
+    assert handled.reason.code() == "Unknown:600"
+    assert handled.logout_message.is_none()
+    let missing = p10aa_node("failure", [], [])
+    assert handle_failure_stanza(missing.clone())
+        .reason.code() == "Unknown:0"
+}
+
+test "stream error and success bodies" {
+    let conflict = p10aa_node("stream:error", [], [
+        p10aa_node("conflict", [
+            p10aa_attr("type", "replaced")], []),
+    ])
+    let decision = handle_stream_error_stanza(
+        conflict.clone())
+    assert decision.event == "StreamReplaced"
+    assert decision.stop_reconnect
+    let ack = p10aa_node("stream:error", [], [
+        p10aa_node("ack", [], [])])
+    assert handle_stream_error_stanza(ack.clone()).event
+        == "StreamError:ack-owed"
+    let success = p10aa_node("success", [
+        p10aa_attr("lid", "10000000001@lid"),
+        p10aa_attr("t", "1700000100"),
+    ], [])
+    let handled = handle_success_stanza(
+        success.clone(), false, Option.Some(9), 1700000000)
+    assert handled.action == SuccessAction.Admitted
+    assert handled.spawn_keepalive_generation
+        == Option.Some(9)
+    assert handled.server_time_offset_ms
+        == Option.Some(100000)
+    assert !handled.lid_warning
+    assert handle_success_stanza(
+        success.clone(), true, Option.Some(9), 0).action
+        == SuccessAction.IgnoredExpectedDisconnect
+    assert handle_success_stanza(
+        success.clone(), false, Option.None, 0).action
+        == SuccessAction.IgnoredUnauthenticated
+}
+
+test "typed dispatch runs bodies through the sink" {
+    let cell = stanza_event_sink_memory()
+    defer std.sync.Shared.release_mutex(move cell)
+    let inputs = stanza_dispatch_inputs_default()
+    provide { StanzaEventSink.Memory(cell.share()) } {
+        let presence = p10aa_node("presence", [
+            p10aa_attr("from",
+                "12025550100@s.whatsapp.net"),
+        ], [])
+        let outcome = stanza_dispatch(
+            presence.clone(), inputs.clone())
+        assert outcome.handled
+        assert outcome.handler
+            == Option.Some(HandlerKind.Presence)
+        let message = p10aa_node("message", [
+            p10aa_attr("from",
+                "12025550100@s.whatsapp.net"),
+            p10aa_attr("id", "m1"),
+        ], [])
+        let outcome = stanza_dispatch(
+            message.clone(), inputs.clone())
+        assert outcome.summary == "Delegated:Message"
+        assert outcome.event.is_none()
+        let unknown = p10aa_node("future-tag", [
+            p10aa_attr("from",
+                "12025550100@s.whatsapp.net"),
+            p10aa_attr("id", "x1"),
+        ], [])
+        let outcome = stanza_dispatch(
+            unknown.clone(), inputs.clone())
+        assert !outcome.handled
+        assert outcome.nack
+        assert outcome.handler.is_none()
+    }
+    assert stanza_event_sink_calls(cell) == [
+        "Presence:12025550100@s.whatsapp.net:available"]
+}

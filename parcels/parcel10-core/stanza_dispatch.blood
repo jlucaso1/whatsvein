@@ -1,0 +1,220 @@
+namespace parcel10_core
+
+// Typed stanza dispatch: every tag routes to exactly one
+// handler kind, self-contained bodies run here and their
+// events go through the sink effect, subsystem bodies
+// (message, notification, call, ib, ack, receipt) return
+// a typed delegation, and unmodeled tags stay unhandled
+// with the nack gate evaluated. The deferred-ack
+// cancellation flag passes through untouched: none of
+// these bodies cancels it.
+
+pub service StanzaEventSink {
+    fn dispatch(summary: str);
+}
+
+pub fn stanza_event_sink_memory()
+    -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    let empty: Vec<str> = []
+    std.sync.Shared.new(std.sync.Mutex.new(empty))
+}
+
+pub fn stanza_event_sink_calls(
+    cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>)
+    -> Vec<str> {
+    cell.with_mutex { mut events => events.clone() }
+}
+
+pub layer StanzaEventSink.Memory(
+    move cell: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): StanzaEventSink {
+    fn dispatch(summary: str) {
+        cell.with_mutex { mut events =>
+            events.push(summary.clone())
+        }
+    }
+}
+
+pub struct StanzaDispatchInputs {
+    pub shutdown_fired: bool,
+    pub pair_handled: bool,
+    pub pong_send_ok: bool,
+    pub chatstate_has_handler: bool,
+    pub expected_disconnect: bool,
+    pub claimed_generation: Option<u64>,
+    pub local_secs: i64,
+    pub cancelled_ack: bool,
+}
+
+pub fn stanza_dispatch_inputs_default()
+    -> StanzaDispatchInputs {
+    StanzaDispatchInputs {
+        shutdown_fired: false,
+        pair_handled: false,
+        pong_send_ok: true,
+        chatstate_has_handler: true,
+        expected_disconnect: false,
+        claimed_generation: Option.None,
+        local_secs: 0,
+        cancelled_ack: false,
+    }
+}
+
+pub struct StanzaDispatchOutcome {
+    pub handler: Option<HandlerKind>,
+    pub handled: bool,
+    pub cancelled_ack: bool,
+    pub event: Option<str>,
+    pub summary: str,
+    pub nack: bool,
+}
+
+priv fn dispatch_outcome(
+    handler: Option<HandlerKind>, handled: bool,
+    cancelled_ack: bool, event: Option<str>,
+    summary: str) -> StanzaDispatchOutcome {
+    StanzaDispatchOutcome {
+        handler,
+        handled,
+        cancelled_ack,
+        event: event.clone(),
+        summary: summary.clone(),
+        nack: false,
+    }
+}
+
+pub fn stanza_dispatch(
+    node: StanzaNode, inputs: StanzaDispatchInputs)
+    -> StanzaDispatchOutcome needs { StanzaEventSink } {
+    let tag = stanza_tag_parse(node.tag.clone())
+    let handler = stanza_handler_for(tag)
+    let kind = match handler {
+        Option.Some(found) => found,
+        Option.None => {
+            let has_id = stanza_attr(
+                node.clone(), "id").is_some()
+            let has_from = stanza_attr(
+                node.clone(), "from").is_some()
+            return StanzaDispatchOutcome {
+                handler: Option.None,
+                handled: false,
+                cancelled_ack: inputs.cancelled_ack,
+                event: Option.None,
+                summary: "Unhandled:${node.tag}",
+                nack: nack_unrecognized(has_id, has_from),
+            }
+        },
+    }
+    match kind {
+        HandlerKind.Presence => {
+            let outcome = handle_presence_stanza(
+                node.clone())
+            let summary = outcome.code()
+            let event: Option<str> = match outcome {
+                PresenceOutcome.Dispatched(_) =>
+                    Option.Some(summary.clone()),
+                PresenceOutcome.DroppedMissingFrom =>
+                    Option.None,
+            }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                event, summary)
+        },
+        HandlerKind.ChatState => {
+            let outcome = handle_chatstate_stanza(
+                node.clone(),
+                inputs.chatstate_has_handler)
+            let summary = outcome.code()
+            let event: Option<str> = match outcome {
+                ChatstateOutcome.Dispatched(_) =>
+                    Option.Some(summary.clone()),
+                _ => Option.None,
+            }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                event, summary)
+        },
+        HandlerKind.Iq => {
+            let handled = handle_iq_stanza(
+                node.clone(), inputs.shutdown_fired,
+                inputs.pair_handled, inputs.pong_send_ok)
+            let summary = "Iq:${handled.outcome.code()}"
+            let event: Option<str> = match handled.pong.clone() {
+                Option.Some(pong) => Option.Some(
+                    "Pong:${stanza_render(pong.clone())}"),
+                Option.None => Option.None,
+            }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            dispatch_outcome(
+                handler, handled.handled,
+                inputs.cancelled_ack, event, summary)
+        },
+        HandlerKind.Failure => {
+            let handled = handle_failure_stanza(
+                node.clone())
+            let summary = "Failure:${handled.event.code()}:${handled.reason.code()}"
+            StanzaEventSink.dispatch(summary.clone())
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                Option.Some(summary.clone()), summary)
+        },
+        HandlerKind.StreamError => {
+            let decision = handle_stream_error_stanza(
+                node.clone())
+            let summary = "StreamError:${decision.event}"
+            let event: Option<str> = if decision.event == "none" {
+                Option.None
+            } else {
+                Option.Some(summary.clone())
+            }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                event, summary)
+        },
+        HandlerKind.Success => {
+            let handled = handle_success_stanza(
+                node.clone(), inputs.expected_disconnect,
+                inputs.claimed_generation,
+                inputs.local_secs)
+            let summary = "Success:${handled.action.code()}"
+            let event: Option<str> = match handled.action {
+                SuccessAction.Admitted =>
+                    Option.Some(summary.clone()),
+                _ => Option.None,
+            }
+            match event.clone() {
+                Option.Some(found) =>
+                    StanzaEventSink.dispatch(found.clone()),
+                Option.None => {},
+            }
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                event, summary)
+        },
+        _ => {
+            let summary = "Delegated:${kind.code()}"
+            dispatch_outcome(
+                handler, true, inputs.cancelled_ack,
+                Option.None, summary)
+        },
+    }
+}

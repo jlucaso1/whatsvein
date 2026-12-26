@@ -1,0 +1,572 @@
+namespace parcel10_core
+
+// Stanza handler bodies over the stanza node model: the
+// router fallback table, presence, chatstate, iq ping and
+// pong, connect failure, stream error extraction and
+// success admission. Message, notification, call and ib
+// bodies are subsystem-scale and stay delegated; their
+// decision cores are sealed in earlier slices. Events are
+// typed values the host bus dispatches.
+
+@derive(Copy, Eq)
+pub enum HandlerKind {
+    Ack,
+    Call,
+    ChatState,
+    Failure,
+    InfoBanner,
+    Iq,
+    Message,
+    Notification,
+    Presence,
+    Receipt,
+    StreamError,
+    Success,
+}
+
+pub fn HandlerKind.code(kind: HandlerKind) -> str {
+    match kind {
+        HandlerKind.Ack => "Ack",
+        HandlerKind.Call => "Call",
+        HandlerKind.ChatState => "ChatState",
+        HandlerKind.Failure => "Failure",
+        HandlerKind.InfoBanner => "InfoBanner",
+        HandlerKind.Iq => "Iq",
+        HandlerKind.Message => "Message",
+        HandlerKind.Notification => "Notification",
+        HandlerKind.Presence => "Presence",
+        HandlerKind.Receipt => "Receipt",
+        HandlerKind.StreamError => "StreamError",
+        HandlerKind.Success => "Success",
+    }
+}
+
+// Router fallback: tags without a primary handler that a
+// static fallback body still claims.
+pub fn stanza_fallback_handler(
+    tag: Option<StanzaTag>) -> Option<HandlerKind> {
+    match tag {
+        Option.Some(StanzaTag.Call) =>
+            Option.Some(HandlerKind.Call),
+        Option.Some(StanzaTag.ChatState) =>
+            Option.Some(HandlerKind.ChatState),
+        Option.Some(StanzaTag.Failure) =>
+            Option.Some(HandlerKind.Failure),
+        Option.Some(StanzaTag.InfoBanner) =>
+            Option.Some(HandlerKind.InfoBanner),
+        Option.Some(StanzaTag.StreamError) =>
+            Option.Some(HandlerKind.StreamError),
+        Option.Some(StanzaTag.Success) =>
+            Option.Some(HandlerKind.Success),
+        _ => Option.None,
+    }
+}
+
+// A modeled tag is claimed by a primary or fallback
+// handler; an interceptor claiming an unmodeled stanza
+// may owe an ack instead of a nack.
+pub fn stanza_tag_modeled(tag: Option<StanzaTag>) -> bool {
+    match tag {
+        Option.Some(StanzaTag.Ack) => true,
+        Option.Some(StanzaTag.Iq) => true,
+        Option.Some(StanzaTag.Message) => true,
+        Option.Some(StanzaTag.Notification) => true,
+        Option.Some(StanzaTag.Presence) => true,
+        Option.Some(StanzaTag.Receipt) => true,
+        _ => stanza_fallback_handler(tag).is_some(),
+    }
+}
+
+pub fn stanza_handler_for(
+    tag: Option<StanzaTag>) -> Option<HandlerKind> {
+    match tag {
+        Option.Some(StanzaTag.Ack) =>
+            Option.Some(HandlerKind.Ack),
+        Option.Some(StanzaTag.Iq) =>
+            Option.Some(HandlerKind.Iq),
+        Option.Some(StanzaTag.Message) =>
+            Option.Some(HandlerKind.Message),
+        Option.Some(StanzaTag.Notification) =>
+            Option.Some(HandlerKind.Notification),
+        Option.Some(StanzaTag.Presence) =>
+            Option.Some(HandlerKind.Presence),
+        Option.Some(StanzaTag.Receipt) =>
+            Option.Some(HandlerKind.Receipt),
+        _ => stanza_fallback_handler(tag),
+    }
+}
+
+// --- Attribute helpers ---
+
+pub fn stanza_jid_attr(
+    node: StanzaNode, key: str) -> Option<Jid> {
+    match stanza_attr(node.clone(), key.clone()) {
+        Option.Some(value) => try {
+            Option.Some(parse_jid(value.clone())?)
+        } catch {
+            _ => Option.None
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub struct RequiredFrom {
+    pub jid: Option<Jid>,
+    pub warning: Option<str>,
+}
+
+// The shared handler pattern: pull `from`, bail with a
+// warning naming the context when it is missing or
+// invalid.
+pub fn stanza_require_from(
+    node: StanzaNode, context: str) -> RequiredFrom {
+    match stanza_jid_attr(node.clone(), "from") {
+        Option.Some(jid) => RequiredFrom {
+            jid: Option.Some(jid),
+            warning: Option.None,
+        },
+        Option.None => RequiredFrom {
+            jid: Option.None,
+            warning: Option.Some(
+                "${context} missing required 'from' attribute"),
+        },
+    }
+}
+
+pub fn stanza_first_child(
+    node: StanzaNode, tag: str) -> Option<StanzaNode> {
+    for child in stanza_children(node.clone()) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn stanza_has_child(node: StanzaNode, tag: str) -> bool {
+    stanza_first_child(node.clone(), tag.clone()).is_some()
+}
+
+// Unsigned attribute parse with overflow rejection;
+// absence and unparseable both read as absent, never zero.
+pub fn stanza_u64_attr(
+    node: StanzaNode, key: str) -> Option<u64> {
+    let value = match stanza_attr(node.clone(), key.clone()) {
+        Option.Some(found) => found,
+        Option.None => return Option.None,
+    }
+    if value.is_empty() {
+        return Option.None
+    }
+    let start: u64 = 0
+    if value.byte(0) == 43 {
+        start = 1
+    }
+    if start >= value.len() {
+        return Option.None
+    }
+    let acc: u64 = 0
+    for i in start..value.len() {
+        let c = value.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        let digit = (c - 48).to_u64()
+        if acc > (18446744073709551615 - digit) / 10 {
+            return Option.None
+        }
+        acc = acc * 10 + digit
+    }
+    Option.Some(acc)
+}
+
+// --- Presence body ---
+
+pub struct PresenceEvent {
+    pub from: Jid,
+    pub status: PresenceStatus,
+    pub last_seen_secs: Option<i64>,
+}
+
+pub enum PresenceOutcome {
+    Dispatched(PresenceEvent),
+    DroppedMissingFrom,
+}
+
+pub fn PresenceOutcome.code(outcome: PresenceOutcome) -> str {
+    match outcome {
+        PresenceOutcome.Dispatched(event) =>
+            "Presence:${event.from.render()}:${event.status.wire()}",
+        PresenceOutcome.DroppedMissingFrom =>
+            "Presence:DroppedMissingFrom",
+    }
+}
+
+// Unavailable only on the exact type; every other type,
+// including unknown future values, reads available.
+pub fn handle_presence_stanza(
+    node: StanzaNode) -> PresenceOutcome {
+    let from = match stanza_jid_attr(node.clone(), "from") {
+        Option.Some(jid) => jid,
+        Option.None => {
+            return PresenceOutcome.DroppedMissingFrom
+        },
+    }
+    let unavailable = match stanza_attr(
+        node.clone(), "type") {
+        Option.Some(value) => value == "unavailable",
+        Option.None => false,
+    }
+    let last_seen: Option<i64> = match stanza_attr(node.clone(), "last") {
+        Option.Some(value) => parse_i64_text(value.clone()),
+        Option.None => Option.None,
+    }
+    PresenceOutcome.Dispatched(PresenceEvent {
+        from,
+        status: if unavailable {
+            PresenceStatus.Unavailable
+        } else {
+            PresenceStatus.Available
+        },
+        last_seen_secs: last_seen,
+    })
+}
+
+// --- Chatstate body ---
+
+pub enum ChatstateParseError {
+    WrongTag(str),
+    SelfEcho,
+    MissingFrom,
+}
+
+pub fn ChatstateParseError.code(
+    error: ChatstateParseError) -> str {
+    match error {
+        ChatstateParseError.WrongTag(tag) =>
+            "WrongTag:${tag}",
+        ChatstateParseError.SelfEcho => "SelfEcho",
+        ChatstateParseError.MissingFrom => "MissingFrom",
+    }
+}
+
+pub fn ChatstateParseError.message(
+    error: ChatstateParseError) -> str {
+    match error {
+        ChatstateParseError.WrongTag(tag) =>
+            "expected <chatstate>, got <${tag}>",
+        ChatstateParseError.SelfEcho =>
+            "self-echo chatstate (has 'to' but no 'from')",
+        ChatstateParseError.MissingFrom =>
+            "missing required attribute 'from'",
+    }
+}
+
+pub enum ChatstateSource {
+    User { from: Jid },
+    Group { from: Jid, participant: Jid },
+}
+
+pub struct ChatstateStanza {
+    pub source: ChatstateSource,
+    pub state: ChatActivity,
+}
+
+// Permissive activity projection: composing with audio
+// media records, other composing types, and paused or any
+// unknown child idles.
+pub fn chat_activity_from_child(
+    child: StanzaNode) -> ChatActivity {
+    if child.tag == "composing" {
+        let audio = match stanza_attr(child.clone(), "media") {
+            Option.Some(value) => value == "audio",
+            Option.None => false,
+        }
+        if audio {
+            return ChatActivity.RecordingAudio
+        }
+        return ChatActivity.Typing
+    }
+    ChatActivity.Idle
+}
+
+pub fn chat_activity_child_node(
+    activity: ChatActivity) -> StanzaNode {
+    match activity {
+        ChatActivity.Typing => stanza_empty_node(
+            "composing", []),
+        ChatActivity.RecordingAudio => stanza_empty_node(
+            "composing", [StanzaAttr {
+                key: "media", value: "audio",
+            }]),
+        ChatActivity.Idle => stanza_empty_node("paused", []),
+    }
+}
+
+pub fn parse_chatstate_stanza(node: StanzaNode)
+    -> ChatstateStanza fails { ChatstateParseError } {
+    if node.tag != "chatstate" {
+        fail ChatstateParseError.WrongTag(node.tag.clone())
+    }
+    let from = match stanza_jid_attr(node.clone(), "from") {
+        Option.Some(jid) => jid,
+        Option.None => {
+            if stanza_jid_attr(node.clone(), "to").is_some() {
+                fail ChatstateParseError.SelfEcho
+            }
+            fail ChatstateParseError.MissingFrom
+        },
+    }
+    let source = match stanza_jid_attr(
+        node.clone(), "participant") {
+        Option.Some(participant) => ChatstateSource.Group {
+            from, participant,
+        },
+        Option.None => ChatstateSource.User { from },
+    }
+    let children = stanza_children(node.clone())
+    let state = if children.is_empty() {
+        ChatActivity.Idle
+    } else {
+        chat_activity_from_child(children[0].clone())
+    }
+    ChatstateStanza { source, state }
+}
+
+pub struct ChatStateEvent {
+    pub chat: Jid,
+    pub participant: Option<Jid>,
+    pub state: ChatActivity,
+}
+
+pub fn chat_state_event_from_stanza(
+    stanza: ChatstateStanza) -> ChatStateEvent {
+    match stanza.source.clone() {
+        ChatstateSource.User { from } => ChatStateEvent {
+            chat: from.clone(),
+            participant: Option.None,
+            state: stanza.state,
+        },
+        ChatstateSource.Group { from, participant } =>
+            ChatStateEvent {
+                chat: from.clone(),
+                participant: Option.Some(participant.clone()),
+                state: stanza.state,
+            },
+    }
+}
+
+pub fn chat_state_event_from_presence(
+    chat: Jid, sender: Jid, is_group: bool,
+    state: ChatActivity) -> ChatStateEvent {
+    ChatStateEvent {
+        chat: chat.clone(),
+        participant: if is_group {
+            Option.Some(sender.clone())
+        } else {
+            Option.None
+        },
+        state,
+    }
+}
+
+pub struct ChatstateDispatch {
+    pub chat: Jid,
+    pub sender: Jid,
+    pub is_group: bool,
+    pub state: ChatActivity,
+    pub dispatched: bool,
+}
+
+// No registered handler, no event built; group sender is
+// the participant, user sender is the chat itself.
+pub fn chatstate_dispatch(
+    stanza: ChatstateStanza,
+    has_handler: bool) -> ChatstateDispatch {
+    match stanza.source.clone() {
+        ChatstateSource.User { from } => ChatstateDispatch {
+            chat: from.clone(),
+            sender: from.clone(),
+            is_group: false,
+            state: stanza.state,
+            dispatched: has_handler,
+        },
+        ChatstateSource.Group { from, participant } =>
+            ChatstateDispatch {
+                chat: from.clone(),
+                sender: participant.clone(),
+                is_group: true,
+                state: stanza.state,
+                dispatched: has_handler,
+            },
+    }
+}
+
+pub enum ChatstateOutcome {
+    Dispatched(ChatStateEvent),
+    IgnoredSelfEcho,
+    ParseFailed(str),
+    NoHandler,
+}
+
+pub fn ChatstateOutcome.code(
+    outcome: ChatstateOutcome) -> str {
+    match outcome {
+        ChatstateOutcome.Dispatched(event) =>
+            "ChatPresence:${event.chat.render()}:${event.state.serde_name()}",
+        ChatstateOutcome.IgnoredSelfEcho =>
+            "Chatstate:IgnoredSelfEcho",
+        ChatstateOutcome.ParseFailed(message) =>
+            "Chatstate:ParseFailed:${message}",
+        ChatstateOutcome.NoHandler => "Chatstate:NoHandler",
+    }
+}
+
+// The handler always claims the stanza: self-echo ignores
+// quietly, other parse failures warn, success dispatches.
+pub fn handle_chatstate_stanza(
+    node: StanzaNode, has_handler: bool) -> ChatstateOutcome {
+    let stanza = try {
+        parse_chatstate_stanza(node.clone())?
+    } catch {
+        ChatstateParseError.SelfEcho => {
+            return ChatstateOutcome.IgnoredSelfEcho
+        },
+        error => {
+            return ChatstateOutcome.ParseFailed(
+                error.message())
+        },
+    }
+    if !has_handler {
+        return ChatstateOutcome.NoHandler
+    }
+    ChatstateOutcome.Dispatched(
+        chat_state_event_from_stanza(stanza))
+}
+
+pub struct ChatstateRegistration {
+    pub count: u64,
+}
+
+pub fn chatstate_register(
+    registration: ChatstateRegistration)
+    -> ChatstateRegistration {
+    ChatstateRegistration {
+        count: registration.count + 1,
+    }
+}
+
+pub fn chatstate_unregister(
+    registration: ChatstateRegistration)
+    -> ChatstateRegistration {
+    ChatstateRegistration {
+        count: if registration.count > 0 {
+            registration.count - 1
+        } else {
+            0
+        },
+    }
+}
+
+// --- Iq body: ping, pong, delegation ---
+
+pub fn build_pong(to: str, id: Option<str>) -> StanzaNode {
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "to", value: to.clone() },
+        StanzaAttr { key: "type", value: "result" },
+    ]
+    match id {
+        Option.Some(value) => attrs.push(StanzaAttr {
+            key: "id", value: value.clone(),
+        }),
+        Option.None => {},
+    }
+    stanza_empty_node("iq", attrs)
+}
+
+@derive(Copy, Eq)
+pub enum IqOutcome {
+    ShutdownSettled,
+    PongSent,
+    PongSendFailed,
+    DelegatedHandled,
+    LateResult,
+    Unhandled,
+}
+
+pub fn IqOutcome.code(outcome: IqOutcome) -> str {
+    match outcome {
+        IqOutcome.ShutdownSettled => "ShutdownSettled",
+        IqOutcome.PongSent => "PongSent",
+        IqOutcome.PongSendFailed => "PongSendFailed",
+        IqOutcome.DelegatedHandled => "DelegatedHandled",
+        IqOutcome.LateResult => "LateResult",
+        IqOutcome.Unhandled => "Unhandled",
+    }
+}
+
+pub struct IqHandled {
+    pub outcome: IqOutcome,
+    pub handled: bool,
+    pub pong: Option<StanzaNode>,
+}
+
+// Shutdown settles handled before anything else. A server
+// ping owes a pong addressed to its sender (the empty JID
+// renders the server when `from` is unusable); a failed
+// pong send still claims the stanza. Anything else
+// delegates to pair handling, and an unhandled result is
+// a late response, not a warning.
+pub fn handle_iq_stanza(
+    node: StanzaNode, shutdown_fired: bool,
+    pair_handled: bool, pong_send_ok: bool) -> IqHandled {
+    if shutdown_fired {
+        return IqHandled {
+            outcome: IqOutcome.ShutdownSettled,
+            handled: true,
+            pong: Option.None,
+        }
+    }
+    let ping = is_ping_request(
+        stanza_attr(node.clone(), "type"),
+        stanza_has_child(node.clone(), "ping"),
+        stanza_attr(node.clone(), "xmlns"))
+    if ping {
+        let from = match stanza_jid_attr(
+            node.clone(), "from") {
+            Option.Some(jid) => jid.render(),
+            Option.None => "s.whatsapp.net",
+        }
+        let pong = build_pong(
+            from, stanza_attr(node.clone(), "id"))
+        return IqHandled {
+            outcome: if pong_send_ok {
+                IqOutcome.PongSent
+            } else {
+                IqOutcome.PongSendFailed
+            },
+            handled: true,
+            pong: Option.Some(pong),
+        }
+    }
+    if pair_handled {
+        return IqHandled {
+            outcome: IqOutcome.DelegatedHandled,
+            handled: true,
+            pong: Option.None,
+        }
+    }
+    let late = match stanza_attr(node.clone(), "type") {
+        Option.Some(value) => value == "result",
+        Option.None => false,
+    }
+    IqHandled {
+        outcome: if late {
+            IqOutcome.LateResult
+        } else {
+            IqOutcome.Unhandled
+        },
+        handled: false,
+        pong: Option.None,
+    }
+}

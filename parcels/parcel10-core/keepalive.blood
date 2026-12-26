@@ -1,0 +1,626 @@
+namespace parcel10_core
+
+// Keepalive ping scheduling: interval draw, dead-socket
+// watchdog, connection health, maintenance cadence, probe
+// gate, IQ error classification and the loop tick as typed
+// state. Monotonic millisecond readings and the interval
+// draw are explicit inputs; sockets, tasks, timers and
+// entropy stay host-side. Every decision the oracle loop
+// makes is modeled here in oracle order.
+
+pub const KEEPALIVE_INTERVAL_MIN_MS: u64 = 15000
+pub const KEEPALIVE_INTERVAL_MAX_MS: u64 = 30000
+pub const KEEPALIVE_RESPONSE_DEADLINE_MS: u64 = 20000
+pub const DEAD_SOCKET_TIME_MS: u64 = 20000
+pub const KEEPALIVE_TERMINAL_FAILURES: u64 = 3
+pub const KEEPALIVE_RETENTION_TICKS: u64 = 12
+pub const KEEPALIVE_PENDING_INBOUND_TTL_SECS: u64 = 604800
+pub const KEEPALIVE_BASE_KEY_TTL_SECS: u64 = 3600
+
+// Ticks covering a period at the interval midpoint
+// ((15 + 30) / 2 = 22 s, integer division like the oracle).
+pub fn keepalive_ticks_for(period_secs: u64) -> u64 {
+    let midpoint = (KEEPALIVE_INTERVAL_MIN_MS / 1000
+        + KEEPALIVE_INTERVAL_MAX_MS / 1000) / 2
+    period_secs / midpoint
+}
+
+pub fn keepalive_maintenance_ticks() -> u64 {
+    keepalive_ticks_for(6 * 60 * 60)
+}
+
+pub fn keepalive_engine_ticks() -> u64 {
+    keepalive_ticks_for(60 * 60)
+}
+
+// Uniform draw over the inclusive millisecond range; the
+// host supplies entropy, the range arithmetic is here.
+pub fn keepalive_interval_ms(draw: u64) -> u64 {
+    let span = KEEPALIVE_INTERVAL_MAX_MS
+        - KEEPALIVE_INTERVAL_MIN_MS + 1
+    KEEPALIVE_INTERVAL_MIN_MS + draw % span
+}
+
+// --- Watchdog predicates over explicit monotonic time ---
+
+pub fn keepalive_elapsed_since(
+    anchor_ms: Option<u64>, now_ms: u64) -> Option<u64> {
+    match anchor_ms {
+        Option.Some(anchor) => {
+            if now_ms > anchor {
+                Option.Some(now_ms - anchor)
+            } else {
+                Option.Some(0)
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Dead when the watchdog anchor (first send since the last
+// receive) is older than the dead-socket time and no
+// receive at or after the anchor cancelled it. The
+// deadline instant itself is not yet dead.
+pub fn keepalive_is_dead_socket(
+    armed_ms: Option<u64>, last_received_ms: Option<u64>,
+    now_ms: u64) -> bool {
+    match armed_ms {
+        Option.None => false,
+        Option.Some(armed) => {
+            let cancelled = match last_received_ms {
+                Option.Some(received) => received >= armed,
+                Option.None => false,
+            }
+            !cancelled && now_ms > armed
+                && now_ms - armed > DEAD_SOCKET_TIME_MS
+        },
+    }
+}
+
+// --- Activity anchors (session stats slice) ---
+
+pub struct KeepaliveActivity {
+    pub last_received_ms: Option<u64>,
+    pub first_send_ms: Option<u64>,
+    pub bytes_sent: u64,
+    pub frames_sent: u64,
+    pub bytes_received: u64,
+    pub frames_received: u64,
+}
+
+pub fn keepalive_activity_new() -> KeepaliveActivity {
+    KeepaliveActivity {
+        last_received_ms: Option.None,
+        first_send_ms: Option.None,
+        bytes_sent: 0,
+        frames_sent: 0,
+        bytes_received: 0,
+        frames_received: 0,
+    }
+}
+
+// Arm on the first send after a receive; an anchor at or
+// before the last receive is stale and re-arms, so a send
+// racing a receive reset cannot disable detection. Later
+// sends never push the anchor out.
+pub fn keepalive_arm_deadline(
+    activity: KeepaliveActivity,
+    now_ms: u64) -> KeepaliveActivity {
+    let stale = match activity.first_send_ms {
+        Option.None => true,
+        Option.Some(anchor) => match activity.last_received_ms {
+            Option.Some(received) => anchor <= received,
+            Option.None => false,
+        },
+    }
+    let out = activity.clone()
+    if stale {
+        out.first_send_ms = Option.Some(now_ms)
+    }
+    out
+}
+
+pub fn keepalive_record_frame_sent(
+    activity: KeepaliveActivity, wire_bytes: u64,
+    now_ms: u64) -> KeepaliveActivity {
+    let out = activity.clone()
+    out.bytes_sent = out.bytes_sent + wire_bytes
+    out.frames_sent = out.frames_sent + 1
+    keepalive_arm_deadline(out, now_ms)
+}
+
+// A receive cancels the watchdog; the next send re-arms.
+pub fn keepalive_mark_received(
+    activity: KeepaliveActivity,
+    now_ms: u64) -> KeepaliveActivity {
+    let out = activity.clone()
+    out.last_received_ms = Option.Some(now_ms)
+    out.first_send_ms = Option.None
+    out
+}
+
+// Batch completion re-stamps receive time only for
+// authenticated multi-frame batches; unauthenticated bytes
+// are counted but never refresh the watchdog.
+pub fn keepalive_record_recv_batch(
+    activity: KeepaliveActivity, wire_bytes: u64,
+    frames: u64, authenticated: bool,
+    now_ms: u64) -> KeepaliveActivity {
+    let out = activity.clone()
+    out.bytes_received = out.bytes_received + wire_bytes
+    out.frames_received = out.frames_received + frames
+    if frames > 1 && authenticated {
+        out.last_received_ms = Option.Some(now_ms)
+        out.first_send_ms = Option.None
+    }
+    out
+}
+
+// --- Connection health ---
+
+@derive(Copy, Eq)
+pub enum KeepaliveProbeOutcome {
+    Ok,
+    Skipped,
+    TransientFailure,
+    FatalFailure,
+}
+
+pub fn KeepaliveProbeOutcome.code(
+    outcome: KeepaliveProbeOutcome) -> str {
+    match outcome {
+        KeepaliveProbeOutcome.Ok => "Ok",
+        KeepaliveProbeOutcome.Skipped => "Skipped",
+        KeepaliveProbeOutcome.TransientFailure =>
+            "TransientFailure",
+        KeepaliveProbeOutcome.FatalFailure => "FatalFailure",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum KeepaliveHealthAction {
+    Skip,
+    Probe,
+    Reconnect,
+    Stop,
+}
+
+pub fn KeepaliveHealthAction.code(
+    action: KeepaliveHealthAction) -> str {
+    match action {
+        KeepaliveHealthAction.Skip => "Skip",
+        KeepaliveHealthAction.Probe => "Probe",
+        KeepaliveHealthAction.Reconnect => "Reconnect",
+        KeepaliveHealthAction.Stop => "Stop",
+    }
+}
+
+pub struct ConnectionHealth {
+    pub failures: u64,
+    pub failed_probe_deadline_ms: Option<u64>,
+}
+
+pub fn connection_health_new() -> ConnectionHealth {
+    ConnectionHealth {
+        failures: 0,
+        failed_probe_deadline_ms: Option.None,
+    }
+}
+
+pub fn keepalive_failures_are_terminal(failures: u64) -> bool {
+    failures >= KEEPALIVE_TERMINAL_FAILURES
+}
+
+priv fn health_restored(
+    health: ConnectionHealth) -> ConnectionHealth {
+    let out = health.clone()
+    out.failures = 0
+    out.failed_probe_deadline_ms = Option.None
+    out
+}
+
+// Recent receive activity skips the probe and restores
+// health. Otherwise only a failed probe whose unanswered
+// anchor is still the armed one, now past the dead-socket
+// time, authorizes reconnecting without another probe.
+pub fn connection_health_before_probe(
+    health: ConnectionHealth, now_ms: u64,
+    received_ms: Option<u64>,
+    first_send_ms: Option<u64>)
+    -> (ConnectionHealth, KeepaliveHealthAction) {
+    let recent = match keepalive_elapsed_since(
+        received_ms, now_ms) {
+        Option.Some(age) => age < KEEPALIVE_INTERVAL_MIN_MS,
+        Option.None => false,
+    }
+    if recent {
+        return (health_restored(health),
+            KeepaliveHealthAction.Skip)
+    }
+    if health.failures > 0
+        && first_send_ms == health.failed_probe_deadline_ms
+        && keepalive_is_dead_socket(
+            first_send_ms, received_ms, now_ms) {
+        return (health.clone(),
+            KeepaliveHealthAction.Reconnect)
+    }
+    (health.clone(), KeepaliveHealthAction.Probe)
+}
+
+// An error response is receive activity too: only a
+// transient failure with no receive during the probe
+// records the unanswered anchor. Three failures reconnect
+// even without an armed watchdog; any outcome that leaves
+// the watchdog expired reconnects, except the skipped and
+// fatal outcomes, which settle first.
+pub fn connection_health_probe_completed(
+    health: ConnectionHealth,
+    outcome: KeepaliveProbeOutcome, now_ms: u64,
+    received_before_ms: Option<u64>,
+    received_after_ms: Option<u64>,
+    first_send_ms: Option<u64>)
+    -> (ConnectionHealth, KeepaliveHealthAction) {
+    match outcome {
+        KeepaliveProbeOutcome.Skipped => {
+            return (health.clone(),
+                KeepaliveHealthAction.Skip)
+        },
+        KeepaliveProbeOutcome.FatalFailure => {
+            return (health.clone(),
+                KeepaliveHealthAction.Stop)
+        },
+        KeepaliveProbeOutcome.Ok => {
+            let restored = health_restored(health)
+            if keepalive_is_dead_socket(
+                first_send_ms, received_after_ms, now_ms) {
+                return (restored,
+                    KeepaliveHealthAction.Reconnect)
+            }
+            return (restored, KeepaliveHealthAction.Skip)
+        },
+        KeepaliveProbeOutcome.TransientFailure => {
+            let out = health.clone()
+            if received_before_ms == received_after_ms {
+                out.failed_probe_deadline_ms = first_send_ms
+            } else {
+                out.failed_probe_deadline_ms = Option.None
+            }
+            out.failures = out.failures + 1
+            if keepalive_failures_are_terminal(out.failures) {
+                return (out, KeepaliveHealthAction.Reconnect)
+            }
+            if keepalive_is_dead_socket(
+                first_send_ms, received_after_ms, now_ms) {
+                return (out, KeepaliveHealthAction.Reconnect)
+            }
+            (out, KeepaliveHealthAction.Skip)
+        },
+    }
+}
+
+// --- Maintenance cadence ---
+
+pub struct MaintenanceSchedule {
+    pub retention: u64,
+    pub session: u64,
+    pub engine: u64,
+}
+
+pub struct MaintenanceDue {
+    pub retention: bool,
+    pub session: bool,
+    pub engine: bool,
+}
+
+pub fn maintenance_schedule_new() -> MaintenanceSchedule {
+    MaintenanceSchedule { retention: 0, session: 0, engine: 0 }
+}
+
+priv fn maintenance_due(
+    counter: u64, period: u64) -> (u64, bool) {
+    let next = counter + 1
+    if next >= period {
+        (0, true)
+    } else {
+        (next, false)
+    }
+}
+
+// Maintenance runs on every tick, even when health skips
+// the ping: a connection with steady inbound traffic must
+// still reach retention, session and engine passes.
+pub fn maintenance_schedule_tick(
+    schedule: MaintenanceSchedule, session_ticks: u64,
+    engine_ticks: u64)
+    -> (MaintenanceSchedule, MaintenanceDue) {
+    let retention = maintenance_due(
+        schedule.retention, KEEPALIVE_RETENTION_TICKS)
+    let session = maintenance_due(
+        schedule.session, session_ticks)
+    let engine = maintenance_due(
+        schedule.engine, engine_ticks)
+    (MaintenanceSchedule {
+        retention: retention.0,
+        session: session.0,
+        engine: engine.0,
+    }, MaintenanceDue {
+        retention: retention.1,
+        session: session.1,
+        engine: engine.1,
+    })
+}
+
+pub fn maintenance_due_summary(due: MaintenanceDue) -> str {
+    "retention=${due.retention};session=${due.session};engine=${due.engine}"
+}
+
+// --- IQ error classification ---
+
+@derive(Copy, Eq)
+pub enum KeepaliveIqError {
+    Timeout,
+    NotConnected,
+    Socket,
+    EncryptSend,
+    ClientState,
+    Disconnected,
+    ServerError,
+    UnexpectedResponseType,
+    InternalChannelClosed,
+    UnclassifiedTransport,
+    UnclassifiedOther,
+    DuplicateRequestId,
+    EncodeError,
+    ParseError,
+}
+
+pub fn KeepaliveIqError.code(error: KeepaliveIqError) -> str {
+    match error {
+        KeepaliveIqError.Timeout => "Timeout",
+        KeepaliveIqError.NotConnected => "NotConnected",
+        KeepaliveIqError.Socket => "Socket",
+        KeepaliveIqError.EncryptSend => "EncryptSend",
+        KeepaliveIqError.ClientState => "ClientState",
+        KeepaliveIqError.Disconnected => "Disconnected",
+        KeepaliveIqError.ServerError => "ServerError",
+        KeepaliveIqError.UnexpectedResponseType =>
+            "UnexpectedResponseType",
+        KeepaliveIqError.InternalChannelClosed =>
+            "InternalChannelClosed",
+        KeepaliveIqError.UnclassifiedTransport =>
+            "UnclassifiedTransport",
+        KeepaliveIqError.UnclassifiedOther =>
+            "UnclassifiedOther",
+        KeepaliveIqError.DuplicateRequestId =>
+            "DuplicateRequestId",
+        KeepaliveIqError.EncodeError => "EncodeError",
+        KeepaliveIqError.ParseError => "ParseError",
+    }
+}
+
+// Fatal means the connection is already gone; transient
+// still counts as a failure but lets the grace window
+// decide. An unclassified error is fatal only when its
+// source chain says transport unavailable.
+pub fn keepalive_classify_error(
+    error: KeepaliveIqError) -> KeepaliveProbeOutcome {
+    match error {
+        KeepaliveIqError.Socket => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.EncryptSend => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.ClientState => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.Disconnected => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.NotConnected => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.InternalChannelClosed => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.DuplicateRequestId => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.EncodeError => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.UnclassifiedTransport => {
+            KeepaliveProbeOutcome.FatalFailure
+        },
+        KeepaliveIqError.Timeout => {
+            KeepaliveProbeOutcome.TransientFailure
+        },
+        KeepaliveIqError.ServerError => {
+            KeepaliveProbeOutcome.TransientFailure
+        },
+        KeepaliveIqError.UnexpectedResponseType => {
+            KeepaliveProbeOutcome.TransientFailure
+        },
+        KeepaliveIqError.ParseError => {
+            KeepaliveProbeOutcome.TransientFailure
+        },
+        KeepaliveIqError.UnclassifiedOther => {
+            KeepaliveProbeOutcome.TransientFailure
+        },
+    }
+}
+
+// Benign teardown is narrower than fatal: only an
+// already-gone connection is quiet collateral. A broken
+// socket or send pipeline stays loud.
+pub fn keepalive_is_benign_teardown(
+    error: KeepaliveIqError) -> bool {
+    match error {
+        KeepaliveIqError.NotConnected => true,
+        KeepaliveIqError.Disconnected => true,
+        KeepaliveIqError.InternalChannelClosed => true,
+        _ => false,
+    }
+}
+
+// --- Ping spec and probe gate ---
+
+pub struct KeepalivePing {
+    pub xmlns: str,
+    pub query_type: str,
+    pub to: str,
+    pub timeout_ms: Option<u64>,
+    pub has_content: bool,
+}
+
+pub fn keepalive_ping(timeout_ms: Option<u64>) -> KeepalivePing {
+    KeepalivePing {
+        xmlns: "w:p",
+        query_type: "get",
+        to: "s.whatsapp.net",
+        timeout_ms,
+        has_content: false,
+    }
+}
+
+pub fn keepalive_ping_default() -> KeepalivePing {
+    keepalive_ping(
+        Option.Some(KEEPALIVE_RESPONSE_DEADLINE_MS))
+}
+
+// A pong needs no parsing; any successful response
+// accepts, whatever its shape.
+pub fn keepalive_pong_accepted(node: StanzaNode) -> bool {
+    node.tag.len() >= 0
+}
+
+@derive(Copy, Eq)
+pub enum KeepaliveProbeGate {
+    FatalNotConnected,
+    SkippedPending,
+    Probe,
+}
+
+pub fn KeepaliveProbeGate.code(gate: KeepaliveProbeGate) -> str {
+    match gate {
+        KeepaliveProbeGate.FatalNotConnected =>
+            "FatalNotConnected",
+        KeepaliveProbeGate.SkippedPending => "SkippedPending",
+        KeepaliveProbeGate.Probe => "Probe",
+    }
+}
+
+// Routine pings defer while IQ responses are pending, but
+// the watchdog probes before reconnecting: an ignored IQ
+// alone must not tear down a connection that still answers
+// keepalives. Silence at the interval maximum, or no
+// receive ever, also probes.
+pub fn keepalive_probe_gate(
+    socket_connected: bool, has_pending: bool,
+    activity: KeepaliveActivity,
+    now_ms: u64) -> KeepaliveProbeGate {
+    if !socket_connected {
+        return KeepaliveProbeGate.FatalNotConnected
+    }
+    if has_pending {
+        let watchdog_expired = keepalive_is_dead_socket(
+            activity.first_send_ms,
+            activity.last_received_ms, now_ms)
+        let silent_too_long = match keepalive_elapsed_since(
+            activity.last_received_ms, now_ms) {
+            Option.Some(elapsed) =>
+                elapsed >= KEEPALIVE_INTERVAL_MAX_MS,
+            Option.None => true,
+        }
+        if !watchdog_expired && !silent_too_long {
+            return KeepaliveProbeGate.SkippedPending
+        }
+    }
+    KeepaliveProbeGate.Probe
+}
+
+// --- Server-time offset from the pong ---
+
+pub fn parse_i64_text(value: str) -> Option<i64> {
+    if value.is_empty() {
+        return Option.None
+    }
+    let start: u64 = 0
+    let negative = false
+    if value.byte(0) == 43 {
+        start = 1
+    } else if value.byte(0) == 45 {
+        start = 1
+        negative = true
+    }
+    if start >= value.len() {
+        return Option.None
+    }
+    let limit: u64 = if negative {
+        9223372036854775808
+    } else {
+        9223372036854775807
+    }
+    let acc: u64 = 0
+    for i in start..value.len() {
+        let c = value.byte(i)
+        if c < 48 || c > 57 {
+            return Option.None
+        }
+        let digit = (c - 48).to_u64()
+        if acc > (limit - digit) / 10 {
+            return Option.None
+        }
+        acc = acc * 10 + digit
+    }
+    if negative {
+        if acc == 9223372036854775808 {
+            return Option.Some(-9223372036854775807 - 1)
+        }
+        return Option.Some(-acc.to_i64())
+    }
+    Option.Some(acc.to_i64())
+}
+
+// RTT-adjusted midpoint: the server timestamp is assumed
+// to correspond to start + rtt/2. Absent, unparseable or
+// non-positive `t`, and any checked-arithmetic overflow,
+// leave the offset untouched.
+pub fn keepalive_server_time_offset_ms(
+    t_attr: Option<str>, start_ms: i64,
+    rtt_ms: i64) -> Option<i64> {
+    let server_time = match t_attr {
+        Option.Some(value) => match parse_i64_text(
+            value.clone()) {
+            Option.Some(parsed) => {
+                if parsed > 0 {
+                    parsed
+                } else {
+                    return Option.None
+                }
+            },
+            Option.None => return Option.None,
+        },
+        Option.None => return Option.None,
+    }
+    let half = rtt_ms / 2
+    if (half > 0 && start_ms > 9223372036854775807 - half)
+        || (half < 0
+            && start_ms < -9223372036854775807 - 1 - half) {
+        return Option.None
+    }
+    let midpoint_s = (start_ms + half) / 1000
+    if (midpoint_s < 0
+        && server_time > 9223372036854775807 + midpoint_s)
+        || (midpoint_s > 0
+            && server_time
+                < -9223372036854775807 - 1 + midpoint_s) {
+        return Option.None
+    }
+    let offset_s = server_time - midpoint_s
+    if offset_s > 9223372036854775807 / 1000
+        || offset_s < (-9223372036854775807 - 1) / 1000 {
+        return Option.None
+    }
+    Option.Some(offset_s * 1000)
+}
