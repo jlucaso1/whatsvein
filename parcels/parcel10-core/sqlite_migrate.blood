@@ -3,7 +3,10 @@ namespace parcel10_core
 // Applying migrations (slice 10q): ledger setup, applied
 // read, and run_pending over the embedded oracle up.sql
 // bodies, each migration in its own transaction with its
-// ledger insert. Down migrations stay out.
+// ledger insert. Slice 10z adds the revert side over the
+// embedded down.sql bodies, the Diesel harness shape the
+// oracle retains for tests: each revert is its own
+// transaction with its ledger delete.
 
 // Diesel ledger shape, created if absent before any read.
 pub const SQLITE_LEDGER_DDL: str =
@@ -53,11 +56,46 @@ priv fn sqlite_applied_on(
     out.clone()
 }
 
-// One migration: statements plus ledger insert in a single
-// transaction; any failure rolls the whole migration back.
-priv fn sqlite_apply_migration(
+
+// Engine limit, recorded not hidden: pkg/bsqlite rejects
+// CREATE TEMP TABLE and CREATE TABLE ... AS SELECT, which
+// six oracle down bodies use for the rollback guard and
+// table-rebuild backups. The sealed bodies stay verbatim;
+// at execution those two shapes translate to the
+// equivalent supported sequence inside the same
+// transaction: a plain table the body drops before
+// commit (a pre-existing table of that name fails the
+// migration instead of being shadowed), and a typeless
+// backup table filled by INSERT ... SELECT, values
+// stored as-is and dropped by the body after restore.
+pub fn sqlite_down_exec_statements(
+    statement: str) -> Vec<str> {
+    if statement.starts_with("CREATE TEMP TABLE ") {
+        return ["CREATE TABLE ${statement[18..statement.len()]}"]
+    }
+    if statement.starts_with("CREATE TABLE ")
+        && statement.contains(" AS SELECT ") {
+        let rest = statement[13..statement.len()]
+        let as_at = rest.find(" AS SELECT ") ?? 0
+        let name = rest[0..as_at]
+        let select = rest[as_at + 11..rest.len()]
+        let from_at = select.find(" FROM ") ?? 0
+        let columns = select[0..from_at]
+        let source = select[from_at + 6..select.len()]
+        return [
+            "CREATE TABLE ${name} (${columns});",
+            "INSERT INTO ${name} SELECT ${columns} FROM ${source}",
+        ]
+    }
+    [statement.clone()]
+}
+
+// One migration: statements plus the ledger insert (apply)
+// or delete (revert) in a single transaction; any failure
+// rolls the whole migration back.
+priv fn sqlite_migration_txn(
     mut db: bsqlite.Database, version: str, name: str,
-    statements: Vec<str>)
+    statements: Vec<str>, revert: bool)
     needs { std.sys.Fs } fails { StoreError } {
     try {
         let _ = db.exec("BEGIN")?
@@ -65,7 +103,18 @@ priv fn sqlite_apply_migration(
         e => fail sqlite_migration_error(name.clone(), e)
     }
     let failure: Option<StoreError> = Option.None
+    let exec_statements: Vec<str> = []
     for statement in statements {
+        if revert {
+            for expanded in sqlite_down_exec_statements(
+                statement.clone()) {
+                exec_statements.push(expanded.clone())
+            }
+        } else {
+            exec_statements.push(statement.clone())
+        }
+    }
+    for statement in exec_statements {
         if failure.is_none() {
             failure = try {
                 let _ = db.exec(statement.clone())?
@@ -78,8 +127,13 @@ priv fn sqlite_apply_migration(
     }
     if failure.is_none() {
         failure = try {
+            let ledger_sql = if revert {
+                "DELETE FROM __diesel_schema_migrations WHERE version = ?"
+            } else {
+                "INSERT INTO __diesel_schema_migrations (version) VALUES (?)"
+            }
             let _ = db.exec_params(
-                "INSERT INTO __diesel_schema_migrations (version) VALUES (?)",
+                ledger_sql,
                 [bsqlite.OwnedVal.text(version.clone())])?
             Option.None
         } catch {
@@ -123,9 +177,10 @@ priv fn sqlite_run_pending_on(
             }
         }
         if !seen {
-            sqlite_apply_migration(
+            sqlite_migration_txn(
                 mut db, registry[i].0.clone(),
-                registry[i].1.clone(), bodies[i].clone())?
+                registry[i].1.clone(), bodies[i].clone(),
+                false)?
             count = count + 1
         }
     }
@@ -149,4 +204,160 @@ pub fn sqlite_run_pending_migrations(
     let db = sqlite_open_raw(config.clone())?
     defer bsqlite.Database.close(move db)
     sqlite_run_pending_on(mut db)?
+}
+
+// Registry position of a version, if the registry knows it.
+priv fn sqlite_registry_index(version: str) -> Option<u64> {
+    let registry = sqlite_migrations()
+    for i in 0..registry.len() {
+        if registry[i].0 == version {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn sqlite_unknown_version(version: str) -> StoreError {
+    StoreError.Migration(
+        "unknown migration version ${version}")
+}
+
+// Revert registry entry i: down body plus ledger delete in
+// one transaction, like the Diesel harness.
+priv fn sqlite_revert_entry_on(
+    mut db: bsqlite.Database, index: u64)
+    needs { std.sys.Fs } fails { StoreError } {
+    let registry = sqlite_migrations()
+    let bodies = sqlite_migration_down_statements()
+    sqlite_migration_txn(
+        mut db, registry[index].0.clone(),
+        registry[index].1.clone(), bodies[index].clone(),
+        true)?
+}
+
+// Every applied version must be known before a multi-step
+// revert starts, so an unknown ledger row cannot leave a
+// half-reverted file behind.
+priv fn sqlite_validate_applied(applied: Vec<str>)
+    fails { StoreError } {
+    for version in applied {
+        if sqlite_registry_index(version.clone()).is_none() {
+            fail sqlite_unknown_version(version)
+        }
+    }
+}
+
+priv fn sqlite_is_applied(
+    applied: Vec<str>, version: str) -> bool {
+    for seen in applied {
+        if seen == version {
+            return true
+        }
+    }
+    false
+}
+
+// Revert the newest applied migration; None when the
+// ledger is empty, so repeating the call is a no-op.
+priv fn sqlite_revert_last_on(
+    mut db: bsqlite.Database) -> Option<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    let applied = sqlite_applied_on(mut db)?
+    if applied.is_empty() {
+        return Option.None
+    }
+    let version = applied[0].clone()
+    match sqlite_registry_index(version.clone()) {
+        Option.Some(index) => {
+            sqlite_revert_entry_on(mut db, index)?
+            Option.Some(version)
+        },
+        Option.None =>
+            fail sqlite_unknown_version(version),
+    }
+}
+
+// Revert one version. A known version that is not applied
+// is a no-op returning false; an unknown version fails.
+priv fn sqlite_revert_migration_on(
+    mut db: bsqlite.Database, version: str) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let index = match sqlite_registry_index(version.clone()) {
+        Option.Some(index) => index,
+        Option.None =>
+            fail sqlite_unknown_version(version.clone()),
+    }
+    let applied = sqlite_applied_on(mut db)?
+    if !sqlite_is_applied(applied, version) {
+        return false
+    }
+    sqlite_revert_entry_on(mut db, index)?
+    true
+}
+
+// Revert every applied migration newer than the target
+// version, newest first; an empty target reverts all.
+// Each migration is its own transaction: a failure stops
+// the walk with that migration rolled back and the ones
+// already reverted staying reverted. Returns how many
+// reverted, so repeating the call returns 0.
+priv fn sqlite_revert_down_to_on(
+    mut db: bsqlite.Database, target: str) -> u64
+    needs { std.sys.Fs } fails { StoreError } {
+    let target_index: Option<u64> = if target.is_empty() {
+        Option.None
+    } else {
+        match sqlite_registry_index(target.clone()) {
+            Option.Some(index) => Option.Some(index),
+            Option.None =>
+                fail sqlite_unknown_version(target.clone()),
+        }
+    }
+    let applied = sqlite_applied_on(mut db)?
+    sqlite_validate_applied(applied.clone())?
+    let registry = sqlite_migrations()
+    let count: u64 = 0
+    let i = registry.len()
+    while i > 0 {
+        i = i - 1
+        let newer = match target_index {
+            Option.Some(index) => i > index,
+            Option.None => true,
+        }
+        if newer && sqlite_is_applied(
+            applied.clone(), registry[i].0.clone()) {
+            sqlite_revert_entry_on(mut db, i)?
+            count = count + 1
+        }
+    }
+    count
+}
+
+// Revert the newest applied migration, if any.
+pub fn sqlite_revert_last_migration(
+    config: SqliteConfig) -> Option<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_revert_last_on(mut db)?
+}
+
+// Revert one applied migration version; false when the
+// known version is not applied.
+pub fn sqlite_revert_migration(
+    config: SqliteConfig, version: str) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_revert_migration_on(mut db, version)?
+}
+
+// Revert down to a target version (empty reverts all);
+// returns how many migrations reverted.
+pub fn sqlite_revert_down_to(
+    config: SqliteConfig, target: str) -> u64
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open_raw(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_revert_down_to_on(mut db, target)?
 }

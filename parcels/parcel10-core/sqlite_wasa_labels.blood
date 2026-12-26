@@ -1,0 +1,325 @@
+namespace parcel10_core
+
+// Wasa active roots and chat label entries in SQLite
+// (slice 10z), at row level over the migrated schema.
+// Root state transitions, history JSON merge, secret
+// hydration, label view building and app-state commit
+// coupling stay out, declared in the log.
+
+priv fn sqlite_opt_text_param(
+    value: Option<str>) -> bsqlite.OwnedVal {
+    match value {
+        Option.Some(text) =>
+            bsqlite.OwnedVal.text(text.clone()),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn sqlite_opt_int_param(
+    value: Option<i64>) -> bsqlite.OwnedVal {
+    match value {
+        Option.Some(number) => bsqlite.OwnedVal.Int(number),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn sqlite_opt_bool_param(
+    value: Option<bool>) -> bsqlite.OwnedVal {
+    match value {
+        Option.Some(true) => bsqlite.OwnedVal.Int(1),
+        Option.Some(false) => bsqlite.OwnedVal.Int(0),
+        Option.None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn sqlite_opt_bool_cell(
+    value: Option<view bsqlite.OwnedVal>) -> Option<bool> {
+    match sqlite_int_cell(value) {
+        Option.Some(number) => Option.Some(number != 0),
+        Option.None => Option.None,
+    }
+}
+
+// --- wasa_active_roots ---
+
+// One wasa_active_roots row, oracle columns. The history
+// is the stored JSON text verbatim at this level.
+pub struct SqliteWasaRootRow {
+    pub bot_jid: str,
+    pub root_id: Option<str>,
+    pub sender_jid: Option<str>,
+    pub epoch: Option<i64>,
+    pub live_ts: Option<i64>,
+    pub root_history: str,
+}
+
+// Upsert the row, oracle conflict rule: every column
+// replaces. The table foreign-keys to the device row, so
+// the caller ensures that row first, like lid mappings.
+pub fn sqlite_put_wasa_root(
+    config: SqliteConfig, row: SqliteWasaRootRow)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT INTO wasa_active_roots (device_id, bot_jid, root_id, sender_jid, epoch, live_ts, root_history) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, bot_jid) DO UPDATE SET root_id = excluded.root_id, sender_jid = excluded.sender_jid, epoch = excluded.epoch, live_ts = excluded.live_ts, root_history = excluded.root_history",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(row.bot_jid.clone()),
+         sqlite_opt_text_param(row.root_id.clone()),
+         sqlite_opt_text_param(row.sender_jid.clone()),
+         sqlite_opt_int_param(row.epoch),
+         sqlite_opt_int_param(row.live_ts),
+         bsqlite.OwnedVal.text(row.root_history.clone())])?
+}
+
+// Load one row. A partial active-root pair (exactly one
+// of root_id and sender_jid set) is the oracle decode
+// error, surfaced here instead of a half-valid row.
+pub fn sqlite_get_wasa_root(
+    config: SqliteConfig, bot_jid: str)
+    -> Option<SqliteWasaRootRow>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT root_id, sender_jid, epoch, live_ts, root_history FROM wasa_active_roots WHERE device_id = ? AND bot_jid = ?",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(bot_jid.clone())])?
+    if rows.rows.is_empty() {
+        return Option.None
+    }
+    let root_id = sqlite_opt_text_cell(rows.cell(0, 0))
+    let sender_jid = sqlite_opt_text_cell(rows.cell(0, 1))
+    if root_id.is_some() != sender_jid.is_some() {
+        fail StoreError.Serialization(
+            "inconsistent partial active root columns in wasa_active_roots")
+    }
+    Option.Some(SqliteWasaRootRow {
+        bot_jid: bot_jid.clone(),
+        root_id: root_id,
+        sender_jid: sender_jid,
+        epoch: sqlite_int_cell(rows.cell(0, 2)),
+        live_ts: sqlite_int_cell(rows.cell(0, 3)),
+        root_history: sqlite_text_cell(rows.cell(0, 4)),
+    })
+}
+
+pub fn sqlite_delete_wasa_root(
+    config: SqliteConfig, bot_jid: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "DELETE FROM wasa_active_roots WHERE device_id = ? AND bot_jid = ?",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(bot_jid.clone())])?
+}
+
+// --- chat_label_entries ---
+
+// The lazy entries table, oracle DDL verbatim collapsed:
+// it is not a migration, the store creates it on first
+// label write. A definition row has chat_jid '' and a
+// name; a membership row has a chat and no name.
+pub const SQLITE_CHAT_LABEL_ENTRIES_DDL: str =
+    "CREATE TABLE IF NOT EXISTS chat_label_entries ( device_id INTEGER NOT NULL, label_id TEXT NOT NULL, chat_jid TEXT NOT NULL, name TEXT, color INTEGER, predefined_id INTEGER, order_index INTEGER, is_active BOOLEAN, list_type INTEGER, is_immutable BOOLEAN, mute_end_time_ms BIGINT, action_timestamp_ms BIGINT, PRIMARY KEY (device_id, label_id, chat_jid), CHECK ((chat_jid = '') = (name IS NOT NULL)) ) WITHOUT ROWID;"
+
+pub fn sqlite_ensure_chat_label_entries(
+    config: SqliteConfig)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config, SQLITE_CHAT_LABEL_ENTRIES_DDL.clone(),
+        [])?
+}
+
+pub fn sqlite_chat_label_entries_exist(
+    config: SqliteConfig) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config,
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'chat_label_entries')",
+        [])?
+    if rows.rows.is_empty() {
+        false
+    } else {
+        (sqlite_int_cell(rows.cell(0, 0)) ?? 0) != 0
+    }
+}
+
+// One chat_label_entries row, oracle columns.
+pub struct SqliteChatLabelEntry {
+    pub label_id: str,
+    pub chat_jid: str,
+    pub name: Option<str>,
+    pub color: Option<i64>,
+    pub predefined_id: Option<i64>,
+    pub order_index: Option<i64>,
+    pub is_active: Option<bool>,
+    pub list_type: Option<i64>,
+    pub is_immutable: Option<bool>,
+    pub mute_end_time_ms: Option<i64>,
+    pub action_timestamp_ms: Option<i64>,
+}
+
+// Upsert a label definition (chat_jid ''), oracle
+// conflict rule: every field replaces except order_index,
+// which keeps the stored value when the new one is null.
+pub fn sqlite_put_chat_label(
+    config: SqliteConfig, entry: SqliteChatLabelEntry)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_ensure_chat_label_entries(config.clone())?
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT INTO chat_label_entries (device_id, label_id, chat_jid, name, color, predefined_id, order_index, is_active, list_type, is_immutable, mute_end_time_ms, action_timestamp_ms) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, label_id, chat_jid) DO UPDATE SET name = excluded.name, color = excluded.color, predefined_id = excluded.predefined_id, order_index = COALESCE(excluded.order_index, chat_label_entries.order_index), is_active = excluded.is_active, list_type = excluded.list_type, is_immutable = excluded.is_immutable, mute_end_time_ms = excluded.mute_end_time_ms, action_timestamp_ms = excluded.action_timestamp_ms",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(entry.label_id.clone()),
+         sqlite_opt_text_param(entry.name.clone()),
+         sqlite_opt_int_param(entry.color),
+         sqlite_opt_int_param(entry.predefined_id),
+         sqlite_opt_int_param(entry.order_index),
+         sqlite_opt_bool_param(entry.is_active),
+         sqlite_opt_int_param(entry.list_type),
+         sqlite_opt_bool_param(entry.is_immutable),
+         sqlite_opt_int_param(entry.mute_end_time_ms),
+         sqlite_opt_int_param(
+             entry.action_timestamp_ms)])?
+}
+
+// Upsert a membership row; only the action timestamp
+// moves on conflict, oracle shape.
+pub fn sqlite_put_chat_label_membership(
+    config: SqliteConfig, label_id: str, chat_jid: str,
+    action_timestamp_ms: Option<i64>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_ensure_chat_label_entries(config.clone())?
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "INSERT INTO chat_label_entries (device_id, label_id, chat_jid, action_timestamp_ms) VALUES (?, ?, ?, ?) ON CONFLICT (device_id, label_id, chat_jid) DO UPDATE SET action_timestamp_ms = excluded.action_timestamp_ms",
+        [bsqlite.OwnedVal.Int(config.device_id),
+         bsqlite.OwnedVal.text(label_id.clone()),
+         bsqlite.OwnedVal.text(chat_jid.clone()),
+         sqlite_opt_int_param(action_timestamp_ms)])?
+}
+
+// Delete a label and every membership under it.
+pub fn sqlite_delete_chat_label(
+    config: SqliteConfig, label_id: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    if sqlite_chat_label_entries_exist(config.clone())? {
+        let _ = sqlite_exec_count(
+            config.clone(),
+            "DELETE FROM chat_label_entries WHERE device_id = ? AND label_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id),
+             bsqlite.OwnedVal.text(label_id.clone())])?
+    }
+}
+
+pub fn sqlite_remove_chat_label_membership(
+    config: SqliteConfig, label_id: str, chat_jid: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    if sqlite_chat_label_entries_exist(config.clone())? {
+        let _ = sqlite_exec_count(
+            config.clone(),
+            "DELETE FROM chat_label_entries WHERE device_id = ? AND label_id = ? AND chat_jid = ?",
+            [bsqlite.OwnedVal.Int(config.device_id),
+             bsqlite.OwnedVal.text(label_id.clone()),
+             bsqlite.OwnedVal.text(chat_jid.clone())])?
+    }
+}
+
+// Clear every entry for the device, oracle shape: the
+// delete only runs when the table exists, and the return
+// says whether it did.
+pub fn sqlite_clear_chat_labels(
+    config: SqliteConfig) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let exists =
+        sqlite_chat_label_entries_exist(config.clone())?
+    if exists {
+        let _ = sqlite_exec_count(
+            config.clone(),
+            "DELETE FROM chat_label_entries WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    }
+    exists
+}
+
+// Every entry for the device, label then chat order; an
+// absent table reads as empty, like the oracle probe.
+pub fn sqlite_chat_label_entries(
+    config: SqliteConfig) -> Vec<SqliteChatLabelEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    if !sqlite_chat_label_entries_exist(config.clone())? {
+        return []
+    }
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT label_id, chat_jid, name, color, predefined_id, order_index, is_active, list_type, is_immutable, mute_end_time_ms, action_timestamp_ms FROM chat_label_entries WHERE device_id = ? ORDER BY label_id, chat_jid",
+        [bsqlite.OwnedVal.Int(config.device_id)])?
+    let out: Vec<SqliteChatLabelEntry> = []
+    for i in 0..rows.rows.len() {
+        out.push(SqliteChatLabelEntry {
+            label_id: sqlite_text_cell(rows.cell(i, 0)),
+            chat_jid: sqlite_text_cell(rows.cell(i, 1)),
+            name: sqlite_opt_text_cell(rows.cell(i, 2)),
+            color: sqlite_int_cell(rows.cell(i, 3)),
+            predefined_id: sqlite_int_cell(rows.cell(i, 4)),
+            order_index: sqlite_int_cell(rows.cell(i, 5)),
+            is_active: sqlite_opt_bool_cell(
+                rows.cell(i, 6)),
+            list_type: sqlite_int_cell(rows.cell(i, 7)),
+            is_immutable: sqlite_opt_bool_cell(
+                rows.cell(i, 8)),
+            mute_end_time_ms: sqlite_int_cell(
+                rows.cell(i, 9)),
+            action_timestamp_ms: sqlite_int_cell(
+                rows.cell(i, 10)),
+        })
+    }
+    out.clone()
+}
+
+// --- label projection columns ---
+
+// The label_version and label_flags columns the chat
+// labels migration added to app_state_versions, read for
+// one collection name. Absent row reads as absent.
+pub fn sqlite_get_label_projection(
+    config: SqliteConfig, name: str)
+    -> Option<(Option<i64>, Option<i64>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_query(
+        config.clone(),
+        "SELECT label_version, label_flags FROM app_state_versions WHERE name = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(name.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some((
+            sqlite_int_cell(rows.cell(0, 0)),
+            sqlite_int_cell(rows.cell(0, 1))))
+    }
+}
+
+// Stamp the projection columns on an existing version
+// row, oracle update shape.
+pub fn sqlite_set_label_projection(
+    config: SqliteConfig, name: str,
+    label_version: Option<i64>, label_flags: Option<i64>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_exec_count(
+        config.clone(),
+        "UPDATE app_state_versions SET label_version = ?, label_flags = ? WHERE name = ? AND device_id = ?",
+        [sqlite_opt_int_param(label_version),
+         sqlite_opt_int_param(label_flags),
+         bsqlite.OwnedVal.text(name.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+// Drop the projection: entries cleared and both columns
+// nulled, the oracle delete-projection shape.
+pub fn sqlite_delete_label_projection(
+    config: SqliteConfig, name: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = sqlite_clear_chat_labels(config.clone())?
+    sqlite_set_label_projection(
+        config, name, Option.None, Option.None)?
+}

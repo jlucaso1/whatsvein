@@ -1,0 +1,302 @@
+namespace parcel10_core
+
+priv fn p10z_raw(path: str, sql: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(sql.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+test "sqlite down bodies align with registry" {
+    let registry = sqlite_migrations()
+    let bodies = sqlite_migration_down_statements()
+    assert bodies.len() == registry.len()
+    assert bodies.len() == 42
+    let total: u64 = 0
+    for body in bodies {
+        assert !body.is_empty()
+        total = total + body.len()
+    }
+    assert total == 160
+}
+
+test "sqlite revert last down-to and reapply" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_revert_last_migration(
+            config.clone())?.is_none()
+        assert sqlite_run_pending_migrations(
+            config.clone())? == 42
+        let last = sqlite_revert_last_migration(
+            config.clone())?
+        assert last == Option.Some("20261220000000")
+        assert sqlite_applied_migrations(config.clone())?
+            .len() == 41
+        assert !sqlite_revert_migration(
+            config.clone(), "20261220000000")?
+        let unknown = try {
+            let _ = sqlite_revert_migration(
+                config.clone(), "20990101000000")?
+            false
+        } catch {
+            e => StoreError.code(e) == "Migration"
+        }
+        assert unknown
+        assert sqlite_revert_down_to(
+            config.clone(), "20261205000000")? == 4
+        assert sqlite_revert_down_to(
+            config.clone(), "20261205000000")? == 0
+        assert sqlite_applied_migrations(config.clone())?
+            .len() == 37
+        assert sqlite_run_pending_migrations(
+            config.clone())? == 5
+        assert sqlite_applied_migrations(config)?.len()
+            == 42
+    }
+}
+
+test "sqlite revert all and rebuild" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_run_pending_migrations(
+            config.clone())? == 42
+        assert sqlite_revert_down_to(config.clone(), "")?
+            == 42
+        assert sqlite_applied_migrations(config.clone())?
+            .is_empty()
+        assert sqlite_revert_last_migration(
+            config.clone())?.is_none()
+        assert sqlite_revert_down_to(config.clone(), "")?
+            == 0
+        assert sqlite_run_pending_migrations(config)? == 42
+    }
+}
+
+test "sqlite revert failure rolls back that migration" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_ensure_device_row(config.clone())?
+        p10z_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = X'00'")?
+        let refused = try {
+            let _ = sqlite_revert_down_to(
+                config.clone(), "20260929000000")?
+            false
+        } catch {
+            e => StoreError.code(e) == "Migration"
+        }
+        assert refused
+        let applied = sqlite_applied_migrations(
+            config.clone())?
+        assert applied[0] == "20261105000000"
+        p10z_raw(path.clone(),
+            "UPDATE device SET mobile_session_binding = NULL")?
+        assert sqlite_revert_down_to(
+            config.clone(), "20260929000000")? == 1
+        assert sqlite_applied_migrations(config)?[0]
+            == "20260929000000"
+    }
+}
+
+test "sqlite revert unknown applied fails before walk" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_run_pending_migrations(
+            config.clone())? == 42
+        p10z_raw(path.clone(),
+            "INSERT INTO __diesel_schema_migrations (version) VALUES ('20990101000000')")?
+        let refused = try {
+            let _ = sqlite_revert_down_to(
+                config.clone(), "")?
+            false
+        } catch {
+            e => StoreError.code(e) == "Migration"
+        }
+        assert refused
+        assert sqlite_applied_migrations(config.clone())?
+            .len() == 43
+        p10z_raw(path.clone(),
+            "DELETE FROM __diesel_schema_migrations WHERE version = '20990101000000'")?
+        assert sqlite_revert_last_migration(config)?
+            == Option.Some("20261220000000")
+    }
+}
+
+test "sqlite wasa root row roundtrip" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_ensure_device_row(config.clone())?
+        assert sqlite_get_wasa_root(
+            config.clone(), "1@bot")?.is_none()
+        sqlite_put_wasa_root(config.clone(),
+            SqliteWasaRootRow {
+                bot_jid: "1@bot",
+                root_id: Option.Some("root-1"),
+                sender_jid: Option.Some(
+                    "2@s.whatsapp.net"),
+                epoch: Option.Some(3),
+                live_ts: Option.Some(100),
+                root_history: "{\"known\":{},\"retired\":[]}",
+            })?
+        let row = sqlite_get_wasa_root(
+            config.clone(), "1@bot")?
+        assert row.is_some()
+        match row {
+            Option.Some(found) => {
+                assert found.root_id
+                    == Option.Some("root-1")
+                assert found.epoch == Option.Some(3)
+                assert found.live_ts == Option.Some(100)
+            },
+            Option.None => assert false,
+        }
+        sqlite_put_wasa_root(config.clone(),
+            SqliteWasaRootRow {
+                bot_jid: "1@bot",
+                root_id: Option.None,
+                sender_jid: Option.None,
+                epoch: Option.None,
+                live_ts: Option.None,
+                root_history: "{\"known\":{},\"retired\":[]}",
+            })?
+        match sqlite_get_wasa_root(config.clone(), "1@bot")? {
+            Option.Some(found) =>
+                assert found.root_id.is_none(),
+            Option.None => assert false,
+        }
+        p10z_raw(path.clone(),
+            "UPDATE wasa_active_roots SET root_id = 'x'")?
+        let partial = try {
+            let _ = sqlite_get_wasa_root(
+                config.clone(), "1@bot")?
+            false
+        } catch {
+            e => StoreError.code(e) == "Serialization"
+        }
+        assert partial
+        sqlite_delete_wasa_root(config.clone(), "1@bot")?
+        assert sqlite_get_wasa_root(config, "1@bot")?
+            .is_none()
+    }
+}
+
+test "sqlite chat label entries and projection" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10z")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert !sqlite_chat_label_entries_exist(
+            config.clone())?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert !sqlite_clear_chat_labels(config.clone())?
+        sqlite_put_chat_label(config.clone(),
+            SqliteChatLabelEntry {
+                label_id: "10",
+                chat_jid: "",
+                name: Option.Some("Customers"),
+                color: Option.Some(2),
+                predefined_id: Option.None,
+                order_index: Option.Some(7),
+                is_active: Option.Some(true),
+                list_type: Option.Some(5),
+                is_immutable: Option.Some(false),
+                mute_end_time_ms: Option.None,
+                action_timestamp_ms: Option.Some(1000),
+            })?
+        sqlite_put_chat_label_membership(
+            config.clone(), "10", "2@s.whatsapp.net",
+            Option.Some(1001))?
+        let entries = sqlite_chat_label_entries(
+            config.clone())?
+        assert entries.len() == 2
+        assert entries[0].name == Option.Some("Customers")
+        assert entries[0].order_index == Option.Some(7)
+        assert entries[0].is_active == Option.Some(true)
+        assert entries[1].chat_jid == "2@s.whatsapp.net"
+        assert entries[1].name.is_none()
+        sqlite_put_chat_label(config.clone(),
+            SqliteChatLabelEntry {
+                label_id: "10",
+                chat_jid: "",
+                name: Option.Some("Clients"),
+                color: Option.None,
+                predefined_id: Option.None,
+                order_index: Option.None,
+                is_active: Option.None,
+                list_type: Option.Some(5),
+                is_immutable: Option.None,
+                mute_end_time_ms: Option.None,
+                action_timestamp_ms: Option.Some(1002),
+            })?
+        let updated = sqlite_chat_label_entries(
+            config.clone())?
+        assert updated[0].name == Option.Some("Clients")
+        assert updated[0].order_index == Option.Some(7)
+        assert updated[0].color.is_none()
+        sqlite_set_app_state_version(
+            config.clone(), "regular", [1, 2, 3])?
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.None, Option.None))
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(12), Option.Some(1))?
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some(
+                (Option.Some(12), Option.Some(1)))
+        sqlite_remove_chat_label_membership(
+            config.clone(), "10", "2@s.whatsapp.net")?
+        assert sqlite_chat_label_entries(config.clone())?
+            .len() == 1
+        sqlite_delete_label_projection(
+            config.clone(), "regular")?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.None, Option.None))
+        sqlite_put_chat_label(config.clone(),
+            SqliteChatLabelEntry {
+                label_id: "11",
+                chat_jid: "",
+                name: Option.Some("Later"),
+                color: Option.None,
+                predefined_id: Option.None,
+                order_index: Option.None,
+                is_active: Option.None,
+                list_type: Option.None,
+                is_immutable: Option.None,
+                mute_end_time_ms: Option.None,
+                action_timestamp_ms: Option.None,
+            })?
+        sqlite_delete_chat_label(config.clone(), "11")?
+        assert sqlite_chat_label_entries(config)?.is_empty()
+    }
+}
+
