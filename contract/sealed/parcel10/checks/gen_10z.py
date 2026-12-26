@@ -28,8 +28,8 @@ def raw(sql: str) -> list[str]:
         "    {",
         "        let db = bsqlite.Database.open_rw("
         "path.clone())?",
+        "        defer bsqlite.Database.close(move db)",
         f"        let _ = db.exec({q(sql)})?",
-        "        bsqlite.Database.close(move db)",
         "    }",
     ]
 

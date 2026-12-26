@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z sealed checks
 
-4582 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4639 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4584,3 +4584,60 @@
 - P10-4580 10y.live 7: live streaming interim head
 - P10-4581 10y.live 8: live streaming method gate
 - P10-4582 invariant.10y.supports_streaming None: pooled streaming support invariant
+- P10-4583 10z.down_bodies 0: down migration statement count
+- P10-4584 10z.down_bodies 1: down migration statement count
+- P10-4585 10z.down_bodies 2: down migration statement count
+- P10-4586 10z.down_bodies 3: down migration statement count
+- P10-4587 10z.down_bodies 4: down migration statement count
+- P10-4588 10z.down_bodies 5: down migration statement count
+- P10-4589 10z.down_bodies 6: down migration statement count
+- P10-4590 10z.down_bodies 7: down migration statement count
+- P10-4591 10z.down_bodies 8: down migration statement count
+- P10-4592 10z.down_bodies 9: down migration statement count
+- P10-4593 10z.down_bodies 10: down migration statement count
+- P10-4594 10z.down_bodies 11: down migration statement count
+- P10-4595 10z.down_bodies 12: down migration statement count
+- P10-4596 10z.down_bodies 13: down migration statement count
+- P10-4597 10z.down_bodies 14: down migration statement count
+- P10-4598 10z.down_bodies 15: down migration statement count
+- P10-4599 10z.down_bodies 16: down migration statement count
+- P10-4600 10z.down_bodies 17: down migration statement count
+- P10-4601 10z.down_bodies 18: down migration statement count
+- P10-4602 10z.down_bodies 19: down migration statement count
+- P10-4603 10z.down_bodies 20: down migration statement count
+- P10-4604 10z.down_bodies 21: down migration statement count
+- P10-4605 10z.down_bodies 22: down migration statement count
+- P10-4606 10z.down_bodies 23: down migration statement count
+- P10-4607 10z.down_bodies 24: down migration statement count
+- P10-4608 10z.down_bodies 25: down migration statement count
+- P10-4609 10z.down_bodies 26: down migration statement count
+- P10-4610 10z.down_bodies 27: down migration statement count
+- P10-4611 10z.down_bodies 28: down migration statement count
+- P10-4612 10z.down_bodies 29: down migration statement count
+- P10-4613 10z.down_bodies 30: down migration statement count
+- P10-4614 10z.down_bodies 31: down migration statement count
+- P10-4615 10z.down_bodies 32: down migration statement count
+- P10-4616 10z.down_bodies 33: down migration statement count
+- P10-4617 10z.down_bodies 34: down migration statement count
+- P10-4618 10z.down_bodies 35: down migration statement count
+- P10-4619 10z.down_bodies 36: down migration statement count
+- P10-4620 10z.down_bodies 37: down migration statement count
+- P10-4621 10z.down_bodies 38: down migration statement count
+- P10-4622 10z.down_bodies 39: down migration statement count
+- P10-4623 10z.down_bodies 40: down migration statement count
+- P10-4624 10z.down_bodies 41: down migration statement count
+- P10-4625 10z.down_statement 0: down migration statement verbatim
+- P10-4626 10z.down_statement 1: down migration statement verbatim
+- P10-4627 10z.down_statement 2: down migration statement verbatim
+- P10-4628 10z.down_statement 3: down migration statement verbatim
+- P10-4629 10z.down_exec 0: down execution translation
+- P10-4630 10z.down_exec 1: down execution translation
+- P10-4631 10z.down_exec 2: down execution translation
+- P10-4632 10z.label_ddl None: chat label entries ddl
+- P10-4633 10z.live 0: revert last down-to and reapply
+- P10-4634 10z.live 1: revert all and rebuild
+- P10-4635 10z.live 2: revert failure rolls back
+- P10-4636 10z.live 3: unknown applied fails before walk
+- P10-4637 10z.live 4: wasa root row roundtrip
+- P10-4638 10z.live 5: chat label entries and projection
+- P10-4639 invariant.10z.down_align_registry None: down bodies align registry invariant

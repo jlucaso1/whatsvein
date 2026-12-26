@@ -3866,3 +3866,16 @@ reads, wasa root state transitions and hydration,
 chat label views and commit coupling, keepalive ping
 scheduling and stanza handler bodies. This slice does
 not close parcel 10.
+
+Parcel 10 slice 10z sealed at 57 appended checks
+(P10-4583..P10-4639; parcel 10 total 4639). Down bodies
+verbatim, revert last/one/down-to with ledger deletes,
+failure rollback at the mobile-binding guard, unknown
+applied version refused before the walk, wasa root rows
+and chat label entries with the projection columns.
+Engine limit recorded: pkg/bsqlite rejects CREATE TEMP
+TABLE and CREATE TABLE ... AS SELECT, so those two down
+shapes translate at execution inside the same
+transaction while the sealed bodies stay verbatim.
+Device row, pending CAS, wasa transitions and label
+views stay out.
