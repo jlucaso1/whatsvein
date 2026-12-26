@@ -1,0 +1,103 @@
+namespace parcel10_core
+
+priv fn lid_entry(
+    lid: str, phone: str, created: i64, source: str,
+    updated: i64) -> LidPnMappingEntry {
+    LidPnMappingEntry {
+        lid: lid.clone(), phone_number: phone.clone(),
+        created_at: created, updated_at: updated,
+        learning_source: source.clone(),
+    }
+}
+
+test "sqlite lid mapping put get all" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10v")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_ensure_device_row(config.clone())?
+        sqlite_put_lid_mappings(config.clone(), [])?
+        assert sqlite_get_lid_mapping(
+            config.clone(), "111@lid")?.is_none()
+        sqlite_put_lid_mappings(config.clone(), [
+            lid_entry("111@lid", "222", 10, "usync", 20),
+            lid_entry("333@lid", "222", 11, "history", 30),
+        ])?
+        match sqlite_get_lid_mapping(
+            config.clone(), "111@lid")? {
+            Option.Some(value) => {
+                assert value.phone_number == "222"
+                assert value.created_at == 10
+                assert value.learning_source == "usync"
+                assert value.updated_at == 20
+            },
+            Option.None => assert false,
+        }
+        // Shared phone resolves to the newest update.
+        match sqlite_get_pn_mapping(config.clone(), "222")? {
+            Option.Some(value) =>
+                assert value.lid == "333@lid",
+            Option.None => assert false,
+        }
+        // Conflict preserves created_at.
+        sqlite_put_lid_mapping(config.clone(),
+            lid_entry("111@lid", "999", 77, "pairing", 40))?
+        match sqlite_get_lid_mapping(
+            config.clone(), "111@lid")? {
+            Option.Some(value) => {
+                assert value.phone_number == "999"
+                assert value.created_at == 10
+                assert value.learning_source == "pairing"
+                assert value.updated_at == 40
+            },
+            Option.None => assert false,
+        }
+        let all = sqlite_get_all_lid_mappings(config)?
+        assert all.len() == 2
+        assert all[0].lid == "111@lid"
+        assert all[1].lid == "333@lid"
+    }
+}
+
+test "sqlite base key save has delete expired" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10v")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert !sqlite_has_same_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [1])?
+        sqlite_save_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [1],
+            100)?
+        assert sqlite_has_same_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [1])?
+        assert !sqlite_has_same_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [2])?
+        // Conflict replaces the key, created_at preserved,
+        // so expiry still counts from 100.
+        sqlite_save_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [2],
+            500)?
+        assert sqlite_has_same_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [2])?
+        sqlite_save_base_key(
+            config.clone(), "a@s.whatsapp.net", "m2", [3],
+            200)?
+        assert sqlite_delete_expired_base_keys(
+            config.clone(), 100)? == 0
+        assert sqlite_delete_expired_base_keys(
+            config.clone(), 101)? == 1
+        assert !sqlite_has_same_base_key(
+            config.clone(), "a@s.whatsapp.net", "m1", [2])?
+        sqlite_delete_base_key(
+            config.clone(), "a@s.whatsapp.net", "m2")?
+        assert !sqlite_has_same_base_key(
+            config, "a@s.whatsapp.net", "m2", [3])?
+        assert sqlite_base_key_cutoff_sql(4294967296 + 5)
+            == 5
+        assert sqlite_base_key_cutoff_sql(2147483648)
+            == -2147483648
+    }
+}

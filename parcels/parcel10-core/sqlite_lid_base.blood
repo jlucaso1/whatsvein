@@ -1,0 +1,245 @@
+namespace parcel10_core
+
+// Lid mappings and base keys in SQLite (slice 10v): the
+// lid_pn_mapping and base_keys store surfaces over the
+// migrated tables, oracle shapes. The base-key created_at
+// wall-clock stamp is an explicit input.
+
+// The device row every foreign-key table hangs off:
+// insert the fresh empty row for this device id, a
+// conflict is a no-op. Full device save/load stays out.
+pub fn sqlite_ensure_device_row(config: SqliteConfig)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "INSERT INTO device (id, lid, pn, registration_id, noise_key, identity_key, signed_pre_key, signed_pre_key_id, signed_pre_key_signature, adv_secret_key) VALUES (?, '', '', 0, X'', X'', X'', 0, X'', X'') ON CONFLICT(id) DO NOTHING",
+        [[bsqlite.OwnedVal.Int(config.device_id)]])?
+}
+
+priv fn sqlite_text_cell(
+    value: Option<view bsqlite.OwnedVal>) -> str {
+    match value {
+        Option.Some(cell) => match cell.clone() {
+            bsqlite.OwnedVal.Text(bytes) =>
+                std.text.from_utf8_slice(bytes) ?? "",
+            _ => "",
+        },
+        Option.None => "",
+    }
+}
+
+priv fn sqlite_i64_cell(
+    value: Option<view bsqlite.OwnedVal>) -> i64 {
+    match value {
+        Option.Some(cell) => cell.as_i64() ?? 0,
+        Option.None => 0,
+    }
+}
+
+priv const SQLITE_LID_SELECT: str =
+    "SELECT lid, phone_number, created_at, learning_source, updated_at FROM lid_pn_mapping"
+
+priv fn sqlite_lid_entry(
+    rows: view bsqlite.RowSet, index: u64)
+    -> LidPnMappingEntry {
+    LidPnMappingEntry {
+        lid: sqlite_text_cell(rows.cell(index, 0)),
+        phone_number: sqlite_text_cell(rows.cell(index, 1)),
+        created_at: sqlite_i64_cell(rows.cell(index, 2)),
+        learning_source: sqlite_text_cell(
+            rows.cell(index, 3)),
+        updated_at: sqlite_i64_cell(rows.cell(index, 4)),
+    }
+}
+
+priv fn sqlite_lid_query(
+    config: SqliteConfig, sql: str,
+    params: Vec<bsqlite.OwnedVal>)
+    -> Option<LidPnMappingEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(sql.clone(), params.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(sqlite_lid_entry(rows, 0))
+    }
+}
+
+pub fn sqlite_get_lid_mapping(
+    config: SqliteConfig, lid: str)
+    -> Option<LidPnMappingEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_lid_query(
+        config.clone(),
+        "${SQLITE_LID_SELECT} WHERE lid = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(lid.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+// Newest updated_at wins when several lids share a phone.
+pub fn sqlite_get_pn_mapping(
+    config: SqliteConfig, phone: str)
+    -> Option<LidPnMappingEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_lid_query(
+        config.clone(),
+        "${SQLITE_LID_SELECT} WHERE phone_number = ? AND device_id = ? ORDER BY updated_at DESC",
+        [bsqlite.OwnedVal.text(phone.clone()),
+         bsqlite.OwnedVal.Int(config.device_id)])?
+}
+
+pub fn sqlite_get_all_lid_mappings(
+    config: SqliteConfig) -> Vec<LidPnMappingEntry>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "${SQLITE_LID_SELECT} WHERE device_id = ? ORDER BY lid",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<LidPnMappingEntry> = []
+    for i in 0..rows.rows.len() {
+        out.push(sqlite_lid_entry(rows, i))
+    }
+    out.clone()
+}
+
+// Batch upsert in one transaction; an empty batch never
+// touches the file. On conflict phone, learning source
+// and updated_at replace, created_at is preserved.
+pub fn sqlite_put_lid_mappings(
+    config: SqliteConfig, entries: Vec<LidPnMappingEntry>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if entries.is_empty() {
+        return
+    }
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for entry in entries {
+        rows.push([
+            bsqlite.OwnedVal.text(entry.lid.clone()),
+            bsqlite.OwnedVal.text(
+                entry.phone_number.clone()),
+            bsqlite.OwnedVal.Int(entry.created_at),
+            bsqlite.OwnedVal.text(
+                entry.learning_source.clone()),
+            bsqlite.OwnedVal.Int(entry.updated_at),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_rows(
+        config,
+        "INSERT INTO lid_pn_mapping (lid, phone_number, created_at, learning_source, updated_at, device_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(lid, device_id) DO UPDATE SET phone_number = excluded.phone_number, learning_source = excluded.learning_source, updated_at = excluded.updated_at",
+        rows)?
+}
+
+pub fn sqlite_put_lid_mapping(
+    config: SqliteConfig, entry: LidPnMappingEntry)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_put_lid_mappings(config, [entry.clone()])?
+}
+
+// Save a base key; on conflict only the key replaces and
+// the original created_at stands.
+pub fn sqlite_save_base_key(
+    config: SqliteConfig, address: str, message_id: str,
+    base_key: Vec<u8>, now: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "INSERT INTO base_keys (address, message_id, base_key, device_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(address, message_id, device_id) DO UPDATE SET base_key = excluded.base_key",
+        [[bsqlite.OwnedVal.text(address.clone()),
+          bsqlite.OwnedVal.text(message_id.clone()),
+          bsqlite.OwnedVal.blob(base_key.clone()),
+          bsqlite.OwnedVal.Int(config.device_id),
+          bsqlite.OwnedVal.Int(now)]])?
+}
+
+pub fn sqlite_has_same_base_key(
+    config: SqliteConfig, address: str, message_id: str,
+    current: Vec<u8>) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT base_key FROM base_keys WHERE address = ? AND message_id = ? AND device_id = ?",
+            [bsqlite.OwnedVal.text(address.clone()),
+             bsqlite.OwnedVal.text(message_id.clone()),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    if rows.rows.is_empty() {
+        false
+    } else {
+        match sqlite_blob_cell(rows.cell(0, 0)) {
+            Option.Some(bytes) => bytes == current,
+            Option.None => false,
+        }
+    }
+}
+
+pub fn sqlite_delete_base_key(
+    config: SqliteConfig, address: str, message_id: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_rows(
+        config.clone(),
+        "DELETE FROM base_keys WHERE address = ? AND message_id = ? AND device_id = ?",
+        [[bsqlite.OwnedVal.text(address.clone()),
+          bsqlite.OwnedVal.text(message_id.clone()),
+          bsqlite.OwnedVal.Int(config.device_id)]])?
+}
+
+// The oracle casts the cutoff to i32 before comparing
+// against the integer created_at column; mirror the wrap.
+pub fn sqlite_base_key_cutoff_sql(cutoff: i64) -> i64 {
+    let wrapped = cutoff % 4294967296
+    if wrapped > 2147483647 {
+        wrapped - 4294967296
+    } else if wrapped < -2147483648 {
+        wrapped + 4294967296
+    } else {
+        wrapped
+    }
+}
+
+pub fn sqlite_delete_expired_base_keys(
+    config: SqliteConfig, cutoff: i64) -> u32
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let params = [
+        bsqlite.OwnedVal.Int(
+            sqlite_base_key_cutoff_sql(cutoff)),
+        bsqlite.OwnedVal.Int(config.device_id),
+    ]
+    let counted = try {
+        db.query_params(
+            "SELECT COUNT(*) FROM base_keys WHERE created_at < ? AND device_id = ?",
+            params.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let deleted: i64 = if counted.rows.is_empty() {
+        0
+    } else {
+        sqlite_i64_cell(counted.cell(0, 0))
+    }
+    try {
+        let _ = db.exec_params(
+            "DELETE FROM base_keys WHERE created_at < ? AND device_id = ?",
+            params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    deleted.to_u32()
+}
