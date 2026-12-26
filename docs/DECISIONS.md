@@ -4764,3 +4764,64 @@ claim/end/take, apply commit with label ops, stale-first
 discard, refusal messages and winner/retired gates. Live
 sockets, the peer recovery message, key-share encryption
 and directory preparation in the commit stay out.
+## 2026-12-26 Parcel 10 slice 10af declared: device row provisioning and serialization in SQLite
+
+Slice 10af appends to parcel 10 after the 10ae seal (4822
+checks, P10-001..P10-4822), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the device row surface
+earlier SQLite slices declared out, on the migrated
+`device` table:
+
+- Fresh-row layout (`FreshDeviceRow::from_device`):
+  pn/lid blank, account, edge routing, props hash, nct
+  salt, cert chain, expiration and status privacy null,
+  login counter zero, lid-migrated and read-receipts
+  false; registration, key pairs (private then public,
+  64 bytes), signed pre-key, adv secret, push name, app
+  version, pre-key watermarks, server-has-prekeys and
+  rotation carried. The fresh device is an explicit
+  input, like earlier slices: entropy and key generation
+  stay host-side.
+- Provision exactly one id (insert-only; an existing row
+  is a database error, never a reset), create a sibling
+  (AUTOINCREMENT allocation, insert and id read in one
+  immediate transaction, removed ids not reissued),
+  existence without provisioning, and list summaries
+  ordered by id with linked from a parseable pn and lid
+  absent when empty or unparseable.
+- Save as the oracle upsert over every device column and
+  load back: pn/lid empty or unparseable read as absent,
+  key-pair and signature/adv lengths validate with the
+  oracle wording, an undecodable account is a
+  serialization error, the guarded mobile binding
+  projection refuses a non-BLOB or over-1 MiB binding in
+  SQL and invalid binding JSON on decode, and corrupt
+  status privacy, cert chain and client expiration
+  degrade to absent instead of blocking the load.
+  Device props and client profile reset to the sealed
+  defaults, nct-salt-seen reads false, and an
+  out-of-u32 tertiary reads zero, all oracle shape.
+- Serialization codecs at the row boundary: cert chain
+  as the oracle wire protobuf (proto3 defaults omitted,
+  absent verified flag reads false), client expiration
+  as the oracle JSON object, account and status privacy
+  as their stored proto bytes with mode admission for
+  status privacy.
+- Reset and remove in one immediate transaction each:
+  missing id is DeviceNotFound, every account-scoped
+  table purges (the oracle list, plus chat label entries
+  and group retirement intents when those tables exist),
+  reset recreates the fresh row under the same id,
+  remove leaves the id unreissued.
+
+Declared divergences, honestly: the sealed Blood Device
+carries the mobile binding as opaque text, so binding
+field validation against keys and identity stays with
+the mobile slices; this slice proves the bounded
+projection, JSON-object admission and byte round-trip.
+Key-pair decode checks length only, not curve-point
+validity. Leases, retry and commit-barrier machinery,
+wasa transitions, chat label views and handler bodies
+stay out. This slice does not close parcel 10.
