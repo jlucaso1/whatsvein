@@ -108,7 +108,7 @@ def live(case: int) -> list[str]:
             "sqlite_clear_group_retirement_intent("
             "cfg, \"g@g.us\", token)?",
         ]
-    elif case == 1:
+    elif case == 2:
         lines += [
             f"    let record = {P}.DeviceListRecord {{",
             "        user: \"222@s.whatsapp.net\",",
@@ -165,7 +165,7 @@ def live(case: int) -> list[str]:
             f"    assert {P}.sqlite_get_devices("
             "cfg, \"222@s.whatsapp.net\")?.is_none()",
         ]
-    elif case == 1:
+    elif case == 3:
         lines += [
             f"    {P}.sqlite_store_sent_message("
             "cfg.clone(), \"c\", \"m1\", [1], 100)?",
@@ -296,6 +296,6 @@ def gen_10w(fx, check):
             f"{P}.device_info_new(0, Option.None), "
             f"{P}.device_info_new(3, Option.Some(9))"
             ".with_hosting(true)]) == "
-            f"\"{fx['devices_json']}\"",
+            '"' + fx['devices_json'].replace('"', '\\"') + '"',
         ]
     raise AssertionError(kind)
