@@ -4302,3 +4302,12 @@ label views and app-state commit coupling, message,
 notification, call and ib handler bodies, leases and
 retry/commit-barrier machinery itself. This slice does
 not close parcel 10.
+
+Parcel 10 slice 10ab sealed at 17 appended checks
+(P10-4712..P10-4728; parcel 10 total 4728). Bounded and
+group bounded pending reads, replace-if/delete-if CAS
+with the already-replaced shortcut, insert-batch-if-
+missing with partial commit on conflict, and
+delete-batch-if declined/mixed/applied, all live against
+real SQLite. Device row, wasa transitions, label views
+and handler bodies stay out.

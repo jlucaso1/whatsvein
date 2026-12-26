@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab sealed checks
 
-4711 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4728 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4713,3 +4713,20 @@
 - P10-4709 10aa.scenario 15: typed dispatch through sink
 - P10-4710 invariant.10aa.router None: router table invariant
 - P10-4711 invariant.10aa.interval_range None: interval range invariant
+- P10-4712 10ab.sql 0: pending bounded query shape
+- P10-4713 10ab.sql 1: pending bounded query shape
+- P10-4714 10ab.sql 2: pending bounded query shape
+- P10-4715 10ab.live 0: bounded read limits blob gate device scope
+- P10-4716 10ab.live 1: group bounded alias discovery and ambiguity
+- P10-4717 10ab.live 2: replace and delete if cas sequence
+- P10-4718 10ab.live 3: oversized current row errors not conflicts
+- P10-4719 10ab.live 4: insert batch if missing gates and partial commit
+- P10-4720 10ab.live 5: delete batch if declined mixed applied
+- P10-4721 10ab.live 6: bounded empty blob at zero limit
+- P10-4722 10ab.live 7: group bounded oversized payload errors
+- P10-4723 10ab.live 8: replace updates insertion time for expiry
+- P10-4724 10ab.live 9: insert batch duplicate rows in one batch
+- P10-4725 10ab.live 10: delete batch duplicate and missing rows
+- P10-4726 10ab.live 11: group sender scan cap boundary
+- P10-4727 10ab.live 12: bounded integer payload is not a blob
+- P10-4728 invariant.10ab.supports_batch None: insert batch support follows commit barrier
