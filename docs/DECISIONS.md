@@ -3606,3 +3606,9 @@ shipped engine; max error 3676 LSB on the low-rate
 stream) and live-call proof. This slice does not close
 parcel 11.
 
+Parcel 11 slice 11au sealed at 14 appended checks
+(P11-4028..P11-4041; parcel 11 total 4041). Low-rate
+mean PCM error 53.5 to 32.9 s16 LSB and level 1.017 to
+1.002 from the shipped-measured pitch-sharpening
+coefficient; switch mean 36.5 to 27.6 LSB; 120 ms
+unchanged. Sample-exact PCM and live proof stay out.
