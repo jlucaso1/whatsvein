@@ -1,0 +1,798 @@
+namespace parcel11_voip
+
+// Live SCTP client (slice 11ay): the wire, association and
+// stream models from slices 11d/11i driven over a connected
+// UDP socket against an independent SCTP stack. Four-way
+// handshake with state cookie, DATA/SACK both ways with gap
+// blocks and duplicate reporting, ordered delivery across
+// reordering, fragmentation and reassembly, RTO
+// retransmission of INIT, COOKIE-ECHO and DATA, heartbeat,
+// graceful shutdown from either side, ABORT on a wrong
+// verification tag, and FORWARD-TSN under partial
+// reliability. Every inbound packet is CRC-32c checked
+// before it is trusted; tags and initial TSNs derive from
+// an explicit seed so sealed checks stay deterministic.
+
+pub const SCTP_LIVE_PORT: u64 = 5000
+pub const SCTP_LIVE_RTO_MS: u64 = 400
+pub const SCTP_LIVE_MAX_RETRANSMITS: u64 = 6
+pub const SCTP_LIVE_FRAGMENT: u64 = 1000
+pub const SCTP_LIVE_STREAMS: u64 = 16
+pub const SCTP_LIVE_A_RWND: u64 = 1048576
+pub const SCTP_PARAM_COOKIE: u64 = 7
+pub const SCTP_PARAM_SUPPORTED_EXTENSIONS: u64 = 32776
+
+pub struct SctpLiveMessage {
+    pub stream_id: u64, pub ppi: u64, pub unordered: bool,
+    pub payload: Vec<u8>,
+}
+
+pub struct SctpLiveOptions {
+    pub heartbeat: bool, pub shutdown: bool, pub bad_cookie: bool,
+    pub forward_skip_first: bool,
+}
+
+pub fn sctp_live_options() -> SctpLiveOptions {
+    SctpLiveOptions {
+        heartbeat: true, shutdown: true, bad_cookie: false,
+        forward_skip_first: false,
+    }
+}
+
+pub struct SctpLiveOutcome {
+    pub state: str, pub error: str, pub established: bool,
+    pub local_tag: u64, pub peer_tag: u64, pub local_initial_tsn: u64,
+    pub peer_initial_tsn: u64, pub outbound_streams: u64,
+    pub inbound_streams: u64, pub cookie_len: u64,
+    pub sent_messages: u64, pub received: Vec<SctpLiveMessage>,
+    pub sack_cumulative: u64, pub peer_cumulative: u64,
+    pub heartbeat_ok: bool, pub shutdown_by: str, pub datagrams: u64,
+    pub retransmits: u64, pub rejected_checksum: u64,
+    pub duplicates_seen: u64, pub gap_sacks_sent: u64,
+    pub aborted_by_peer: bool, pub abort_sent: bool,
+}
+
+pub fn sctp_live_tag(seed: u64) -> u64 {
+    268435456 + seed * 4099
+}
+pub fn sctp_live_initial_tsn(seed: u64) -> u64 {
+    1000 + seed * 131
+}
+
+pub fn sctp_live_heartbeat_info(seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = [72, 66]
+    for i in 0..6 {
+        out.push(((seed >> (8 * i)) & 255).to_u8())
+    }
+    out
+}
+
+priv struct SctpLiveState {
+    pub state: str, pub error: str, pub established: bool,
+    pub local_tag: u64, pub peer_tag: u64, pub local_initial_tsn: u64,
+    pub peer_initial_tsn: u64, pub outbound_streams: u64,
+    pub inbound_streams: u64, pub cookie: Vec<u8>,
+    pub sent_messages: u64, pub received: Vec<SctpLiveMessage>,
+    pub sack_cumulative: u64, pub peer_cumulative: u64,
+    pub heartbeat_ok: bool, pub heartbeat_info: Vec<u8>,
+    pub shutdown_by: str, pub datagrams: u64, pub retransmits: u64,
+    pub rejected_checksum: u64, pub duplicates_seen: u64,
+    pub gap_sacks_sent: u64, pub aborted_by_peer: bool,
+    pub abort_sent: bool, pub init_acked: bool, pub cookie_acked: bool,
+    pub shutdown_acked: bool, pub shutdown_completed: bool,
+    pub peer_shutdown: bool, pub next_tsn: u64, pub next_seq: Vec<u64>,
+    pub expected_seq: Vec<u64>, pub peer_received: Vec<u64>,
+    pub dup_pending: Vec<u64>,
+    pub unacked: Vec<(u64, Vec<u8>)>,
+    pub reassembly: Vec<u8>, pub reassembly_active: bool,
+    pub reasm_stream: u64, pub reasm_ppi: u64,
+    pub reasm_unordered: bool, pub reasm_seq: u64,
+    pub held: Vec<SctpLiveMessage>, pub held_seq: Vec<u64>,
+    pub last_shutdown_ack: Vec<u8>, pub want_received: u64,
+    pub want_sack: u64,
+}
+
+priv fn sctp_live_state(seed: u64) -> SctpLiveState {
+    let seqs: Vec<u64> = []
+    for _i in 0..SCTP_LIVE_STREAMS {
+        seqs.push(0)
+    }
+    SctpLiveState {
+        state: "Closed", error: "", established: false,
+        local_tag: sctp_live_tag(seed), peer_tag: 0,
+        local_initial_tsn: sctp_live_initial_tsn(seed),
+        peer_initial_tsn: 0, outbound_streams: 0, inbound_streams: 0,
+        cookie: [], sent_messages: 0, received: [],
+        sack_cumulative: sctp_live_initial_tsn(seed) - 1,
+        peer_cumulative: 0, heartbeat_ok: false,
+        heartbeat_info: sctp_live_heartbeat_info(seed),
+        shutdown_by: "", datagrams: 0, retransmits: 0,
+        rejected_checksum: 0, duplicates_seen: 0, gap_sacks_sent: 0,
+        aborted_by_peer: false, abort_sent: false, init_acked: false,
+        cookie_acked: false, shutdown_acked: false,
+        shutdown_completed: false, peer_shutdown: false,
+        next_tsn: sctp_live_initial_tsn(seed), next_seq: seqs.clone(),
+        expected_seq: seqs, peer_received: [], dup_pending: [],
+        unacked: [], reassembly: [], reassembly_active: false,
+        reasm_stream: 0, reasm_ppi: 0, reasm_unordered: false,
+        reasm_seq: 0, held: [], held_seq: [], last_shutdown_ack: [],
+        want_received: 0, want_sack: 0,
+    }
+}
+
+priv fn sctp_live_outcome(
+    state: SctpLiveState) -> SctpLiveOutcome {
+    SctpLiveOutcome {
+        state: state.state.clone(), error: state.error.clone(),
+        established: state.established, local_tag: state.local_tag,
+        peer_tag: state.peer_tag,
+        local_initial_tsn: state.local_initial_tsn,
+        peer_initial_tsn: state.peer_initial_tsn,
+        outbound_streams: state.outbound_streams,
+        inbound_streams: state.inbound_streams,
+        cookie_len: state.cookie.len(),
+        sent_messages: state.sent_messages,
+        received: state.received.clone(),
+        sack_cumulative: state.sack_cumulative,
+        peer_cumulative: state.peer_cumulative,
+        heartbeat_ok: state.heartbeat_ok,
+        shutdown_by: state.shutdown_by.clone(),
+        datagrams: state.datagrams, retransmits: state.retransmits,
+        rejected_checksum: state.rejected_checksum,
+        duplicates_seen: state.duplicates_seen,
+        gap_sacks_sent: state.gap_sacks_sent,
+        aborted_by_peer: state.aborted_by_peer,
+        abort_sent: state.abort_sent,
+    }
+}
+
+priv fn sctp_live_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn sctp_live_packet(
+    state: SctpLiveState, vtag: u64,
+    chunks: Vec<SctpChunk>) -> Vec<u8> {
+    sctp_packet_encode(SctpPacket {
+        source_port: SCTP_LIVE_PORT, destination_port: SCTP_LIVE_PORT,
+        verification_tag: vtag, chunks: chunks.clone(),
+    })
+}
+
+priv fn sctp_live_send(
+    fd: std.os.Fd, state: SctpLiveState,
+    packet: Vec<u8>) -> SctpLiveState
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    udp_send(fd, packet)?
+    let out = state.clone()
+    out.datagrams += 1
+    out
+}
+
+priv fn sctp_live_try_recv(fd: std.os.Fd)
+    -> Option<Vec<u8>>
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = try {
+        Option.Some(udp_recv(fd, RELAY_DATAGRAM_BUF)?)
+    } catch {
+        e => match e.kind {
+            std.sys.IoKind.WouldBlock => Option.None,
+            _ => fail e,
+        },
+    }
+    got
+}
+
+priv fn sctp_live_min(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+// Deliver one complete message: unordered at once, ordered
+// in stream-sequence order, holding later sequences.
+priv fn sctp_live_deliver(
+    state: SctpLiveState, message: SctpLiveMessage,
+    seq: u64) -> SctpLiveState {
+    let out = state.clone()
+    let stream = message.stream_id
+    if stream >= SCTP_LIVE_STREAMS {
+        return out
+    }
+    if message.unordered {
+        out.received.push(message.clone())
+        if seq == out.expected_seq[stream] {
+            out.expected_seq[stream] =
+                (seq + 1) & 65535
+            return sctp_live_drain_held(out)
+        }
+        return out
+    }
+    if seq == out.expected_seq[stream] {
+        out.received.push(message.clone())
+        out.expected_seq[stream] = (seq + 1) & 65535
+        return sctp_live_drain_held(out)
+    }
+    out.held.push(message.clone())
+    out.held_seq.push(seq)
+    out
+}
+
+priv fn sctp_live_drain_held(
+    state: SctpLiveState) -> SctpLiveState {
+    let out = state.clone()
+    let progress = true
+    while progress {
+        progress = false
+        for i in 0..out.held.len() {
+            let held = out.held[i].clone()
+            if held.stream_id < SCTP_LIVE_STREAMS
+                && out.held_seq[i]
+                    == out.expected_seq[held.stream_id] {
+                let kept: Vec<SctpLiveMessage> = []
+                let kept_seq: Vec<u64> = []
+                for j in 0..out.held.len() {
+                    if j != i {
+                        kept.push(out.held[j].clone())
+                        kept_seq.push(out.held_seq[j])
+                    }
+                }
+                out.held = kept
+                out.held_seq = kept_seq
+                out.received.push(held.clone())
+                out.expected_seq[held.stream_id] =
+                    (out.expected_seq[held.stream_id] + 1)
+                        & 65535
+                progress = true
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn sctp_live_gap_blocks(
+    state: SctpLiveState) -> Vec<(u64, u64)> {
+    let blocks: Vec<(u64, u64)> = []
+    let sorted = state.peer_received.clone()
+    sorted.sort()
+    let start = 0u64
+    let prev = 0u64
+    for tsn in sorted {
+        if tsn <= state.peer_cumulative {
+            continue
+        }
+        if start == 0 {
+            start = tsn
+            prev = tsn
+        } else if tsn == prev + 1 {
+            prev = tsn
+        } else {
+            blocks.push((
+                start - state.peer_cumulative,
+                prev - state.peer_cumulative))
+            start = tsn
+            prev = tsn
+        }
+    }
+    if start != 0 {
+        blocks.push((
+            start - state.peer_cumulative,
+            prev - state.peer_cumulative))
+    }
+    blocks
+}
+
+priv fn sctp_live_send_sack(
+    fd: std.os.Fd, state: SctpLiveState)
+    -> SctpLiveState
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let gaps = sctp_live_gap_blocks(state.clone())
+    let out = state.clone()
+    if !gaps.is_empty() {
+        out.gap_sacks_sent += 1
+    }
+    let packet = sctp_live_packet(
+        out.clone(), out.peer_tag, [sctp_sack_chunk(
+            SctpSack {
+                cumulative_tsn: out.peer_cumulative,
+                a_rwnd: SCTP_LIVE_A_RWND,
+                gap_blocks: gaps,
+                duplicate_tsns: out.dup_pending.clone(),
+            })])
+    out.dup_pending = []
+    sctp_live_send(fd, out, packet)?
+}
+
+priv fn sctp_live_on_data(
+    state: SctpLiveState, chunk: SctpChunk)
+    -> (SctpLiveState, bool) {
+    let out = state.clone()
+    let data = match sctp_data_parse(chunk) {
+        Option.Some(parsed) => parsed,
+        Option.None => return (out, false),
+    }
+    if data.tsn <= out.peer_cumulative
+        || out.peer_received.contains(data.tsn) {
+        out.duplicates_seen += 1
+        out.dup_pending.push(data.tsn)
+        return (out, true)
+    }
+    out.peer_received.push(data.tsn)
+    while out.peer_received.contains(
+        out.peer_cumulative + 1) {
+        out.peer_cumulative += 1
+    }
+    if data.beginning {
+        out.reassembly = []
+        out.reassembly_active = true
+        out.reasm_stream = data.stream_id
+        out.reasm_ppi = data.ppi
+        out.reasm_unordered = data.unordered
+        out.reasm_seq = data.stream_seq
+    }
+    if !out.reassembly_active {
+        return (out, true)
+    }
+    for i in 0..data.payload.len() {
+        out.reassembly.push(data.payload[i])
+    }
+    if data.ending {
+        let message = SctpLiveMessage {
+            stream_id: out.reasm_stream,
+            ppi: out.reasm_ppi,
+            unordered: out.reasm_unordered,
+            payload: out.reassembly.clone(),
+        }
+        let seq = out.reasm_seq
+        out.reassembly = []
+        out.reassembly_active = false
+        return (sctp_live_deliver(out, message, seq), true)
+    }
+    (out, true)
+}
+
+// Process one inbound datagram; replies (SACK,
+// HEARTBEAT-ACK, SHUTDOWN-ACK, ABORT) are sent here so
+// every phase shares the same wire rules.
+priv fn sctp_live_process(
+    fd: std.os.Fd, state: SctpLiveState,
+    raw: Vec<u8>) -> SctpLiveState
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = state.clone()
+    if !sctp_packet_checksum_valid(raw.clone()) {
+        out.rejected_checksum += 1
+        return out
+    }
+    let packet = match sctp_packet_parse(raw) {
+        Option.Some(parsed) => parsed,
+        Option.None => {
+            out.rejected_checksum += 1
+            return out
+        },
+    }
+    if packet.source_port != SCTP_LIVE_PORT
+        || packet.destination_port != SCTP_LIVE_PORT {
+        out.rejected_checksum += 1
+        return out
+    }
+    let first = packet.chunks[0].chunk_type
+    if packet.verification_tag != out.local_tag
+        && first != SCTP_CHUNK_ABORT {
+        // RFC 4960 8.5: answer a wrong-tag packet with an
+        // ABORT carrying the T bit and the reflected tag.
+        let abort = sctp_live_packet(
+            out.clone(), packet.verification_tag,
+            [sctp_abort_chunk(true, [SctpErrorCause {
+                code: 13, info: [],
+            }])])
+        out = sctp_live_send(fd, out, abort)?
+        out.abort_sent = true
+        out.state = "Closed"
+        out.error = "wrong_vtag"
+        return out
+    }
+    let need_sack = false
+    for chunk in packet.chunks {
+        if chunk.chunk_type == SCTP_CHUNK_INIT_ACK {
+            if !out.init_acked {
+                match sctp_init_parse(chunk.clone()) {
+                    Option.Some(init) => {
+                        match sctp_init_cookie(init.clone()) {
+                            Option.Some(cookie) => {
+                                out.peer_tag =
+                                    init.initiate_tag
+                                out.peer_initial_tsn =
+                                    init.initial_tsn
+                                out.peer_cumulative =
+                                    init.initial_tsn - 1
+                                out.outbound_streams =
+                                    sctp_live_min(
+                                        SCTP_LIVE_STREAMS,
+                                        init.inbound_streams)
+                                out.inbound_streams =
+                                    sctp_live_min(
+                                        SCTP_LIVE_STREAMS,
+                                        init.outbound_streams)
+                                out.cookie = cookie.clone()
+                                out.init_acked = true
+                                out.state = "CookieWait"
+                            },
+                            Option.None => {
+                                out.error = "no_cookie"
+                            },
+                        }
+                    },
+                    Option.None => {
+                        out.error = "bad_init_ack"
+                    },
+                }
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_COOKIE_ACK {
+            out.cookie_acked = true
+            out.established = true
+            out.state = "Established"
+        } else if chunk.chunk_type == SCTP_CHUNK_DATA {
+            let handled = sctp_live_on_data(
+                out.clone(), chunk.clone())
+            out = handled.0
+            if handled.1 {
+                need_sack = true
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_SACK {
+            match sctp_sack_parse(chunk.clone()) {
+                Option.Some(sack) => {
+                    if sack.cumulative_tsn
+                        > out.sack_cumulative {
+                        out.sack_cumulative =
+                            sack.cumulative_tsn
+                    }
+                    let kept: Vec<(u64, Vec<u8>)> = []
+                    for entry in out.unacked {
+                        if entry.0
+                            > sack.cumulative_tsn {
+                            kept.push(entry.clone())
+                        }
+                    }
+                    out.unacked = kept
+                },
+                Option.None => {},
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_HEARTBEAT {
+            match sctp_heartbeat_info(chunk.clone()) {
+                Option.Some(info) => {
+                    let ack = sctp_live_packet(
+                        out.clone(), out.peer_tag,
+                        [sctp_heartbeat_chunk(info, true)])
+                    out = sctp_live_send(fd, out, ack)?
+                },
+                Option.None => {},
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_HEARTBEAT_ACK {
+            match sctp_heartbeat_info(chunk.clone()) {
+                Option.Some(info) => {
+                    if info == out.heartbeat_info {
+                        out.heartbeat_ok = true
+                    }
+                },
+                Option.None => {},
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_SHUTDOWN {
+            out.peer_shutdown = true
+            out.shutdown_by = "server"
+            out.state = "ShutdownAckSent"
+            let ack = sctp_live_packet(
+                out.clone(), out.peer_tag, [SctpChunk {
+                    chunk_type: SCTP_CHUNK_SHUTDOWN_ACK,
+                    flags: 0, value: [],
+                }])
+            out.last_shutdown_ack = ack.clone()
+            out = sctp_live_send(fd, out, ack)?
+        } else if chunk.chunk_type == SCTP_CHUNK_SHUTDOWN_ACK {
+            out.shutdown_acked = true
+        } else if chunk.chunk_type == SCTP_CHUNK_SHUTDOWN_COMPLETE {
+            out.shutdown_completed = true
+            out.state = "Closed"
+        } else if chunk.chunk_type == SCTP_CHUNK_ABORT {
+            out.aborted_by_peer = true
+            out.state = "Closed"
+            if out.error == "" {
+                out.error = "aborted"
+            }
+        } else if chunk.chunk_type == SCTP_CHUNK_FORWARD_TSN {
+            match sctp_forward_tsn_parse(chunk.clone()) {
+                Option.Some(forward) => {
+                    if forward.new_cumulative_tsn
+                        > out.peer_cumulative {
+                        out.peer_cumulative =
+                            forward.new_cumulative_tsn
+                    }
+                    for stream in forward.streams {
+                        if stream.0 < SCTP_LIVE_STREAMS
+                            && stream.1
+                                == out.expected_seq[stream.0] {
+                            out.expected_seq[stream.0] =
+                                (stream.1 + 1) & 65535
+                        }
+                    }
+                    out = sctp_live_drain_held(out)
+                    need_sack = true
+                },
+                Option.None => {},
+            }
+        }
+    }
+    if need_sack && out.state != "Closed" {
+        out = sctp_live_send_sack(fd, out)?
+    }
+    out
+}
+
+priv fn sctp_live_target_met(
+    state: SctpLiveState, target: str) -> bool {
+    if state.state == "Closed" || state.error != "" {
+        return true
+    }
+    if target == "init_ack" { state.init_acked }
+    else if target == "cookie_ack" { state.cookie_acked }
+    else if target == "data" {
+        state.received.len() >= state.want_received
+            && state.sack_cumulative >= state.want_sack
+    } else if target == "heartbeat" { state.heartbeat_ok }
+    else if target == "shutdown_ack" {
+        state.shutdown_acked
+    } else if target == "shutdown_complete" {
+        state.shutdown_completed
+    } else if target == "abort" { state.aborted_by_peer }
+    else { false }
+}
+
+// Pump inbound packets until the target is met, the
+// deadline passes, or the association closes; the named
+// packets are resent on RTO (DATA: the unacked set).
+priv fn sctp_live_pump(
+    fd: std.os.Fd, state: SctpLiveState, target: str,
+    retransmit: Vec<Vec<u8>>, deadline_ms: u64)
+    -> SctpLiveState
+    needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let out = state.clone()
+    let started = sctp_live_now_ms()
+    let last_send = started
+    let rounds = 0u64
+    while !sctp_live_target_met(out.clone(), target) {
+        let now = sctp_live_now_ms()
+        if now - started >= deadline_ms {
+            if target != "none" && out.error == "" {
+                out.error = "timeout_${target}"
+            }
+            break
+        }
+        let pending: Vec<Vec<u8>> = []
+        if target == "data" {
+            for entry in out.unacked {
+                pending.push(entry.1.clone())
+            }
+        } else {
+            pending = retransmit.clone()
+        }
+        if !pending.is_empty()
+            && now - last_send >= SCTP_LIVE_RTO_MS
+            && rounds < SCTP_LIVE_MAX_RETRANSMITS {
+            for packet in pending {
+                out = sctp_live_send(fd, out, packet)?
+            }
+            out.retransmits += 1
+            rounds += 1
+            last_send = now
+        }
+        match sctp_live_try_recv(fd)? {
+            Option.Some(raw) => {
+                out = sctp_live_process(fd, out, raw)?
+            },
+            Option.None => {
+                std.sys.Clock.sleep(std.time.millis(5))
+            },
+        }
+    }
+    out
+}
+
+priv fn sctp_live_send_message(
+    fd: std.os.Fd, state: SctpLiveState,
+    message: SctpLiveMessage) -> SctpLiveState
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = state.clone()
+    let seq = out.next_seq[message.stream_id]
+    out.next_seq[message.stream_id] = (seq + 1) & 65535
+    let fragments = sctp_fragment_message(
+        message.payload.clone(), SCTP_LIVE_FRAGMENT)
+    for fragment in fragments {
+        let tsn = out.next_tsn
+        out.next_tsn += 1
+        let packet = sctp_live_packet(
+            out.clone(), out.peer_tag, [sctp_data_chunk(
+                SctpData {
+                    tsn,
+                    stream_id: message.stream_id,
+                    stream_seq: seq,
+                    ppi: message.ppi,
+                    unordered: message.unordered,
+                    beginning: fragment.beginning,
+                    ending: fragment.ending,
+                    payload: fragment.payload.clone(),
+                })])
+        out.unacked.push((tsn, packet.clone()))
+        out = sctp_live_send(fd, out, packet)?
+    }
+    out.sent_messages += 1
+    out
+}
+
+// One live association: handshake, the named messages
+// echoed by the peer, optional heartbeat and shutdown.
+// forward_skip_first abandons the first message under
+// partial reliability, skipped with FORWARD-TSN.
+pub fn sctp_live_session(
+    server_addr: str, messages: Vec<SctpLiveMessage>,
+    options: SctpLiveOptions, seed: u64)
+    -> SctpLiveOutcome
+    needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed } {
+    let (fd, _port) = udp_bind("127.0.0.1:0")?
+    let outcome = try {
+        udp_connect(fd, server_addr.clone())?
+        std.sys.Net.set_nonblocking(fd, true)?
+        sctp_live_run(fd, messages, options, seed)?
+    } catch {
+        e => {
+            udp_close(move fd)
+            fail e
+        },
+    }
+    udp_close(move fd)
+    outcome
+}
+
+priv fn sctp_live_run(
+    fd: std.os.Fd, messages: Vec<SctpLiveMessage>,
+    options: SctpLiveOptions, seed: u64)
+    -> SctpLiveOutcome
+    needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let out = sctp_live_state(seed)
+    let init = sctp_live_packet(out.clone(), 0, [
+        sctp_init_chunk(SctpInit {
+            initiate_tag: out.local_tag,
+            a_rwnd: SCTP_LIVE_A_RWND,
+            outbound_streams: SCTP_LIVE_STREAMS,
+            inbound_streams: SCTP_LIVE_STREAMS,
+            initial_tsn: out.local_initial_tsn,
+            params: [SctpParam {
+                param_type:
+                    SCTP_PARAM_SUPPORTED_EXTENSIONS,
+                value: [192, 130],
+            }],
+        }, false)])
+    out.state = "CookieWait"
+    out = sctp_live_send(fd, out, init.clone())?
+    out = sctp_live_pump(
+        fd, out, "init_ack", [init], 6000)?
+    if out.error != "" || !out.init_acked {
+        return sctp_live_outcome(out)
+    }
+    // COOKIE-ECHO with the cookie verbatim (or tampered,
+    // when the check asks the peer to refuse it).
+    let cookie = out.cookie.clone()
+    if options.bad_cookie && !cookie.is_empty() {
+        cookie[0] = cookie[0] ^ 255
+    }
+    let echo = sctp_live_packet(
+        out.clone(), out.peer_tag, [SctpChunk {
+            chunk_type: SCTP_CHUNK_COOKIE_ECHO,
+            flags: 0, value: cookie,
+        }])
+    out.state = "CookieEchoed"
+    out = sctp_live_send(fd, out, echo.clone())?
+    out = sctp_live_pump(
+        fd, out, "cookie_ack", [echo], 6000)?
+    if out.error != "" || !out.cookie_acked {
+        return sctp_live_outcome(out)
+    }
+    if !messages.is_empty() {
+        out = sctp_live_data_phase(
+            fd, out, messages, options)?
+    }
+    if out.error != "" {
+        return sctp_live_outcome(out)
+    }
+    // Drain: duplicate echoes and a peer-initiated shutdown
+    // land here even when the data target already met.
+    out = sctp_live_pump(fd, out, "none", [], 250)?
+    if out.peer_shutdown {
+        out = sctp_live_pump(
+            fd, out, "shutdown_complete",
+            [out.last_shutdown_ack.clone()], 4000)?
+        return sctp_live_outcome(out)
+    }
+    if options.heartbeat {
+        let beat = sctp_live_packet(
+            out.clone(), out.peer_tag,
+            [sctp_heartbeat_chunk(
+                out.heartbeat_info.clone(), false)])
+        out = sctp_live_send(fd, out, beat.clone())?
+        out = sctp_live_pump(
+            fd, out, "heartbeat", [beat], 4000)?
+        if out.error != "" {
+            return sctp_live_outcome(out)
+        }
+    }
+    if options.shutdown {
+        out.shutdown_by = "client"
+        out.state = "ShutdownSent"
+        let value: Vec<u8> = []
+        for i in 0..4 {
+            value.push(
+                ((out.peer_cumulative >> (8 * (3 - i)))
+                    & 255).to_u8())
+        }
+        let shutdown = sctp_live_packet(
+            out.clone(), out.peer_tag, [SctpChunk {
+                chunk_type: SCTP_CHUNK_SHUTDOWN,
+                flags: 0, value,
+            }])
+        out = sctp_live_send(fd, out, shutdown.clone())?
+        out = sctp_live_pump(
+            fd, out, "shutdown_ack", [shutdown], 4000)?
+        if out.shutdown_acked {
+            let complete = sctp_live_packet(
+                out.clone(), out.peer_tag, [SctpChunk {
+                    chunk_type:
+                        SCTP_CHUNK_SHUTDOWN_COMPLETE,
+                    flags: 0, value: [],
+                }])
+            out = sctp_live_send(fd, out, complete)?
+            out.shutdown_completed = true
+            out.state = "Closed"
+        }
+    }
+    sctp_live_outcome(out)
+}
+
+priv fn sctp_live_data_phase(
+    fd: std.os.Fd, state: SctpLiveState,
+    messages: Vec<SctpLiveMessage>,
+    options: SctpLiveOptions) -> SctpLiveState
+    needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let out = state.clone()
+    if options.forward_skip_first && messages.len() > 1 {
+        let first = messages[0].clone()
+        let first_seq = out.next_seq[first.stream_id]
+        out = sctp_live_send_message(fd, out, first.clone())?
+        let skipped_tsn = out.next_tsn - 1
+        // The peer drops it for good: wait out one RTO in
+        // silence, then skip it with FORWARD-TSN.
+        out = sctp_live_pump(fd, out, "none", [], 550)?
+        out.unacked = []
+        let forward = sctp_live_packet(
+            out.clone(), out.peer_tag,
+            [sctp_forward_tsn_chunk(SctpForwardTsn {
+                new_cumulative_tsn: skipped_tsn,
+                streams: [(first.stream_id, first_seq)],
+            })])
+        out = sctp_live_send(fd, out, forward)?
+        for i in 1..messages.len() {
+            out = sctp_live_send_message(
+                fd, out, messages[i].clone())?
+        }
+        out.want_received = messages.len() - 1
+        out.want_sack = out.next_tsn - 1
+        return sctp_live_pump(fd, out, "data", [], 8000)?
+    }
+    for message in messages {
+        out = sctp_live_send_message(
+            fd, out, message.clone())?
+    }
+    out.want_received = messages.len()
+    out.want_sack = out.next_tsn - 1
+    sctp_live_pump(fd, out, "data", [], 8000)?
+}

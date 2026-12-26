@@ -1,0 +1,67 @@
+namespace parcel11_voip
+
+// Slice 11ay candidate tests: live SCTP driver constants,
+// deterministic tags and the pure delivery/SACK helpers.
+// The live association itself runs in the sealed runner
+// against the independent SCTP stack oracle.
+
+test "sctp live constants" {
+    assert SCTP_LIVE_PORT == 5000
+    assert SCTP_LIVE_RTO_MS == 400
+    assert SCTP_LIVE_MAX_RETRANSMITS == 6
+    assert SCTP_LIVE_FRAGMENT == 1000
+    assert SCTP_LIVE_STREAMS == 16
+    assert SCTP_PARAM_COOKIE == 7
+    assert SCTP_PARAM_SUPPORTED_EXTENSIONS == 32776
+}
+
+test "sctp live tags and heartbeat info" {
+    assert sctp_live_tag(11) != 0
+    assert sctp_live_tag(11) == sctp_live_tag(11)
+    assert sctp_live_tag(11) != sctp_live_tag(12)
+    assert sctp_live_initial_tsn(11) == 2441
+    let info = sctp_live_heartbeat_info(11)
+    assert info.len() == 8
+    assert info == sctp_live_heartbeat_info(11)
+    assert info != sctp_live_heartbeat_info(12)
+}
+
+test "sctp live options defaults" {
+    let options = sctp_live_options()
+    assert options.heartbeat
+    assert options.shutdown
+    assert !options.bad_cookie
+    assert !options.forward_skip_first
+}
+
+test "sctp live gap blocks" {
+    let state = sctp_live_state(3)
+    state.peer_cumulative = 7000
+    state.peer_received = [7002, 7003, 7005]
+    let gaps = sctp_live_gap_blocks(state)
+    assert gaps.len() == 2
+    assert gaps[0] == (2, 3)
+    assert gaps[1] == (5, 5)
+}
+
+test "sctp live ordered delivery holds gap" {
+    let state = sctp_live_state(3)
+    let second = SctpLiveMessage {
+        stream_id: 0, ppi: SCTP_PPI_BINARY,
+        unordered: false,
+        payload: std.bytes.of_str("second"),
+    }
+    let first = SctpLiveMessage {
+        stream_id: 0, ppi: SCTP_PPI_BINARY,
+        unordered: false,
+        payload: std.bytes.of_str("first"),
+    }
+    let held = sctp_live_deliver(state, second, 1)
+    assert held.received.is_empty()
+    let done = sctp_live_deliver(held, first, 0)
+    assert done.received.len() == 2
+    assert done.received[0].payload
+        == std.bytes.of_str("first")
+    assert done.received[1].payload
+        == std.bytes.of_str("second")
+}
