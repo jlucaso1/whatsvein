@@ -3182,3 +3182,20 @@ Parcel 11 slice 11aq sealed at 14 appended checks
 capture decodes as one sequence inside the oracle
 quality bands with envelope correlation above 0.8.
 Sample-exact PCM and live proof stay out.
+
+## 2026-12-25 Parcel 11 slice 11ar declared: MLow stream quality
+
+Slice 11ar appends to parcel 11 after the 11aq seal (3985
+checks, P11-0001..P11-3985), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Scope is the shipped-engine streams
+decoded as sequences through one decoder shell:
+- Low-rate stream: length exact, lag-0 correlation above
+  0.999 and level inside 0.97..1.03 against its reference.
+- 120 ms stream: length exact, correlation above 0.95.
+- Rate-switch stream: whole-stream and both switch
+  windows above 0.999 with level inside the band.
+
+Declared out, honestly: sample-exact PCM and live-call
+proof. This slice does not close parcel 11.
