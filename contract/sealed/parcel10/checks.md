@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r sealed checks
 
-4528 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4537 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4530,3 +4530,12 @@
 - P10-4526 10q.live 1: run pending reopen applies nothing
 - P10-4527 10q.live 2: store open migrates and roundtrips
 - P10-4528 invariant.10q.bodies_align_registry None: migration bodies align registry invariant
+- P10-4529 10r.packed 0: packed prekeys persist at ids
+- P10-4530 10r.packed 1: packed prekeys persist at ids
+- P10-4531 10r.packed 2: packed prekeys persist at ids
+- P10-4532 10r.packed 3: packed prekeys persist at ids
+- P10-4533 10r.packed 4: packed prekeys persist at ids
+- P10-4534 10r.packed 5: packed prekeys persist at ids
+- P10-4535 10r.singular 0: singular prekey store remove
+- P10-4536 10r.singular 1: singular remove missing no-op
+- P10-4537 invariant.10r.packed_records_roundtrip None: packed records roundtrip invariant

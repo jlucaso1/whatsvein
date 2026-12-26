@@ -3360,3 +3360,10 @@ prekey operations beside it:
 Declared out, honestly: down migrations, a real reader
 pool, kyber prekey rows, live socket reuse and client
 orchestration tasks. This slice does not close parcel 10.
+
+Parcel 10 slice 10r sealed at 9 appended checks
+(P10-4529..P10-4537; parcel 10 total 4537). Packed
+batches persist present records at their ids with
+removed slots skipped, singular store/remove beside
+them. Down migrations, reader pool and kyber rows
+stay out.
