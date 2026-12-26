@@ -4429,3 +4429,70 @@ real server or account proof, and the app-state resync
 execution itself (parcel 9), whose owed collections and
 retention decision are sealed here. This slice does not
 close parcel 10.
+## 2026-12-26 Parcel 9 slice 9g declared: label write-back and inbound dispatch
+
+Slice 9g appends to parcel 9 after the 9f seal (592
+checks, P9-1..P9-592), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Slice 9f materialized the label
+projection and left the send path out; this slice closes
+the write-back surface of `features/labels.rs` as typed
+values the caller owns, plus the inbound dispatch verdict
+that hands label mutations to events.
+
+Scope:
+
+- Index construction (`build_action_index`): literal parts
+  from the schema registry, caller args filling the
+  non-literal parts in order, arg-count refusal naming the
+  action, and the JSON array index bytes with serde_json
+  string escaping (quotes, backslash, control characters
+  as short escapes or \u00XX, non-ASCII kept raw).
+- Write mutations, all SET on `regular` at schema version
+  3: create/write label (empty id, empty name and unknown
+  list_type refused before any encoding, in that order;
+  deleted=false always present, optional fields keep
+  presence, action timestamp replaced by the caller's
+  clock), delete label (deleted=true alone), chat
+  association add/remove (labeled flag, removal is the
+  same index with labeled=false, never a syncd Remove),
+  message association (index tail pinned to "0","0"),
+  and the guarded batch (empty batch, empty label id and
+  duplicate wire indexes refused in caller order; one
+  timestamp for the whole batch; mutations in caller
+  order). The SyncActionValue protobuf bytes are exact:
+  timestamp field 1, labelEditAction field 14,
+  labelAssociationAction field 15, proto2 presence for
+  every optional field including zero values, negative
+  int32/int64 as ten-byte varints.
+- Guard verdicts as pure state: guard capture refusals
+  (stale generation vs not connected), ensure-current,
+  and write confirmation (Synced only when the follow-up
+  sync completed, the guard is still current and the
+  verified projection version advanced past the patch
+  base version; a failed projection read is pending).
+- Inbound dispatch (`dispatch_label_mutation_outcome`):
+  label_sublist claimed before the operation gate
+  (predefined id parsed as i32, chat JID at index 2,
+  Remove deletes without an action, Set needs a present
+  subListId including 0, other operations unclaimed),
+  non-SET and empty index unclaimed, unknown kinds
+  unclaimed, missing label id skipped, label_edit /
+  label_jid / label_message event shapes with the legacy
+  timestamp rules (absent action timestamp stays absent
+  in the event and reads as epoch for the event time;
+  unrepresentable values fall back to the dispatch clock;
+  representable range is the oracle timestamp conversion),
+  missing or empty message id skipped, malformed chat
+  JID skipped, missing action malformed.
+
+Declared out, honestly: live sockets and TLS for
+appstate sync (parcel 10 host transport), snapshot
+recovery transport, media-conn refresh, peer-message
+encryption of the key share, the guarded labels rebuild
+orchestration (resync transport), sqlite persistence of
+the projection (parcel 10), and directory contents. The
+patch send itself (encryption, node, ack) stays with the
+sync engine and host; this slice proves the mutations
+handed to it, not a live account write.
