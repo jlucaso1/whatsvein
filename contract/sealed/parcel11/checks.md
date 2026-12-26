@@ -1,6 +1,6 @@
-# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao sealed checks
+# Parcel 11 slices 11a+11b+11c+11d+11e+11f+11g+11h+11i+11j+11k+11l+11m+11n+11o+11p+11q+11r+11s+11t+11u+11v+11w+11x+11y+11z+11aa+11ab+11ac+11ad+11ae+11af+11tb+11ag+11ah+11ai+11aj+11ak+11al+11am+11an+11ao+11ap sealed checks
 
-3957 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao).
+3971 checks (445 in 11a, 544 in 11b, 511 in 11c, 429 in 11d, 403 in 11e, 253 in 11f, 578 in 11g, 67 in 11h, 83 in 11i, 140 in 11j, 36 in 11k, 24 in 11l, 45 in 11m, 26 in 11n, 13 in 11o, 15 in 11p, 10 in 11q, 7 in 11r, 9 in 11s, 11 in 11t, 14 in 11u, 14 in 11v, 14 in 11w, 14 in 11x, 14 in 11y, 14 in 11z, 14 in 11aa, 14 in 11ab, 14 in 11ac, 14 in 11ad, 14 in 11ae, 14 in 11af, 14 in 11tb, 14 in 11ag, 14 in 11ah, 14 in 11ai, 14 in 11aj, 14 in 11ak, 14 in 11al, 14 in 11am, 14 in 11an, 14 in 11ao, 14 in 11ap).
 
 - P11-0001 constants: voip media constants
 - P11-0002 classify: relay packet classification
@@ -4154,3 +4154,22 @@ Total: 3957 (appended 14 after P11-3943)
 - P11-3955 diag_keys: diag keys monotonic
 - P11-3956 diag_voiced_count: diag voiced count in dump
 - P11-3957 diag_coverage: diag dump packet coverage
+
+## Slice 11ap
+
+Total: 3971 (appended 14 after P11-3957)
+
+- P11-3958 constants11ap: mlow wire constants
+- P11-3959 wire_counts: wire record counts
+- P11-3960 wire_lsf: wire lsf exact
+- P11-3961 wire_pulses: wire pulses exact
+- P11-3962 wire_acbg_lags: wire acbg lags contour
+- P11-3963 wire_energy: wire energy q14 exact
+- P11-3964 wire_fcbg: wire fcbg where pulses
+- P11-3965 wire_range: wire range state exact
+- P11-3966 wire_first: wire first record exact
+- P11-3967 wire_last: wire last record exact
+- P11-3968 wire_inactive: wire inactive included
+- P11-3969 wire_empty: wire empty stream
+- P11-3970 wire_repeat: wire repeat deterministic
+- P11-3971 wire_full: wire full match

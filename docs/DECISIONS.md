@@ -3154,3 +3154,9 @@ the shipped-wasm stream:
 
 Declared out, honestly: sample-exact PCM and live-call
 proof. This slice does not close parcel 11.
+
+Parcel 11 slice 11ap sealed at 14 appended checks
+(P11-3958..P11-3971; parcel 11 total 3971). All 330
+internal frames match the shipped-wasm wire records
+exactly under the oracle branch rules, range state
+included. Sample-exact PCM and live proof stay out.
