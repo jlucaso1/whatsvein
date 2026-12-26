@@ -1,0 +1,100 @@
+namespace parcel11_voip
+
+// MLow diagnostic parameter decode (slice 11ao): the
+// oracle per-subframe snapshot over a capture. LSF state
+// threads across packets; empty, SID, std-Opus and
+// inactive packets are skipped. Voiced records carry the
+// pitch gain index as nrgres_dbq_q14 and filt_idx as
+// fcbg_idx; unvoiced records carry gain_q and nrg_res.
+// Counts and indices are exact integers.
+
+pub struct MlowDiagParam {
+    pub packet: u64,
+    pub frame: u64,
+    pub sf: u64,
+    pub voiced: bool,
+    pub nrgres_dbq_q14: i64,
+    pub fcbg_idx: i64,
+}
+
+priv fn diag_pulse_tables(
+    cc: SmplCcTables) -> SmplCcPulseTables {
+    let runlen_max: Vec<i64> = []
+    let runlen_cmfs: Vec<Vec<Vec<u64>>> = []
+    for r in cc.runlen.clone() {
+        runlen_max.push(r.max_samples)
+        runlen_cmfs.push(r.cmfs.clone())
+    }
+    SmplCcPulseTables {
+        n_pulse: cc.n_pulse_cmfs.clone(),
+        split: cc.split_cmfs.clone(),
+        runlen_max: runlen_max,
+        runlen_cmfs: runlen_cmfs,
+    }
+}
+
+pub fn mlow_diag_decode_params(
+    tbl: SmplDecodeTables,
+    frames: Vec<Vec<u8>>) -> Vec<MlowDiagParam> {
+    let out: Vec<MlowDiagParam> = []
+    let state = smpl_lsf_state_default()
+    let pulse_tables = diag_pulse_tables(tbl.cc.clone())
+    for packet in 0..frames.len() {
+        let frame = frames[packet].clone()
+        if frame.len() == 0 {
+            continue
+        }
+        let toc = parse_mlow_toc(frame[0])
+        if toc.std_opus || toc.sid || !toc.active {
+            continue
+        }
+        let config = ((frame[0] >> 2) & 1).to_u64()
+        let body: Vec<u8> = []
+        for i in 1..frame.len() {
+            body.push(frame[i])
+        }
+        let rd = range_decoder_new(body)
+        for f in 0..3 {
+            let lsf = smpl_decode_lsf(
+                mut rd, tbl.lsf.clone(),
+                move state, config, f, true)
+            state = lsf.state
+            let pulses = smpl_decode_pulses(
+                mut rd, pulse_tables.clone(), 320, 4, 1,
+                config.to_i64(), lsf.stage1)
+            if lsf.stage1 == 1 {
+                let pr = smpl_decode_pitch(
+                    mut rd, tbl.pitch.clone(),
+                    tbl.cc_gain.clone(), move state,
+                    4, config.to_i64(),
+                    pulses.subfr.clone())
+                state = pr.state
+                for sf in 0..4 {
+                    out.push(MlowDiagParam {
+                        packet: packet,
+                        frame: f,
+                        sf: sf,
+                        voiced: true,
+                        nrgres_dbq_q14: pr.gain_idx[sf],
+                        fcbg_idx: pr.filt_idx[sf],
+                    })
+                }
+            } else {
+                let g = smpl_decode_smpl_gains(
+                    mut rd, tbl.cc.clone(), 4,
+                    pulses.subfr.clone())
+                for sf in 0..4 {
+                    out.push(MlowDiagParam {
+                        packet: packet,
+                        frame: f,
+                        sf: sf,
+                        voiced: false,
+                        nrgres_dbq_q14: g.gain_q[sf],
+                        fcbg_idx: g.nrg_res[sf],
+                    })
+                }
+            }
+        }
+    }
+    out
+}
