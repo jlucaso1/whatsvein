@@ -162,3 +162,63 @@ pub fn mlow_pcm_from_s16le(bytes: Vec<u8>) -> Vec<f64> {
     }
     out
 }
+
+pub struct MlowPcmDiff {
+    pub max_abs_lsb: f64,
+    pub mean_abs_lsb: f64,
+    pub rms_lsb: f64,
+    pub exact_fraction: f64,
+    pub within1_fraction: f64,
+}
+
+// Per-sample error budget against a reference decode, in
+// s16 LSB: the measure between correlation bands and
+// sample-exact PCM. Exact/within-1 compare the candidate
+// output rounded to s16 against the reference sample.
+pub fn mlow_pcm_diff_stats(
+    refp: Vec<f64>, out: Vec<f64>) -> MlowPcmDiff {
+    let n = if refp.len() < out.len() {
+        refp.len()
+    } else {
+        out.len()
+    }
+    if n == 0 {
+        return MlowPcmDiff {
+            max_abs_lsb: 0.0,
+            mean_abs_lsb: 0.0,
+            rms_lsb: 0.0,
+            exact_fraction: 0.0,
+            within1_fraction: 0.0,
+        }
+    }
+    let max_abs: f64 = 0.0
+    let sum_abs: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    let exact: u64 = 0
+    let within1: u64 = 0
+    for i in 0..n {
+        let d = (out[i] - refp[i]) * 32768.0
+        let a = std.f64.abs(d)
+        if a > max_abs {
+            max_abs = a
+        }
+        sum_abs += a
+        sum_sq += d * d
+        let rounded = std.f64.round(out[i] * 32768.0)
+        let want = std.f64.round(refp[i] * 32768.0)
+        if rounded == want {
+            exact += 1
+        }
+        if std.f64.abs(rounded - want) <= 1.0 {
+            within1 += 1
+        }
+    }
+    let nf = n.to_f64()
+    MlowPcmDiff {
+        max_abs_lsb: max_abs,
+        mean_abs_lsb: sum_abs / nf,
+        rms_lsb: std.f64.sqrt(sum_sq / nf),
+        exact_fraction: exact.to_f64() / nf,
+        within1_fraction: within1.to_f64() / nf,
+    }
+}
