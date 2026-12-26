@@ -433,3 +433,20 @@ input.
 Slice 10v out, declared: down migrations, real reader
 pool, remaining store tables, live socket reuse and
 client orchestration tasks.
+
+## Slice 10w covered
+| Oracle file | Status |
+|---|---|
+| `storages/sqlite-storage` | P+C: reader pool with decline, bounded round-robin checkouts and writer fallback; sender_key_devices, group_retirement_intents, device_registry with typed account types, sent_messages, pending_inbound_messages, app_state_keys/versions/mutation_macs at blob level, link_preview_settings and business directory replace-if-match. |
+Slice 10w divergences: reader connections open per
+checkout and an exhausted pool refuses where the oracle
+waits on its semaphore; pkg/bsqlite rejects PRAGMA
+query_only, so write refusal is enforced at the reader
+API layer before any SQL runs; latest sync key id does
+not skip undecodable blobs; timestamps arrive as
+explicit inputs.
+Slice 10w out, declared: wasa_active_roots, chat label
+entries, device provisioning/serialization, pending
+bounded/CAS, app-state wire decode and label commit
+coupling, down migrations, live socket reuse and client
+orchestration tasks.

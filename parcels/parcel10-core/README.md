@@ -263,3 +263,11 @@ Slice 10v adds lid mappings and base keys in SQLite in
 `sqlite_lid_base.blood`, plus the ensure-device-row
 helper the lid foreign key needs. Down migrations and a
 real reader pool stay out.
+
+Slice 10w adds the remaining store tables and the real
+reader pool: readers in `sqlite_reader.blood`,
+sender-key-devices/retirement/device registry in
+`sqlite_protocol_tables.blood`, sent and pending
+messages in `sqlite_message_tables.blood`, and
+app-state/link-preview/business-directory in
+`sqlite_app_tables.blood`. Down migrations stay out.
