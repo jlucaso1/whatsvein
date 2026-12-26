@@ -3333,3 +3333,10 @@ orchestration tasks, and upgrading candidate files
 written before this slice without a ledger (the oracle
 only ever opens ledgered files). This slice does not
 close parcel 10.
+
+Parcel 10 slice 10q sealed at 49 appended checks
+(P10-4480..P10-4528; parcel 10 total 4528). Fresh file
+applies all 42 migrations onto the full oracle schema,
+reopen applies nothing, store open migrates and the
+batch roundtrip still works under WAL. Down migrations,
+reader pool and packed prekeys stay out.

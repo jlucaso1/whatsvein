@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q sealed checks
 
-4479 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4528 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4481,3 +4481,52 @@
 - P10-4477 10p.pending 4: pending migrations filter
 - P10-4478 invariant.10p.pending_partition None: pending partitions the registry invariant
 - P10-4479 invariant.10p.decline_only_without_wal None: readers decline only without wal invariant
+- P10-4480 10q.bodies 0: migration statement count
+- P10-4481 10q.bodies 1: migration statement count
+- P10-4482 10q.bodies 2: migration statement count
+- P10-4483 10q.bodies 3: migration statement count
+- P10-4484 10q.bodies 4: migration statement count
+- P10-4485 10q.bodies 5: migration statement count
+- P10-4486 10q.bodies 6: migration statement count
+- P10-4487 10q.bodies 7: migration statement count
+- P10-4488 10q.bodies 8: migration statement count
+- P10-4489 10q.bodies 9: migration statement count
+- P10-4490 10q.bodies 10: migration statement count
+- P10-4491 10q.bodies 11: migration statement count
+- P10-4492 10q.bodies 12: migration statement count
+- P10-4493 10q.bodies 13: migration statement count
+- P10-4494 10q.bodies 14: migration statement count
+- P10-4495 10q.bodies 15: migration statement count
+- P10-4496 10q.bodies 16: migration statement count
+- P10-4497 10q.bodies 17: migration statement count
+- P10-4498 10q.bodies 18: migration statement count
+- P10-4499 10q.bodies 19: migration statement count
+- P10-4500 10q.bodies 20: migration statement count
+- P10-4501 10q.bodies 21: migration statement count
+- P10-4502 10q.bodies 22: migration statement count
+- P10-4503 10q.bodies 23: migration statement count
+- P10-4504 10q.bodies 24: migration statement count
+- P10-4505 10q.bodies 25: migration statement count
+- P10-4506 10q.bodies 26: migration statement count
+- P10-4507 10q.bodies 27: migration statement count
+- P10-4508 10q.bodies 28: migration statement count
+- P10-4509 10q.bodies 29: migration statement count
+- P10-4510 10q.bodies 30: migration statement count
+- P10-4511 10q.bodies 31: migration statement count
+- P10-4512 10q.bodies 32: migration statement count
+- P10-4513 10q.bodies 33: migration statement count
+- P10-4514 10q.bodies 34: migration statement count
+- P10-4515 10q.bodies 35: migration statement count
+- P10-4516 10q.bodies 36: migration statement count
+- P10-4517 10q.bodies 37: migration statement count
+- P10-4518 10q.bodies 38: migration statement count
+- P10-4519 10q.bodies 39: migration statement count
+- P10-4520 10q.bodies 40: migration statement count
+- P10-4521 10q.bodies 41: migration statement count
+- P10-4522 10q.statement 0: migration statement verbatim
+- P10-4523 10q.statement 1: migration statement verbatim
+- P10-4524 10q.ledger_ddl None: migration ledger ddl
+- P10-4525 10q.live 0: run pending fresh file ledger
+- P10-4526 10q.live 1: run pending reopen applies nothing
+- P10-4527 10q.live 2: store open migrates and roundtrips
+- P10-4528 invariant.10q.bodies_align_registry None: migration bodies align registry invariant
