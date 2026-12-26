@@ -1,0 +1,98 @@
+namespace parcel10_core
+
+priv fn secret_entry(
+    msg_id: str, byte: u8, expires_at: i64,
+    message_ts: i64) -> MsgSecretEntry {
+    let secret: [u8; 32] = [
+        byte, byte, byte, byte, byte, byte, byte, byte,
+        byte, byte, byte, byte, byte, byte, byte, byte,
+        byte, byte, byte, byte, byte, byte, byte, byte,
+        byte, byte, byte, byte, byte, byte, byte, byte,
+    ]
+    MsgSecretEntry {
+        chat: "chat@s.whatsapp.net",
+        sender: "sender@s.whatsapp.net",
+        msg_id: msg_id.clone(), secret, expires_at,
+        message_ts,
+    }
+}
+
+priv fn stored_byte(
+    config: SqliteConfig, msg_id: str) -> u8
+    needs { std.sys.Fs } fails { StoreError } {
+    match sqlite_get_stored_msg_secret(
+        config, "chat@s.whatsapp.net",
+        "sender@s.whatsapp.net", msg_id.clone())? {
+        Option.Some(value) => value.secret.bytes[0],
+        Option.None => 255,
+    }
+}
+
+test "sqlite msg secret put get merge" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10u")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_put_msg_secrets(config.clone(), [])?
+            == 0
+        assert sqlite_get_stored_msg_secret(
+            config.clone(), "chat@s.whatsapp.net",
+            "sender@s.whatsapp.net", "m1")?.is_none()
+        assert sqlite_put_msg_secrets(config.clone(), [
+            secret_entry("m1", 1, 100, 50),
+            secret_entry("m2", 2, 0, 0),
+        ])? == 2
+        assert stored_byte(config.clone(), "m1")? == 1
+        match sqlite_get_stored_msg_secret(
+            config.clone(), "chat@s.whatsapp.net",
+            "sender@s.whatsapp.net", "m1")? {
+            Option.Some(value) => assert value.message_ts
+                == Option.Some(50),
+            Option.None => assert false,
+        }
+        match sqlite_get_stored_msg_secret(
+            config.clone(), "chat@s.whatsapp.net",
+            "sender@s.whatsapp.net", "m2")? {
+            Option.Some(value) =>
+                assert value.message_ts.is_none(),
+            Option.None => assert false,
+        }
+        // Replay: secret replaces, expiry and message_ts
+        // only advance.
+        assert sqlite_put_msg_secrets(config.clone(), [
+            secret_entry("m1", 9, 80, 40),
+        ])? == 1
+        assert stored_byte(config.clone(), "m1")? == 9
+        assert sqlite_delete_expired_msg_secrets(
+            config.clone(), 90)? == 0
+        assert sqlite_delete_expired_msg_secrets(
+            config.clone(), 100)? == 1
+        assert stored_byte(config, "m2")? == 2
+    }
+}
+
+test "sqlite msg secret forever expiry" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10u")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_put_msg_secrets(config.clone(), [
+            secret_entry("m1", 1, 100, 50),
+        ])?
+        // Zero incoming expiry makes it forever.
+        sqlite_put_msg_secrets(config.clone(), [
+            secret_entry("m1", 2, 0, 60),
+        ])?
+        assert sqlite_delete_expired_msg_secrets(
+            config.clone(), 100000)? == 0
+        // Finite replay cannot shorten forever.
+        sqlite_put_msg_secrets(config.clone(), [
+            secret_entry("m1", 3, 100, 70),
+        ])?
+        assert sqlite_delete_expired_msg_secrets(
+            config.clone(), 100000)? == 0
+        assert stored_byte(config, "m1")? == 3
+    }
+}
