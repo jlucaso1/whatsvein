@@ -356,3 +356,11 @@ inside the fused version, directory and mutation MAC
 transaction, custom and all-label view reads, regular
 version delete clearing labels). The sync engine
 producing label commits stays parcel 9.
+Slice 10aj adds the binary stanza codec in
+`wa_binary_tokens.blood`, `wa_binary_sorted.blood`,
+`wa_binary.blood` and `wa_binary_decode.blood` (token
+dictionaries, JID forms, plain pack, compressed unpack,
+ping iq), and the DM host pump in `wa_dm_host.blood`
+(session frames to binary stanzas to the DM pipeline and
+back over the same Noise session). Real Signal, fanout,
+retry/PDO, persistence and pair/post-auth stay out.

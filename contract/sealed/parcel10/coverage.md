@@ -616,3 +616,19 @@ Slice 10ai out, declared: sync engine label extraction
 and write-back (parcel 9), guarded labels rebuild,
 alias cache resolution, directory preparation inside
 the recovery commit, pair IQ, VoIP, real account proof.
+
+## Slice 10aj covered
+| Oracle file | Status |
+|---|---|
+| `wacore/binary` token dictionaries, node codec, format pack/unpack (parcel 1 sealed surface) | P+C: single/double/sorted token tables restated standalone, list/binary/packed string forms, JID pair, AD/interop/FB JID forms, StanzaNode encode/decode with depth, leftover, invalid-token and truncation refusals, plain format pack, compressed format unpack through bounded inflate, keepalive ping iq node and payload. |
+| `src/client/node_io.rs` session frame to stanza dispatch, DM slice of it | P+C: decrypted Noise frames decode to binary stanzas, message stanzas run the sealed DM pipeline, outbound reply/receipt/ack binary-encoded back over the same session in order, non-message counted, decode failure counted and unacked, dedup window returned for reconnect; fake-peer loopback proof over a real socket with the declared loopback cipher (presence counted, duplicate acked not re-answered, garbage counted). |
+Slice 10aj divergences: StanzaNode attr values are
+strings, so JID-shaped values encode through the oracle
+string-to-JID form and decode to their render; the
+oracle NodeValue JID/string distinction is not carried.
+Empty children collapse to empty content on decode, as
+in the parcel 1 surface.
+Slice 10aj out, declared: real Signal behind
+SignalCipher, fanout, retry/PDO, device/chain
+persistence, pair/post-auth, VoIP, group/status/
+newsletter/peer processing, real account proof.
