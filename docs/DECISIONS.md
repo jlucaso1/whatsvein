@@ -5260,3 +5260,10 @@ persistence, real account proof stays out. Identity trust is first-use pinning w
 replacement refused, matching the oracle default the
 adapter models. This slice does not close parcel 10.
 
+
+Parcel 10 slice 10al sealed at 16 appended checks
+(P10-4919..P10-4934; parcel 10 total 4934). Real X3DH
+and Double Ratchet behind SignalCipher with sender-key
+groups and fake-peer ping to pong over Noise with real
+Signal on both ends. Store persistence, PQXDH, fanout,
+retry/PDO and real account proof stay out.

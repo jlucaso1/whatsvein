@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al sealed checks
 
-4918 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4934 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4920,3 +4920,19 @@
 - P10-4916 10ak.body 13: chain identity session sqlite round trip scoped
 - P10-4917 10ak.body 14: fake peer pair success post auth dm ping persisted
 - P10-4918 10ak.body 15: pair code primary hello parse and completion
+- P10-4919 10al.body 0: responder x3dh whisper wire vector
+- P10-4920 10al.body 1: bundle pkmsg whisper ratchet turns consumed prekey
+- P10-4921 10al.body 2: out of order skipped keys duplicate refused
+- P10-4922 10al.body 3: tamper bad mac state unchanged
+- P10-4923 10al.body 4: identity replacement refused session kept
+- P10-4924 10al.body 5: no session and bad signed signature refusals
+- P10-4925 10al.body 6: kyber bundle refused
+- P10-4926 10al.body 7: sender key group round trip redelivery no rewind
+- P10-4927 10al.body 8: sender key tamper and unknown name refusals
+- P10-4928 10al.body 9: fake peer ping pong over noise real signal
+- P10-4929 10al.body 10: prekey redelivery duplicate consumed once
+- P10-4930 10al.body 11: prekey identity mismatch and whisper no session
+- P10-4931 10al.body 12: sender distribution deterministic fields
+- P10-4932 10al.body 13: signal message wire round trip version refusal
+- P10-4933 10al.body 14: prekey message wire round trip fields
+- P10-4934 10al.body 15: reservation gate blocks then waive encrypts
