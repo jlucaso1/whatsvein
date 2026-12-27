@@ -4895,3 +4895,81 @@ framing, and live session, keepalive and reconnect
 loopback proof over a real socket. Pair IQ, stanza
 handling, chain persistence and real account proof stay
 out.
+## 2026-12-26 Parcel 10 slice 10ah declared: message and notification handler bodies, DM ping-pong pipeline
+
+Slice 10ah appends to parcel 10 after the 10ag seal (4852
+checks, P10-001..P10-4852), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the message and
+notification handler bodies earlier slices declared
+delegated, narrowed to what a direct-message text bot
+needs, plus the receive-text reply pipeline over the
+existing session abstraction:
+
+- Message body (`src/handlers/message.rs`,
+  `src/message/receive.rs` admission, `wacore` MessageInfo
+  shape): parse a `<message>` stanza into a typed inbound
+  value (id, chat normalized non-AD, sender with device,
+  participant, recipient, type, category, timestamp,
+  offline flag, push name), extract `<enc>` payloads in
+  oracle order (direct children first, then
+  `<participants><to>` copies), classify DM versus group,
+  status, newsletter and broadcast, and refuse a missing
+  `from` the way the oracle handler does. Group sender-key,
+  newsletter, status and peer fan-out processing stay out.
+- Notification body (`src/handlers/notification/mod.rs`):
+  parse type/from/id/timestamp and route by the oracle
+  dispatch table (encrypt, server_sync, account_sync,
+  devices, link_code_companion_reg,
+  companion_reg_refresh, business, picture, privacy_token,
+  status, contacts, wgp2, disappearing_mode, newsletter,
+  mex, mediaretry), unknown or missing types falling to
+  the raw-event arm with a subsystem-claim input, and the
+  devices arm able to refuse handling. The arm bodies
+  themselves (device registry, group, privacy, profile)
+  stay with their subsystems; this slice is the body that
+  routes to them.
+- Transport ack and delivery receipt nodes
+  (`encode_ack_bytes`, `DeliveryReceipt`): ack class/id/to
+  copied, own-device `from` only for message and status
+  classes, participant and recipient echoed, `type` echoed
+  except on encrypt notifications; delivery receipt from
+  the sealed receipt model with oracle eligibility (no
+  receipt for empty id or newsletter, peer and self-fanout
+  exceptions) and the status class marker.
+- Text proto: conversation and extended-text extraction
+  through wrapper fields, conversation encoding, over the
+  sealed padding and proto wire models.
+- Bounded dedup window keyed by chat and message id, FIFO
+  eviction at capacity; a duplicate is acked again and
+  never reprocessed or re-answered.
+- DM pipeline over effects: decrypt the pairwise `msg` or
+  `pkmsg` payload through the existing `SignalCipher`
+  service (the session engine stays behind it, parcels 3
+  and 6), unpad and read the text, and on an exact `ping`
+  (trimmed, case-insensitive) encrypt `pong`, build the DM
+  stanza through the sealed stanza preparation, and send
+  reply, delivery receipt and transport ack in that order
+  through a `DmOutbound` service the host socket layer
+  provides. Non-ping text is receipted and acked without a
+  reply. Decrypt failure, undecryptable payloads and send
+  failure leave the stanza unacked for server redelivery
+  and do not consume the dedup slot.
+- Loopback harness: a keyed fake-peer `SignalCipher`
+  layer (HMAC-SHA256 keystream, sequence and tag checked)
+  and a recording `DmOutbound` memory layer prove
+  ping to pong end to end locally: the peer encrypts
+  `ping`, the pipeline decrypts, replies, receipts and
+  acks, and the peer decrypts `pong` from the reply stanza.
+  The loopback cipher is a harness fake, explicitly not
+  Signal and not wire-compatible.
+
+Declared out, honestly: the real session engine wiring
+behind `SignalCipher`, binary node encoding and the host
+socket (other fronts), pair IQ, VoIP, group/status/
+newsletter/peer message processing, retry receipts and
+PDO, read receipts, stanza dispatch rewiring (the sealed
+dispatch delegation is unchanged; the host calls these
+bodies), and any real account proof, which needs the
+account owner. This slice does not close parcel 10.
