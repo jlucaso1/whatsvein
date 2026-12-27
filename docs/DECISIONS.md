@@ -5061,3 +5061,50 @@ views, hash state wire, label commit application and
 the fused app-state commit over real SQLite. Sync
 engine extraction, guarded rebuild and real account
 proof stay out.
+## 2026-12-27 Parcel 10 slice 10aj declared: binary stanza codec and DM host stitching
+
+Slice 10aj appends to parcel 10 after the 10ai seal (4888
+checks, P10-001..P10-4888), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the stitching 10ag
+and 10ah declared out: binary node encoding and the host
+socket between the Noise session and the DM pipeline, so
+a fake peer can drive ping to pong over a real socket
+with the declared fake cipher. No real account, no pair
+IQ, no VoIP.
+
+- Binary stanza codec restated standalone for parcel 10
+  from the sealed parcel 1 surface (`wacore/binary`):
+  token dictionaries (single, double, sorted index),
+  list/binary/packed string forms, JID pair, AD JID,
+  interop and FB JID forms, node encode/decode over the
+  parcel 10 `StanzaNode`, plain format byte pack, and
+  compressed format unpack through the sealed bounded
+  inflate. Depth, leftover, invalid token and truncation
+  refusals are typed.
+- DM host pump: decrypted session frames decode to
+  stanzas; `message` stanzas run the sealed DM pipeline
+  with outbound nodes collected, binary-encoded and sent
+  back over the same Noise session in pipeline order
+  (reply, receipt, ack); non-message stanzas are counted
+  and left to their handlers; a decode failure is counted
+  and never acked. Keepalive ping payload is the binary
+  `iq` ping node (`urn:xmpp:ping`), closing the
+  caller-supplied payload gap 10ag declared.
+- Loopback proof: an in-process fake peer completes the
+  Noise XX handshake over a real socket, sends a binary
+  DM stanza carrying loopback-cipher `ping`, and reads
+  back the binary reply, receipt and ack, decrypting
+  `pong` with the fake cipher. The cipher stays a
+  declared harness fake, not Signal.
+
+Declared divergences, honestly: `StanzaNode` attr values
+are strings, so a JID-shaped value encodes through the
+oracle string-to-JID form and decodes back to its render;
+the oracle `NodeValue` JID/string distinction is not
+carried. Real Signal behind `SignalCipher`, fanout,
+retry/PDO, device/chain persistence, pair/post-auth and
+any real account proof stay out; pairing needs the
+account owner present. This slice does not close
+parcel 10.
