@@ -1788,37 +1788,40 @@ def gen_node_api(fx: Fixtures, check: dict) -> list[str]:
 
 
 
-def open_node_assert(var: str, expected: dict) -> list[str]:
+def open_node_assert(var: str, expected: dict, name: str) -> list[str]:
+    # Bind first: Blood 0.0.25 refuses cloning a field out of the
+    # temporary produced by `??` (view_escapes).
     lines = [
-        f"assert {var}.tag == {esc(expected['tag'])}",
-        f"assert {var}.child_count() == {expected['child_count']}",
-        f"assert {var}.attrs.len() == {len(expected['attrs'])}",
+        f"let {name} = {var}",
+        f"assert {name}.tag == {esc(expected['tag'])}",
+        f"assert {name}.child_count() == {expected['child_count']}",
+        f"assert {name}.attrs.len() == {len(expected['attrs'])}",
     ]
     for i, (k, v) in enumerate(expected["attrs"]):
         lines.append(
-            f"assert {var}.attrs.as_slice()[{i}].key == {esc(k)} && "
-            f"{var}.attrs.as_slice()[{i}].value.as_str() == {esc(v)}")
-    lines.append(opt_str_assert(f"{var}.attr_str(\"id\")",
+            f"assert {name}.attrs.as_slice()[{i}].key == {esc(k)} && "
+            f"{name}.attrs.as_slice()[{i}].value.as_str() == {esc(v)}")
+    lines.append(opt_str_assert(f"{name}.attr_str(\"id\")",
                                 expected["attr_id"]))
-    lines.append(f"assert {var}.get_attr(\"zz_missing\") == Option.None")
+    lines.append(f"assert {name}.get_attr(\"zz_missing\") == Option.None")
     content = expected["content"]
     if content["kind"] == "children":
         lines.append(
-            f"let cc = match {var}.content {{ "
+            f"let cc = match {name}.content {{ "
             f"{P}.OpenContent.Children(n) => n, _ => 999999 }}")
         lines.append(f"assert cc == {content['count']}")
     elif content["kind"] == "none":
         lines.append(
-            f"let is_none = match {var}.content {{ "
+            f"let is_none = match {name}.content {{ "
             f"{P}.OpenContent.None => true, _ => false }}")
         lines.append("assert is_none")
     elif content["kind"] == "scalar":
         scalar = content["content"]
-        lines.append(f"let scalar_tag = {var}.tag.clone()")
-        lines.append(f"let scalar_attrs = {var}.attrs.to_owned()")
+        lines.append(f"let scalar_tag = {name}.tag.clone()")
+        lines.append(f"let scalar_attrs = {name}.attrs.to_owned()")
         lines.append(
             f"let scalar_content: Option<{P}.NodeContent> = "
-            f"match {var}.content {{ "
+            f"match {name}.content {{ "
             f"{P}.OpenContent.Scalar(c) => Option.Some(c.to_owned()), "
             f"_ => Option.None }}")
         lines.append(
@@ -1889,7 +1892,8 @@ def gen_stream(fx: Fixtures, check: dict) -> list[str]:
         ]
         lines += open_node_assert(
             f"(root ?? {P}.OpenNode {{ tag: \"\", attrs: {P}.AttrsRef.Empty, "
-            f"content: {P}.OpenContent.None }})", case["root"])
+            f"content: {P}.OpenContent.None }})", case["root"],
+            "root_node")
         lines += [
             "let count: u64 = 0",
             f"let first = {P}.Node.default()",
@@ -1952,7 +1956,8 @@ def gen_stream(fx: Fixtures, check: dict) -> list[str]:
                 body += open_node_assert(
                     f"({var} ?? {P}.OpenNode {{ tag: \"\", "
                     f"attrs: {P}.AttrsRef.Empty, "
-                    f"content: {P}.OpenContent.None }})", result["ok"])
+                    f"content: {P}.OpenContent.None }})", result["ok"],
+                    f"open{idx}")
             else:
                 body.append(f"let {var} = s.next_child()?")
                 body.append(f"assert {var} != Option.None")
@@ -3026,8 +3031,8 @@ def main() -> int:
     overlay = Path(os.environ.get("OVERLAY_DIR", Path.cwd())).resolve()
     blood = os.environ.get("BLOOD_BIN")
     if not blood:
-        for candidate in (contract.parents[2] / "tools/blood-0.0.22/blood",
-                          Path.cwd() / "tools/blood-0.0.22/blood"):
+        for candidate in (contract.parents[2] / "tools/blood-0.0.25/blood",
+                          Path.cwd() / "tools/blood-0.0.25/blood"):
             if candidate.is_file():
                 blood = str(candidate)
                 break

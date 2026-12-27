@@ -217,10 +217,10 @@ def main() -> int:
     overlay = Path(os.environ.get(
         "OVERLAY_DIR", root / "parcels" / "parcel11-voip"))
     blood = os.environ.get(
-        "BLOOD_BIN", str(root / "tools" / "blood-0.0.22" / "blood"))
+        "BLOOD_BIN", str(root / "tools" / "blood-0.0.25" / "blood"))
     if not Path(blood).is_file():
         blood = str(Path.home() / "workspace" / "whatsvein-work"
-                    / "tools" / "blood-0.0.22" / "blood")
+                    / "tools" / "blood-0.0.25" / "blood")
     fixture = json.loads(
         (contract / "fixtures" / "voip11c.json").read_text())
     cases = fixture["cases"]
