@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10ak.
+"""Sealed-check runner for parcel 10 slices 10a through 10al.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -53,6 +53,7 @@ from gen_10ah import gen_10ah  # noqa: E402
 from gen_10ai import gen_10ai  # noqa: E402
 from gen_10aj import gen_10aj  # noqa: E402
 from gen_10ak import gen_10ak  # noqa: E402
+from gen_10al import gen_10al  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -1832,6 +1833,267 @@ priv fn fx_ak_exchange() -> (str, str)
     }}
 }}
 
+priv fn fx_al_fill64(byte: u8) -> [u8; 64] {{
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {{
+        out[i] = byte
+    }}
+    out
+}}
+
+priv fn fx_al_party(
+    identity_fill: u8, registration: u64,
+    signed_fill: u8, opk_fill: u8)
+    -> std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>> {{
+    parcel10_core.signal_real_memory(
+        parcel10_core.curve_key_pair_from_secret(
+            fx_fill32(identity_fill)),
+        registration, 7,
+        parcel10_core.curve_key_pair_from_secret(
+            fx_fill32(signed_fill)),
+        [(9, parcel10_core.curve_key_pair_from_secret(
+            fx_fill32(opk_fill)))])
+}}
+
+priv fn fx_al_bundle(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    device: u64) -> parcel10_core.PreKeyBundleRecord
+    fails {{ parcel10_core.SignalProtocolError }} {{
+    parcel10_core.signal_real_bundle(
+        move cell, device, fx_al_fill64(161))?
+}}
+
+priv fn fx_al_encrypt(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    address: str, text: str)
+    -> parcel10_core.SerializedCiphertext
+    needs {{ std.sys.Random }}
+    fails {{ parcel10_core.SignalProtocolError }} {{
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {{
+        parcel10_core.SignalCipher.Real(cell.share())
+    }} {{
+        parcel10_core.signal_cipher_encrypt_pairwise(
+            address, std.bytes.of_str(text))?
+    }}
+}}
+
+priv fn fx_al_decrypt(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    address: str,
+    sealed: parcel10_core.SerializedCiphertext)
+    -> parcel10_core.DecryptionResult
+    needs {{ std.sys.Random }}
+    fails {{ parcel10_core.SignalProtocolError }} {{
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {{
+        parcel10_core.SignalCipher.Real(cell.share())
+    }} {{
+        parcel10_core.signal_cipher_decrypt_pairwise(
+            address, sealed.kind.clone(),
+            sealed.bytes.clone())?
+    }}
+}}
+
+priv fn fx_al_process_bundle(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    address: str, bundle: parcel10_core.PreKeyBundleRecord)
+    -> parcel10_core.IdentityChange
+    needs {{ std.sys.Random }}
+    fails {{ parcel10_core.SignalProtocolError }} {{
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {{
+        parcel10_core.SignalCipher.Real(cell.share())
+    }} {{
+        parcel10_core.signal_cipher_process_bundle(
+            address, bundle)?
+    }}
+}}
+
+priv fn fx_al_text(
+    result: parcel10_core.DecryptionResult) -> str {{
+    std.bytes.to_str(result.plaintext) ?? "<bad utf8>"
+}}
+
+priv fn fx_al_kind(
+    sealed: parcel10_core.SerializedCiphertext) -> str {{
+    parcel10_core.CiphertextMessageType.code(sealed.kind)
+}}
+
+priv fn fx_al_server(
+    channel: std.sync.Channel<str>,
+    move peer: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bundle: parcel10_core.PreKeyBundleRecord,
+) -> str needs {{ std.sys.Net, std.sys.Random }} fails {{
+    std.sys.IoError, std.sync.ChannelClosed,
+    parcel10_core.WaNoiseError,
+    parcel10_core.WaBinaryError,
+    parcel10_core.SignalProtocolError,
+    parcel10_core.PaddingError,
+    parcel10_core.ProtoDecodeError,
+}} {{
+    defer std.sync.Shared.release_mutex(move peer)
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let buffer: Vec<u8> = []
+    let head = fx_wa_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = parcel10_core.wa_ws_accept_key(key)
+    std.sys.Net.send(conn, parcel10_core.bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let hello_decoder =
+        parcel10_core.wa_frame_decoder_new()
+    hello_decoder.feed(
+        fx_wa_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = parcel10_core.wa_xx_responder_new(
+        fx_wa_device_kp(163), fx_wa_cert_chain(),
+        fx_fill32(212))
+    let server_hello =
+        parcel10_core.wa_xx_responder_respond(
+            mut responder, hello)?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(
+            server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let finish_decoder =
+        parcel10_core.wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = parcel10_core.wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    let sealed = provide {{
+        parcel10_core.SignalCipher.Real(peer.share())
+    }} {{
+        let _change =
+            parcel10_core.signal_cipher_process_bundle(
+                "5511000000000:4@s.whatsapp.net",
+                bundle.clone())?
+        parcel10_core.signal_cipher_encrypt_pairwise(
+            "5511000000000:4@s.whatsapp.net",
+            parcel10_core.pad_message_v2_with_pad(
+                parcel10_core.conversation_proto(
+                    "ping"), 5))?
+    }}
+    let enc_type = if fx_al_kind(sealed.clone())
+        == "PreKey" {{
+        "pkmsg"
+    }} else {{
+        "msg"
+    }}
+    let message = parcel10_core.stanza_node("message", [
+        fx_aj_attr(
+            "from", "5511999999999:2@s.whatsapp.net"),
+        fx_aj_attr("id", "PING1"),
+        fx_aj_attr("type", "text"),
+        fx_aj_attr("t", "1700000000"),
+    ], [parcel10_core.stanza_bytes_node("enc", [
+        fx_aj_attr("v", "2"),
+        fx_aj_attr("type", enc_type),
+    ], sealed.bytes.clone())])
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(
+            done.write.seal(
+                parcel10_core.wa_binary_pack_node(
+                    message)?)?,
+            Option.None)?)?
+    let decoder = parcel10_core.wa_frame_decoder_new()
+    let reply = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let participants =
+        parcel10_core.stanza_children(reply.clone())
+    let to_nodes = parcel10_core.stanza_children(
+        participants[0].clone())
+    let enc_nodes = parcel10_core.stanza_children(
+        to_nodes[0].clone())
+    let reply_enc_type = parcel10_core.stanza_attr(
+        enc_nodes[0].clone(), "type") ?? ""
+    let reply_ciphertext = match enc_nodes[0].content {{
+        parcel10_core.StanzaContent.Bytes(bytes) =>
+            bytes.clone(),
+        _ => [],
+    }}
+    let pong = provide {{
+        parcel10_core.SignalCipher.Real(peer.share())
+    }} {{
+        let result =
+            parcel10_core.signal_cipher_decrypt_pairwise(
+                "5511000000000:4@s.whatsapp.net",
+                parcel10_core.CiphertextMessageType.Whisper,
+                reply_ciphertext)?
+        let plain = parcel10_core.unpad_message(
+            result.plaintext, 2)?
+        parcel10_core.message_text_from_proto(plain)?
+            ?? ""
+    }}
+    "enc=${{enc_type}};reply_enc=${{reply_enc_type}};receipt=${{parcel10_core.stanza_render(receipt)}};ack=${{parcel10_core.stanza_render(ack)}};pong=${{pong}}"
+}}
+
+priv fn fx_al_exchange() -> (str, str)
+    needs {{
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    }} fails {{
+        parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed,
+        parcel10_core.JidError,
+        parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError,
+        parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer)
+    let bundle = fx_al_bundle(bot.share(), 4)?
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = provide {{
+        parcel10_core.SignalCipher.Real(bot.share())
+    }} {{
+        scope {{
+            all {{
+                fx_al_server(
+                    channel, peer.share(),
+                    bundle.clone())?,
+                fx_aj_client(channel)?,
+            }}
+        }}
+    }}
+    let consumed =
+        parcel10_core.signal_real_one_time_count(
+            bot.share())
+    (outcome.0,
+     "${{outcome.1}};opk_left=${{consumed}}")
+}}
+
 """
 
 
@@ -1910,6 +2172,7 @@ class Fixtures:
         self.label_commit = json.loads((contract / "fixtures/label_commit.json").read_text())
         self.binary_host = json.loads((contract / "fixtures/binary_host.json").read_text())
         self.pair_host = json.loads((contract / "fixtures/pair_host.json").read_text())
+        self.signal_real = json.loads((contract / "fixtures/signal_real.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -2001,6 +2264,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10aj(fx.binary_host, check)
     if kind.startswith("10ak."):
         return gen_10ak(fx.pair_host, check)
+    if kind.startswith("10al."):
+        return gen_10al(fx.signal_real, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

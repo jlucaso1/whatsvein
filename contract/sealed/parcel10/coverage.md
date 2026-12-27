@@ -650,3 +650,18 @@ retry/PDO, mobile primary pairing, passkey/shortcake,
 VoIP, real account proof. The pairing example is
 prepared and owner-gated, never run here against a
 real account.
+
+## Slice 10al covered
+| Oracle file | Status |
+|---|---|
+| `wacore/libsignal` engine (parcel 3 sealed surface) | P+C: HKDF/HMAC chain, root, message and sender expansions, AES-256-CBC over the sealed media block, Signal/prekey/sender-key wire messages, classic X3DH initiator/responder with signed-prekey verification, Double Ratchet with skipped keys, receiver cap, future limits, duplicate/tamper refusal with state unchanged, reservation gate, prekey establishment, Sender Keys distribution/encrypt/decrypt, restated standalone for parcel 10. |
+| `wacore/libsignal/src/protocol/operations.rs` adapter surface | P+C: `SignalCipher.Real` layer over explicit in-memory state: bundle processing with first-use identity pinning and replacement refusal, kyber refusal, prekey-wrapped encrypt until the peer answers, responder establishment consuming the one-time prekey with consumed-id reporting, group sender-key operations, live entropy through `std.sys.Random`. Fake-peer ping to pong over Noise with real Signal on both ends (pkmsg in, msg reply). |
+Slice 10al divergences: sessions and sender-key records
+live in layer state, not yet in the sealed SQLite store;
+identity trust is first-use pinning with replacement
+refused. The responder wire vector is computed
+independently in the seal script (X25519, HKDF, HMAC,
+AES-256-CBC, proto framing).
+Slice 10al out, declared: archived-session search,
+PQXDH/kyber sessions, fanout, retry/PDO, VoIP, real
+account proof.

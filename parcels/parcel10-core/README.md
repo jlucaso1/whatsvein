@@ -383,3 +383,12 @@ local device row unless run with `--present` by the
 account owner at the phone. Real Signal, fanout,
 retry/PDO, initial app-state sync execution and real
 account proof stay out.
+Slice 10al adds the real Signal engine in
+`signal_engine.blood`, `signal_session.blood` and
+`signal_sender.blood` (X3DH, Double Ratchet, Sender
+Keys, engine wire messages, restated from the sealed
+parcel 3 surface) and the `SignalCipher.Real` layer in
+`signal_real.blood` over explicit in-memory state, so
+the DM pipeline and host pumps run real sessions. Store
+persistence of session records, PQXDH, fanout and
+retry/PDO stay out.
