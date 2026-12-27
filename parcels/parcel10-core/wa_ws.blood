@@ -1,0 +1,358 @@
+namespace parcel10_core
+
+// RFC 6455 WebSocket client for the chat endpoints: the
+// upgrade exchange with the web origin, masked client
+// frames, incremental decode with fragmentation, and the
+// live pipe over a plain socket or the official tls.io
+// stream. Dial and TLS drive reuse slice 10k; ping frames
+// are answered with pong inside the live client.
+
+pub const WA_WS_URL: str = "wss://web.whatsapp.com/ws/chat"
+pub const WA_WS_URL_FALLBACK: str =
+    "wss://web.whatsapp.com:5222/ws/chat"
+pub const WA_WEB_ORIGIN: str = "https://web.whatsapp.com"
+pub const WA_WS_MAX_MESSAGE: u64 = 16842752
+pub const WA_WS_OP_CONTINUATION: u64 = 0
+pub const WA_WS_OP_TEXT: u64 = 1
+pub const WA_WS_OP_BINARY: u64 = 2
+pub const WA_WS_OP_CLOSE: u64 = 8
+pub const WA_WS_OP_PING: u64 = 9
+pub const WA_WS_OP_PONG: u64 = 10
+
+pub enum WaWsError {
+    Protocol(str),
+    Transport(str),
+    Timeout,
+    HttpStatus(u64),
+    StreamEnded,
+}
+
+pub fn WaWsError.code(error: WaWsError) -> str {
+    match error {
+        WaWsError.Protocol(_) => "Protocol",
+        WaWsError.Transport(_) => "Transport",
+        WaWsError.Timeout => "Timeout",
+        WaWsError.HttpStatus(_) => "HttpStatus",
+        WaWsError.StreamEnded => "StreamEnded",
+    }
+}
+
+pub fn WaWsError.message(error: WaWsError) -> str {
+    match error {
+        WaWsError.Protocol(detail) =>
+            "websocket protocol error: ${detail}",
+        WaWsError.Transport(detail) =>
+            "websocket transport error: ${detail}",
+        WaWsError.Timeout => "websocket timed out",
+        WaWsError.HttpStatus(status) =>
+            "websocket upgrade refused with HTTP ${status}",
+        WaWsError.StreamEnded =>
+            "stream ended (EOF) without a close frame",
+    }
+}
+
+priv fn wa_ws_lower(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 65 && c <= 90 {
+            out.push(std.text.from_utf8_slice([c + 32])
+                ?? "")
+        } else {
+            out.push(text[i..i + 1])
+        }
+    }
+    out
+}
+
+pub fn wa_ws_accept_key(key_base64: str) -> str {
+    let material = "${key_base64}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    base64_standard_encode(
+        sha1_digest(bytes_of_str(material)))
+}
+
+pub fn wa_ws_upgrade_request(
+    target: str, host_header: str, origin: Option<str>,
+    key16: [u8]) -> Vec<u8> {
+    let key = base64_standard_encode(key16.to_vec())
+    let head = "GET ${target} HTTP/1.1\r\nhost: ${host_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: ${key}\r\nsec-websocket-version: 13\r\n"
+    match origin {
+        Option.Some(value) =>
+            head.push("origin: ${value}\r\n"),
+        Option.None => {},
+    }
+    head.push("\r\n")
+    bytes_of_str(head)
+}
+
+priv fn wa_ws_header_has_token(
+    value: str, token: str) -> bool {
+    let lower = wa_ws_lower(value.clone())
+    for part in lower.split(",") {
+        let trimmed = part.clone()
+        let start: u64 = 0
+        while start < trimmed.len()
+            && (trimmed.byte(start) == 32
+                || trimmed.byte(start) == 9) {
+            start += 1
+        }
+        let end = trimmed.len()
+        while end > start
+            && (trimmed.byte(end - 1) == 32
+                || trimmed.byte(end - 1) == 9) {
+            end -= 1
+        }
+        if trimmed[start..end] == token {
+            return true
+        }
+    }
+    false
+}
+
+// Validate the 101 head the dial read. `head` is the
+// parsed response head from the HTTP wire layer.
+pub fn wa_ws_upgrade_validate(
+    head: HttpResponseHead, key16: [u8],
+) fails { WaWsError } {
+    if head.status_code != 101 {
+        fail WaWsError.HttpStatus(head.status_code)
+    }
+    let upgrade = http_response_head_header(
+        head.clone(), "upgrade") ?? ""
+    if !wa_ws_header_has_token(upgrade, "websocket") {
+        fail WaWsError.Protocol(
+            "upgrade response lacks websocket upgrade")
+    }
+    let connection = http_response_head_header(
+        head.clone(), "connection") ?? ""
+    if !wa_ws_header_has_token(connection, "upgrade") {
+        fail WaWsError.Protocol(
+            "upgrade response lacks connection upgrade")
+    }
+    let accept = http_response_head_header(
+        head.clone(), "sec-websocket-accept") ?? ""
+    let expected = wa_ws_accept_key(
+        base64_standard_encode(key16.to_vec()))
+    if accept != expected {
+        fail WaWsError.Protocol(
+            "sec-websocket-accept mismatch")
+    }
+}
+
+pub fn wa_ws_frame_encode(
+    opcode: u64, payload: [u8], mask_key: [u8; 4],
+) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push((128 | opcode).to_u8())
+    let len = payload.len()
+    if len < 126 {
+        out.push((128 | len).to_u8())
+    } else if len <= 65535 {
+        out.push(128 | 126)
+        out.push(((len >> 8) & 255).to_u8())
+        out.push((len & 255).to_u8())
+    } else {
+        out.push(128 | 127)
+        let shift: u64 = 56
+        while true {
+            out.push(((len >> shift) & 255).to_u8())
+            if shift == 0 {
+                break
+            }
+            shift -= 8
+        }
+    }
+    for i in 0..4 {
+        out.push(mask_key[i])
+    }
+    for i in 0..len {
+        out.push(payload[i] ^ mask_key[i % 4])
+    }
+    out
+}
+
+pub enum WaWsEvent {
+    Message(u64, Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close(Option<u64>, str),
+}
+
+pub fn WaWsEvent.code(event: WaWsEvent) -> str {
+    match event {
+        WaWsEvent.Message(_, _) => "Message",
+        WaWsEvent.Ping(_) => "Ping",
+        WaWsEvent.Pong(_) => "Pong",
+        WaWsEvent.Close(_, _) => "Close",
+    }
+}
+
+pub struct WaWsDecoder {
+    priv buffer: Vec<u8>,
+    priv fragment_opcode: Option<u64>,
+    priv fragment: Vec<u8>,
+    priv max_message: u64,
+}
+
+pub fn wa_ws_decoder_new() -> WaWsDecoder {
+    WaWsDecoder {
+        buffer: [],
+        fragment_opcode: Option.None,
+        fragment: [],
+        max_message: WA_WS_MAX_MESSAGE,
+    }
+}
+
+pub fn wa_ws_decoder_with_max(
+    max_message: u64) -> WaWsDecoder {
+    WaWsDecoder {
+        buffer: [],
+        fragment_opcode: Option.None,
+        fragment: [],
+        max_message,
+    }
+}
+
+pub fn WaWsDecoder.feed(
+    mut decoder: WaWsDecoder, data: [u8]) {
+    for byte in data {
+        decoder.buffer.push(byte)
+    }
+}
+
+pub fn WaWsDecoder.buffered_len(
+    decoder: WaWsDecoder) -> u64 {
+    decoder.buffer.len()
+}
+
+priv fn wa_ws_close_event(
+    payload: Vec<u8>,
+) -> WaWsEvent fails { WaWsError } {
+    if payload.len() == 1 {
+        fail WaWsError.Protocol(
+            "close frame payload of one byte")
+    }
+    if payload.is_empty() {
+        return WaWsEvent.Close(Option.None, "")
+    }
+    let code = (payload[0].to_u64() << 8)
+        | payload[1].to_u64()
+    let reason = try {
+        std.text.from_utf8_slice(
+            payload.slice(2, payload.len()))?
+    } catch {
+        _ => fail WaWsError.Protocol(
+            "close reason is not valid UTF-8")
+    }
+    WaWsEvent.Close(Option.Some(code), reason)
+}
+
+// Decode one event when a whole frame is buffered.
+// Fragmented messages surface once, reassembled, with
+// the first frame opcode. Control frames may interleave.
+pub fn WaWsDecoder.next_event(
+    mut decoder: WaWsDecoder,
+) -> Option<WaWsEvent> fails { WaWsError } {
+    if decoder.buffer.len() < 2 {
+        return Option.None
+    }
+    let first = decoder.buffer[0].to_u64()
+    let second = decoder.buffer[1].to_u64()
+    if (first & 112) != 0 {
+        fail WaWsError.Protocol(
+            "reserved bits set without an extension")
+    }
+    let fin = (first & 128) != 0
+    let opcode = first & 15
+    if (second & 128) != 0 {
+        fail WaWsError.Protocol(
+            "server frame must not be masked")
+    }
+    let len_code = second & 127
+    let header_len: u64 = if len_code < 126 {
+        2
+    } else if len_code == 126 {
+        4
+    } else {
+        10
+    }
+    if decoder.buffer.len() < header_len {
+        return Option.None
+    }
+    let payload_len: u64 = if len_code < 126 {
+        len_code
+    } else if len_code == 126 {
+        (decoder.buffer[2].to_u64() << 8)
+            | decoder.buffer[3].to_u64()
+    } else {
+        if (decoder.buffer[2] & 128) != 0 {
+            fail WaWsError.Protocol(
+                "frame length high bit set")
+        }
+        let value: u64 = 0
+        for i in 0..8 {
+            value = (value << 8)
+                | decoder.buffer[2 + i].to_u64()
+        }
+        value
+    }
+    let is_control = opcode >= 8
+    if is_control && (!fin || payload_len > 125) {
+        fail WaWsError.Protocol(
+            "control frame fragmented or oversized")
+    }
+    if !is_control
+        && decoder.fragment.len() + payload_len
+            > decoder.max_message {
+        fail WaWsError.Protocol(
+            "message exceeds ${decoder.max_message} bytes")
+    }
+    if decoder.buffer.len() < header_len + payload_len {
+        return Option.None
+    }
+    let payload = decoder.buffer.slice(
+        header_len, header_len + payload_len)
+    decoder.buffer = decoder.buffer.slice(
+        header_len + payload_len, decoder.buffer.len())
+    match opcode {
+        8 => Option.Some(wa_ws_close_event(payload)?),
+        9 => Option.Some(WaWsEvent.Ping(payload)),
+        10 => Option.Some(WaWsEvent.Pong(payload)),
+        0 => {
+            let first_opcode =
+                match decoder.fragment_opcode {
+                    Option.Some(found) => found,
+                    Option.None => fail WaWsError.Protocol(
+                        "continuation without a message"),
+                }
+            for byte in payload {
+                decoder.fragment.push(byte)
+            }
+            if !fin {
+                return decoder.next_event()?
+            }
+            let message = decoder.fragment.clone()
+            decoder.fragment = []
+            decoder.fragment_opcode = Option.None
+            Option.Some(
+                WaWsEvent.Message(first_opcode, message))
+        },
+        1 | 2 => {
+            if decoder.fragment_opcode.is_some() {
+                fail WaWsError.Protocol(
+                    "new message inside a fragmented one")
+            }
+            if fin {
+                Option.Some(WaWsEvent.Message(
+                    opcode, payload))
+            } else {
+                decoder.fragment_opcode =
+                    Option.Some(opcode)
+                decoder.fragment = payload
+                decoder.next_event()?
+            }
+        },
+        _ => fail WaWsError.Protocol(
+            "unknown opcode ${opcode}"),
+    }
+}

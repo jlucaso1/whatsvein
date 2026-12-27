@@ -1,0 +1,568 @@
+namespace parcel10_core
+
+// Live WebSocket client over a plain socket or the
+// official tls.io stream: dial, TLS, upgrade exchange,
+// masked sends, and events with ping answered by pong.
+
+// --- Live client over plain socket or TLS stream ---
+
+pub struct WaWsClient {
+    priv conn: Option<HttpLiveConn>,
+    priv decoder: WaWsDecoder,
+    priv pings_seen: u64,
+    priv pongs_seen: u64,
+}
+
+pub fn WaWsClient.pings_seen(client: WaWsClient) -> u64 {
+    client.pings_seen
+}
+
+pub fn WaWsClient.pongs_seen(client: WaWsClient) -> u64 {
+    client.pongs_seen
+}
+
+priv fn wa_ws_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn wa_ws_wait_ready(
+    fd: std.os.BorrowedFd, writable: bool,
+    deadline_ms: u64,
+) needs { std.sys.Poll, std.sys.Clock }
+    fails { WaWsError } {
+    let poller = try {
+        std.sys.Poll.open()?
+    } catch {
+        error => fail WaWsError.Transport(
+            "poll open: ${error}")
+    }
+    defer {
+        std.sys.Poll.close(mut poller) ?? ()
+    }
+    let interest = if writable {
+        std.sys.Interest.of(std.sys.InterestFlag.Writable)
+    } else {
+        std.sys.Interest.of(std.sys.InterestFlag.Readable)
+    }
+    try {
+        std.sys.Poll.register_fd(
+            mut poller, fd, std.sys.Token { raw: 1 },
+            interest)?
+    } catch {
+        error => fail WaWsError.Transport(
+            "poll register: ${error}")
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        let timeout_ns: Option<u64> = if deadline_ms == 0 {
+            Option.None
+        } else {
+            let now = wa_ws_now_ms()
+            if now >= deadline_ms {
+                fail WaWsError.Timeout
+            }
+            Option.Some((deadline_ms - now) * 1000000)
+        }
+        let ready = try {
+            std.sys.Poll.wait(
+                mut poller, mut events, timeout_ns)?
+        } catch {
+            error => fail WaWsError.Transport(
+                "poll wait: ${error}")
+        }
+        if ready > 0 {
+            return
+        }
+        if deadline_ms != 0
+            && wa_ws_now_ms() >= deadline_ms {
+            fail WaWsError.Timeout
+        }
+    }
+}
+
+// Write all bytes or fail; the connection is handed back
+// either way so the caller decides its fate.
+priv fn wa_ws_conn_write_all(
+    move conn: HttpLiveConn, bytes: Vec<u8>,
+    deadline_ms: u64,
+) -> (HttpLiveConn, Option<WaWsError>) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    let sent: u64 = 0
+    let current = move conn
+    while sent < bytes.len() {
+        match move current {
+            HttpLiveConn.Plain(fd) => {
+                let outgoing = std.bytes.Bytes.new()
+                outgoing.push_bytes(bytes)
+                let moved = try {
+                    std.sys.Net.send_from(
+                        fd, outgoing, sent)?
+                } catch {
+                    error => {
+                        if http_io_kind_name(error.kind)
+                            == "WouldBlock" {
+                            let waited: Option<WaWsError> = try {
+                                wa_ws_wait_ready(
+                                    std.os.Fd.borrow(fd),
+                                    true, deadline_ms)?
+                                Option.None
+                            } catch {
+                                found => Option.Some(found)
+                            }
+                            match waited {
+                                Option.Some(found) =>
+                                    return (
+                                        HttpLiveConn.Plain(
+                                            move fd),
+                                        Option.Some(found)),
+                                Option.None => {
+                                    current =
+                                        HttpLiveConn.Plain(
+                                            move fd)
+                                    continue
+                                },
+                            }
+                        }
+                        return (HttpLiveConn.Plain(move fd),
+                            Option.Some(
+                                WaWsError.Transport(
+                                    "write: ${error}")))
+                    }
+                }
+                if moved == 0 {
+                    let waited: Option<WaWsError> = try {
+                        wa_ws_wait_ready(
+                            std.os.Fd.borrow(fd), true,
+                            deadline_ms)?
+                        Option.None
+                    } catch {
+                        found => Option.Some(found)
+                    }
+                    match waited {
+                        Option.Some(found) => return (
+                            HttpLiveConn.Plain(move fd),
+                            Option.Some(found)),
+                        Option.None => {},
+                    }
+                } else {
+                    sent += moved
+                }
+                current = HttpLiveConn.Plain(move fd)
+            },
+            HttpLiveConn.Tls(stream) => {
+                let (next, flow) = tls.io.Stream.write(
+                    move stream,
+                    bytes.slice(sent, bytes.len()))
+                match flow {
+                    tls.io.Flow.Moved { n } => {
+                        sent += n
+                        current =
+                            HttpLiveConn.Tls(move next)
+                    },
+                    tls.io.Flow.Blocked => {
+                        let waited: Option<WaWsError> = try {
+                            wa_ws_wait_ready(
+                                tls.io.Stream.borrow_fd(
+                                    next),
+                                true, deadline_ms)?
+                            Option.None
+                        } catch {
+                            found => Option.Some(found)
+                        }
+                        match waited {
+                            Option.Some(found) => return (
+                                HttpLiveConn.Tls(
+                                    move next),
+                                Option.Some(found)),
+                            Option.None => current =
+                                HttpLiveConn.Tls(
+                                    move next),
+                        }
+                    },
+                    tls.io.Flow.Ended => return (
+                        HttpLiveConn.Tls(move next),
+                        Option.Some(WaWsError.StreamEnded)),
+                    tls.io.Flow.Failed { error } => return (
+                        HttpLiveConn.Tls(move next),
+                        Option.Some(WaWsError.Transport(
+                            "write: ${error}"))),
+                }
+            },
+        }
+    }
+    (move current, Option.None)
+}
+
+// Read once. Returns the connection, bytes read (empty on
+// EOF) and any error.
+priv fn wa_ws_conn_read_once(
+    move conn: HttpLiveConn, deadline_ms: u64,
+) -> (HttpLiveConn, Vec<u8>, Option<WaWsError>) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    let current = move conn
+    while true {
+        match move current {
+            HttpLiveConn.Plain(fd) => {
+                let incoming = std.bytes.Bytes.new()
+                let received = try {
+                    std.sys.Net.recv_upto(
+                        fd, mut incoming, 65536)?
+                } catch {
+                    error => {
+                        if http_io_kind_name(error.kind)
+                            == "WouldBlock" {
+                            let waited: Option<WaWsError> = try {
+                                wa_ws_wait_ready(
+                                    std.os.Fd.borrow(fd),
+                                    false, deadline_ms)?
+                                Option.None
+                            } catch {
+                                found => Option.Some(found)
+                            }
+                            match waited {
+                                Option.Some(found) =>
+                                    return (
+                                        HttpLiveConn.Plain(
+                                            move fd),
+                                        [], Option.Some(
+                                            found)),
+                                Option.None => {
+                                    current =
+                                        HttpLiveConn.Plain(
+                                            move fd)
+                                    continue
+                                },
+                            }
+                        }
+                        return (HttpLiveConn.Plain(move fd),
+                            [], Option.Some(
+                                WaWsError.Transport(
+                                    "read: ${error}")))
+                    }
+                }
+                let data = incoming.view_of().to_vec()
+                let _ = received
+                return (HttpLiveConn.Plain(move fd), data,
+                    Option.None)
+            },
+            HttpLiveConn.Tls(stream) => {
+                let incoming = std.bytes.Bytes.new()
+                let (next, flow) = tls.io.Stream.read(
+                    move stream, mut incoming)
+                match flow {
+                    tls.io.Flow.Moved { .. } => return (
+                        HttpLiveConn.Tls(move next),
+                        incoming.view_of().to_vec(),
+                        Option.None),
+                    tls.io.Flow.Blocked => {
+                        let waited: Option<WaWsError> = try {
+                            wa_ws_wait_ready(
+                                tls.io.Stream.borrow_fd(
+                                    next),
+                                tls.io.Stream.wants_write(
+                                    next),
+                                deadline_ms)?
+                            Option.None
+                        } catch {
+                            found => Option.Some(found)
+                        }
+                        match waited {
+                            Option.Some(found) => return (
+                                HttpLiveConn.Tls(
+                                    move next),
+                                [], Option.Some(found)),
+                            Option.None => {
+                                current =
+                                    HttpLiveConn.Tls(
+                                        move next)
+                                continue
+                            },
+                        }
+                    },
+                    tls.io.Flow.Ended => return (
+                        HttpLiveConn.Tls(move next), [],
+                        Option.Some(WaWsError.StreamEnded)),
+                    tls.io.Flow.Failed { error } => return (
+                        HttpLiveConn.Tls(move next), [],
+                        Option.Some(WaWsError.Transport(
+                            "read: ${error}"))),
+                }
+            },
+        }
+    }
+    (move current, [],
+        Option.Some(WaWsError.Transport("read loop ended")))
+}
+
+priv fn wa_ws_mask_live() -> [u8; 4]
+    needs { std.sys.Random } fails { WaWsError } {
+    let data = try {
+        std.sys.Random.bytes(4)?
+    } catch {
+        error => fail WaWsError.Transport(
+            "mask draw: ${error}")
+    }
+    [data[0], data[1], data[2], data[3]]
+}
+
+pub fn WaWsClient.send_frame(
+    mut client: WaWsClient, opcode: u64, payload: [u8],
+    deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaWsError } {
+    let mask = wa_ws_mask_live()?
+    let frame = wa_ws_frame_encode(
+        opcode, payload, mask)
+    let conn = match std.mem.take(mut client.conn) {
+        Option.Some(found) => found,
+        Option.None => fail WaWsError.Transport(
+            "websocket already closed"),
+    }
+    let (back, error) = wa_ws_conn_write_all(
+        move conn, frame, deadline_ms)
+    match std.mem.replace(
+        mut client.conn, Option.Some(move back)) {
+        Option.Some(stale) =>
+            http_live_conn_close(move stale),
+        Option.None => {},
+    }
+    match error {
+        Option.Some(found) => fail found,
+        Option.None => {},
+    }
+}
+
+pub fn WaWsClient.send_binary(
+    mut client: WaWsClient, payload: [u8],
+    deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaWsError } {
+    client.send_frame(
+        WA_WS_OP_BINARY, payload, deadline_ms)?
+}
+
+pub fn WaWsClient.send_ping(
+    mut client: WaWsClient, payload: [u8],
+    deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaWsError } {
+    client.send_frame(WA_WS_OP_PING, payload, deadline_ms)?
+}
+
+pub fn WaWsClient.send_close(
+    mut client: WaWsClient, code: u64, reason: str,
+    deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaWsError } {
+    let payload: Vec<u8> = [
+        ((code >> 8) & 255).to_u8(), (code & 255).to_u8(),
+    ]
+    for byte in bytes_of_str(reason.clone()) {
+        if payload.len() < 125 {
+            payload.push(byte)
+        }
+    }
+    client.send_frame(WA_WS_OP_CLOSE, payload, deadline_ms)?
+}
+
+// Next message or close event. Ping is answered with a
+// pong carrying the same payload and never surfaces;
+// pong is counted and skipped. EOF without a close frame
+// fails StreamEnded, the oracle disconnect distinction.
+pub fn WaWsClient.next_event(
+    mut client: WaWsClient, deadline_ms: u64,
+) -> WaWsEvent needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaWsError } {
+    while true {
+        match client.decoder.next_event()? {
+            Option.Some(WaWsEvent.Ping(payload)) => {
+                client.pings_seen += 1
+                client.send_frame(
+                    WA_WS_OP_PONG, payload,
+                    deadline_ms)?
+                continue
+            },
+            Option.Some(WaWsEvent.Pong(_)) => {
+                client.pongs_seen += 1
+                continue
+            },
+            Option.Some(event) => return event,
+            Option.None => {},
+        }
+        let conn = match std.mem.take(mut client.conn) {
+            Option.Some(found) => found,
+            Option.None => fail WaWsError.Transport(
+                "websocket already closed"),
+        }
+        let (back, data, error) =
+            wa_ws_conn_read_once(move conn, deadline_ms)
+        match std.mem.replace(
+            mut client.conn, Option.Some(move back)) {
+            Option.Some(stale) =>
+                http_live_conn_close(move stale),
+            Option.None => {},
+        }
+        match error {
+            Option.Some(found) => fail found,
+            Option.None => {},
+        }
+        if data.is_empty() {
+            fail WaWsError.StreamEnded
+        }
+        client.decoder.feed(data)
+    }
+    fail WaWsError.Transport("event loop ended")
+}
+
+pub fn wa_ws_client_close(move client: WaWsClient)
+    needs { std.sys.Net } {
+    match move client {
+        WaWsClient { conn, .. } => match conn {
+            Option.Some(open) =>
+                http_live_conn_close(move open),
+            Option.None => {},
+        },
+    }
+}
+
+// Dial one ws or wss URL: TCP, TLS for wss with system
+// trust, then the upgrade exchange under one deadline.
+// Bytes coalesced after the 101 head seed the decoder.
+pub fn wa_ws_connect(
+    url: str, origin: Option<str>,
+    config: HttpTransportConfig, budget_ms: u64,
+) -> WaWsClient needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { WaWsError } {
+    let http_url = if url.starts_with("wss://") {
+        "https://${url[6..url.len()]}"
+    } else if url.starts_with("ws://") {
+        "http://${url[5..url.len()]}"
+    } else {
+        fail WaWsError.Protocol(
+            "unsupported websocket scheme: ${url}")
+    }
+    let parsed = try {
+        http_url_parse(http_url)?
+    } catch {
+        error => fail WaWsError.Protocol(
+            HttpError.message(error))
+    }
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        wa_ws_now_ms() + budget_ms
+    }
+    let fd = try {
+        http_connect(parsed.clone(), config.clone())?
+    } catch {
+        error => fail WaWsError.Transport(
+            HttpError.message(error))
+    }
+    let conn = if parsed.tls {
+        let stream = try {
+            http_tls_connect(
+                move fd, parsed.clone(), deadline_ms,
+                config.trust_roots_der.clone())?
+        } catch {
+            error => fail WaWsError.Transport(
+                HttpError.message(error))
+        }
+        HttpLiveConn.Tls(move stream)
+    } else {
+        HttpLiveConn.Plain(move fd)
+    }
+    let key_bytes = try {
+        std.sys.Random.bytes(16)?
+    } catch {
+        error => {
+            http_live_conn_close(move conn)
+            fail WaWsError.Transport("key draw: ${error}")
+        }
+    }
+    let request = wa_ws_upgrade_request(
+        parsed.target.clone(), parsed.host_header.clone(),
+        origin.clone(), key_bytes)
+    let (conn, write_error) = wa_ws_conn_write_all(
+        move conn, request, deadline_ms)
+    match write_error {
+        Option.Some(found) => {
+            http_live_conn_close(move conn)
+            fail found
+        },
+        Option.None => {},
+    }
+    let buffer: Vec<u8> = []
+    let current = move conn
+    while buffer.len() <= HTTP_MAX_HEAD_BYTES {
+        let outcome = try {
+            http_response_head_parse(buffer)?
+        } catch {
+            error => {
+                http_live_conn_close(move current)
+                fail WaWsError.Protocol(
+                    HttpError.message(error))
+            }
+        }
+        match outcome {
+            HttpHeadOutcome.Head { head, consumed } => {
+                let validated: Option<WaWsError> = try {
+                    wa_ws_upgrade_validate(
+                        head.clone(), key_bytes)?
+                    Option.None
+                } catch {
+                    error => Option.Some(error)
+                }
+                match validated {
+                    Option.Some(found) => {
+                        http_live_conn_close(move current)
+                        fail found
+                    },
+                    Option.None => {},
+                }
+                let decoder = wa_ws_decoder_new()
+                decoder.feed(
+                    buffer.slice(consumed, buffer.len()))
+                return WaWsClient {
+                    conn: Option.Some(move current),
+                    decoder,
+                    pings_seen: 0,
+                    pongs_seen: 0,
+                }
+            },
+            HttpHeadOutcome.NeedMore => {},
+        }
+        let (back, data, error) =
+            wa_ws_conn_read_once(move current, deadline_ms)
+        current = move back
+        match error {
+            Option.Some(found) => {
+                http_live_conn_close(move current)
+                fail found
+            },
+            Option.None => {},
+        }
+        if data.is_empty() {
+            http_live_conn_close(move current)
+            fail WaWsError.StreamEnded
+        }
+        for byte in data {
+            buffer.push(byte)
+        }
+    }
+    http_live_conn_close(move current)
+    fail WaWsError.Transport("upgrade head too large")
+}

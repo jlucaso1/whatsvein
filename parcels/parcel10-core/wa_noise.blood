@@ -1,0 +1,696 @@
+namespace parcel10_core
+
+// WhatsApp Noise handshake and transport for the live host
+// connection: XX, IK and XXfallback client and responder,
+// server cert chain verification, transport ciphers,
+// 3-byte framing and edge-routing header. Pattern names,
+// prologue and cert root follow the oracle; curve, AEAD
+// and XEdDSA pieces are the sealed parcel 10 ones, and the
+// handshake protobuf goes through proto_wire. Entropy is
+// an explicit input in the pure constructors; the live
+// forms draw it under std.sys.Random.
+
+pub const WA_CONNECTION_HEADER: [u8; 4] = [87, 65, 6, 3]
+pub const WA_NOISE_PATTERN_XX: str =
+    "Noise_XX_25519_AESGCM_SHA256"
+pub const WA_NOISE_PATTERN_IK: str =
+    "Noise_IK_25519_AESGCM_SHA256"
+pub const WA_NOISE_PATTERN_XXFALLBACK: str =
+    "Noise_XXfallback_25519_AESGCM_SHA256"
+pub const WA_FRAME_MAX_SIZE: u64 = 16777216
+pub const WA_MAX_EDGE_ROUTING_LEN: u64 = 16777215
+pub const WA_IK_FAILURE_THRESHOLD: u64 = 1
+pub const WA_HANDSHAKE_TIMEOUT_MS: u64 = 20000
+pub const WA_COUNTER_MAX: u64 = 4294967295
+pub const WA_CERT_ROOT_PUBLIC_KEY: [u8; 32] = [
+    20, 35, 117, 87, 77, 10, 88, 113, 102, 170, 231, 30,
+    190, 81, 100, 55, 196, 162, 139, 115, 227, 105, 92,
+    108, 225, 247, 249, 84, 93, 168, 238, 107,
+]
+
+pub enum WaNoiseError {
+    IncompleteResponse,
+    InvalidLength(str, u64, u64),
+    CertVerification(str),
+    Proto(str),
+    Crypto(str),
+    Decrypt,
+    CiphertextTooShort,
+    FrameTooLarge(u64, u64),
+    CounterExhausted,
+    Timeout,
+    Disconnected,
+    Transport(str),
+}
+
+pub fn WaNoiseError.code(error: WaNoiseError) -> str {
+    match error {
+        WaNoiseError.IncompleteResponse =>
+            "IncompleteResponse",
+        WaNoiseError.InvalidLength(_, _, _) =>
+            "InvalidLength",
+        WaNoiseError.CertVerification(_) =>
+            "CertVerification",
+        WaNoiseError.Proto(_) => "Proto",
+        WaNoiseError.Crypto(_) => "Crypto",
+        WaNoiseError.Decrypt => "Decrypt",
+        WaNoiseError.CiphertextTooShort =>
+            "CiphertextTooShort",
+        WaNoiseError.FrameTooLarge(_, _) =>
+            "FrameTooLarge",
+        WaNoiseError.CounterExhausted =>
+            "CounterExhausted",
+        WaNoiseError.Timeout => "Timeout",
+        WaNoiseError.Disconnected => "Disconnected",
+        WaNoiseError.Transport(_) => "Transport",
+    }
+}
+
+pub fn WaNoiseError.message(error: WaNoiseError) -> str {
+    match error {
+        WaNoiseError.IncompleteResponse =>
+            "incomplete handshake response",
+        WaNoiseError.InvalidLength(name, expected, got) =>
+            "invalid ${name} length: expected ${expected}, got ${got}",
+        WaNoiseError.CertVerification(detail) =>
+            "cert verification failed: ${detail}",
+        WaNoiseError.Proto(detail) =>
+            "handshake proto decode failed: ${detail}",
+        WaNoiseError.Crypto(detail) =>
+            "noise crypto failed: ${detail}",
+        WaNoiseError.Decrypt => "authentication failed",
+        WaNoiseError.CiphertextTooShort =>
+            "ciphertext shorter than the AEAD tag",
+        WaNoiseError.FrameTooLarge(max, got) =>
+            "frame too large: max ${max}, got ${got}",
+        WaNoiseError.CounterExhausted =>
+            "noise counter exhausted",
+        WaNoiseError.Timeout =>
+            "timed out waiting for handshake response",
+        WaNoiseError.Disconnected =>
+            "disconnected during handshake",
+        WaNoiseError.Transport(detail) =>
+            "transport error: ${detail}",
+    }
+}
+
+pub fn wa_noise_is_timeout(error: WaNoiseError) -> bool {
+    match error {
+        WaNoiseError.Timeout => true,
+        _ => false,
+    }
+}
+
+// Transient failures resolve on reconnect and never
+// invalidate the cached server static.
+pub fn wa_noise_is_transient(error: WaNoiseError) -> bool {
+    match error {
+        WaNoiseError.Transport(_) => true,
+        WaNoiseError.Timeout => true,
+        WaNoiseError.Disconnected => true,
+        _ => false,
+    }
+}
+
+// Crypto-fatal failures mean the cached server static or
+// cert chain is no longer trustworthy; the caller clears
+// the IK cache and falls back to XX.
+pub fn wa_noise_is_crypto_fatal(
+    error: WaNoiseError) -> bool {
+    match error {
+        WaNoiseError.Decrypt => true,
+        WaNoiseError.CiphertextTooShort => true,
+        WaNoiseError.InvalidLength(_, _, _) => true,
+        WaNoiseError.CertVerification(_) => true,
+        WaNoiseError.Proto(_) => true,
+        WaNoiseError.IncompleteResponse => true,
+        _ => false,
+    }
+}
+
+priv fn wa_noise_iv(counter: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    out[8] = ((counter >> 24) & 255).to_u8()
+    out[9] = ((counter >> 16) & 255).to_u8()
+    out[10] = ((counter >> 8) & 255).to_u8()
+    out[11] = (counter & 255).to_u8()
+    out
+}
+
+priv fn wa_noise_seal(
+    key: [u8; 32], counter: u64, aad: [u8], plain: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if counter >= WA_COUNTER_MAX {
+        fail WaNoiseError.CounterExhausted
+    }
+    try {
+        aes256_gcm_seal(key, wa_noise_iv(counter), aad, plain)?
+    } catch {
+        _ => fail WaNoiseError.Crypto(
+            "cryptographic backend failed")
+    }
+}
+
+priv fn wa_noise_open(
+    key: [u8; 32], counter: u64, aad: [u8], sealed: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if counter >= WA_COUNTER_MAX {
+        fail WaNoiseError.CounterExhausted
+    }
+    if sealed.len() < 16 {
+        fail WaNoiseError.CiphertextTooShort
+    }
+    try {
+        aes256_gcm_open(key, wa_noise_iv(counter), aad, sealed)?
+    } catch {
+        _ => fail WaNoiseError.Decrypt
+    }
+}
+
+// One direction of the post-handshake transport. The
+// counter advances only on success here; the handshake
+// state below advances it on decrypt failure too, matching
+// the oracle transcript handling.
+pub struct WaTransportCipher {
+    priv key: [u8; 32],
+    priv counter: u64,
+}
+
+pub fn wa_transport_cipher_new(
+    key: [u8; 32]) -> WaTransportCipher {
+    WaTransportCipher { key, counter: 0 }
+}
+
+pub fn wa_transport_cipher_with_counter(
+    key: [u8; 32], counter: u64) -> WaTransportCipher {
+    WaTransportCipher { key, counter }
+}
+
+pub fn WaTransportCipher.counter(
+    cipher: WaTransportCipher) -> u64 {
+    cipher.counter
+}
+
+pub fn WaTransportCipher.seal(
+    mut cipher: WaTransportCipher, plain: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    let empty: Vec<u8> = []
+    let sealed = wa_noise_seal(
+        cipher.key, cipher.counter, empty, plain)?
+    cipher.counter += 1
+    sealed
+}
+
+pub fn WaTransportCipher.open(
+    mut cipher: WaTransportCipher, sealed: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    let empty: Vec<u8> = []
+    let plain = wa_noise_open(
+        cipher.key, cipher.counter, empty, sealed)?
+    cipher.counter += 1
+    plain
+}
+
+priv struct WaNoiseState {
+    hash: [u8; 32],
+    salt: [u8; 32],
+    key: [u8; 32],
+    counter: u64,
+}
+
+priv fn wa_noise_padded_pattern(pattern: str) -> [u8; 32] {
+    let bytes = bytes_of_str(pattern.clone())
+    if bytes.len() > 32 {
+        return std.crypto.sha256(bytes)
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..bytes.len() {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+priv fn wa_noise_state_new(
+    pattern: str, prologue: [u8]) -> WaNoiseState {
+    let h = wa_noise_padded_pattern(pattern.clone())
+    let state = WaNoiseState {
+        hash: h, salt: h, key: h, counter: 0,
+    }
+    wa_noise_authenticate(mut state, prologue)
+    state
+}
+
+priv fn wa_noise_authenticate(
+    mut state: WaNoiseState, data: [u8]) {
+    let hasher = std.crypto.Sha256.new()
+    hasher.update(state.hash)
+    hasher.update(data)
+    state.hash = hasher.finish()
+}
+
+priv fn wa_noise_hkdf64(
+    salt: [u8; 32], ikm: [u8],
+) -> (Vec<u8>, Vec<u8>) fails { WaNoiseError } {
+    let salt_vec = curve_concat([salt.to_vec()])
+    let okm = try {
+        hkdf_sha256(ikm, Option.Some(salt_vec), [], 64)?
+    } catch {
+        _ => fail WaNoiseError.Crypto("hkdf expand failed")
+    }
+    (okm.slice(0, 32), okm.slice(32, 64))
+}
+
+priv fn wa_noise_mix_key(
+    mut state: WaNoiseState, ikm: [u8],
+) fails { WaNoiseError } {
+    state.counter = 0
+    let (salt, key) = wa_noise_hkdf64(state.salt, ikm)?
+    state.salt = curve_bytes32(salt) ?? state.salt
+    state.key = curve_bytes32(key) ?? state.key
+}
+
+priv fn wa_noise_mix_dh(
+    mut state: WaNoiseState, secret: [u8; 32],
+    peer: [u8; 32],
+) fails { WaNoiseError } {
+    let shared = try {
+        curve_agreement(curve_clamp(secret), peer)?
+    } catch {
+        _ => fail WaNoiseError.Crypto(
+            "curve25519 agreement failed")
+    }
+    wa_noise_mix_key(mut state, shared)?
+}
+
+priv fn wa_noise_state_encrypt(
+    mut state: WaNoiseState, plain: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    let sealed = wa_noise_seal(
+        state.key, state.counter, state.hash, plain)?
+    state.counter += 1
+    wa_noise_authenticate(mut state, sealed)
+    sealed
+}
+
+priv fn wa_noise_state_decrypt(
+    mut state: WaNoiseState, sealed: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if sealed.len() < 16 {
+        state.counter += 1
+        fail WaNoiseError.Decrypt
+    }
+    let plain = try {
+        wa_noise_open(
+            state.key, state.counter, state.hash, sealed)?
+    } catch {
+        error => {
+            state.counter += 1
+            fail error
+        }
+    }
+    state.counter += 1
+    wa_noise_authenticate(mut state, sealed)
+    plain
+}
+
+priv fn wa_noise_split(
+    state: WaNoiseState,
+) -> (WaTransportCipher, WaTransportCipher)
+    fails { WaNoiseError } {
+    let empty: Vec<u8> = []
+    let (first, second) =
+        wa_noise_hkdf64(state.salt, empty)?
+    (
+        wa_transport_cipher_new(
+            curve_bytes32(first) ?? state.key),
+        wa_transport_cipher_new(
+            curve_bytes32(second) ?? state.key),
+    )
+}
+
+// --- Handshake protobuf over proto_wire ---
+
+pub struct WaHelloMsg {
+    pub ephemeral: Option<Vec<u8>>,
+    pub static_enc: Option<Vec<u8>>,
+    pub payload: Option<Vec<u8>>,
+}
+
+priv fn wa_proto_fields(
+    data: Vec<u8>,
+) -> Vec<ProtoField> fails { WaNoiseError } {
+    try {
+        proto_read_fields(data.clone())?
+    } catch {
+        error => fail WaNoiseError.Proto(
+            ProtoDecodeError.message(error))
+    }
+}
+
+priv fn wa_proto_bytes(
+    fields: Vec<ProtoField>, num: u64,
+) -> Option<Vec<u8>> fails { WaNoiseError } {
+    try {
+        proto_get_bytes(fields.clone(), num)?
+    } catch {
+        error => fail WaNoiseError.Proto(
+            ProtoDecodeError.message(error))
+    }
+}
+
+priv fn wa_proto_varint(
+    fields: Vec<ProtoField>, num: u64,
+) -> Option<u64> fails { WaNoiseError } {
+    try {
+        proto_get_varint(fields.clone(), num)?
+    } catch {
+        error => fail WaNoiseError.Proto(
+            ProtoDecodeError.message(error))
+    }
+}
+
+priv fn wa_hello_encode(
+    outer: u64, msg: WaHelloMsg) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match msg.ephemeral {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(1, data.clone())),
+        Option.None => {},
+    }
+    match msg.static_enc {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(2, data.clone())),
+        Option.None => {},
+    }
+    match msg.payload {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(3, data.clone())),
+        Option.None => {},
+    }
+    proto_encode_bytes_field(outer, proto_join(parts))
+}
+
+priv fn wa_hello_decode(
+    data: [u8], outer: u64,
+) -> WaHelloMsg fails { WaNoiseError } {
+    let fields = wa_proto_fields(data.to_vec())?
+    let inner = match wa_proto_bytes(fields.clone(), outer)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.IncompleteResponse,
+    }
+    let inner_fields = wa_proto_fields(inner.clone())?
+    WaHelloMsg {
+        ephemeral: wa_proto_bytes(
+            inner_fields.clone(), 1)?,
+        static_enc: wa_proto_bytes(
+            inner_fields.clone(), 2)?,
+        payload: wa_proto_bytes(inner_fields.clone(), 3)?,
+    }
+}
+
+pub fn wa_client_hello_encode(msg: WaHelloMsg) -> Vec<u8> {
+    wa_hello_encode(2, msg.clone())
+}
+
+pub fn wa_server_hello_encode(msg: WaHelloMsg) -> Vec<u8> {
+    wa_hello_encode(3, msg.clone())
+}
+
+pub fn wa_client_hello_decode(
+    data: [u8],
+) -> WaHelloMsg fails { WaNoiseError } {
+    wa_hello_decode(data, 2)?
+}
+
+pub fn wa_server_hello_decode(
+    data: [u8],
+) -> WaHelloMsg fails { WaNoiseError } {
+    let msg = wa_hello_decode(data, 3)?
+    match msg.ephemeral {
+        Option.Some(key) => {
+            if key.len() != 32 {
+                fail WaNoiseError.InvalidLength(
+                    "server ephemeral key", 32, key.len())
+            }
+        },
+        Option.None => {},
+    }
+    msg
+}
+
+pub struct WaClientFinishMsg {
+    pub static_enc: Option<Vec<u8>>,
+    pub payload: Option<Vec<u8>>,
+}
+
+pub fn wa_client_finish_encode(
+    msg: WaClientFinishMsg) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match msg.static_enc {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(1, data.clone())),
+        Option.None => {},
+    }
+    match msg.payload {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(2, data.clone())),
+        Option.None => {},
+    }
+    proto_encode_bytes_field(4, proto_join(parts))
+}
+
+pub fn wa_client_finish_decode(
+    data: [u8],
+) -> WaClientFinishMsg fails { WaNoiseError } {
+    let fields = wa_proto_fields(data.to_vec())?
+    let inner = match wa_proto_bytes(fields.clone(), 4)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.IncompleteResponse,
+    }
+    let inner_fields = wa_proto_fields(inner.clone())?
+    WaClientFinishMsg {
+        static_enc: wa_proto_bytes(
+            inner_fields.clone(), 1)?,
+        payload: wa_proto_bytes(inner_fields.clone(), 2)?,
+    }
+}
+
+// --- Server cert chain ---
+
+priv struct WaCertDetails {
+    serial: Option<u64>,
+    issuer_serial: Option<u64>,
+    key: Option<Vec<u8>>,
+    not_before: Option<u64>,
+    not_after: Option<u64>,
+}
+
+priv fn wa_cert_details_decode(
+    data: Vec<u8>,
+) -> WaCertDetails fails { WaNoiseError } {
+    let fields = wa_proto_fields(data.clone())?
+    let serial = wa_proto_varint(fields.clone(), 1)?
+    let issuer = wa_proto_varint(fields.clone(), 2)?
+    match serial {
+        Option.Some(value) => {
+            if value > 4294967295 {
+                fail WaNoiseError.Proto(
+                    "variable length integer overflow")
+            }
+        },
+        Option.None => {},
+    }
+    match issuer {
+        Option.Some(value) => {
+            if value > 4294967295 {
+                fail WaNoiseError.Proto(
+                    "variable length integer overflow")
+            }
+        },
+        Option.None => {},
+    }
+    WaCertDetails {
+        serial,
+        issuer_serial: issuer,
+        key: wa_proto_bytes(fields.clone(), 3)?,
+        not_before: wa_proto_varint(fields.clone(), 4)?,
+        not_after: wa_proto_varint(fields.clone(), 5)?,
+    }
+}
+
+pub fn wa_cert_details_encode(
+    serial: Option<u64>, issuer_serial: Option<u64>,
+    key: Option<Vec<u8>>, not_before: Option<u64>,
+    not_after: Option<u64>) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    match serial {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(1, value)),
+        Option.None => {},
+    }
+    match issuer_serial {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(2, value)),
+        Option.None => {},
+    }
+    match key {
+        Option.Some(data) => parts.push(
+            proto_encode_bytes_field(3, data.clone())),
+        Option.None => {},
+    }
+    match not_before {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(4, value)),
+        Option.None => {},
+    }
+    match not_after {
+        Option.Some(value) => parts.push(
+            proto_encode_varint_field(5, value)),
+        Option.None => {},
+    }
+    proto_join(parts)
+}
+
+pub fn wa_certificate_encode(
+    details: Vec<u8>, signature: Vec<u8>) -> Vec<u8> {
+    proto_join([
+        proto_encode_bytes_field(1, details.clone()),
+        proto_encode_bytes_field(2, signature.clone()),
+    ])
+}
+
+pub fn wa_cert_chain_encode(
+    leaf: Vec<u8>, intermediate: Vec<u8>) -> Vec<u8> {
+    proto_join([
+        proto_encode_bytes_field(1, leaf.clone()),
+        proto_encode_bytes_field(2, intermediate.clone()),
+    ])
+}
+
+priv fn wa_cert_verify_step(
+    label: str, issuer_key: [u8; 32], details_raw: [u8],
+    signature: Option<Vec<u8>>, policy: NoiseCertPolicy,
+) -> bool fails { WaNoiseError } {
+    match policy {
+        NoiseCertPolicy.DangerSkipCertChainVerify =>
+            return false,
+        NoiseCertPolicy.Strict => {},
+    }
+    let sig = match signature {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Missing ${label} signature"),
+    }
+    if !xeddsa_verify(issuer_key, details_raw, sig) {
+        fail WaNoiseError.CertVerification(
+            "${label} signature failed XEdDSA verify")
+    }
+    true
+}
+
+priv fn wa_cert_opt_i64(value: Option<u64>) -> i64 {
+    match value {
+        Option.Some(found) => found.to_i64(),
+        Option.None => 0,
+    }
+}
+
+// Verify the chain the XX payload carries: intermediate
+// signed by the pinned root, leaf signed by the
+// intermediate and bound to the decrypted server static.
+// The danger-skip policy still parses and binds the leaf
+// key, and reports signature_verified false so nothing it
+// learns is persisted as trusted.
+pub fn wa_verify_cert_chain(
+    chain_bytes: [u8], static_pub: [u8; 32],
+    policy: NoiseCertPolicy, root_pub: [u8; 32],
+) -> CachedServerCertChain fails { WaNoiseError } {
+    let chain_fields =
+        wa_proto_fields(chain_bytes.to_vec())?
+    let leaf_raw = match wa_proto_bytes(
+        chain_fields.clone(), 1)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Missing leaf cert"),
+    }
+    let inter_raw = match wa_proto_bytes(
+        chain_fields.clone(), 2)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Missing intermediate cert"),
+    }
+    let inter_fields = wa_proto_fields(inter_raw.clone())?
+    let inter_details_raw = match wa_proto_bytes(
+        inter_fields.clone(), 1)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Missing intermediate details"),
+    }
+    let inter_details =
+        wa_cert_details_decode(inter_details_raw.clone())?
+    let issuer_serial = inter_details.issuer_serial ?? 0
+    if issuer_serial != 0 {
+        fail WaNoiseError.CertVerification(
+            "Unexpected intermediate issuer serial: got ${issuer_serial}, expected 0")
+    }
+    let inter_key_bytes = match inter_details.key {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Intermediate details missing key"),
+    }
+    if inter_key_bytes.len() != 32 {
+        fail WaNoiseError.CertVerification(
+            "Intermediate details key is not 32 bytes")
+    }
+    let inter_key = curve_bytes32(inter_key_bytes)
+        ?? fail WaNoiseError.CertVerification(
+            "Intermediate details key is not 32 bytes")
+    let inter_verified = wa_cert_verify_step(
+        "intermediate", root_pub, inter_details_raw,
+        wa_proto_bytes(inter_fields.clone(), 2)?, policy)?
+    let leaf_fields = wa_proto_fields(leaf_raw.clone())?
+    let leaf_details_raw = match wa_proto_bytes(
+        leaf_fields.clone(), 1)? {
+        Option.Some(found) => found,
+        Option.None => fail WaNoiseError.CertVerification(
+            "Missing leaf details"),
+    }
+    let leaf_details =
+        wa_cert_details_decode(leaf_details_raw.clone())?
+    if leaf_details.issuer_serial != inter_details.serial {
+        fail WaNoiseError.CertVerification(
+            "Leaf issuer serial mismatch")
+    }
+    let leaf_key_bytes = match leaf_details.key {
+        Option.Some(found) => found,
+        Option.None => {
+            let empty: Vec<u8> = []
+            empty
+        },
+    }
+    if leaf_key_bytes.len() != 32
+        || !curve_ct_eq(leaf_key_bytes, static_pub) {
+        fail WaNoiseError.CertVerification(
+            "Cert key does not match decrypted static key")
+    }
+    let _leaf_verified = wa_cert_verify_step(
+        "leaf", inter_key, leaf_details_raw,
+        wa_proto_bytes(leaf_fields.clone(), 2)?, policy)?
+    CachedServerCertChain {
+        intermediate: CachedNoiseCert {
+            key: inter_key,
+            not_before: wa_cert_opt_i64(
+                inter_details.not_before),
+            not_after: wa_cert_opt_i64(
+                inter_details.not_after),
+        },
+        leaf: CachedNoiseCert {
+            key: static_pub,
+            not_before: wa_cert_opt_i64(
+                leaf_details.not_before),
+            not_after: wa_cert_opt_i64(
+                leaf_details.not_after),
+        },
+        signature_verified: inter_verified,
+    }
+}

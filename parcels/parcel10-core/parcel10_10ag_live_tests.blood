@@ -1,0 +1,494 @@
+namespace parcel10_core
+
+// Slice 10ag live loopback proof: real socket,
+// WebSocket upgrade, Noise handshake, encrypted echo,
+// keepalive pump and bounded reconnect against an
+// in-process responder. No real account or endpoint.
+
+// --- Loopback responder over a real socket ---
+
+priv fn wa_test_read_more(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> bool needs { std.sys.Net }
+    fails { std.sys.IoError } {
+    let incoming = std.bytes.Bytes.new()
+    let received = std.sys.Net.recv_upto(
+        conn, mut incoming, 65536)?
+    if received == 0 {
+        return false
+    }
+    for byte in incoming.view_of() {
+        buffer.push(byte)
+    }
+    true
+}
+
+priv fn wa_test_read_head(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> str needs { std.sys.Net }
+    fails { std.sys.IoError } {
+    while true {
+        let text = try {
+            std.text.from_utf8_slice(buffer)?
+        } catch {
+            _ => ""
+        }
+        let at = text.find("\r\n\r\n") ?? text.len() + 1
+        if at < text.len() {
+            let head = text[0..at].clone()
+            buffer = buffer.slice(at + 4, buffer.len())
+            return head
+        }
+        if !wa_test_read_more(conn, mut buffer)? {
+            return ""
+        }
+    }
+    ""
+}
+
+// Read one masked client frame; opcode 0 with an empty
+// payload means EOF.
+priv fn wa_test_read_ws_frame(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> (u64, Vec<u8>) needs { std.sys.Net }
+    fails { std.sys.IoError } {
+    while buffer.len() < 2 {
+        if !wa_test_read_more(conn, mut buffer)? {
+            return (0, [])
+        }
+    }
+    let opcode = (buffer[0] & 15).to_u64()
+    let masked = (buffer[1] & 128) != 0
+    let len_code = (buffer[1] & 127).to_u64()
+    let header_len: u64 = if len_code < 126 {
+        2
+    } else if len_code == 126 {
+        4
+    } else {
+        10
+    }
+    let mask_len: u64 = if masked { 4 } else { 0 }
+    while buffer.len() < header_len + mask_len {
+        if !wa_test_read_more(conn, mut buffer)? {
+            return (0, [])
+        }
+    }
+    let payload_len: u64 = if len_code < 126 {
+        len_code
+    } else if len_code == 126 {
+        (buffer[2].to_u64() << 8) | buffer[3].to_u64()
+    } else {
+        let value: u64 = 0
+        for i in 0..8 {
+            value = (value << 8)
+                | buffer[2 + i].to_u64()
+        }
+        value
+    }
+    while buffer.len()
+        < header_len + mask_len + payload_len {
+        if !wa_test_read_more(conn, mut buffer)? {
+            return (0, [])
+        }
+    }
+    let payload: Vec<u8> = []
+    for i in 0..payload_len {
+        let byte = buffer[header_len + mask_len + i]
+        if masked {
+            payload.push(
+                byte ^ buffer[header_len + i % 4])
+        } else {
+            payload.push(byte)
+        }
+    }
+    buffer = buffer.slice(
+        header_len + mask_len + payload_len,
+        buffer.len())
+    (opcode, payload)
+}
+
+priv fn wa_test_send_ws(
+    conn: std.os.Fd, opcode: u64, payload: Vec<u8>,
+) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(
+        conn, wa_test_server_frame(opcode, payload, true))?
+}
+
+priv fn wa_test_strip_header(
+    message: Vec<u8>) -> Vec<u8> {
+    if message.len() >= 4 && message[0] == 69
+        && message[1] == 68 {
+        let routing_len = (message[4].to_u64() << 16)
+            | (message[5].to_u64() << 8)
+            | message[6].to_u64()
+        return message.slice(
+            7 + routing_len + 4, message.len())
+    }
+    message.slice(4, message.len())
+}
+
+priv fn wa_test_next_plain(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher,
+) -> str needs { std.sys.Net }
+    fails { std.sys.IoError, WaNoiseError } {
+    while true {
+        match decoder.next_frame() {
+            Option.Some(frame) => {
+                return std.text.from_utf8_slice(
+                    read_cipher.open(frame)?)
+                    ?? "?"
+            },
+            Option.None => {},
+        }
+        let (opcode, payload) = wa_test_read_ws_frame(
+            conn, mut buffer)?
+        if opcode == 0 {
+            return "<eof>"
+        }
+        if opcode == WA_WS_OP_BINARY {
+            decoder.feed(payload)
+        }
+    }
+    "?"
+}
+
+priv fn wa_test_server(
+    mode: str, channel: std.sync.Channel<str>,
+) -> str needs { std.sys.Net }
+    fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError,
+    } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let buffer: Vec<u8> = []
+    let head = wa_test_read_head(conn, mut buffer)?
+    let origin_seen = head.contains(
+        "origin: https://web.whatsapp.com")
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = wa_ws_accept_key(key)
+    std.sys.Net.send(conn, bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n"))?
+    let (hello_opcode, hello_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        wa_test_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let chain = wa_test_cert_chain()
+    let done = if mode == "ik" {
+        let responder = wa_ik_responder_new(
+            wa_test_device_kp(163), bytes_of_str(""),
+            wa_test_fill32(210))
+        let server_hello = wa_ik_responder_respond(
+            mut responder, hello)?
+        wa_test_send_ws(conn, WA_WS_OP_BINARY,
+            wa_frame_encode(server_hello, Option.None)?)?
+        wa_ik_responder_finish(mut responder)?
+    } else if mode == "fallback" {
+        let responder = wa_xxfallback_responder_new(
+            wa_test_device_kp(163), chain.clone(),
+            wa_test_fill32(211))
+        let server_hello = wa_xx_responder_respond(
+            mut responder, hello)?
+        wa_test_send_ws(conn, WA_WS_OP_BINARY,
+            wa_frame_encode(server_hello, Option.None)?)?
+        let (_op, finish_message) =
+            wa_test_read_ws_frame(conn, mut buffer)?
+        let finish_decoder = wa_frame_decoder_new()
+        finish_decoder.feed(finish_message)
+        wa_xx_responder_finish(
+            mut responder,
+            finish_decoder.next_frame() ?? [])?
+    } else {
+        let responder = wa_xx_responder_new(
+            wa_test_device_kp(163), chain.clone(),
+            wa_test_fill32(212))
+        let server_hello = wa_xx_responder_respond(
+            mut responder, hello)?
+        wa_test_send_ws(conn, WA_WS_OP_BINARY,
+            wa_frame_encode(server_hello, Option.None)?)?
+        let (_op, finish_message) =
+            wa_test_read_ws_frame(conn, mut buffer)?
+        let finish_decoder = wa_frame_decoder_new()
+        finish_decoder.feed(finish_message)
+        wa_xx_responder_finish(
+            mut responder,
+            finish_decoder.next_frame() ?? [])?
+    }
+    let decoder = wa_frame_decoder_new()
+    let summary = "origin=${origin_seen};hello_op=${hello_opcode};peer_payload=${done.peer_payload.len()}"
+    if mode == "keepalive" {
+        let sealed = done.write.seal(
+            bytes_of_str("hello"))?
+        wa_test_send_ws(conn, WA_WS_OP_BINARY,
+            wa_frame_encode(sealed, Option.None)?)?
+        let reply = wa_test_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        let ping = wa_test_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        let sealed2 = done.write.seal(
+            bytes_of_str("alive"))?
+        wa_test_send_ws(conn, WA_WS_OP_BINARY,
+            wa_frame_encode(sealed2, Option.None)?)?
+        let tail = wa_test_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        return "${summary};reply=${reply};ping=${ping};tail=${tail}"
+    }
+    // Ping first: the live client must answer pong before
+    // its encrypted ping reaches the echo.
+    wa_test_send_ws(
+        conn, WA_WS_OP_PING, bytes_of_str("hb"))?
+    let pong_opcode: u64 = 0
+    let pong_payload: Vec<u8> = []
+    while pong_opcode != WA_WS_OP_PONG {
+        let (frame_opcode, frame_payload) =
+            wa_test_read_ws_frame(conn, mut buffer)?
+        if frame_opcode == WA_WS_OP_BINARY {
+            decoder.feed(frame_payload)
+        } else if frame_opcode == WA_WS_OP_PONG {
+            pong_opcode = frame_opcode
+            pong_payload = frame_payload
+        } else if frame_opcode == 0 {
+            break
+        }
+    }
+    let plain = wa_test_next_plain(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let sealed = done.write.seal(
+        bytes_of_str("pong:${plain}"))?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(sealed, Option.None)?)?
+    let tail = wa_test_next_plain(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "${summary};pong_op=${pong_opcode};pong=${std.text.from_utf8_slice(pong_payload) ?? "?"};plain=${plain};tail=${tail}"
+}
+
+priv fn wa_test_config(port: str) -> WaSessionConfig {
+    let config = wa_session_config_default()
+    config.urls = ["ws://127.0.0.1:${port}/ws/chat"]
+    config.root_pub = wa_test_kp(161).public
+    config.connect_budget_ms = 10000
+    config.handshake_timeout_ms = 10000
+    config
+}
+
+priv fn wa_test_client(
+    mode: str, channel: std.sync.Channel<str>,
+) -> str needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails {
+    WaNoiseError, std.sync.ChannelClosed, JidError,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    let registered = mode == "ik" || mode == "fallback"
+    let device = wa_test_device(registered)?
+    let config = wa_test_config(port)
+    if mode == "endpoint" {
+        config.urls = [
+            "ws://127.0.0.1:1/ws/chat",
+            config.urls[0].clone(),
+        ]
+    }
+    let session = wa_session_connect(config, device, 0)?
+    let summary = session.summary()
+    let outcome = try {
+        session.send_plain(bytes_of_str("ping"),
+            std.sys.Clock.now() / 1000000 + 15000)?
+        Option.Some(session.recv_plain(
+            std.sys.Clock.now() / 1000000 + 15000)?)
+    } catch {
+        error => {
+            wa_session_close(move session)
+            fail error
+        }
+    }
+    let reply_text = match outcome {
+        Option.Some(reply) =>
+            std.text.from_utf8_slice(reply) ?? "?",
+        Option.None => "?",
+    }
+    wa_session_close(move session)
+    "${summary};reply=${reply_text}"
+}
+
+priv fn wa_test_live_exchange(mode: str) -> (str, str)
+    needs {
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    } fails {
+        WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, JidError,
+    } {
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {
+        all {
+            wa_test_server(mode.clone(), channel)?,
+            wa_test_client(mode.clone(), channel)?,
+        }
+    }
+    (outcome.0, outcome.1)
+}
+
+test "wa live xx session loopback echo" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (server, client) =
+            wa_test_live_exchange("xx")?
+        assert server.contains("origin=true")
+        assert server.contains("pong_op=10")
+        assert server.contains("pong=hb")
+        assert server.contains("plain=ping")
+        assert client.contains("pattern=Xx")
+        assert client.contains("fallback=false")
+        assert client.contains("registered=false")
+        assert client.contains("cert=true")
+        assert client.contains("reply=pong:ping")
+    }
+}
+
+test "wa live ik session loopback echo" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (server, client) =
+            wa_test_live_exchange("ik")?
+        assert server.contains("plain=ping")
+        assert client.contains("pattern=Ik")
+        assert client.contains("fallback=false")
+        assert client.contains("registered=true")
+        assert client.contains("cert=false")
+        assert client.contains("reply=pong:ping")
+    }
+}
+
+test "wa live ik fallback session loopback echo" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (server, client) =
+            wa_test_live_exchange("fallback")?
+        assert server.contains("plain=ping")
+        assert client.contains("pattern=Ik")
+        assert client.contains("fallback=true")
+        assert client.contains("cert=true")
+        assert client.contains("reply=pong:ping")
+    }
+}
+
+priv fn wa_test_keepalive_client(
+    channel: std.sync.Channel<str>,
+) -> str needs {
+    HostHandler, std.sys.Net, std.sys.Dns, std.sys.Poll,
+    std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+} fails {
+    WaNoiseError, std.sync.ChannelClosed, JidError,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    let device = wa_test_device(false)?
+    let session = wa_session_connect(
+        wa_test_config(port), device, 0)?
+    let keepalive = WaKeepaliveConfig {
+        ping_payload: bytes_of_str("ping-iq"),
+        interval_ms: 50,
+        response_deadline_ms: 2000,
+        terminal_failures: 3,
+    }
+    let outcome = try {
+        Option.Some(wa_session_pump(
+            mut session, 2, 10000,
+            Option.Some(keepalive))?)
+    } catch {
+        error => {
+            wa_session_close(move session)
+            fail error
+        }
+    }
+    wa_session_close(move session)
+    match outcome {
+        Option.Some(report) => report.summary(),
+        Option.None => "none",
+    }
+}
+
+test "wa live keepalive pump loopback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let cell = host_handler_memory([
+            HostAction.Reply(bytes_of_str("pong")),
+            HostAction.Continue,
+        ])
+        defer std.sync.Shared.release_mutex(move cell)
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = provide {
+            HostHandler.Memory(cell.share())
+        } {
+            scope {
+                all {
+                    wa_test_server("keepalive", channel)?,
+                    wa_test_keepalive_client(channel)?,
+                }
+            }
+        }
+        assert outcome.0.contains("reply=pong")
+        assert outcome.0.contains("ping=ping-iq")
+        assert outcome.1.contains("frames=2")
+        assert outcome.1.contains("replies=1")
+        assert outcome.1.contains("pings=1")
+        let seen = host_handler_seen(cell)
+        assert seen.len() == 2
+        assert std.text.from_utf8_slice(seen[0])?
+            == "hello"
+        assert std.text.from_utf8_slice(seen[1])?
+            == "alive"
+    }
+}
+
+test "wa reconnect bounded refusal and sleep" {
+    provide { std.sys.Host } {
+        let config = wa_session_config_default()
+        config.urls = ["ws://127.0.0.1:1/ws/chat"]
+        config.connect_budget_ms = 2000
+        config.handshake_timeout_ms = 2000
+        let device = wa_test_device(false)?
+        let started = std.sys.Clock.now() / 1000000
+        let refused = try {
+            let (session, _outcome) =
+                wa_session_connect_reconnect(
+                    config, device, 0, 2, [0])?
+            wa_session_close(move session)
+            "ok"
+        } catch {
+            error => WaNoiseError.code(error)
+        }
+        let elapsed = std.sys.Clock.now() / 1000000
+            - started
+        assert refused == "Transport"
+        // One fibonacci backoff delay of 900 ms at sample 0
+        // sits between the two attempts.
+        assert elapsed >= 850
+        assert elapsed < 8000
+    }
+}
+
+test "wa live endpoint fallback dials second url" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (server, client) =
+            wa_test_live_exchange("endpoint")?
+        assert server.contains("plain=ping")
+        assert client.contains("pattern=Xx")
+        assert client.contains("reply=pong:ping")
+    }
+}

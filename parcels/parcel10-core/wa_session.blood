@@ -1,0 +1,627 @@
+namespace parcel10_core
+
+// Live session orchestration: dial the chat endpoints,
+// run the Noise handshake to the authenticated or
+// pairable state, then carry encrypted frames. Pair IQ,
+// stanza handling and cert-chain persistence stay with
+// the caller; the session reports what to persist.
+
+pub struct WaSessionConfig {
+    pub urls: Vec<str>,
+    pub origin: Option<str>,
+    pub cert_policy: NoiseCertPolicy,
+    pub root_pub: [u8; 32],
+    pub profile: ClientProfileModel,
+    pub http: HttpTransportConfig,
+    pub connect_budget_ms: u64,
+    pub handshake_timeout_ms: u64,
+}
+
+pub fn wa_session_config_default() -> WaSessionConfig {
+    WaSessionConfig {
+        urls: [WA_WS_URL, WA_WS_URL_FALLBACK],
+        origin: Option.Some(WA_WEB_ORIGIN),
+        cert_policy: NoiseCertPolicy.Strict,
+        root_pub: WA_CERT_ROOT_PUBLIC_KEY,
+        profile: client_profile_default(),
+        http: http_transport_config_default(),
+        connect_budget_ms: 20000,
+        handshake_timeout_ms: WA_HANDSHAKE_TIMEOUT_MS,
+    }
+}
+
+pub struct WaSession {
+    priv ws: WaWsClient,
+    priv write: WaTransportCipher,
+    priv read: WaTransportCipher,
+    priv decoder: WaFrameDecoder,
+    pub pattern: WaHandshakePattern,
+    pub fallback_taken: bool,
+    pub server_cert_chain: Option<CachedServerCertChain>,
+    pub peer_static: [u8; 32],
+    pub registered: bool,
+    pub connected_at_ms: u64,
+}
+
+pub fn WaSession.summary(session: WaSession) -> str {
+    "pattern=${session.pattern.code()};fallback=${session.fallback_taken};registered=${session.registered};cert=${session.server_cert_chain.is_some()};write_counter=${session.write.counter()};read_counter=${session.read.counter()};buffered=${session.decoder.buffered_len()}"
+}
+
+pub fn wa_session_close(move session: WaSession)
+    needs { std.sys.Net } {
+    match move session {
+        WaSession { ws, .. } =>
+            wa_ws_client_close(move ws),
+    }
+}
+
+priv fn wa_session_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn wa_ws_error_to_noise(
+    error: WaWsError) -> WaNoiseError {
+    match error {
+        WaWsError.Timeout => WaNoiseError.Timeout,
+        WaWsError.StreamEnded =>
+            WaNoiseError.Disconnected,
+        _ => WaNoiseError.Transport(
+            WaWsError.message(error)),
+    }
+}
+
+// Read one transport frame during the handshake, keeping
+// coalesced bytes after it in the decoder.
+priv fn wa_session_recv_handshake_frame(
+    mut ws: WaWsClient, mut decoder: WaFrameDecoder,
+    deadline_ms: u64,
+) -> Vec<u8> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    while true {
+        match decoder.pending_frame_len() {
+            Option.Some(frame_len) => {
+                if frame_len >= WA_FRAME_MAX_SIZE {
+                    fail WaNoiseError.FrameTooLarge(
+                        WA_FRAME_MAX_SIZE, frame_len)
+                }
+            },
+            Option.None => {},
+        }
+        match decoder.next_frame() {
+            Option.Some(frame) => return frame,
+            Option.None => {},
+        }
+        let event = try {
+            ws.next_event(deadline_ms)?
+        } catch {
+            error => fail wa_ws_error_to_noise(error)
+        }
+        match event {
+            WaWsEvent.Message(opcode, data) => {
+                if opcode != WA_WS_OP_BINARY {
+                    fail WaNoiseError.Transport(
+                        "non-binary websocket message during handshake")
+                }
+                decoder.feed(data)
+            },
+            WaWsEvent.Close(_, _) =>
+                fail WaNoiseError.Disconnected,
+            _ => {},
+        }
+    }
+    fail WaNoiseError.Transport("handshake recv loop ended")
+}
+
+priv fn wa_session_send_framed(
+    mut ws: WaWsClient, payload: Vec<u8>,
+    header: Option<Vec<u8>>, deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    let framed = wa_frame_encode(payload, header)?
+    try {
+        ws.send_binary(framed, deadline_ms)?
+    } catch {
+        error => fail wa_ws_error_to_noise(error)
+    }
+}
+
+// Run the handshake over an open WebSocket. Deterministic
+// in the ephemeral secret and clock reading so loopback
+// proof can pin both; wa_session_connect draws them live.
+pub fn wa_session_handshake(
+    move ws: WaWsClient, config: WaSessionConfig,
+    device: Device, ik_failures: u64, now_secs: i64,
+    ephemeral_secret: [u8; 32],
+) -> WaSession needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    let outcome = try {
+        Option.Some(wa_session_handshake_run(
+            mut ws, config.clone(), device.clone(),
+            ik_failures, now_secs, ephemeral_secret)?)
+    } catch {
+        error => {
+            wa_ws_client_close(move ws)
+            fail error
+        }
+    }
+    match outcome {
+        Option.Some(parts) => WaSession {
+            ws: move ws,
+            write: parts.0.write,
+            read: parts.0.read,
+            decoder: parts.3,
+            pattern: parts.1,
+            fallback_taken: parts.2,
+            server_cert_chain:
+                parts.0.server_cert_chain.clone(),
+            peer_static: parts.0.peer_static,
+            registered: device_is_registered(
+                device.clone()),
+            connected_at_ms: wa_session_now_ms(),
+        },
+        Option.None => {
+            wa_ws_client_close(move ws)
+            fail WaNoiseError.Transport(
+                "handshake ended without a session")
+        },
+    }
+}
+
+priv fn wa_session_handshake_run(
+    mut ws: WaWsClient, config: WaSessionConfig,
+    device: Device, ik_failures: u64, now_secs: i64,
+    ephemeral_secret: [u8; 32],
+) -> (WaHandshakeDone, WaHandshakePattern, bool,
+    WaFrameDecoder) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    if device.mobile_session.is_some() {
+        fail WaNoiseError.Transport(
+            "mobile-bound devices require an explicitly configured mobile handshake")
+    }
+    let pattern = wa_select_pattern(
+        device.clone(), ik_failures, now_secs,
+        config.cert_policy)
+    let payload = client_payload_encode(
+        client_payload_for_device(
+            device.clone(), config.profile.clone()))
+    let deadline_ms = if config.handshake_timeout_ms == 0 {
+        0
+    } else {
+        wa_session_now_ms() + config.handshake_timeout_ms
+    }
+    let (header, _used_routing) = wa_handshake_header(
+        device.edge_routing_info.clone())
+    let decoder = wa_frame_decoder_new()
+    let fallback_taken = false
+    let done = match pattern {
+        WaHandshakePattern.Xx => {
+            let client = wa_xx_client_new_with_root(
+                device.noise_key.clone(), payload.clone(),
+                ephemeral_secret, config.cert_policy,
+                config.root_pub)
+            let hello = wa_xx_client_build_hello(mut client)
+            wa_session_send_framed(
+                mut ws, hello, Option.Some(header.clone()),
+                deadline_ms)?
+            let response = wa_session_recv_handshake_frame(
+                mut ws, mut decoder, deadline_ms)?
+            let (done, finish) =
+                wa_xx_client_finish(mut client, response)?
+            wa_session_send_framed(
+                mut ws, finish, Option.None, deadline_ms)?
+            done
+        },
+        WaHandshakePattern.Ik(server_static) => {
+            let client = wa_ik_client_new_with_root(
+                device.noise_key.clone(), payload.clone(),
+                ephemeral_secret, server_static,
+                config.cert_policy, config.root_pub)
+            let hello = wa_ik_client_build_hello(mut client)?
+            wa_session_send_framed(
+                mut ws, hello, Option.Some(header.clone()),
+                deadline_ms)?
+            let response = wa_session_recv_handshake_frame(
+                mut ws, mut decoder, deadline_ms)?
+            match wa_ik_client_finish(mut client, response)? {
+                WaIkOutcome.Continue(done) => done,
+                WaIkOutcome.Fallback(fallback) => {
+                    fallback_taken = true
+                    let xx = wa_ik_fallback_into_xx_client(
+                        fallback)
+                    let (done, finish) = wa_xx_client_finish(
+                        mut xx, response)?
+                    wa_session_send_framed(
+                        mut ws, finish, Option.None,
+                        deadline_ms)?
+                    done
+                },
+            }
+        },
+    }
+    (done, pattern, fallback_taken, decoder)
+}
+
+// Dial the configured endpoints in order and handshake
+// the first that opens. A dial or upgrade failure moves
+// to the next endpoint; once a socket is open, at most
+// one Noise handshake runs, as in the oracle race.
+pub fn wa_session_connect(
+    config: WaSessionConfig, device: Device,
+    ik_failures: u64,
+) -> WaSession needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { WaNoiseError } {
+    if config.urls.is_empty() {
+        fail WaNoiseError.Transport(
+            "no chat endpoints configured")
+    }
+    let last_error = WaNoiseError.Transport(
+        "no chat endpoint dialed")
+    for url in config.urls {
+        let dial_url = wa_edge_routing_param(
+            url.clone(), device.edge_routing_info.clone())
+        let ws: Option<WaWsClient> = try {
+            Option.Some(wa_ws_connect(
+                dial_url, config.origin.clone(),
+                config.http.clone(),
+                config.connect_budget_ms)?)
+        } catch {
+            error => {
+                last_error =
+                    wa_ws_error_to_noise(error)
+                Option.None
+            }
+        }
+        match ws {
+            Option.Some(open) => {
+                let ephemeral = try {
+                    wa_ephemeral_live()?
+                } catch {
+                    error => {
+                        wa_ws_client_close(move open)
+                        fail WaNoiseError.Transport(
+                            "ephemeral draw failed")
+                    }
+                }
+                let now_secs =
+                    std.sys.Clock.wall().ns / 1000000000
+                return wa_session_handshake(
+                    move open, config.clone(),
+                    device.clone(), ik_failures, now_secs,
+                    ephemeral.secret)?
+            },
+            Option.None => {},
+        }
+    }
+    fail last_error
+}
+
+pub fn WaSession.send_plain(
+    mut session: WaSession, plain: [u8],
+    deadline_ms: u64,
+) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    let sealed = session.write.seal(plain)?
+    wa_session_send_framed(
+        mut session.ws, sealed, Option.None, deadline_ms)?
+}
+
+// Next decrypted plaintext frame. Buffered coalesced
+// frames surface before new socket reads, so the read
+// counter never desyncs from the peer.
+pub fn WaSession.recv_plain(
+    mut session: WaSession, deadline_ms: u64,
+) -> Vec<u8> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    while true {
+        match session.decoder.pending_frame_len() {
+            Option.Some(frame_len) => {
+                if frame_len >= WA_FRAME_MAX_SIZE {
+                    fail WaNoiseError.FrameTooLarge(
+                        WA_FRAME_MAX_SIZE, frame_len)
+                }
+            },
+            Option.None => {},
+        }
+        match session.decoder.next_frame() {
+            Option.Some(frame) =>
+                return session.read.open(frame)?,
+            Option.None => {},
+        }
+        let event = try {
+            session.ws.next_event(deadline_ms)?
+        } catch {
+            error => fail wa_ws_error_to_noise(error)
+        }
+        match event {
+            WaWsEvent.Message(opcode, data) => {
+                if opcode != WA_WS_OP_BINARY {
+                    fail WaNoiseError.Transport(
+                        "non-binary websocket message")
+                }
+                session.decoder.feed(data)
+            },
+            WaWsEvent.Close(_, _) =>
+                fail WaNoiseError.Disconnected,
+            _ => {},
+        }
+    }
+    fail WaNoiseError.Transport("recv loop ended")
+}
+
+// --- Pump with keepalive ---
+
+pub struct WaKeepaliveConfig {
+    pub ping_payload: Vec<u8>,
+    pub interval_ms: u64,
+    pub response_deadline_ms: u64,
+    pub terminal_failures: u64,
+}
+
+pub fn wa_keepalive_config(
+    ping_payload: Vec<u8>, draw: u64,
+) -> WaKeepaliveConfig {
+    WaKeepaliveConfig {
+        ping_payload: ping_payload.clone(),
+        interval_ms: keepalive_interval_ms(draw),
+        response_deadline_ms:
+            KEEPALIVE_RESPONSE_DEADLINE_MS,
+        terminal_failures: KEEPALIVE_TERMINAL_FAILURES,
+    }
+}
+
+pub struct WaPumpReport {
+    pub frames: u64,
+    pub replies: u64,
+    pub pings: u64,
+    pub keepalive_failures: u64,
+    pub stopped: bool,
+    pub closed: bool,
+    pub timed_out: bool,
+}
+
+pub fn WaPumpReport.summary(report: WaPumpReport) -> str {
+    "frames=${report.frames};replies=${report.replies};pings=${report.pings};failures=${report.keepalive_failures};stopped=${report.stopped};closed=${report.closed};timed_out=${report.timed_out}"
+}
+
+// Drive the session until the handler stops, the peer
+// closes, max_frames frames were dispatched (0 is
+// unbounded), or the budget expires. Keepalive pings go
+// out on the configured interval; any inbound frame
+// clears the outstanding probe, and terminal consecutive
+// probe failures fail the pump as a dead socket.
+pub fn wa_session_pump(
+    mut session: WaSession, max_frames: u64,
+    budget_ms: u64, keepalive: Option<WaKeepaliveConfig>,
+) -> WaPumpReport needs {
+    HostHandler, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random,
+} fails { WaNoiseError } {
+    let start_ms = wa_session_now_ms()
+    let overall_deadline = if budget_ms == 0 {
+        0
+    } else {
+        start_ms + budget_ms
+    }
+    let report = WaPumpReport {
+        frames: 0,
+        replies: 0,
+        pings: 0,
+        keepalive_failures: 0,
+        stopped: false,
+        closed: false,
+        timed_out: false,
+    }
+    let next_ping_ms = match keepalive {
+        Option.Some(config) =>
+            start_ms + config.interval_ms,
+        Option.None => 0,
+    }
+    let ping_since_ms: Option<u64> = Option.None
+    let failures: u64 = 0
+    while max_frames == 0 || report.frames < max_frames {
+        let slice_deadline = overall_deadline
+        match keepalive {
+            Option.Some(config) => {
+                let wake = match ping_since_ms {
+                    Option.Some(since) =>
+                        since
+                            + config.response_deadline_ms,
+                    Option.None => next_ping_ms,
+                }
+                if slice_deadline == 0
+                    || wake < slice_deadline {
+                    slice_deadline = wake
+                }
+            },
+            Option.None => {},
+        }
+        let frame: Option<Vec<u8>> = try {
+            Option.Some(session.recv_plain(
+                slice_deadline)?)
+        } catch {
+            error => match error {
+                WaNoiseError.Timeout => Option.None,
+                WaNoiseError.Disconnected => {
+                    report.closed = true
+                    return report
+                },
+                _ => fail error,
+            }
+        }
+        match frame {
+            Option.Some(plain) => {
+                failures = 0
+                ping_since_ms = Option.None
+                report.frames += 1
+                let action = try {
+                    HostHandler.on_frame(plain)?
+                } catch {
+                    error => fail WaNoiseError.Transport(
+                        "handler: ${HostError.code(error)}")
+                }
+                match action {
+                    HostAction.Continue => {},
+                    HostAction.Reply(reply) => {
+                        session.send_plain(
+                            reply, overall_deadline)?
+                        report.replies += 1
+                    },
+                    HostAction.Stop => {
+                        report.stopped = true
+                        return report
+                    },
+                }
+            },
+            Option.None => {
+                let now = wa_session_now_ms()
+                if overall_deadline != 0
+                    && now >= overall_deadline {
+                    report.timed_out = true
+                    return report
+                }
+                let config = match keepalive {
+                    Option.Some(found) => found,
+                    Option.None => {
+                        report.timed_out = true
+                        return report
+                    },
+                }
+                match ping_since_ms {
+                    Option.Some(since) => {
+                        if now - since
+                            >= config.response_deadline_ms {
+                            failures += 1
+                            report.keepalive_failures =
+                                failures
+                            if failures
+                                >= config.terminal_failures {
+                                fail WaNoiseError.Transport(
+                                    "keepalive dead socket after ${failures} probe failures")
+                            }
+                            ping_since_ms = Option.None
+                            next_ping_ms = now
+                        }
+                    },
+                    Option.None => {},
+                }
+                if ping_since_ms.is_none()
+                    && now >= next_ping_ms {
+                    session.send_plain(
+                        config.ping_payload.clone(),
+                        overall_deadline)?
+                    report.pings += 1
+                    ping_since_ms = Option.Some(now)
+                    next_ping_ms =
+                        now + config.interval_ms
+                }
+            },
+        }
+    }
+    report
+}
+
+// --- Reconnect ---
+
+pub fn wa_sleep_ms(ms: u64)
+    needs { std.sys.Poll, std.sys.Clock } {
+    if ms == 0 {
+        return
+    }
+    let deadline = wa_session_now_ms() + ms
+    let poller = try {
+        std.sys.Poll.open()?
+    } catch {
+        _ => return
+    }
+    defer {
+        std.sys.Poll.close(mut poller) ?? ()
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while wa_session_now_ms() < deadline {
+        let remaining = deadline - wa_session_now_ms()
+        let _ready = try {
+            std.sys.Poll.wait(
+                mut poller, mut events,
+                Option.Some(remaining * 1000000))?
+        } catch {
+            _ => return
+        }
+    }
+}
+
+pub struct WaReconnectOutcome {
+    pub attempts: u64,
+    pub delays_ms: Vec<u64>,
+}
+
+// Bounded reconnect over the sealed fibonacci backoff.
+// Samples are explicit jitter inputs, one per retry; a
+// missing or out-of-range sample uses the base delay.
+// Crypto-fatal handshake failures stop immediately: the
+// caller clears the IK cache before the next connect.
+pub fn wa_session_connect_reconnect(
+    config: WaSessionConfig, device: Device,
+    ik_failures: u64, max_attempts: u64,
+    samples: Vec<u64>,
+) -> (WaSession, WaReconnectOutcome) needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+} fails { WaNoiseError } {
+    let attempts_cap = if max_attempts == 0 {
+        1
+    } else {
+        max_attempts
+    }
+    let delays: Vec<u64> = []
+    let attempt: u64 = 0
+    while true {
+        attempt += 1
+        let outcome: Option<WaSession> = try {
+            Option.Some(wa_session_connect(
+                config.clone(), device.clone(),
+                ik_failures)?)
+        } catch {
+            error => {
+                if wa_noise_is_crypto_fatal(error)
+                    || attempt >= attempts_cap {
+                    fail error
+                }
+                Option.None
+            }
+        }
+        match outcome {
+            Option.Some(session) => return (
+                session,
+                WaReconnectOutcome {
+                    attempts: attempt,
+                    delays_ms: delays,
+                }),
+            Option.None => {},
+        }
+        let base = fibonacci_base_millis(attempt)
+        let sample = if attempt - 1 < samples.len() {
+            samples[attempt - 1]
+        } else {
+            backoff_sample_max(base) / 2
+        }
+        let delay = backoff_delay_ms(base, sample)
+            ?? base
+        delays.push(delay)
+        wa_sleep_ms(delay)
+    }
+    fail WaNoiseError.Transport("reconnect loop ended")
+}

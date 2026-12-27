@@ -1,0 +1,419 @@
+namespace parcel10_core
+
+// Slice 10ag live host connection: pure Noise and
+// WebSocket cores, plus loopback proof against an
+// in-process responder. No real account or endpoint.
+
+priv fn wa_test_fill32(byte: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = byte
+    }
+    out
+}
+
+priv fn wa_test_fill64(byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        out[i] = byte
+    }
+    out
+}
+
+priv fn wa_test_kp(byte: u8) -> CurveKeyPair {
+    wa_ephemeral_from_secret(wa_test_fill32(byte))
+}
+
+priv fn wa_test_device_kp(byte: u8) -> DeviceKeyPair {
+    let kp = wa_test_kp(byte)
+    DeviceKeyPair {
+        public_key: kp.public,
+        private_key: kp.secret,
+    }
+}
+
+priv fn wa_test_cert_chain() -> Vec<u8> {
+    let root = wa_test_kp(161)
+    let intermediate = wa_test_kp(162)
+    let server = wa_test_kp(163)
+    let inter_details = wa_cert_details_encode(
+        Option.Some(1), Option.Some(0),
+        Option.Some(intermediate.public.to_vec()),
+        Option.Some(0), Option.Some(4102444800))
+    let leaf_details = wa_cert_details_encode(
+        Option.Some(2), Option.Some(1),
+        Option.Some(server.public.to_vec()),
+        Option.Some(0), Option.Some(4102444800))
+    let inter_sig = xeddsa_sign(
+        root.secret, inter_details, wa_test_fill64(7))
+    let leaf_sig = xeddsa_sign(
+        intermediate.secret, leaf_details,
+        wa_test_fill64(8))
+    wa_cert_chain_encode(
+        wa_certificate_encode(
+            leaf_details, leaf_sig.to_vec()),
+        wa_certificate_encode(
+            inter_details, inter_sig.to_vec()))
+}
+
+priv fn wa_test_device(registered: bool) -> Device
+    fails { JidError } {
+    let device = device_new_at(
+        1000, 424242, wa_test_device_kp(177),
+        wa_test_device_kp(178), wa_test_device_kp(179),
+        wa_test_fill64(9), wa_test_fill32(180))
+    if registered {
+        device.pn = Option.Some(parse_jid(
+            "5511999999999:4@s.whatsapp.net")?)
+        device.server_cert_chain = Option.Some(
+            CachedServerCertChain {
+                intermediate: CachedNoiseCert {
+                    key: wa_test_kp(162).public,
+                    not_before: 0,
+                    not_after: 4102444800,
+                },
+                leaf: CachedNoiseCert {
+                    key: wa_test_kp(163).public,
+                    not_before: 0,
+                    not_after: 4102444800,
+                },
+                signature_verified: true,
+            })
+    }
+    device
+}
+
+test "wa websocket accept and upgrade validation" {
+    assert wa_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+        == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let key16 = bytes_of_str("0123456789abcdef")
+    let request = std.text.from_utf8_slice(
+        wa_ws_upgrade_request(
+            "/ws/chat?ED=abc", "web.whatsapp.com",
+            Option.Some(WA_WEB_ORIGIN), key16))?
+    assert request.starts_with(
+        "GET /ws/chat?ED=abc HTTP/1.1\r\n")
+    assert request.contains("host: web.whatsapp.com\r\n")
+    assert request.contains(
+        "origin: https://web.whatsapp.com\r\n")
+    assert request.contains("sec-websocket-version: 13")
+    let accept = wa_ws_accept_key(
+        base64_standard_encode(key16))
+    let head_text = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n"
+    let outcome = http_response_head_parse(
+        bytes_of_str(head_text))?
+    match outcome {
+        HttpHeadOutcome.Head { head, consumed } => {
+            assert consumed == head_text.len()
+            wa_ws_upgrade_validate(head.clone(), key16)?
+        },
+        HttpHeadOutcome.NeedMore =>
+            assert false,
+    }
+    let bad_text = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: bogus\r\n\r\n"
+    let bad = http_response_head_parse(
+        bytes_of_str(bad_text))?
+    match bad {
+        HttpHeadOutcome.Head { head, .. } => {
+            let refused = try {
+                wa_ws_upgrade_validate(
+                    head.clone(), key16)?
+                "ok"
+            } catch {
+                error => WaWsError.code(error)
+            }
+            assert refused == "Protocol"
+        },
+        HttpHeadOutcome.NeedMore => assert false,
+    }
+    let refused_text = "HTTP/1.1 403 Forbidden\r\n\r\n"
+    let refused_head = http_response_head_parse(
+        bytes_of_str(refused_text))?
+    match refused_head {
+        HttpHeadOutcome.Head { head, .. } => {
+            let refused = try {
+                wa_ws_upgrade_validate(
+                    head.clone(), key16)?
+                "ok"
+            } catch {
+                error => WaWsError.message(error)
+            }
+            assert refused.contains("403")
+        },
+        HttpHeadOutcome.NeedMore => assert false,
+    }
+}
+
+priv fn wa_test_server_frame(
+    opcode: u64, payload: Vec<u8>, fin: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(((if fin { 128u64 } else { 0u64 }) | opcode).to_u8())
+    if payload.len() < 126 {
+        out.push(payload.len().to_u8())
+    } else {
+        out.push(126)
+        out.push(((payload.len() >> 8) & 255).to_u8())
+        out.push((payload.len() & 255).to_u8())
+    }
+    for byte in payload {
+        out.push(byte)
+    }
+    out
+}
+
+test "wa websocket decoder fragmentation and refusals" {
+    let decoder = wa_ws_decoder_new()
+    let wire = wa_test_server_frame(
+        WA_WS_OP_BINARY, bytes_of_str("hel"), false)
+    for byte in wa_test_server_frame(
+        WA_WS_OP_PING, bytes_of_str("hb"), true) {
+        wire.push(byte)
+    }
+    for byte in wa_test_server_frame(
+        WA_WS_OP_CONTINUATION, bytes_of_str("lo"), true) {
+        wire.push(byte)
+    }
+    decoder.feed(wire.slice(0, 3))
+    assert decoder.next_event()?.is_none()
+    decoder.feed(wire.slice(3, wire.len()))
+    match decoder.next_event()? {
+        Option.Some(WaWsEvent.Ping(payload)) =>
+            assert std.text.from_utf8_slice(payload)?
+                == "hb",
+        _ => assert false,
+    }
+    match decoder.next_event()? {
+        Option.Some(WaWsEvent.Message(opcode, payload)) => {
+            assert opcode == WA_WS_OP_BINARY
+            assert std.text.from_utf8_slice(payload)?
+                == "hello"
+        },
+        _ => assert false,
+    }
+    let close_decoder = wa_ws_decoder_new()
+    close_decoder.feed(wa_test_server_frame(
+        WA_WS_OP_CLOSE,
+        curve_concat([[3, 232], bytes_of_str("bye")]),
+        true))
+    match close_decoder.next_event()? {
+        Option.Some(WaWsEvent.Close(code, reason)) => {
+            assert code == Option.Some(1000)
+            assert reason == "bye"
+        },
+        _ => assert false,
+    }
+    // Masked server frame, RSV bit and stray continuation
+    // are protocol failures, never events.
+    let masked = wa_ws_frame_encode(
+        WA_WS_OP_BINARY, bytes_of_str("x"),
+        [1, 2, 3, 4])
+    let masked_decoder = wa_ws_decoder_new()
+    masked_decoder.feed(masked)
+    let refused = try {
+        let _event = masked_decoder.next_event()?
+        "ok"
+    } catch {
+        error => WaWsError.code(error)
+    }
+    assert refused == "Protocol"
+    let rsv_decoder = wa_ws_decoder_new()
+    rsv_decoder.feed([194, 0])
+    let refused_rsv = try {
+        let _event = rsv_decoder.next_event()?
+        "ok"
+    } catch {
+        error => WaWsError.code(error)
+    }
+    assert refused_rsv == "Protocol"
+    let stray_decoder = wa_ws_decoder_new()
+    stray_decoder.feed(wa_test_server_frame(
+        WA_WS_OP_CONTINUATION, bytes_of_str("x"), true))
+    let refused_stray = try {
+        let _event = stray_decoder.next_event()?
+        "ok"
+    } catch {
+        error => WaWsError.code(error)
+    }
+    assert refused_stray == "Protocol"
+    // Client encode masks and round-trips through manual
+    // unmasking.
+    let encoded = wa_ws_frame_encode(
+        WA_WS_OP_BINARY, bytes_of_str("ping"),
+        [9, 8, 7, 6])
+    assert encoded[0] == 130
+    assert encoded[1] == 132
+    let mask: [u8; 4] = [9, 8, 7, 6]
+    for i in 0..4 {
+        assert encoded[6 + i]
+            == (bytes_of_str("ping")[i] ^ mask[i])
+    }
+}
+
+test "wa noise xx pure handshake and transport" {
+    let chain = wa_test_cert_chain()
+    let client = wa_xx_client_new_with_root(
+        wa_test_device_kp(177),
+        bytes_of_str("client-payload"),
+        wa_test_fill32(193), NoiseCertPolicy.Strict,
+        wa_test_kp(161).public)
+    let responder = wa_xx_responder_new(
+        wa_test_device_kp(163), chain.clone(),
+        wa_test_fill32(194))
+    let hello = wa_xx_client_build_hello(mut client)
+    let server_hello = wa_xx_responder_respond(
+        mut responder, hello)?
+    let (done, finish) = wa_xx_client_finish(
+        mut client, server_hello)?
+    let peer = wa_xx_responder_finish(
+        mut responder, finish)?
+    assert done.peer_static == wa_test_kp(163).public
+    assert peer.peer_static == wa_test_kp(177).public
+    assert std.text.from_utf8_slice(peer.peer_payload)?
+        == "client-payload"
+    match done.server_cert_chain {
+        Option.Some(verified) => {
+            assert verified.signature_verified
+            assert verified.leaf.key
+                == wa_test_kp(163).public
+            assert verified.intermediate.key
+                == wa_test_kp(162).public
+        },
+        Option.None => assert false,
+    }
+    let sealed = done.write.seal(bytes_of_str("ping"))?
+    assert done.write.counter() == 1
+    assert std.text.from_utf8_slice(
+        peer.read.open(sealed)?)? == "ping"
+    let reply = peer.write.seal(bytes_of_str("pong"))?
+    assert std.text.from_utf8_slice(
+        done.read.open(reply)?)? == "pong"
+    // A tampered frame fails authentication.
+    let sealed2 = done.write.seal(bytes_of_str("x"))?
+    sealed2[0] = sealed2[0] ^ 1
+    let refused = try {
+        let _plain = peer.read.open(sealed2)?
+        "ok"
+    } catch {
+        error => WaNoiseError.code(error)
+    }
+    assert refused == "Decrypt"
+}
+
+test "wa noise ik and fallback pure handshakes" {
+    let chain = wa_test_cert_chain()
+    let client = wa_ik_client_new_with_root(
+        wa_test_device_kp(177),
+        bytes_of_str("login-payload"),
+        wa_test_fill32(195), wa_test_kp(163).public,
+        NoiseCertPolicy.Strict, wa_test_kp(161).public)
+    let responder = wa_ik_responder_new(
+        wa_test_device_kp(163), bytes_of_str(""),
+        wa_test_fill32(196))
+    let hello = wa_ik_client_build_hello(mut client)?
+    let server_hello = wa_ik_responder_respond(
+        mut responder, hello)?
+    match wa_ik_client_finish(mut client, server_hello)? {
+        WaIkOutcome.Continue(done) => {
+            let peer = wa_ik_responder_finish(
+                mut responder)?
+            assert std.text.from_utf8_slice(
+                peer.peer_payload)? == "login-payload"
+            let sealed = done.write.seal(
+                bytes_of_str("ik-ping"))?
+            assert std.text.from_utf8_slice(
+                peer.read.open(sealed)?)? == "ik-ping"
+        },
+        WaIkOutcome.Fallback(_) => assert false,
+    }
+    // Fallback: the responder answers XXfallback style
+    // and the client reuses its IK ephemeral.
+    let client2 = wa_ik_client_new_with_root(
+        wa_test_device_kp(177),
+        bytes_of_str("login-payload"),
+        wa_test_fill32(197), wa_test_kp(163).public,
+        NoiseCertPolicy.Strict, wa_test_kp(161).public)
+    let fallback_responder =
+        wa_xxfallback_responder_new(
+            wa_test_device_kp(163), chain.clone(),
+            wa_test_fill32(198))
+    let hello2 = wa_ik_client_build_hello(mut client2)?
+    let server_hello2 = wa_xx_responder_respond(
+        mut fallback_responder, hello2)?
+    match wa_ik_client_finish(mut client2, server_hello2)? {
+        WaIkOutcome.Fallback(fallback) => {
+            let xx = wa_ik_fallback_into_xx_client(
+                fallback)
+            let (done, finish) = wa_xx_client_finish(
+                mut xx, server_hello2)?
+            let peer = wa_xx_responder_finish(
+                mut fallback_responder, finish)?
+            assert done.server_cert_chain.is_some()
+            let sealed = done.write.seal(
+                bytes_of_str("fb-ping"))?
+            assert std.text.from_utf8_slice(
+                peer.read.open(sealed)?)? == "fb-ping"
+        },
+        WaIkOutcome.Continue(_) => assert false,
+    }
+}
+
+test "wa pattern selection framing and edge routing" {
+    let registered = wa_test_device(true)?
+    assert wa_select_pattern(
+        registered.clone(), 0, 1000,
+        NoiseCertPolicy.Strict)
+        == WaHandshakePattern.Ik(wa_test_kp(163).public)
+    assert wa_select_pattern(
+        registered.clone(), 1, 1000,
+        NoiseCertPolicy.Strict)
+        == WaHandshakePattern.Xx
+    assert wa_select_pattern(
+        registered.clone(), 0, 4102444800,
+        NoiseCertPolicy.Strict)
+        == WaHandshakePattern.Xx
+    assert wa_select_pattern(
+        registered.clone(), 0, 1000,
+        NoiseCertPolicy.DangerSkipCertChainVerify)
+        == WaHandshakePattern.Xx
+    let fresh = wa_test_device(false)?
+    assert wa_select_pattern(
+        fresh, 0, 1000, NoiseCertPolicy.Strict)
+        == WaHandshakePattern.Xx
+    let (header, used) = wa_handshake_header(
+        Option.Some([1, 2, 3]))
+    assert used
+    assert header == [69, 68, 0, 1, 0, 0, 3, 1, 2, 3,
+        87, 65, 6, 3]
+    let (bare, bare_used) = wa_handshake_header(
+        Option.None)
+    assert !bare_used
+    assert bare == [87, 65, 6, 3]
+    assert wa_edge_routing_param(
+        WA_WS_URL, Option.Some([1, 2, 3]))
+        == "wss://web.whatsapp.com/ws/chat?ED=AQID"
+    assert wa_edge_routing_param(
+        "wss://h/ws?x=1#frag", Option.Some([1, 2, 3]))
+        == "wss://h/ws?x=1&ED=AQID#frag"
+    assert wa_edge_routing_param(WA_WS_URL, Option.None)
+        == WA_WS_URL
+    // Coalesced frames decode in order, remainder kept.
+    let decoder = wa_frame_decoder_new()
+    let wire = wa_frame_encode(
+        bytes_of_str("one"), Option.None)?
+    for byte in wa_frame_encode(
+        bytes_of_str("two"), Option.None)? {
+        wire.push(byte)
+    }
+    wire.push(0)
+    decoder.feed(wire)
+    assert std.text.from_utf8_slice(
+        decoder.next_frame() ?? [])? == "one"
+    assert std.text.from_utf8_slice(
+        decoder.next_frame() ?? [])? == "two"
+    assert decoder.next_frame().is_none()
+    assert decoder.buffered_len() == 1
+    assert wa_noise_is_transient(WaNoiseError.Timeout)
+    assert wa_noise_is_crypto_fatal(WaNoiseError.Decrypt)
+    assert !wa_noise_is_transient(WaNoiseError.Decrypt)
+    assert wa_noise_is_timeout(WaNoiseError.Timeout)
+}

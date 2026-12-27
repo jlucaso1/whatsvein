@@ -1,0 +1,712 @@
+namespace parcel10_core
+
+// Noise handshake drivers over wa_noise: XX, IK and
+// XXfallback client, XX and IK responder for loopback
+// proof, pattern selection over the device, 3-byte
+// framing and the edge-routing connection header.
+
+pub struct WaHandshakeDone {
+    pub write: WaTransportCipher,
+    pub read: WaTransportCipher,
+    pub peer_static: [u8; 32],
+    pub peer_payload: Vec<u8>,
+    pub server_cert_chain: Option<CachedServerCertChain>,
+}
+
+priv fn wa_hs_required(
+    value: Option<Vec<u8>>,
+) -> Vec<u8> fails { WaNoiseError } {
+    match value {
+        Option.Some(found) => found.clone(),
+        Option.None => fail WaNoiseError.IncompleteResponse,
+    }
+}
+
+priv fn wa_hs_key32(
+    data: Vec<u8>, name: str,
+) -> [u8; 32] fails { WaNoiseError } {
+    if data.len() != 32 {
+        fail WaNoiseError.InvalidLength(
+            name.clone(), 32, data.len())
+    }
+    curve_bytes32(data) ?? fail WaNoiseError.InvalidLength(
+        name.clone(), 32, data.len())
+}
+
+pub fn wa_ephemeral_from_secret(
+    secret: [u8; 32]) -> CurveKeyPair {
+    curve_key_pair_from_secret(curve_clamp(secret))
+}
+
+pub fn wa_ephemeral_live() -> CurveKeyPair
+    needs { std.sys.Random }
+    fails { WaNoiseError, std.os.Errno } {
+    let data = std.sys.Random.bytes(32)?
+    let secret = curve_bytes32(data)
+        ?? fail WaNoiseError.Crypto("ephemeral draw")
+    wa_ephemeral_from_secret(secret)
+}
+
+// --- XX client (also XXfallback after an IK refusal) ---
+
+pub struct WaXxClient {
+    priv state: WaNoiseState,
+    priv ephemeral: CurveKeyPair,
+    priv static_kp: DeviceKeyPair,
+    priv payload: Vec<u8>,
+    priv policy: NoiseCertPolicy,
+    priv root_pub: [u8; 32],
+    priv stage: u64,
+}
+
+priv fn wa_xx_client_make(
+    pattern: str, static_kp: DeviceKeyPair,
+    payload: Vec<u8>, prologue: [u8],
+    ephemeral_secret: [u8; 32], policy: NoiseCertPolicy,
+    root_pub: [u8; 32], prebuilt: bool) -> WaXxClient {
+    let ephemeral =
+        wa_ephemeral_from_secret(ephemeral_secret)
+    let state = wa_noise_state_new(
+        pattern.clone(), prologue)
+    let client = WaXxClient {
+        state,
+        ephemeral,
+        static_kp: static_kp.clone(),
+        payload: payload.clone(),
+        policy: policy.clone(),
+        root_pub,
+        stage: if prebuilt { 1 } else { 0 },
+    }
+    if prebuilt {
+        // The ephemeral already went out in the IK hello.
+        wa_noise_authenticate(
+            mut client.state, ephemeral.public)
+    }
+    client
+}
+
+pub fn wa_xx_client_new(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32], policy: NoiseCertPolicy,
+) -> WaXxClient {
+    wa_xx_client_make(
+        WA_NOISE_PATTERN_XX, static_kp.clone(),
+        payload.clone(), WA_CONNECTION_HEADER,
+        ephemeral_secret, policy,
+        WA_CERT_ROOT_PUBLIC_KEY, false)
+}
+
+pub fn wa_xx_client_new_with_root(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32], policy: NoiseCertPolicy,
+    root_pub: [u8; 32]) -> WaXxClient {
+    wa_xx_client_make(
+        WA_NOISE_PATTERN_XX, static_kp.clone(),
+        payload.clone(), WA_CONNECTION_HEADER,
+        ephemeral_secret, policy, root_pub, false)
+}
+
+pub fn wa_xx_client_build_hello(
+    mut client: WaXxClient) -> Vec<u8> {
+    if client.stage == 0 {
+        wa_noise_authenticate(
+            mut client.state, client.ephemeral.public)
+        client.stage = 1
+    }
+    wa_client_hello_encode(WaHelloMsg {
+        ephemeral: Option.Some(
+            client.ephemeral.public.to_vec()),
+        static_enc: Option.None,
+        payload: Option.None,
+    })
+}
+
+pub fn wa_xx_client_finish(
+    mut client: WaXxClient, server_hello_raw: [u8],
+) -> (WaHandshakeDone, Vec<u8>) fails { WaNoiseError } {
+    if client.stage == 0 || server_hello_raw.is_empty() {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let msg = try {
+        wa_server_hello_decode(server_hello_raw)?
+    } catch {
+        error => fail WaNoiseError.CertVerification(
+            "Error parsing server hello: ${WaNoiseError.message(error)}")
+    }
+    let server_eph = wa_hs_key32(
+        wa_hs_required(msg.ephemeral.clone())?,
+        "server ephemeral key")?
+    let static_ct = wa_hs_required(msg.static_enc.clone())?
+    let payload_ct = wa_hs_required(msg.payload.clone())?
+    client.stage = 3
+    wa_noise_authenticate(mut client.state, server_eph)
+    wa_noise_mix_dh(
+        mut client.state, client.ephemeral.secret,
+        server_eph)?
+    let static_pt = wa_noise_state_decrypt(
+        mut client.state, static_ct)?
+    let server_static =
+        wa_hs_key32(static_pt, "server static key")?
+    wa_noise_mix_dh(
+        mut client.state, client.ephemeral.secret,
+        server_static)?
+    let cert_bytes = wa_noise_state_decrypt(
+        mut client.state, payload_ct)?
+    let verified = try {
+        wa_verify_cert_chain(
+            cert_bytes, server_static, client.policy,
+            client.root_pub)?
+    } catch {
+        error => fail WaNoiseError.CertVerification(
+            "Error verifying server cert: ${WaNoiseError.message(error)}")
+    }
+    let encrypted_static = wa_noise_state_encrypt(
+        mut client.state, client.static_kp.public_key)?
+    wa_noise_mix_dh(
+        mut client.state, client.static_kp.private_key,
+        server_eph)?
+    let encrypted_payload = wa_noise_state_encrypt(
+        mut client.state, client.payload)?
+    let (write, read) = wa_noise_split(client.state)?
+    client.stage = 2
+    let chain: Option<CachedServerCertChain> =
+        match client.policy {
+        NoiseCertPolicy.Strict => Option.Some(verified),
+        NoiseCertPolicy.DangerSkipCertChainVerify =>
+            Option.None,
+    }
+    let finish = wa_client_finish_encode(WaClientFinishMsg {
+        static_enc: Option.Some(encrypted_static),
+        payload: Option.Some(encrypted_payload),
+    })
+    (WaHandshakeDone {
+        write,
+        read,
+        peer_static: server_static,
+        peer_payload: cert_bytes,
+        server_cert_chain: chain,
+    }, finish)
+}
+
+// --- IK client ---
+
+pub struct WaIkFallback {
+    pub ephemeral: CurveKeyPair,
+    pub static_kp: DeviceKeyPair,
+    pub payload: Vec<u8>,
+    pub policy: NoiseCertPolicy,
+    pub root_pub: [u8; 32],
+    pub server_hello_raw: Vec<u8>,
+}
+
+pub enum WaIkOutcome {
+    Continue(WaHandshakeDone),
+    Fallback(WaIkFallback),
+}
+
+pub fn wa_ik_fallback_into_xx_client(
+    fallback: WaIkFallback) -> WaXxClient {
+    wa_xx_client_make(
+        WA_NOISE_PATTERN_XXFALLBACK,
+        fallback.static_kp.clone(), fallback.payload.clone(),
+        WA_CONNECTION_HEADER, fallback.ephemeral.secret,
+        fallback.policy, fallback.root_pub, true)
+}
+
+pub struct WaIkClient {
+    priv state: WaNoiseState,
+    priv ephemeral: CurveKeyPair,
+    priv static_kp: DeviceKeyPair,
+    priv payload: Vec<u8>,
+    priv server_static_pub: [u8; 32],
+    priv policy: NoiseCertPolicy,
+    priv root_pub: [u8; 32],
+    priv stage: u64,
+}
+
+pub fn wa_ik_client_new(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32],
+    server_static_pub: [u8; 32],
+    policy: NoiseCertPolicy) -> WaIkClient {
+    wa_ik_client_new_with_root(
+        static_kp.clone(), payload.clone(),
+        ephemeral_secret, server_static_pub, policy,
+        WA_CERT_ROOT_PUBLIC_KEY)
+}
+
+pub fn wa_ik_client_new_with_root(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32],
+    server_static_pub: [u8; 32],
+    policy: NoiseCertPolicy,
+    root_pub: [u8; 32]) -> WaIkClient {
+    let state = wa_noise_state_new(
+        WA_NOISE_PATTERN_IK, WA_CONNECTION_HEADER)
+    wa_noise_authenticate(mut state, server_static_pub)
+    WaIkClient {
+        state,
+        ephemeral: wa_ephemeral_from_secret(
+            ephemeral_secret),
+        static_kp: static_kp.clone(),
+        payload: payload.clone(),
+        server_static_pub,
+        policy: policy.clone(),
+        root_pub,
+        stage: 0,
+    }
+}
+
+pub fn wa_ik_client_build_hello(
+    mut client: WaIkClient,
+) -> Vec<u8> fails { WaNoiseError } {
+    wa_noise_authenticate(
+        mut client.state, client.ephemeral.public)
+    wa_noise_mix_dh(
+        mut client.state, client.ephemeral.secret,
+        client.server_static_pub)?
+    let encrypted_static = wa_noise_state_encrypt(
+        mut client.state, client.static_kp.public_key)?
+    wa_noise_mix_dh(
+        mut client.state, client.static_kp.private_key,
+        client.server_static_pub)?
+    let encrypted_payload = wa_noise_state_encrypt(
+        mut client.state, client.payload)?
+    client.stage = 1
+    wa_client_hello_encode(WaHelloMsg {
+        ephemeral: Option.Some(
+            client.ephemeral.public.to_vec()),
+        static_enc: Option.Some(encrypted_static),
+        payload: Option.Some(encrypted_payload),
+    })
+}
+
+pub fn wa_ik_client_finish(
+    mut client: WaIkClient, server_hello_raw: [u8],
+) -> WaIkOutcome fails { WaNoiseError } {
+    if client.stage != 1 {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let msg = wa_server_hello_decode(server_hello_raw)?
+    if msg.static_enc.is_some() {
+        client.stage = 2
+        return WaIkOutcome.Fallback(WaIkFallback {
+            ephemeral: client.ephemeral.clone(),
+            static_kp: client.static_kp.clone(),
+            payload: client.payload.clone(),
+            policy: client.policy.clone(),
+            root_pub: client.root_pub,
+            server_hello_raw: server_hello_raw.to_vec(),
+        })
+    }
+    let server_eph = wa_hs_key32(
+        wa_hs_required(msg.ephemeral.clone())?,
+        "server ephemeral key")?
+    let payload_ct = wa_hs_required(msg.payload.clone())?
+    client.stage = 3
+    wa_noise_authenticate(mut client.state, server_eph)
+    wa_noise_mix_dh(
+        mut client.state, client.ephemeral.secret,
+        server_eph)?
+    wa_noise_mix_dh(
+        mut client.state, client.static_kp.private_key,
+        server_eph)?
+    let _discarded = wa_noise_state_decrypt(
+        mut client.state, payload_ct)?
+    let (write, read) = wa_noise_split(client.state)?
+    client.stage = 2
+    WaIkOutcome.Continue(WaHandshakeDone {
+        write,
+        read,
+        peer_static: client.server_static_pub,
+        peer_payload: _discarded,
+        server_cert_chain: Option.None,
+    })
+}
+
+// --- Responders (loopback proof peer) ---
+
+pub struct WaXxResponder {
+    priv state: WaNoiseState,
+    priv ephemeral: CurveKeyPair,
+    priv static_kp: DeviceKeyPair,
+    priv payload: Vec<u8>,
+    priv stage: u64,
+}
+
+priv fn wa_xx_responder_make(
+    pattern: str, static_kp: DeviceKeyPair,
+    payload: Vec<u8>,
+    ephemeral_secret: [u8; 32]) -> WaXxResponder {
+    WaXxResponder {
+        state: wa_noise_state_new(
+            pattern.clone(), WA_CONNECTION_HEADER),
+        ephemeral: wa_ephemeral_from_secret(
+            ephemeral_secret),
+        static_kp: static_kp.clone(),
+        payload: payload.clone(),
+        stage: 0,
+    }
+}
+
+pub fn wa_xx_responder_new(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32]) -> WaXxResponder {
+    wa_xx_responder_make(
+        WA_NOISE_PATTERN_XX, static_kp.clone(),
+        payload.clone(), ephemeral_secret)
+}
+
+pub fn wa_xxfallback_responder_new(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32]) -> WaXxResponder {
+    wa_xx_responder_make(
+        WA_NOISE_PATTERN_XXFALLBACK, static_kp.clone(),
+        payload.clone(), ephemeral_secret)
+}
+
+pub fn wa_xx_responder_respond(
+    mut responder: WaXxResponder, client_hello_raw: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if responder.stage != 0 {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let msg = wa_client_hello_decode(client_hello_raw)?
+    let client_eph = wa_hs_key32(
+        wa_hs_required(msg.ephemeral.clone())?,
+        "client ephemeral key")?
+    responder.stage = 3
+    wa_noise_authenticate(mut responder.state, client_eph)
+    wa_noise_authenticate(
+        mut responder.state, responder.ephemeral.public)
+    wa_noise_mix_dh(
+        mut responder.state, responder.ephemeral.secret,
+        client_eph)?
+    let encrypted_static = wa_noise_state_encrypt(
+        mut responder.state,
+        responder.static_kp.public_key)?
+    wa_noise_mix_dh(
+        mut responder.state,
+        responder.static_kp.private_key, client_eph)?
+    let encrypted_payload = wa_noise_state_encrypt(
+        mut responder.state, responder.payload)?
+    responder.stage = 1
+    wa_server_hello_encode(WaHelloMsg {
+        ephemeral: Option.Some(
+            responder.ephemeral.public.to_vec()),
+        static_enc: Option.Some(encrypted_static),
+        payload: Option.Some(encrypted_payload),
+    })
+}
+
+pub fn wa_xx_responder_finish(
+    mut responder: WaXxResponder,
+    client_finish_raw: [u8],
+) -> WaHandshakeDone fails { WaNoiseError } {
+    if responder.stage != 1 {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let msg = wa_client_finish_decode(client_finish_raw)?
+    let static_ct = wa_hs_required(msg.static_enc.clone())?
+    let payload_ct = wa_hs_required(msg.payload.clone())?
+    responder.stage = 3
+    let static_pt = wa_noise_state_decrypt(
+        mut responder.state, static_ct)?
+    let client_static =
+        wa_hs_key32(static_pt, "client static key")?
+    wa_noise_mix_dh(
+        mut responder.state, responder.ephemeral.secret,
+        client_static)?
+    let client_payload = wa_noise_state_decrypt(
+        mut responder.state, payload_ct)?
+    let (read, write) = wa_noise_split(responder.state)?
+    responder.stage = 2
+    WaHandshakeDone {
+        write,
+        read,
+        peer_static: client_static,
+        peer_payload: client_payload,
+        server_cert_chain: Option.None,
+    }
+}
+
+pub struct WaIkResponder {
+    priv state: WaNoiseState,
+    priv ephemeral: CurveKeyPair,
+    priv static_kp: DeviceKeyPair,
+    priv payload: Vec<u8>,
+    priv client_static: [u8; 32],
+    priv client_payload: Vec<u8>,
+    priv stage: u64,
+}
+
+pub fn wa_ik_responder_new(
+    static_kp: DeviceKeyPair, payload: Vec<u8>,
+    ephemeral_secret: [u8; 32]) -> WaIkResponder {
+    let state = wa_noise_state_new(
+        WA_NOISE_PATTERN_IK, WA_CONNECTION_HEADER)
+    wa_noise_authenticate(
+        mut state, static_kp.public_key)
+    WaIkResponder {
+        state,
+        ephemeral: wa_ephemeral_from_secret(
+            ephemeral_secret),
+        static_kp: static_kp.clone(),
+        payload: payload.clone(),
+        client_static: [0u8; 32],
+        client_payload: [],
+        stage: 0,
+    }
+}
+
+pub fn wa_ik_responder_respond(
+    mut responder: WaIkResponder, client_hello_raw: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if responder.stage != 0 {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let msg = wa_client_hello_decode(client_hello_raw)?
+    let client_eph = wa_hs_key32(
+        wa_hs_required(msg.ephemeral.clone())?,
+        "client ephemeral key")?
+    let static_ct = wa_hs_required(msg.static_enc.clone())?
+    let payload_ct = wa_hs_required(msg.payload.clone())?
+    responder.stage = 3
+    wa_noise_authenticate(mut responder.state, client_eph)
+    wa_noise_mix_dh(
+        mut responder.state,
+        responder.static_kp.private_key, client_eph)?
+    let static_pt = wa_noise_state_decrypt(
+        mut responder.state, static_ct)?
+    let client_static =
+        wa_hs_key32(static_pt, "client static key")?
+    responder.client_static = client_static
+    wa_noise_mix_dh(
+        mut responder.state,
+        responder.static_kp.private_key, client_static)?
+    responder.client_payload = wa_noise_state_decrypt(
+        mut responder.state, payload_ct)?
+    wa_noise_authenticate(
+        mut responder.state, responder.ephemeral.public)
+    wa_noise_mix_dh(
+        mut responder.state, responder.ephemeral.secret,
+        client_eph)?
+    wa_noise_mix_dh(
+        mut responder.state, responder.ephemeral.secret,
+        client_static)?
+    let encrypted_payload = wa_noise_state_encrypt(
+        mut responder.state, responder.payload)?
+    responder.stage = 1
+    wa_server_hello_encode(WaHelloMsg {
+        ephemeral: Option.Some(
+            responder.ephemeral.public.to_vec()),
+        static_enc: Option.None,
+        payload: Option.Some(encrypted_payload),
+    })
+}
+
+pub fn wa_ik_responder_finish(
+    mut responder: WaIkResponder,
+) -> WaHandshakeDone fails { WaNoiseError } {
+    if responder.stage != 1 {
+        fail WaNoiseError.IncompleteResponse
+    }
+    let (read, write) = wa_noise_split(responder.state)?
+    responder.stage = 2
+    WaHandshakeDone {
+        write,
+        read,
+        peer_static: responder.client_static,
+        peer_payload: responder.client_payload.clone(),
+        server_cert_chain: Option.None,
+    }
+}
+
+// --- Pattern selection ---
+
+@derive(Copy, Eq)
+pub enum WaHandshakePattern {
+    Xx,
+    Ik([u8; 32]),
+}
+
+pub fn WaHandshakePattern.code(
+    pattern: WaHandshakePattern) -> str {
+    match pattern {
+        WaHandshakePattern.Xx => "Xx",
+        WaHandshakePattern.Ik(_) => "Ik",
+    }
+}
+
+pub fn wa_select_pattern(
+    device: Device, ik_failures: u64, now_secs: i64,
+    policy: NoiseCertPolicy) -> WaHandshakePattern {
+    if !noise_cert_reuse_cached_chain(policy) {
+        return WaHandshakePattern.Xx
+    }
+    if !device_is_registered(device.clone()) {
+        return WaHandshakePattern.Xx
+    }
+    if ik_failures >= WA_IK_FAILURE_THRESHOLD {
+        return WaHandshakePattern.Xx
+    }
+    let chain = match device.server_cert_chain {
+        Option.Some(found) => found,
+        Option.None => return WaHandshakePattern.Xx,
+    }
+    if !chain.signature_verified {
+        return WaHandshakePattern.Xx
+    }
+    if now_secs < chain.leaf.not_before
+        || now_secs < chain.intermediate.not_before
+        || now_secs >= chain.leaf.not_after
+        || now_secs >= chain.intermediate.not_after {
+        return WaHandshakePattern.Xx
+    }
+    WaHandshakePattern.Ik(chain.leaf.key)
+}
+
+// --- Framing and edge routing ---
+
+pub fn wa_frame_encode(
+    payload: [u8], header: Option<Vec<u8>>,
+) -> Vec<u8> fails { WaNoiseError } {
+    if payload.len() >= WA_FRAME_MAX_SIZE {
+        fail WaNoiseError.FrameTooLarge(
+            WA_FRAME_MAX_SIZE, payload.len())
+    }
+    let out: Vec<u8> = []
+    match header {
+        Option.Some(bytes) => {
+            for byte in bytes {
+                out.push(byte)
+            }
+        },
+        Option.None => {},
+    }
+    out.push(((payload.len() >> 16) & 255).to_u8())
+    out.push(((payload.len() >> 8) & 255).to_u8())
+    out.push((payload.len() & 255).to_u8())
+    for byte in payload {
+        out.push(byte)
+    }
+    out
+}
+
+pub struct WaFrameDecoder {
+    priv buffer: Vec<u8>,
+}
+
+pub fn wa_frame_decoder_new() -> WaFrameDecoder {
+    WaFrameDecoder { buffer: [] }
+}
+
+pub fn WaFrameDecoder.feed(
+    mut decoder: WaFrameDecoder, data: [u8]) {
+    for byte in data {
+        decoder.buffer.push(byte)
+    }
+}
+
+pub fn WaFrameDecoder.buffered_len(
+    decoder: WaFrameDecoder) -> u64 {
+    decoder.buffer.len()
+}
+
+pub fn WaFrameDecoder.pending_frame_len(
+    decoder: WaFrameDecoder) -> Option<u64> {
+    if decoder.buffer.len() < 3 {
+        Option.None
+    } else {
+        Option.Some(
+            (decoder.buffer[0].to_u64() << 16)
+                | (decoder.buffer[1].to_u64() << 8)
+                | decoder.buffer[2].to_u64())
+    }
+}
+
+pub fn WaFrameDecoder.next_frame(
+    mut decoder: WaFrameDecoder) -> Option<Vec<u8>> {
+    match decoder.pending_frame_len() {
+        Option.None => Option.None,
+        Option.Some(frame_len) => {
+            if decoder.buffer.len() < 3 + frame_len {
+                Option.None
+            } else {
+                let frame = decoder.buffer.slice(
+                    3, 3 + frame_len)
+                decoder.buffer = decoder.buffer.slice(
+                    3 + frame_len, decoder.buffer.len())
+                Option.Some(frame)
+            }
+        },
+    }
+}
+
+pub fn WaFrameDecoder.take_buffered(
+    mut decoder: WaFrameDecoder) -> Vec<u8> {
+    let out = decoder.buffer.clone()
+    decoder.buffer = []
+    out
+}
+
+pub fn wa_edge_routing_preintro(
+    routing: [u8],
+) -> Vec<u8> fails { WaNoiseError } {
+    if routing.len() > WA_MAX_EDGE_ROUTING_LEN {
+        fail WaNoiseError.FrameTooLarge(
+            WA_MAX_EDGE_ROUTING_LEN, routing.len())
+    }
+    let out: Vec<u8> = [69, 68, 0, 1]
+    out.push(((routing.len() >> 16) & 255).to_u8())
+    out.push(((routing.len() >> 8) & 255).to_u8())
+    out.push((routing.len() & 255).to_u8())
+    for byte in routing {
+        out.push(byte)
+    }
+    out
+}
+
+// Connection header for the first frame: edge-routing
+// pre-intro plus WA header when routing is usable, the
+// bare header otherwise. The bool reports routing use.
+pub fn wa_handshake_header(
+    routing: Option<Vec<u8>>) -> (Vec<u8>, bool) {
+    let bare = WA_CONNECTION_HEADER.to_vec()
+    match routing {
+        Option.None => (bare, false),
+        Option.Some(data) => {
+            let preintro = try {
+                wa_edge_routing_preintro(data)?
+            } catch {
+                _ => return (bare, false)
+            }
+            let out = preintro
+            for byte in bare {
+                out.push(byte)
+            }
+            (out, true)
+        },
+    }
+}
+
+// Append the ED edge-routing query parameter to a dial
+// URL, padded base64url, before any fragment. Absent,
+// empty or oversized routing leaves the URL unchanged.
+pub fn wa_edge_routing_param(
+    url: str, routing: Option<Vec<u8>>) -> str {
+    let data = match routing {
+        Option.Some(found) => found,
+        Option.None => return url.clone(),
+    }
+    if data.is_empty()
+        || data.len() > WA_MAX_EDGE_ROUTING_LEN {
+        return url.clone()
+    }
+    let encoded = base64_url_encode(data.clone(), true)
+    let hash_at = url.find("#") ?? url.len()
+    let base = url[0..hash_at].clone()
+    let fragment = url[hash_at..url.len()].clone()
+    let sep = if base.contains("?") { "&" } else { "?" }
+    "${base}${sep}ED=${encoded}${fragment}"
+}
