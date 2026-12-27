@@ -1,0 +1,575 @@
+namespace parcel9_appstate
+
+// Applying a snapshot recovery: the records arrive in the
+// clear, the version and ltHash are the primary's own as
+// given, and the baseline commits atomically with the
+// full MAC set. Discarding is neither failure nor success.
+
+@derive(Eq)
+pub enum RecoveryOutcome {
+    Applied,
+    Stale { held: u64, offered: u64 },
+    Retired,
+    Refused,
+}
+
+pub fn RecoveryOutcome.code(outcome: RecoveryOutcome) -> str {
+    match outcome {
+        RecoveryOutcome.Applied => "Applied",
+        RecoveryOutcome.Stale { .. } => "Stale",
+        RecoveryOutcome.Retired => "Retired",
+        RecoveryOutcome.Refused => "Refused",
+    }
+}
+
+pub struct RecoveryApplyReport {
+    pub outcome: RecoveryOutcome,
+    pub mutations: Vec<DecodedMutation>,
+    pub mutation_macs: Vec<AppStateMutationMAC>,
+    pub state: Option<HashState>,
+    pub label_ops: Vec<LabelMutationOp>,
+    pub error_code: Option<str>,
+    pub error: Option<str>,
+}
+
+priv fn recovery_refused(
+    code: str,
+    message: str,
+) -> RecoveryApplyReport {
+    RecoveryApplyReport {
+        outcome: RecoveryOutcome.Refused,
+        mutations: [],
+        mutation_macs: [],
+        state: Option.None,
+        label_ops: [],
+        error_code: Option.Some(code.clone()),
+        error: Option.Some(message.clone()),
+    }
+}
+
+priv fn recovery_refused_error(
+    error: SnapshotRecoveryError,
+) -> RecoveryApplyReport {
+    recovery_refused(error.code(), error.message())
+}
+
+priv fn recovery_discarded(
+    outcome: RecoveryOutcome,
+) -> RecoveryApplyReport {
+    RecoveryApplyReport {
+        outcome: outcome.clone(),
+        mutations: [],
+        mutation_macs: [],
+        state: Option.None,
+        label_ops: [],
+        error_code: Option.None,
+        error: Option.None,
+    }
+}
+
+/// Standard base64 without padding, for the key-not-found
+/// message the oracle renders from the raw key id.
+pub fn recovery_key_id_b64(key_id: Vec<u8>) -> str {
+    let alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let i: u64 = 0
+    while i + 3 <= key_id.len() {
+        let n = key_id[i].to_u64() * 65536
+            + key_id[i + 1].to_u64() * 256
+            + key_id[i + 2].to_u64()
+        for shift in [18u64, 12, 6, 0] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+        i += 3
+    }
+    let rest = key_id.len() - i
+    if rest == 1 {
+        let n = key_id[i].to_u64() * 65536
+        for shift in [18u64, 12] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    } else if rest == 2 {
+        let n = key_id[i].to_u64() * 65536
+            + key_id[i + 1].to_u64() * 256
+        for shift in [18u64, 12, 6] {
+            let idx = (n >> shift) & 63
+            out.push(alphabet[idx..idx + 1])
+        }
+    }
+    out
+}
+
+priv fn rec_i64_of(v: u64) -> i64 {
+    if v >= 9223372036854775808 {
+        (v - 9223372036854775808).to_i64() - 9223372036854775807 - 1
+    } else {
+        v.to_i64()
+    }
+}
+
+priv fn rec_field_len(f: RawField) -> Option<Vec<u8>> {
+    match f.value.clone() {
+        RawValue.Len(b) => Option.Some(b.clone()),
+        _ => Option.None,
+    }
+}
+
+priv fn rec_field_varint(f: RawField) -> Option<i64> {
+    match f.value.clone() {
+        RawValue.Varint(v) => Option.Some(rec_i64_of(v)),
+        _ => Option.None,
+    }
+}
+
+/// Decode the two label actions out of a SyncActionValue
+/// body for label-op extraction; absent or unreadable
+/// actions stay absent, as extraction skips them.
+priv fn recovery_label_ref(
+    mutation: DecodedMutation,
+) -> LabelMutationRef {
+    let edit: Option<LabelEditFields> = Option.None
+    let association_present = false
+    let labeled: Option<bool> = Option.None
+    match mutation.value_bytes.clone() {
+        Option.Some(bytes) => {
+            let fields: Vec<RawField> = try {
+                decode_fields(bytes.clone())?
+            } catch {
+                _ => []
+            }
+            for f in fields.clone() {
+                if f.num == 14 {
+                    match rec_field_len(f.clone()) {
+                        Option.Some(body) => {
+                            let parsed = LabelEditFields {
+                                name: Option.None,
+                                color: Option.None,
+                                predefined_id: Option.None,
+                                deleted: Option.None,
+                                order_index: Option.None,
+                                is_active: Option.None,
+                                list_type: Option.None,
+                                is_immutable: Option.None,
+                                mute_end_time_ms: Option.None,
+                            }
+                            let inner: Vec<RawField> = try {
+                                decode_fields(body.clone())?
+                            } catch {
+                                _ => []
+                            }
+                            for g in inner.clone() {
+                                if g.num == 1 {
+                                    match rec_field_len(g.clone()) {
+                                        Option.Some(raw) => {
+                                            parsed.name = try {
+                                                Option.Some(
+                                                    validate_utf8(
+                                                        raw.clone())?)
+                                            } catch {
+                                                _ => Option.None
+                                            }
+                                        },
+                                        Option.None => {},
+                                    }
+                                } else if g.num == 2 {
+                                    parsed.color =
+                                        rec_field_varint(g.clone())
+                                } else if g.num == 3 {
+                                    parsed.predefined_id =
+                                        rec_field_varint(g.clone())
+                                } else if g.num == 4 {
+                                    match rec_field_varint(
+                                        g.clone()) {
+                                        Option.Some(v) => {
+                                            parsed.deleted =
+                                                Option.Some(v != 0)
+                                        },
+                                        Option.None => {},
+                                    }
+                                } else if g.num == 5 {
+                                    parsed.order_index =
+                                        rec_field_varint(g.clone())
+                                } else if g.num == 6 {
+                                    match rec_field_varint(
+                                        g.clone()) {
+                                        Option.Some(v) => {
+                                            parsed.is_active =
+                                                Option.Some(v != 0)
+                                        },
+                                        Option.None => {},
+                                    }
+                                } else if g.num == 7 {
+                                    parsed.list_type =
+                                        rec_field_varint(g.clone())
+                                } else if g.num == 8 {
+                                    match rec_field_varint(
+                                        g.clone()) {
+                                        Option.Some(v) => {
+                                            parsed.is_immutable =
+                                                Option.Some(v != 0)
+                                        },
+                                        Option.None => {},
+                                    }
+                                } else if g.num == 9 {
+                                    parsed.mute_end_time_ms =
+                                        rec_field_varint(g.clone())
+                                }
+                            }
+                            edit = Option.Some(parsed)
+                        },
+                        Option.None => {},
+                    }
+                } else if f.num == 15 {
+                    match rec_field_len(f.clone()) {
+                        Option.Some(body) => {
+                            association_present = true
+                            let inner: Vec<RawField> = try {
+                                decode_fields(body.clone())?
+                            } catch {
+                                _ => []
+                            }
+                            for g in inner.clone() {
+                                if g.num == 1 {
+                                    match rec_field_varint(
+                                        g.clone()) {
+                                        Option.Some(v) => {
+                                            labeled =
+                                                Option.Some(v != 0)
+                                        },
+                                        Option.None => {},
+                                    }
+                                }
+                            }
+                        },
+                        Option.None => {},
+                    }
+                }
+            }
+        },
+        Option.None => {},
+    }
+    LabelMutationRef {
+        index: mutation.index.clone(),
+        operation_set: mutation.operation == 0,
+        timestamp_ms: mutation.timestamp,
+        edit,
+        labeled,
+        association_present,
+    }
+}
+
+priv fn recovery_index_is_empty_array(index: Vec<u8>) -> bool {
+    let kept: Vec<u8> = []
+    for i in 0..index.len() {
+        let byte = index[i]
+        if byte != 32 && byte != 9 && byte != 10 && byte != 13 {
+            kept.push(byte)
+        }
+    }
+    kept.len() == 2 && kept[0] == 91 && kept[1] == 93
+}
+
+/// Rebuild a collection from what the primary sent back.
+/// The still-current gate is asked after preparation and
+/// again before the commit; either refusal retires the
+/// recovery with nothing written. Label ops for `regular`
+/// are extracted and returned; directory effects stay
+/// with the caller.
+pub fn apply_snapshot_recovery(
+    recovery: SyncdSnapshotRecovery,
+    expected_collection: str,
+    still_current_after_prepare: bool,
+    still_current_before_commit: bool,
+) -> RecoveryApplyReport
+    needs { AppStateKeys, AppSyncStore } {
+    let name = match recovery.collection_name.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return recovery_refused_error(
+                SnapshotRecoveryError.MissingCollectionName)
+        },
+    }
+    if name != expected_collection {
+        return recovery_refused_error(
+            SnapshotRecoveryError.CollectionMismatch {
+                found: name.clone(),
+                expected: expected_collection.clone(),
+            })
+    }
+    let version = match recovery.version {
+        Option.Some(value) => value,
+        Option.None => {
+            return recovery_refused_error(
+                SnapshotRecoveryError.MissingVersion {
+                    collection: name.clone(),
+                })
+        },
+    }
+    // Stale is settled before the ltHash or any record is
+    // read: a late answer costs one read and cannot be
+    // turned into an error by a payload nobody applies.
+    let held_read: Option<Option<HashState>> = try {
+        Option.Some(AppSyncStore.get_version(name.clone())?)
+    } catch {
+        e => {
+            return recovery_refused("Store", e.message())
+        }
+    }
+    let held = match held_read {
+        Option.Some(Option.Some(state)) => state.version,
+        _ => 0,
+    }
+    if snapshot_is_stale(held, version) {
+        return recovery_discarded(RecoveryOutcome.Stale {
+            held,
+            offered: version,
+        })
+    }
+    let lthash = match recovery.collection_lthash.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return recovery_refused_error(
+                SnapshotRecoveryError.MissingLtHash {
+                    collection: name.clone(),
+                })
+        },
+    }
+    if lthash.len() != 128 {
+        return recovery_refused_error(
+            SnapshotRecoveryError.InvalidLtHashLength {
+                collection: name.clone(),
+                actual: lthash.len(),
+            })
+    }
+    // Keys first, distinct ids in record order: a record
+    // referencing a key this side never received fails the
+    // recovery whether or not it goes on to win.
+    let key_ids: Vec<Vec<u8>> = []
+    let expanded: Vec<ExpandedKeys> = []
+    for i in 0..recovery.mutation_records.len() {
+        let record = recovery.mutation_records[i].clone()
+        let key_id = match record.key_id.clone() {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return recovery_refused_error(
+                    SnapshotRecoveryError.MissingRecordKeyId {
+                        collection: name.clone(),
+                        record_index: i,
+                    })
+            },
+        }
+        if !key_ids.contains(key_id.clone()) {
+            let keys: Option<ExpandedKeys> = try {
+                Option.Some(AppStateKeys.expanded(
+                    key_id.clone())?)
+            } catch {
+                _ => {
+                    return recovery_refused(
+                        "KeyNotFound",
+                        "app state key not found: ${recovery_key_id_b64(key_id.clone())}")
+                }
+            }
+            match keys {
+                Option.Some(value) => {
+                    key_ids.push(key_id.clone())
+                    expanded.push(value.clone())
+                },
+                Option.None => {
+                    return recovery_refused(
+                        "KeyNotFound",
+                        "app state key not found: ${recovery_key_id_b64(key_id.clone())}")
+                },
+            }
+        }
+    }
+    // One winner per (index, key id): the last record for
+    // it. Records missing value, index or key id fall
+    // through to the refusal loop below.
+    let winners: Vec<bool> = []
+    for i in 0..recovery.mutation_records.len() {
+        winners.push(true)
+    }
+    let seen_index: Vec<Vec<u8>> = []
+    let seen_key: Vec<Vec<u8>> = []
+    let rev: u64 = 0
+    while rev < recovery.mutation_records.len() {
+        let i = recovery.mutation_records.len() - 1 - rev
+        let record = recovery.mutation_records[i].clone()
+        match record.value.index.clone() {
+            Option.Some(index) => {
+                match record.key_id.clone() {
+                    Option.Some(key_id) => {
+                        let duplicate = false
+                        for j in 0..seen_index.len() {
+                            if seen_index[j].clone() == index.clone()
+                                && seen_key[j].clone()
+                                    == key_id.clone() {
+                                duplicate = true
+                            }
+                        }
+                        if duplicate {
+                            winners[i] = false
+                        } else {
+                            seen_index.push(index.clone())
+                            seen_key.push(key_id.clone())
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            Option.None => {},
+        }
+        rev += 1
+    }
+    let mutations: Vec<DecodedMutation> = []
+    let macs: Vec<AppStateMutationMAC> = []
+    for i in 0..recovery.mutation_records.len() {
+        if !winners[i] {
+            continue
+        }
+        let record = recovery.mutation_records[i].clone()
+        if !record.value_present {
+            return recovery_refused_error(
+                SnapshotRecoveryError.MissingRecordValue {
+                    collection: name.clone(),
+                    record_index: i,
+                })
+        }
+        let action = record.value.clone()
+        if !action.value_present {
+            return recovery_refused_error(
+                SnapshotRecoveryError.MissingRecordActionValue {
+                    collection: name.clone(),
+                    record_index: i,
+                })
+        }
+        let key_id = match record.key_id.clone() {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return recovery_refused_error(
+                    SnapshotRecoveryError.MissingRecordKeyId {
+                        collection: name.clone(),
+                        record_index: i,
+                    })
+            },
+        }
+        let value_mac = match record.mac.clone() {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return recovery_refused_error(
+                    SnapshotRecoveryError.MissingRecordMac {
+                        collection: name.clone(),
+                        record_index: i,
+                    })
+            },
+        }
+        if value_mac.len() != 32 {
+            return recovery_refused_error(
+                SnapshotRecoveryError.InvalidRecordMacLength {
+                    collection: name.clone(),
+                    record_index: i,
+                    actual: value_mac.len(),
+                })
+        }
+        let index = match action.index.clone() {
+            Option.Some(value) => value.clone(),
+            Option.None => {
+                return recovery_refused_error(
+                    SnapshotRecoveryError.MissingRecordIndex {
+                        collection: name.clone(),
+                        record_index: i,
+                    })
+            },
+        }
+        let keys = expanded[0].clone()
+        for j in 0..key_ids.len() {
+            if key_ids[j].clone() == key_id.clone() {
+                keys = expanded[j].clone()
+            }
+        }
+        let index_mac = generate_index_mac(
+            index.clone(), keys.index.clone())
+        let parsed_index = parse_index_list(
+            Option.Some(index.clone()))
+        if parsed_index.is_empty() {
+            if recovery_index_is_empty_array(index.clone()) {
+                return recovery_refused_error(
+                    SnapshotRecoveryError.EmptyRecordIndex {
+                        collection: name.clone(),
+                        record_index: i,
+                    })
+            }
+            return recovery_refused_error(
+                SnapshotRecoveryError.UnreadableRecordIndex {
+                    collection: name.clone(),
+                    record_index: i,
+                    error: "malformed index JSON",
+                })
+        }
+        macs.push(AppStateMutationMAC {
+            index_mac: index_mac.clone(),
+            value_mac: value_mac.clone(),
+        })
+        mutations.push(DecodedMutation {
+            operation: 0,
+            index: parsed_index.clone(),
+            index_bytes: Option.Some(index.clone()),
+            value_present: true,
+            value_bytes: action.value_bytes.clone(),
+            timestamp: action.timestamp,
+            padding: action.padding.clone(),
+            version: action.version,
+            index_mac,
+            value_mac: value_mac.clone(),
+        })
+    }
+    if !still_current_after_prepare {
+        return recovery_discarded(RecoveryOutcome.Retired)
+    }
+    let label_ops: Vec<LabelMutationOp> = []
+    if name == "regular" {
+        let refs: Vec<LabelMutationRef> = []
+        for mutation in mutations.clone() {
+            refs.push(recovery_label_ref(mutation.clone()))
+        }
+        for op in extract_label_ops(refs) {
+            label_ops.push(op.clone())
+        }
+    }
+    if !still_current_before_commit {
+        return recovery_discarded(RecoveryOutcome.Retired)
+    }
+    let state = HashState {
+        version,
+        hash: lthash.clone(),
+        mac_mismatch_fatal: false,
+        bootstrapped: true,
+    }
+    let committed: Option<bool> = try {
+        AppSyncStore.commit_snapshot(
+            name.clone(), state.clone(), macs.clone())?
+        Option.Some(true)
+    } catch {
+        e => {
+            return recovery_refused("Store", e.message())
+        }
+    }
+    match committed {
+        Option.Some(_) => {},
+        Option.None => {
+            return recovery_refused("Store", "commit failed")
+        },
+    }
+    RecoveryApplyReport {
+        outcome: RecoveryOutcome.Applied,
+        mutations,
+        mutation_macs: macs,
+        state: Option.Some(state.clone()),
+        label_ops,
+        error_code: Option.None,
+        error: Option.None,
+    }
+}

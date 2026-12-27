@@ -1,0 +1,656 @@
+namespace parcel9_appstate
+
+// Snapshot recovery transport state: the plain-text
+// collection the primary sends back, the refusal
+// vocabulary, and the outstanding-ask registry. The reply
+// is applied in snapshot_recovery_apply.
+
+pub struct SyncdPlainTextRecord {
+    pub value_present: bool,
+    pub value: SyncActionData,
+    pub key_id: Option<Vec<u8>>,
+    pub mac: Option<Vec<u8>>,
+}
+
+pub fn empty_plain_text_record() -> SyncdPlainTextRecord {
+    SyncdPlainTextRecord {
+        value_present: false,
+        value: empty_action_data(),
+        key_id: Option.None,
+        mac: Option.None,
+    }
+}
+
+pub struct SyncdSnapshotRecovery {
+    pub version_present: bool,
+    pub version: Option<u64>,
+    pub collection_name: Option<str>,
+    pub mutation_records: Vec<SyncdPlainTextRecord>,
+    pub collection_lthash: Option<Vec<u8>>,
+}
+
+pub fn empty_snapshot_recovery() -> SyncdSnapshotRecovery {
+    SyncdSnapshotRecovery {
+        version_present: false,
+        version: Option.None,
+        collection_name: Option.None,
+        mutation_records: [],
+        collection_lthash: Option.None,
+    }
+}
+
+priv fn rec_wire_of(v: RawValue) -> u64 {
+    match v {
+        RawValue.Varint(_) => 0,
+        RawValue.Fixed64(_) => 1,
+        RawValue.Len(_) => 2,
+        RawValue.Group(_) => 3,
+        RawValue.Fixed32(_) => 5,
+    }
+}
+
+priv fn rec_len(f: RawField) -> Vec<u8> fails { DecodeError } {
+    match f.value.clone() {
+        RawValue.Len(b) => b.clone(),
+        _ => fail DecodeError.WireTypeMismatch {
+            field_number: f.num,
+            expected: 2,
+            actual: rec_wire_of(f.value.clone()),
+        },
+    }
+}
+
+priv fn rec_merged(
+    existing: Option<Vec<u8>>,
+    next: Vec<u8>,
+) -> Vec<u8> {
+    match existing {
+        Option.Some(prev) => {
+            let out = prev.clone()
+            for b in next.clone() {
+                out.push(b)
+            }
+            out
+        },
+        Option.None => next.clone(),
+    }
+}
+
+pub fn decode_syncd_plain_text_record(
+    bytes: Vec<u8>,
+) -> SyncdPlainTextRecord fails { DecodeError } {
+    let record = empty_plain_text_record()
+    let value_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            record.value_present = true
+            value_msg = Option.Some(rec_merged(
+                value_msg.clone(), rec_len(f.clone())?))
+        } else if f.num == 2 {
+            record.key_id = Option.Some(rec_len(f.clone())?)
+        } else if f.num == 3 {
+            record.mac = Option.Some(rec_len(f.clone())?)
+        }
+    }
+    match value_msg {
+        Option.Some(b) => {
+            record.value = decode_sync_action_data(b)?
+        },
+        Option.None => {},
+    }
+    record
+}
+
+pub fn decode_syncd_snapshot_recovery(
+    bytes: Vec<u8>,
+) -> SyncdSnapshotRecovery fails { DecodeError } {
+    let recovery = empty_snapshot_recovery()
+    let version_msg: Option<Vec<u8>> = Option.None
+    for f in decode_fields(bytes)? {
+        if f.num == 1 {
+            recovery.version_present = true
+            version_msg = Option.Some(rec_merged(
+                version_msg.clone(), rec_len(f.clone())?))
+        } else if f.num == 2 {
+            recovery.collection_name = Option.Some(
+                validate_utf8(rec_len(f.clone())?)?)
+        } else if f.num == 3 {
+            recovery.mutation_records.push(
+                decode_syncd_plain_text_record(
+                    rec_len(f.clone())?)?)
+        } else if f.num == 4 {
+            recovery.collection_lthash =
+                Option.Some(rec_len(f.clone())?)
+        }
+    }
+    match version_msg {
+        Option.Some(b) => {
+            for f in decode_fields(b)? {
+                if f.num == 1 {
+                    match f.value.clone() {
+                        RawValue.Varint(v) => {
+                            recovery.version = Option.Some(v)
+                        },
+                        _ => fail DecodeError.WireTypeMismatch {
+                            field_number: f.num,
+                            expected: 0,
+                            actual: rec_wire_of(f.value.clone()),
+                        },
+                    }
+                }
+            }
+        },
+        Option.None => {},
+    }
+    recovery
+}
+
+priv fn rec_len_field(num: u64, b: Vec<u8>) -> RawField {
+    RawField { num, value: RawValue.Len(b.clone()) }
+}
+
+pub fn encode_syncd_plain_text_record(
+    record: SyncdPlainTextRecord,
+) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    if record.value_present {
+        fields.push(rec_len_field(
+            1, encode_sync_action_data(record.value.clone())?))
+    }
+    match record.key_id.clone() {
+        Option.Some(key_id) => {
+            fields.push(rec_len_field(2, key_id.clone()))
+        },
+        Option.None => {},
+    }
+    match record.mac.clone() {
+        Option.Some(mac) => {
+            fields.push(rec_len_field(3, mac.clone()))
+        },
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
+
+pub fn encode_syncd_snapshot_recovery(
+    recovery: SyncdSnapshotRecovery,
+) -> Vec<u8> fails { DecodeError } {
+    let fields: Vec<RawField> = []
+    if recovery.version_present {
+        let inner: Vec<RawField> = []
+        match recovery.version {
+            Option.Some(version) => inner.push(RawField {
+                num: 1,
+                value: RawValue.Varint(version),
+            }),
+            Option.None => {},
+        }
+        fields.push(rec_len_field(1, encode_fields(inner)?))
+    }
+    match recovery.collection_name.clone() {
+        Option.Some(name) => {
+            let bytes: Vec<u8> = []
+            for i in 0..name.len() {
+                bytes.push(name.byte(i))
+            }
+            fields.push(rec_len_field(2, bytes))
+        },
+        Option.None => {},
+    }
+    for record in recovery.mutation_records.clone() {
+        fields.push(rec_len_field(
+            3, encode_syncd_plain_text_record(record.clone())?))
+    }
+    match recovery.collection_lthash.clone() {
+        Option.Some(lthash) => {
+            fields.push(rec_len_field(4, lthash.clone()))
+        },
+        Option.None => {},
+    }
+    encode_fields(fields)?
+}
+
+pub enum SnapshotRecoveryError {
+    MissingCollectionName,
+    CollectionMismatch { found: str, expected: str },
+    MissingVersion { collection: str },
+    MissingLtHash { collection: str },
+    InvalidLtHashLength { collection: str, actual: u64 },
+    MissingRecordKeyId { collection: str, record_index: u64 },
+    MissingRecordValue { collection: str, record_index: u64 },
+    MissingRecordActionValue {
+        collection: str,
+        record_index: u64,
+    },
+    MissingRecordMac { collection: str, record_index: u64 },
+    InvalidRecordMacLength {
+        collection: str,
+        record_index: u64,
+        actual: u64,
+    },
+    MissingRecordIndex { collection: str, record_index: u64 },
+    UnreadableRecordIndex {
+        collection: str,
+        record_index: u64,
+        error: str,
+    },
+    EmptyRecordIndex { collection: str, record_index: u64 },
+}
+
+pub fn SnapshotRecoveryError.code(
+    e: SnapshotRecoveryError,
+) -> str {
+    match e {
+        SnapshotRecoveryError.MissingCollectionName =>
+            "MissingCollectionName",
+        SnapshotRecoveryError.CollectionMismatch { .. } =>
+            "CollectionMismatch",
+        SnapshotRecoveryError.MissingVersion { .. } =>
+            "MissingVersion",
+        SnapshotRecoveryError.MissingLtHash { .. } =>
+            "MissingLtHash",
+        SnapshotRecoveryError.InvalidLtHashLength { .. } =>
+            "InvalidLtHashLength",
+        SnapshotRecoveryError.MissingRecordKeyId { .. } =>
+            "MissingRecordKeyId",
+        SnapshotRecoveryError.MissingRecordValue { .. } =>
+            "MissingRecordValue",
+        SnapshotRecoveryError.MissingRecordActionValue { .. } =>
+            "MissingRecordActionValue",
+        SnapshotRecoveryError.MissingRecordMac { .. } =>
+            "MissingRecordMac",
+        SnapshotRecoveryError.InvalidRecordMacLength { .. } =>
+            "InvalidRecordMacLength",
+        SnapshotRecoveryError.MissingRecordIndex { .. } =>
+            "MissingRecordIndex",
+        SnapshotRecoveryError.UnreadableRecordIndex { .. } =>
+            "UnreadableRecordIndex",
+        SnapshotRecoveryError.EmptyRecordIndex { .. } =>
+            "EmptyRecordIndex",
+    }
+}
+
+pub fn SnapshotRecoveryError.message(
+    e: SnapshotRecoveryError,
+) -> str {
+    match e {
+        SnapshotRecoveryError.MissingCollectionName =>
+            "snapshot recovery names no collection",
+        SnapshotRecoveryError.CollectionMismatch {
+            found, expected,
+        } => "snapshot recovery is for ${found}, not the ${expected} that was asked for",
+        SnapshotRecoveryError.MissingVersion { collection } =>
+            "snapshot recovery for ${collection} carries no version",
+        SnapshotRecoveryError.MissingLtHash { collection } =>
+            "snapshot recovery for ${collection} carries no ltHash",
+        SnapshotRecoveryError.InvalidLtHashLength {
+            collection, actual,
+        } => "snapshot recovery for ${collection} carries a ${actual}-byte ltHash, not 128",
+        SnapshotRecoveryError.MissingRecordKeyId {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries no key id",
+        SnapshotRecoveryError.MissingRecordValue {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries no value",
+        SnapshotRecoveryError.MissingRecordActionValue {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries no action value",
+        SnapshotRecoveryError.MissingRecordMac {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries no MAC",
+        SnapshotRecoveryError.InvalidRecordMacLength {
+            collection, record_index, actual,
+        } => "recovery record ${record_index} of ${collection} carries a ${actual}-byte MAC, not 32",
+        SnapshotRecoveryError.MissingRecordIndex {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries no index",
+        SnapshotRecoveryError.UnreadableRecordIndex {
+            collection, record_index, error,
+        } => "recovery record ${record_index} of ${collection} has an unreadable index: ${error}",
+        SnapshotRecoveryError.EmptyRecordIndex {
+            collection, record_index,
+        } => "recovery record ${record_index} of ${collection} carries an empty index",
+    }
+}
+
+pub fn SnapshotRecoveryError.debug(
+    e: SnapshotRecoveryError,
+) -> str {
+    e.message()
+}
+
+/// How long an unanswered ask suppresses a new one, and
+/// how long an ask being answered survives from its claim.
+pub const RECOVERY_REQUEST_TTL_MS: u64 = 120000
+pub const RECOVERY_ANSWER_TTL_MS: u64 = 900000
+
+pub struct RecoveryRequestEntry {
+    pub collection: str,
+    pub asked_at_ms: u64,
+    pub request_id: Option<str>,
+    pub answering: bool,
+    pub generation: u64,
+}
+
+/// Outstanding recovery asks, one per collection. Held
+/// beyond the sync that raised them: the primary answers
+/// whenever it answers.
+pub struct RecoveryRegistry {
+    pub entries: Vec<RecoveryRequestEntry>,
+}
+
+pub fn recovery_registry_new() -> RecoveryRegistry {
+    RecoveryRegistry { entries: [] }
+}
+
+pub fn recovery_outstanding(registry: RecoveryRegistry) -> u64 {
+    registry.entries.len()
+}
+
+pub fn recovery_has_request(
+    registry: RecoveryRegistry,
+    collection: str,
+) -> bool {
+    for entry in registry.entries.clone() {
+        if entry.collection == collection {
+            return true
+        }
+    }
+    false
+}
+
+pub struct RecoveryMarked {
+    pub registry: RecoveryRegistry,
+    pub marked: bool,
+}
+
+/// Record an ask, answering whether it is new. False
+/// means one is already outstanding inside its window, or
+/// a newer generation asked, and the caller should not
+/// send again.
+pub fn recovery_mark_requested(
+    registry: RecoveryRegistry,
+    collection: str,
+    generation: u64,
+    request_id: Option<str>,
+    now_ms: u64,
+) -> RecoveryMarked {
+    for entry in registry.entries.clone() {
+        if entry.collection == collection {
+            let elapsed = if now_ms > entry.asked_at_ms {
+                now_ms - entry.asked_at_ms
+            } else {
+                0
+            }
+            let ttl = if entry.answering {
+                RECOVERY_ANSWER_TTL_MS
+            } else {
+                RECOVERY_REQUEST_TTL_MS
+            }
+            if entry.generation > generation
+                || (entry.generation == generation
+                    && elapsed < ttl) {
+                return RecoveryMarked {
+                    registry: registry.clone(),
+                    marked: false,
+                }
+            }
+        }
+    }
+    let next = registry.clone()
+    let kept: Vec<RecoveryRequestEntry> = []
+    for entry in registry.entries.clone() {
+        if entry.collection != collection {
+            kept.push(entry.clone())
+        }
+    }
+    kept.push(RecoveryRequestEntry {
+        collection: collection.clone(),
+        asked_at_ms: now_ms,
+        request_id: request_id.clone(),
+        answering: false,
+        generation,
+    })
+    next.entries = kept
+    RecoveryMarked { registry: next, marked: true }
+}
+
+/// Record the id the answer will carry, before the send.
+pub fn recovery_note_request_id(
+    registry: RecoveryRegistry,
+    collection: str,
+    request_id: str,
+) -> RecoveryRegistry {
+    let next = registry.clone()
+    for i in 0..next.entries.len() {
+        if next.entries[i].collection == collection {
+            next.entries[i].request_id =
+                Option.Some(request_id.clone())
+        }
+    }
+    next
+}
+
+pub enum RecoveryClaim {
+    Claimed(str),
+    AlreadyAnswering(str),
+    Unrequested,
+}
+
+pub fn RecoveryClaim.code(claim: RecoveryClaim) -> str {
+    match claim {
+        RecoveryClaim.Claimed(_) => "Claimed",
+        RecoveryClaim.AlreadyAnswering(_) => "AlreadyAnswering",
+        RecoveryClaim.Unrequested => "Unrequested",
+    }
+}
+
+pub struct RecoveryClaimed {
+    pub registry: RecoveryRegistry,
+    pub claim: RecoveryClaim,
+    pub generation: Option<u64>,
+}
+
+/// Claim a reply by the id it carries. Unrequested is not
+/// a refusal: a late answer can still move a stuck
+/// collection forward. A repeat of an answer in progress
+/// is refused before it costs a decode. Claiming restarts
+/// the entry clock into the answer window.
+pub fn recovery_claim_reply(
+    registry: RecoveryRegistry,
+    request_id: str,
+    now_ms: u64,
+) -> RecoveryClaimed {
+    let next = registry.clone()
+    for i in 0..next.entries.len() {
+        match next.entries[i].request_id.clone() {
+            Option.Some(id) => {
+                if id == request_id {
+                    let name = next.entries[i].collection.clone()
+                    let generation = next.entries[i].generation
+                    if next.entries[i].answering {
+                        return RecoveryClaimed {
+                            registry: registry.clone(),
+                            claim: RecoveryClaim.AlreadyAnswering(
+                                name.clone()),
+                            generation: Option.Some(generation),
+                        }
+                    }
+                    next.entries[i].answering = true
+                    next.entries[i].asked_at_ms = now_ms
+                    return RecoveryClaimed {
+                        registry: next,
+                        claim: RecoveryClaim.Claimed(name.clone()),
+                        generation: Option.Some(generation),
+                    }
+                }
+            },
+            Option.None => {},
+        }
+    }
+    RecoveryClaimed {
+        registry: registry.clone(),
+        claim: RecoveryClaim.Unrequested,
+        generation: Option.None,
+    }
+}
+
+pub struct RecoveryClaimById {
+    pub registry: RecoveryRegistry,
+    pub collection: Option<str>,
+    pub generation: Option<u64>,
+}
+
+/// Claim by id for callers that only need the collection:
+/// absent once claimed, like the oracle claim.
+pub fn recovery_claim_by_id(
+    registry: RecoveryRegistry,
+    request_id: str,
+    now_ms: u64,
+) -> RecoveryClaimById {
+    let claimed = recovery_claim_reply(
+        registry.clone(), request_id.clone(), now_ms)
+    match claimed.claim.clone() {
+        RecoveryClaim.Claimed(name) => RecoveryClaimById {
+            registry: claimed.registry.clone(),
+            collection: Option.Some(name.clone()),
+            generation: claimed.generation,
+        },
+        _ => RecoveryClaimById {
+            registry: registry.clone(),
+            collection: Option.None,
+            generation: Option.None,
+        },
+    }
+}
+
+pub struct RecoveryEnded {
+    pub registry: RecoveryRegistry,
+    pub ended: bool,
+}
+
+/// End an answer, releasing the ask it settled: the ask
+/// made under this id, or any ask nothing is answering
+/// yet. An ask another reply claimed stays for that reply.
+pub fn recovery_end_answer(
+    registry: RecoveryRegistry,
+    collection: str,
+    request_id: Option<str>,
+) -> RecoveryEnded {
+    let settled = false
+    for entry in registry.entries.clone() {
+        if entry.collection == collection {
+            if !entry.answering {
+                settled = true
+            } else {
+                match request_id.clone() {
+                    Option.Some(id) => {
+                        match entry.request_id.clone() {
+                            Option.Some(entry_id) => {
+                                if entry_id == id {
+                                    settled = true
+                                }
+                            },
+                            Option.None => {},
+                        }
+                    },
+                    Option.None => {},
+                }
+            }
+        }
+    }
+    if !settled {
+        return RecoveryEnded {
+            registry: registry.clone(),
+            ended: false,
+        }
+    }
+    let next = registry.clone()
+    let kept: Vec<RecoveryRequestEntry> = []
+    for entry in registry.entries.clone() {
+        if entry.collection != collection {
+            kept.push(entry.clone())
+        }
+    }
+    next.entries = kept
+    RecoveryEnded { registry: next, ended: true }
+}
+
+pub struct RecoveryTaken {
+    pub registry: RecoveryRegistry,
+    pub collection: Option<str>,
+    pub generation: Option<u64>,
+}
+
+/// Take the ask an id answers, whatever its payload
+/// turned out to be: an undecodable reply has still
+/// answered, and its marker must not suppress retries.
+pub fn recovery_take_by_id(
+    registry: RecoveryRegistry,
+    request_id: str,
+) -> RecoveryTaken {
+    let found: Option<RecoveryRequestEntry> = Option.None
+    for entry in registry.entries.clone() {
+        match entry.request_id.clone() {
+            Option.Some(id) => {
+                if id == request_id {
+                    found = Option.Some(entry.clone())
+                }
+            },
+            Option.None => {},
+        }
+    }
+    match found {
+        Option.Some(entry) => {
+            let next = registry.clone()
+            let kept: Vec<RecoveryRequestEntry> = []
+            for other in registry.entries.clone() {
+                if other.collection != entry.collection {
+                    kept.push(other.clone())
+                }
+            }
+            next.entries = kept
+            RecoveryTaken {
+                registry: next,
+                collection: Option.Some(entry.collection.clone()),
+                generation: Option.Some(entry.generation),
+            }
+        },
+        Option.None => RecoveryTaken {
+            registry: registry.clone(),
+            collection: Option.None,
+            generation: Option.None,
+        },
+    }
+}
+
+pub struct RecoveryTook {
+    pub registry: RecoveryRegistry,
+    pub took: bool,
+}
+
+pub fn recovery_take_request(
+    registry: RecoveryRegistry,
+    collection: str,
+) -> RecoveryTook {
+    if !recovery_has_request(registry.clone(), collection.clone()) {
+        return RecoveryTook {
+            registry: registry.clone(),
+            took: false,
+        }
+    }
+    let next = registry.clone()
+    let kept: Vec<RecoveryRequestEntry> = []
+    for entry in registry.entries.clone() {
+        if entry.collection != collection {
+            kept.push(entry.clone())
+        }
+    }
+    next.entries = kept
+    RecoveryTook { registry: next, took: true }
+}
+
+/// A held version of 0 is bootstrap, never stale.
+pub fn snapshot_is_stale(held: u64, offered: u64) -> bool {
+    held > 0 && offered <= held
+}

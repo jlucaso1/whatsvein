@@ -1,0 +1,635 @@
+namespace parcel9_appstate
+
+priv fn host9i(name: str, kind: MediaHostType) -> MediaConnHost {
+    MediaConnHost {
+        hostname: name.clone(),
+        host_type: kind.clone(),
+        fallback_hostname: Option.None,
+    }
+}
+
+priv fn conn9i(auth: str, fetched: u64) -> MediaConn {
+    MediaConn {
+        auth: auth.clone(),
+        ttl: 60,
+        auth_ttl: Option.Some(30),
+        hosts: [
+            host9i("mmg.whatsapp.net", MediaHostType.Primary),
+            host9i("mmg-fallback.whatsapp.net",
+                MediaHostType.Fallback),
+        ],
+        fetched_at_ms: fetched,
+    }
+}
+
+priv fn bytes9i(fill: u8, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _i in 0..count {
+        out.push(fill)
+    }
+    out
+}
+
+priv fn record9i(
+    parts: Vec<str>,
+    value_bytes: Vec<u8>,
+    key_id: Vec<u8>,
+    mac_fill: u8,
+) -> SyncdPlainTextRecord {
+    SyncdPlainTextRecord {
+        value_present: true,
+        value: SyncActionData {
+            index: Option.Some(label_index_bytes(parts.clone())),
+            value_present: true,
+            value_bytes: Option.Some(value_bytes.clone()),
+            timestamp: Option.Some(123),
+            padding: Option.None,
+            version: Option.Some(2),
+        },
+        key_id: Option.Some(key_id.clone()),
+        mac: Option.Some(bytes9i(mac_fill, 32)),
+    }
+}
+
+priv fn recovery9i(
+    name: str,
+    version: u64,
+    records: Vec<SyncdPlainTextRecord>,
+) -> SyncdSnapshotRecovery {
+    SyncdSnapshotRecovery {
+        version_present: true,
+        version: Option.Some(version),
+        collection_name: Option.Some(name.clone()),
+        mutation_records: records.clone(),
+        collection_lthash: Option.Some(bytes9i(9, 128)),
+    }
+}
+
+priv fn keys9i() -> Vec<KeyEntry> {
+    [
+        KeyEntry {
+            key_id: std.bytes.of_str("k1"),
+            master_key: bytes9i(3, 32),
+        },
+        KeyEntry {
+            key_id: std.bytes.of_str("k2"),
+            master_key: bytes9i(4, 32),
+        },
+    ]
+}
+
+test "9i status classes, effective ttl and redacted debug" {
+    assert is_media_auth_error(401)
+    assert is_media_auth_error(403)
+    assert !is_media_auth_error(404)
+    assert media_should_refresh_route(401)
+    assert !media_should_refresh_route(403)
+    assert is_media_throttle_status(429)
+    assert is_media_throttle_status(507)
+    assert MEDIA_AUTH_REFRESH_RETRY_ATTEMPTS == 1
+    let conn = conn9i("secret-auth", 1000)
+    assert conn.effective_ttl() == 30
+    assert !conn.is_expired_at(31000)
+    assert conn.is_expired_at(31001)
+    let debug = media_conn_debug(conn.clone())
+    assert debug.contains("<redacted>")
+    assert !debug.contains("secret-auth")
+}
+
+test "9i request node and response parse sort primary first" {
+    let request = media_conn_request_node("req-1")
+    assert request.tag == "iq"
+    assert node_attr(request.clone(), "xmlns")
+        == Option.Some("w:m")
+    assert node_attr(request.clone(), "type")
+        == Option.Some("set")
+    let children = node_children(request.clone())
+    assert children.len() == 1
+    assert children[0].tag == "media_conn"
+    let node = media_conn_result_node("auth-1", 90,
+        Option.Some(45), [
+            host9i("fb.example", MediaHostType.Fallback),
+            host9i("p1.example", MediaHostType.Primary),
+            host9i("p2.example", MediaHostType.Other("edge")),
+            host9i("p0.example", MediaHostType.Primary),
+        ])
+    let conn = media_conn_parse_response(node.clone(), 5000)?
+    assert conn.auth == "auth-1"
+    assert conn.ttl == 90
+    assert conn.auth_ttl == Option.Some(45)
+    assert media_conn_route_hosts(conn.clone())
+        == ["p1.example", "p0.example", "fb.example",
+            "p2.example"]
+    let refused = try {
+        media_conn_parse_response(
+            Node {
+                tag: "iq",
+                attrs: [],
+                content: NodeContent.Empty,
+            }, 0)?
+        "ok"
+    } catch {
+        e => e.code()
+    }
+    assert refused == "MissingResponseNode"
+    let no_auth = Node {
+        tag: "iq",
+        attrs: [],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "media_conn",
+                attrs: [],
+                content: NodeContent.Nodes([
+                    Node {
+                        tag: "host",
+                        attrs: [],
+                        content: NodeContent.Empty,
+                    },
+                ]),
+            },
+        ]),
+    }
+    let refused_auth = try {
+        media_conn_parse_response(no_auth.clone(), 0)?
+        "ok"
+    } catch {
+        e => e.message()
+    }
+    assert refused_auth
+        == "Missing 'auth' attribute in media_conn response"
+}
+
+test "9i refresh admission joins, forces and fences" {
+    let state = media_conn_state_new(7)
+    state.cached = Option.Some(conn9i("warm", 0))
+    let cached = media_conn_refresh_begin(
+        state.clone(), false, 7, 1000, 1)
+    assert cached.begin.code() == "Cached"
+    let forced = media_conn_refresh_begin(
+        state.clone(), true, 7, 1000, 1)
+    assert forced.begin.code() == "Leader"
+    let joined = media_conn_refresh_begin(
+        forced.state.clone(), true, 7, 1000, 2)
+    assert joined.begin.code() == "Joined"
+    match joined.state.flight.clone() {
+        Option.Some(flight) => assert flight.waiters == 1,
+        Option.None => assert false,
+    }
+    let retired = media_conn_refresh_begin(
+        state.clone(), false, 8, 1000, 3)
+    assert retired.begin.code() == "Refused"
+    let invalidated = media_conn_invalidate(joined.state.clone())
+    assert invalidated.fenced
+    assert invalidated.state.cached.is_none()
+    assert invalidated.state.flight.is_none()
+    let again = media_conn_invalidate(invalidated.state.clone())
+    assert !again.fenced
+    assert again.state.seq == invalidated.state.seq
+    let route = media_conn_cached_route(state.clone(), 7, 1000)
+    assert route.route
+        == Option.Some(["mmg.whatsapp.net",
+            "mmg-fallback.whatsapp.net"])
+    let stale_route = media_conn_cached_route(
+        state.clone(), 7, 999999)
+    assert stale_route.route.is_none()
+    assert stale_route.error.is_none()
+}
+
+test "9i publish sequence, finish outcome and waiter decision" {
+    let state = media_conn_state_new(3)
+    let begun = media_conn_refresh_begin(
+        state.clone(), false, 3, 0, 10)
+    assert begun.begin.code() == "Leader"
+    let first = media_conn_fetch_begin(begun.state.clone())
+    let second = media_conn_fetch_begin(first.state.clone())
+    let older = media_conn_fetch_publish(
+        second.state.clone(), 3, first.seq_token,
+        conn9i("older", 0))
+    assert !older.published
+    assert older.state.cached.is_none()
+    let newer = media_conn_fetch_publish(
+        older.state.clone(), 3, second.seq_token,
+        conn9i("newer", 0))
+    assert newer.published
+    let joined = media_conn_refresh_begin(
+        begun.state.clone(), true, 3, 0, 11)
+    let finished = media_conn_finish(
+        joined.state.clone(), 10,
+        MediaFlightOutcome.Refreshed(conn9i("shared", 0)))
+    match finished.waiter_outcome.clone() {
+        Option.Some(outcome) => {
+            assert outcome.code() == "Refreshed"
+            let decision = media_conn_waiter_decision(
+                Option.Some(outcome.clone()), true)
+            assert decision.code() == "Refreshed"
+        },
+        Option.None => assert false,
+    }
+    let uncontended = media_conn_finish(
+        begun.state.clone(), 10,
+        MediaFlightOutcome.Failed(MediaFailureClass.TimedOut))
+    assert uncontended.waiter_outcome.is_none()
+    let takeover = media_conn_waiter_decision(Option.None, true)
+    assert takeover.code() == "TakeOver"
+    let failed = media_conn_waiter_decision(
+        Option.Some(MediaFlightOutcome.Failed(
+            MediaFailureClass.Other("boom"))), true)
+    match failed {
+        MediaWaiterDecision.Failed(error) => {
+            assert error.message()
+                == "media_conn refresh failed on a shared attempt: boom"
+        },
+        _ => assert false,
+    }
+    let dropped = media_conn_drop_lease(begun.state.clone(), 99)
+    assert dropped.flight.is_some()
+    let dropped_own = media_conn_drop_lease(
+        begun.state.clone(), 10)
+    assert dropped_own.flight.is_none()
+}
+
+test "9i refresh driver caches, fetches and shares failure" {
+    let warm = media_conn_state_new(1)
+    warm.cached = Option.Some(conn9i("warm", 0))
+    let cell = media_script_cell([])
+    defer std.sync.Shared.release_mutex(move cell)
+    provide { MediaConnFetch.Scripted(cell.share()) } {
+        let report = media_conn_refresh_run(
+            warm.clone(), false, 1, 1000, 1, "r1")
+        assert report.outcome == MediaRefreshOutcome.Cached
+        assert !report.fetched
+        assert media_script_calls(cell.share()) == 0
+    }
+    let node = media_conn_result_node("fresh", 60,
+        Option.None, [
+            host9i("mmg.whatsapp.net", MediaHostType.Primary),
+        ])
+    let cell2 = media_script_cell([media_step_node(node.clone())])
+    defer std.sync.Shared.release_mutex(move cell2)
+    provide { MediaConnFetch.Scripted(cell2.share()) } {
+        let report = media_conn_refresh_run(
+            media_conn_state_new(1), false, 1, 2000, 1, "r2")
+        assert report.outcome == MediaRefreshOutcome.Refreshed
+        assert report.fetched
+        assert report.published
+        match report.conn.clone() {
+            Option.Some(conn) => {
+                assert conn.auth == "fresh"
+                assert conn.fetched_at_ms == 2000
+            },
+            Option.None => assert false,
+        }
+        let requests = media_script_requests(cell2.share())
+        assert requests.len() == 1
+        assert node_attr(requests[0].clone(), "id")
+            == Option.Some("r2")
+    }
+    let cell3 = media_script_cell([
+        media_step_error(MediaConnError.ServerRefusal {
+            code: 503,
+            text: "later",
+        }),
+    ])
+    defer std.sync.Shared.release_mutex(move cell3)
+    provide { MediaConnFetch.Scripted(cell3.share()) } {
+        let report = media_conn_refresh_run(
+            warm.clone(), true, 1, 1000, 5, "r3")
+        assert report.outcome == MediaRefreshOutcome.Failed
+        match report.error.clone() {
+            Option.Some(error) => {
+                assert error.code() == "ServerRefusal"
+            },
+            Option.None => assert false,
+        }
+        match report.state.cached.clone() {
+            Option.Some(conn) => assert conn.auth == "warm",
+            Option.None => assert false,
+        }
+    }
+}
+
+test "9i blob download refreshes route once on 401" {
+    let media_key = bytes9i(7, 32)
+    let sealed = blob_seal_plaintext([5, 5, 5], media_key.clone())
+    let reference = ExternalBlobReference {
+        media_key: Option.Some(media_key.clone()),
+        direct_path: Option.Some("/v/blob.enc?ccb=11-4"),
+        handle: Option.None,
+        file_size_bytes: Option.Some(sealed.body.len()),
+        file_sha256: Option.Some(sealed.file_sha256.clone()),
+        file_enc_sha256: Option.Some(
+            sealed.file_enc_sha256.clone()),
+    }
+    let route = media_conn_state_new(2)
+    route.cached = Option.Some(conn9i("stale", 0))
+    let node = media_conn_result_node("fresh", 60,
+        Option.None, [
+            host9i("cdn.example", MediaHostType.Primary),
+        ])
+    let blob_cell = blob_script_cell([
+        blob_step_status(401),
+        blob_step_ok(sealed.body.clone()),
+    ])
+    defer std.sync.Shared.release_mutex(move blob_cell)
+    let media_cell = media_script_cell([
+        media_step_node(node.clone())])
+    defer std.sync.Shared.release_mutex(move media_cell)
+    provide {
+        BlobFetch.Scripted(blob_cell.share()),
+        MediaConnFetch.Scripted(media_cell.share()),
+    } {
+        let report = blob_download_with_route_refresh(
+            reference.clone(), route.clone(), blob_cache_new(),
+            1000, Option.None, 2, 1, "route-1")
+        assert report.download.outcome == BlobOutcome.Downloaded
+        assert report.download.plaintext
+            == Option.Some([5, 5, 5])
+        assert report.refreshes == 1
+        assert report.download.attempts.len() == 2
+        assert report.download.attempts[1].host == "cdn.example"
+        assert media_script_calls(media_cell.share()) == 1
+        let hit = blob_download_with_route_refresh(
+            reference.clone(), report.route.clone(),
+            report.download.cache.clone(), 2000, Option.None,
+            2, 9, "route-2")
+        assert hit.download.outcome == BlobOutcome.CacheHit
+        assert hit.refreshes == 0
+        assert media_script_calls(media_cell.share()) == 1
+    }
+    let blob_cell2 = blob_script_cell([
+        blob_step_status(401),
+        blob_step_status(401),
+    ])
+    defer std.sync.Shared.release_mutex(move blob_cell2)
+    let empty_node = media_conn_result_node("fresh", 60,
+        Option.None, [])
+    let media_cell2 = media_script_cell([
+        media_step_node(empty_node.clone())])
+    defer std.sync.Shared.release_mutex(move media_cell2)
+    provide {
+        BlobFetch.Scripted(blob_cell2.share()),
+        MediaConnFetch.Scripted(media_cell2.share()),
+    } {
+        let report = blob_download_with_route_refresh(
+            reference.clone(), route.clone(), blob_cache_new(),
+            1000, Option.None, 2, 1, "route-3")
+        assert report.download.outcome == BlobOutcome.Refused
+        match report.route_error.clone() {
+            Option.Some(error) => {
+                assert error.code() == "NoHostsAfterRefresh"
+                assert error.message().contains(
+                    "Download failed with status: 401")
+            },
+            Option.None => assert false,
+        }
+    }
+}
+
+test "9i recovery proto round-trips presence" {
+    let recovery = recovery9i("regular_low", 42, [
+        record9i(["archive", "1@s.whatsapp.net"], [8, 1],
+            std.bytes.of_str("k1"), 6),
+    ])
+    let encoded = encode_syncd_snapshot_recovery(
+        recovery.clone())?
+    let back = decode_syncd_snapshot_recovery(encoded.clone())?
+    assert back.version_present
+    assert back.version == Option.Some(42)
+    assert back.collection_name == Option.Some("regular_low")
+    assert back.mutation_records.len() == 1
+    assert back.mutation_records[0].key_id
+        == Option.Some(std.bytes.of_str("k1"))
+    assert back.collection_lthash == Option.Some(bytes9i(9, 128))
+    let bare = decode_syncd_snapshot_recovery([])?
+    assert !bare.version_present
+    assert bare.version.is_none()
+    assert bare.collection_name.is_none()
+}
+
+test "9i registry windows, generation fence and claim" {
+    let registry = recovery_registry_new()
+    let first = recovery_mark_requested(
+        registry.clone(), "regular_low", 7,
+        Option.Some("req-7"), 0)
+    assert first.marked
+    let duplicate = recovery_mark_requested(
+        first.registry.clone(), "regular_low", 7,
+        Option.Some("dup"), 1000)
+    assert !duplicate.marked
+    let stale_sender = recovery_mark_requested(
+        first.registry.clone(), "regular_low", 6,
+        Option.Some("old"), RECOVERY_REQUEST_TTL_MS + 1)
+    assert !stale_sender.marked
+    let expired = recovery_mark_requested(
+        first.registry.clone(), "regular_low", 7,
+        Option.Some("req-8"), RECOVERY_REQUEST_TTL_MS)
+    assert expired.marked
+    let unrequested = recovery_claim_reply(
+        expired.registry.clone(), "from-another-process", 2000)
+    assert unrequested.claim.code() == "Unrequested"
+    let claimed = recovery_claim_reply(
+        expired.registry.clone(), "req-8", 3000)
+    assert claimed.claim.code() == "Claimed"
+    assert claimed.generation == Option.Some(7)
+    let repeat = recovery_claim_reply(
+        claimed.registry.clone(), "req-8", 4000)
+    assert repeat.claim.code() == "AlreadyAnswering"
+    let still = recovery_mark_requested(
+        claimed.registry.clone(), "regular_low", 7,
+        Option.Some("new"), 3000 + RECOVERY_REQUEST_TTL_MS + 1)
+    assert !still.marked
+    let wrong_end = recovery_end_answer(
+        claimed.registry.clone(), "regular_low",
+        Option.Some("other"))
+    assert !wrong_end.ended
+    assert recovery_has_request(
+        wrong_end.registry.clone(), "regular_low")
+    let ended = recovery_end_answer(
+        claimed.registry.clone(), "regular_low",
+        Option.Some("req-8"))
+    assert ended.ended
+    assert recovery_outstanding(ended.registry.clone()) == 0
+    let noted = recovery_note_request_id(
+        recovery_mark_requested(
+            registry.clone(), "regular", 1, Option.None, 0)
+            .registry.clone(),
+        "regular", "req-1")
+    let taken = recovery_take_by_id(noted.clone(), "req-1")
+    assert taken.collection == Option.Some("regular")
+    assert taken.generation == Option.Some(1)
+    assert recovery_outstanding(taken.registry.clone()) == 0
+}
+
+test "9i recovery apply commits baseline, macs and label ops" {
+    let edit = LabelEditFields {
+        name: Option.Some("Work"),
+        color: Option.Some(2),
+        predefined_id: Option.None,
+        deleted: Option.Some(false),
+        order_index: Option.None,
+        is_active: Option.None,
+        list_type: Option.None,
+        is_immutable: Option.None,
+        mute_end_time_ms: Option.None,
+    }
+    let recovery = recovery9i("regular", 10, [
+        record9i(["label_edit", "5"],
+            label_edit_value_bytes(edit.clone(), 123),
+            std.bytes.of_str("k1"), 6),
+        record9i(["archive", "1@s.whatsapp.net"], [8, 1],
+            std.bytes.of_str("k1"), 7),
+    ])
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {
+        AppStateKeys.Fixed(keys9i()),
+        AppSyncStore.Memory(cell.share()),
+    } {
+        let report = apply_snapshot_recovery(
+            recovery.clone(), "regular", true, true)
+        assert report.outcome == RecoveryOutcome.Applied
+        assert report.mutations.len() == 2
+        assert report.mutations[0].operation == 0
+        assert report.mutations[0].index
+            == ["label_edit", "5"]
+        assert report.mutation_macs.len() == 2
+        assert report.label_ops.len() == 1
+        match report.state.clone() {
+            Option.Some(state) => {
+                assert state.version == 10
+                assert state.hash == bytes9i(9, 128)
+                assert state.bootstrapped
+                assert !state.mac_mismatch_fatal
+            },
+            Option.None => assert false,
+        }
+        let held = AppSyncStore.get_version("regular")?
+        match held {
+            Option.Some(state) => assert state.version == 10,
+            Option.None => assert false,
+        }
+        let stored = AppSyncStore.get_mutation_mac(
+            "regular",
+            report.mutation_macs[0].index_mac.clone())?
+        assert stored == Option.Some(bytes9i(6, 32))
+        let stale = apply_snapshot_recovery(
+            recovery.clone(), "regular", true, true)
+        assert stale.outcome.code() == "Stale"
+    }
+}
+
+test "9i recovery stale wins over bad payload, refusals ordered" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {
+        AppStateKeys.Fixed(keys9i()),
+        AppSyncStore.Memory(cell.share()),
+    } {
+        let held = hash_state_new()
+        held.version = 20
+        held.bootstrapped = true
+        AppSyncStore.set_version("regular_low", held.clone())?
+        let bad_stale = recovery9i("regular_low", 20, [])
+        bad_stale.collection_lthash = Option.None
+        let stale = apply_snapshot_recovery(
+            bad_stale.clone(), "regular_low", true, true)
+        assert stale.outcome.code() == "Stale"
+        let mismatch = apply_snapshot_recovery(
+            recovery9i("regular", 30, []),
+            "regular_low", true, true)
+        assert mismatch.error_code
+            == Option.Some("CollectionMismatch")
+        let no_name = empty_snapshot_recovery()
+        let refused = apply_snapshot_recovery(
+            no_name.clone(), "regular_low", true, true)
+        assert refused.error
+            == Option.Some("snapshot recovery names no collection")
+        let no_version = recovery9i("regular_low", 30, [])
+        no_version.version = Option.None
+        let refused_version = apply_snapshot_recovery(
+            no_version.clone(), "regular_low", true, true)
+        assert refused_version.error_code
+            == Option.Some("MissingVersion")
+        let short_hash = recovery9i("regular_low", 30, [])
+        short_hash.collection_lthash = Option.Some([1, 2, 3])
+        let refused_hash = apply_snapshot_recovery(
+            short_hash.clone(), "regular_low", true, true)
+        assert refused_hash.error == Option.Some(
+            "snapshot recovery for regular_low carries a 3-byte ltHash, not 128")
+        let unknown_key = recovery9i("regular_low", 30, [
+            record9i(["archive", "1@s.whatsapp.net"], [8, 1],
+                std.bytes.of_str("zz"), 6),
+        ])
+        let refused_key = apply_snapshot_recovery(
+            unknown_key.clone(), "regular_low", true, true)
+        assert refused_key.error_code
+            == Option.Some("KeyNotFound")
+        assert refused_key.error == Option.Some(
+            "app state key not found: eno")
+    }
+}
+
+test "9i recovery winner, index refusals and retired gates" {
+    let cell = app_sync_memory_cell()
+    defer std.sync.Shared.release_mutex(move cell)
+    provide {
+        AppStateKeys.Fixed(keys9i()),
+        AppSyncStore.Memory(cell.share()),
+    } {
+        let duplicate = recovery9i("regular_low", 5, [
+            record9i(["archive", "1@s.whatsapp.net"], [8, 1],
+                std.bytes.of_str("k1"), 6),
+            record9i(["archive", "1@s.whatsapp.net"], [8, 2],
+                std.bytes.of_str("k1"), 7),
+            record9i(["archive", "1@s.whatsapp.net"], [8, 3],
+                std.bytes.of_str("k2"), 8),
+        ])
+        let retired = apply_snapshot_recovery(
+            duplicate.clone(), "regular_low", false, true)
+        assert retired.outcome == RecoveryOutcome.Retired
+        assert AppSyncStore.get_version("regular_low")?.is_none()
+        let applied = apply_snapshot_recovery(
+            duplicate.clone(), "regular_low", true, true)
+        assert applied.outcome == RecoveryOutcome.Applied
+        assert applied.mutations.len() == 2
+        assert applied.mutations[0].value_mac == bytes9i(7, 32)
+        assert applied.mutations[1].value_mac == bytes9i(8, 32)
+        let empty_index = record9i(["archive"], [8, 1],
+            std.bytes.of_str("k1"), 6)
+        empty_index.value.index = Option.Some(
+            std.bytes.of_str("[]"))
+        let refused_empty = apply_snapshot_recovery(
+            recovery9i("regular_low", 6, [empty_index.clone()]),
+            "regular_low", true, true)
+        assert refused_empty.error_code
+            == Option.Some("EmptyRecordIndex")
+        let bad_index = record9i(["archive"], [8, 1],
+            std.bytes.of_str("k1"), 6)
+        bad_index.value.index = Option.Some(
+            std.bytes.of_str("not json"))
+        let refused_bad = apply_snapshot_recovery(
+            recovery9i("regular_low", 6, [bad_index.clone()]),
+            "regular_low", true, true)
+        assert refused_bad.error_code
+            == Option.Some("UnreadableRecordIndex")
+        let short_mac = record9i(["archive"], [8, 1],
+            std.bytes.of_str("k1"), 6)
+        short_mac.mac = Option.Some([1, 2])
+        let refused_mac = apply_snapshot_recovery(
+            recovery9i("regular_low", 6, [short_mac.clone()]),
+            "regular_low", true, true)
+        assert refused_mac.error == Option.Some(
+            "recovery record 0 of regular_low carries a 2-byte MAC, not 32")
+        let retired_late = apply_snapshot_recovery(
+            recovery9i("regular_low", 6, [
+                record9i(["archive", "2@s.whatsapp.net"],
+                    [8, 1], std.bytes.of_str("k1"), 6),
+            ]),
+            "regular_low", true, false)
+        assert retired_late.outcome == RecoveryOutcome.Retired
+        match AppSyncStore.get_version("regular_low")? {
+            Option.Some(state) => assert state.version == 5,
+            Option.None => assert false,
+        }
+    }
+}

@@ -41,3 +41,11 @@ announced merge, mutation parse, roster reads),
 `directory_apply` (change application verdicts, events,
 assignment write mutation) and `directory_json` (durable
 JSON shape, strict decode).
+Slice 9i adds `media_conn_refresh` (typed connection,
+expiry, request/response, single-flight refresh state,
+invalidation and publication fences), `media_conn_driver`
+(fetch effect, scripted loopback, blob download through
+the refreshed route) and `snapshot_recovery` plus
+`snapshot_recovery_apply` (recovery proto, refusal
+vocabulary, outstanding-ask registry, apply with stale
+discard, winner selection and atomic baseline commit).

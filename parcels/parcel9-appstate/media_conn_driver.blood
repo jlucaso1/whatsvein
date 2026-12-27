@@ -1,0 +1,524 @@
+namespace parcel9_appstate
+
+// Media-conn refresh driver over the fetch effect, the
+// scripted loopback layer, and blob download through the
+// refreshed route.
+
+/// One media_conn IQ round trip, request node in, result
+/// node out; the host owns the socket and correlation.
+pub service MediaConnFetch {
+    fn fetch(request: Node) -> Node fails { MediaConnError };
+}
+
+@derive(Eq)
+pub enum MediaRefreshOutcome {
+    Cached,
+    Refreshed,
+    Joined,
+    Failed,
+    Refused,
+}
+
+pub fn MediaRefreshOutcome.code(
+    outcome: MediaRefreshOutcome,
+) -> str {
+    match outcome {
+        MediaRefreshOutcome.Cached => "Cached",
+        MediaRefreshOutcome.Refreshed => "Refreshed",
+        MediaRefreshOutcome.Joined => "Joined",
+        MediaRefreshOutcome.Failed => "Failed",
+        MediaRefreshOutcome.Refused => "Refused",
+    }
+}
+
+pub struct MediaRefreshReport {
+    pub state: MediaConnState,
+    pub outcome: MediaRefreshOutcome,
+    pub conn: Option<MediaConn>,
+    pub error: Option<MediaConnError>,
+    pub fetched: bool,
+    pub published: bool,
+    pub waiter_outcome: Option<MediaFlightOutcome>,
+}
+
+priv fn media_report(
+    state: MediaConnState,
+    outcome: MediaRefreshOutcome,
+    conn: Option<MediaConn>,
+    error: Option<MediaConnError>,
+    fetched: bool,
+    published: bool,
+    waiter_outcome: Option<MediaFlightOutcome>,
+) -> MediaRefreshReport {
+    MediaRefreshReport {
+        state: state.clone(), outcome: outcome.clone(), conn: conn.clone(),
+        error: error.clone(), fetched, published,
+        waiter_outcome: waiter_outcome.clone(),
+    }
+}
+
+/// Refresh driver over the fetch effect. A joined flight
+/// is reported, not waited on: the caller threads the
+/// state and takes the leader outcome when it finishes.
+pub fn media_conn_refresh_run(
+    state: MediaConnState,
+    force: bool,
+    generation: u64,
+    now_ms: u64,
+    flight_id: u64,
+    request_id: str,
+) -> MediaRefreshReport needs { MediaConnFetch } {
+    let begun = media_conn_refresh_begin(
+        state.clone(), force, generation, now_ms, flight_id)
+    match begun.begin.clone() {
+        MediaRefreshBegin.Cached(conn) => {
+            return media_report(
+                begun.state.clone(), MediaRefreshOutcome.Cached,
+                Option.Some(conn.clone()), Option.None,
+                false, false, Option.None)
+        },
+        MediaRefreshBegin.Joined(_) => {
+            return media_report(
+                begun.state.clone(), MediaRefreshOutcome.Joined,
+                Option.None, Option.None,
+                false, false, Option.None)
+        },
+        MediaRefreshBegin.Refused(error) => {
+            return media_report(
+                begun.state.clone(), MediaRefreshOutcome.Refused,
+                Option.None, Option.Some(error.clone()),
+                false, false, Option.None)
+        },
+        MediaRefreshBegin.Leader(_) => {},
+    }
+    let rechecked = media_conn_leader_recheck(
+        begun.state.clone(), force, generation, now_ms, flight_id)
+    match rechecked.recheck.clone() {
+        MediaLeaderRecheck.Cached(conn) => {
+            return media_report(
+                rechecked.state.clone(),
+                MediaRefreshOutcome.Cached,
+                Option.Some(conn.clone()), Option.None,
+                false, false, Option.None)
+        },
+        MediaLeaderRecheck.Refused(error) => {
+            return media_report(
+                media_conn_drop_lease(
+                    rechecked.state.clone(), flight_id),
+                MediaRefreshOutcome.Refused,
+                Option.None, Option.Some(error.clone()),
+                false, false, Option.None)
+        },
+        MediaLeaderRecheck.Proceed => {},
+    }
+    let fetching = media_conn_fetch_begin(rechecked.state.clone())
+    let fetched_node: Option<Node> = try {
+        Option.Some(MediaConnFetch.fetch(
+            media_conn_request_node(request_id.clone()))?)
+    } catch {
+        e => {
+            let finished = media_conn_finish(
+                fetching.state.clone(), flight_id,
+                MediaFlightOutcome.Failed(
+                    media_failure_class_of(e.clone())))
+            return media_report(
+                finished.state.clone(),
+                MediaRefreshOutcome.Failed,
+                Option.None, Option.Some(e.clone()),
+                true, false, finished.waiter_outcome.clone())
+        }
+    }
+    let node = match fetched_node {
+        Option.Some(value) => value.clone(),
+        Option.None => Node {
+            tag: "iq", attrs: [], content: NodeContent.Empty,
+        },
+    }
+    let parsed: Option<MediaConn> = try {
+        Option.Some(media_conn_parse_response(
+            node.clone(), now_ms)?)
+    } catch {
+        e => {
+            let finished = media_conn_finish(
+                fetching.state.clone(), flight_id,
+                MediaFlightOutcome.Failed(
+                    media_failure_class_of(e.clone())))
+            return media_report(
+                finished.state.clone(),
+                MediaRefreshOutcome.Failed,
+                Option.None, Option.Some(e.clone()),
+                true, false, finished.waiter_outcome.clone())
+        }
+    }
+    let conn = match parsed {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return media_report(
+                fetching.state.clone(),
+                MediaRefreshOutcome.Failed,
+                Option.None,
+                Option.Some(MediaConnError.MissingResponseNode),
+                true, false, Option.None)
+        },
+    }
+    let published = media_conn_fetch_publish(
+        fetching.state.clone(), generation,
+        fetching.seq_token, conn.clone())
+    match published.error.clone() {
+        Option.Some(error) => {
+            let finished = media_conn_finish(
+                published.state.clone(), flight_id,
+                MediaFlightOutcome.Failed(
+                    media_failure_class_of(error.clone())))
+            media_report(
+                finished.state.clone(),
+                MediaRefreshOutcome.Failed,
+                Option.None, Option.Some(error.clone()),
+                true, false, finished.waiter_outcome.clone())
+        },
+        Option.None => {
+            let finished = media_conn_finish(
+                published.state.clone(), flight_id,
+                MediaFlightOutcome.Refreshed(conn.clone()))
+            media_report(
+                finished.state.clone(),
+                MediaRefreshOutcome.Refreshed,
+                Option.Some(conn.clone()), Option.None,
+                true, published.published,
+                finished.waiter_outcome.clone())
+        },
+    }
+}
+
+/// Scripted loopback fetch: each step answers one round
+/// trip and every request node is recorded.
+pub struct MediaScriptStep {
+    pub node: Option<Node>,
+    pub error: Option<MediaConnError>,
+}
+
+pub fn media_step_node(node: Node) -> MediaScriptStep {
+    MediaScriptStep {
+        node: Option.Some(node.clone()),
+        error: Option.None,
+    }
+}
+
+pub fn media_step_error(error: MediaConnError) -> MediaScriptStep {
+    MediaScriptStep {
+        node: Option.None,
+        error: Option.Some(error.clone()),
+    }
+}
+
+pub struct MediaScriptState {
+    pub steps: Vec<MediaScriptStep>,
+    pub next: u64,
+    pub requests: Vec<Node>,
+}
+
+pub fn media_script_cell(
+    steps: Vec<MediaScriptStep>,
+) -> std.sync.Shared<std.sync.Mutex<MediaScriptState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(MediaScriptState {
+        steps: steps.clone(), next: 0, requests: [],
+    }))
+}
+
+pub fn media_script_calls(
+    move cell: std.sync.Shared<std.sync.Mutex<MediaScriptState>>,
+) -> u64 {
+    let calls = cell.with_mutex { state => state.requests.len() }
+    std.sync.Shared.release_mutex(move cell)
+    calls
+}
+
+pub fn media_script_requests(
+    move cell: std.sync.Shared<std.sync.Mutex<MediaScriptState>>,
+) -> Vec<Node> {
+    let requests = cell.with_mutex { state => state.requests.clone() }
+    std.sync.Shared.release_mutex(move cell)
+    requests
+}
+
+pub layer MediaConnFetch.Scripted(
+    move cell: std.sync.Shared<std.sync.Mutex<MediaScriptState>>,
+): MediaConnFetch {
+    fn fetch(request: Node) -> Node fails { MediaConnError } {
+        let step = cell.with_mutex { mut state =>
+            state.requests.push(request.clone())
+            if state.next < state.steps.len() {
+                let taken = state.steps[state.next].clone()
+                state.next = state.next + 1
+                Option.Some(taken)
+            } else {
+                Option.None
+            }
+        }
+        match step {
+            Option.None => fail MediaConnError.TransportGone,
+            Option.Some(taken) => {
+                match taken.error.clone() {
+                    Option.Some(error) => fail error.clone(),
+                    Option.None => {},
+                }
+                match taken.node.clone() {
+                    Option.Some(node) => node.clone(),
+                    Option.None => Node {
+                        tag: "iq",
+                        attrs: [],
+                        content: NodeContent.Empty,
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// A media_conn result node, for loopback peers and tests.
+pub fn media_conn_result_node(
+    auth: str,
+    ttl: u64,
+    auth_ttl: Option<u64>,
+    hosts: Vec<MediaConnHost>,
+) -> Node {
+    let attrs: Vec<Attr> = [
+        Attr { key: "auth", value: auth.clone() },
+        Attr { key: "ttl", value: "${ttl}" },
+    ]
+    match auth_ttl {
+        Option.Some(value) => attrs.push(
+            Attr { key: "auth_ttl", value: "${value}" }),
+        Option.None => {},
+    }
+    let children: Vec<Node> = []
+    for host in hosts.clone() {
+        let host_attrs: Vec<Attr> = [
+            Attr { key: "hostname", value: host.hostname.clone() },
+            Attr { key: "type", value: host.host_type.wire() },
+        ]
+        match host.fallback_hostname.clone() {
+            Option.Some(value) => host_attrs.push(Attr {
+                key: "fallback_hostname",
+                value: value.clone(),
+            }),
+            Option.None => {},
+        }
+        children.push(Node {
+            tag: "host",
+            attrs: host_attrs,
+            content: NodeContent.Empty,
+        })
+    }
+    Node {
+        tag: "iq",
+        attrs: [Attr { key: "type", value: "result" }],
+        content: NodeContent.Nodes([
+            Node {
+                tag: "media_conn",
+                attrs,
+                content: NodeContent.Nodes(children),
+            },
+        ]),
+    }
+}
+
+pub struct BlobRouteReport {
+    pub route: MediaConnState,
+    pub download: BlobDownloadReport,
+    pub refreshes: u64,
+    pub route_error: Option<MediaConnError>,
+}
+
+priv fn blob_route_refused(
+    route: MediaConnState,
+    cache: BlobCache,
+    refreshes: u64,
+    error: MediaConnError,
+) -> BlobRouteReport {
+    BlobRouteReport {
+        route: route.clone(),
+        download: BlobDownloadReport {
+            outcome: BlobOutcome.Refused,
+            plaintext: Option.None,
+            attempts: [],
+            delays_ms: [],
+            error: Option.Some(error.message()),
+            cache: cache.clone(),
+        },
+        refreshes,
+        route_error: Option.Some(error.clone()),
+    }
+}
+
+/// Download through the media route: refresh first when
+/// the cache is cold or expired, and on a 401 invalidate,
+/// force-refresh once, re-plan on the new hosts and retry.
+/// A second 401 stops; a failed or empty refresh keeps the
+/// original 401 rejection in the report. A cache hit
+/// spends neither a fetch nor a refresh.
+pub fn blob_download_with_route_refresh(
+    reference: ExternalBlobReference,
+    route: MediaConnState,
+    cache: BlobCache,
+    now_ms: u64,
+    deadline_ms: Option<u64>,
+    generation: u64,
+    flight_id: u64,
+    request_id: str,
+) -> BlobRouteReport needs { BlobFetch, MediaConnFetch } {
+    let current_route = route.clone()
+    let refreshes: u64 = 0
+    let conn: Option<MediaConn> =
+        media_conn_cached(current_route.clone(), now_ms)
+    let active = match conn.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            let refreshed = media_conn_refresh_run(
+                current_route.clone(), false, generation,
+                now_ms, flight_id, request_id.clone())
+            current_route = refreshed.state.clone()
+            refreshes += 1
+            match refreshed.conn.clone() {
+                Option.Some(value) => value.clone(),
+                Option.None => {
+                    let error = match refreshed.error.clone() {
+                        Option.Some(value) => value.clone(),
+                        Option.None => MediaConnError.NoHosts,
+                    }
+                    return blob_route_refused(
+                        current_route.clone(), cache.clone(),
+                        refreshes, error)
+                },
+            }
+        },
+    }
+    let hosts = media_conn_route_hosts(active.clone())
+    if hosts.is_empty() {
+        return blob_route_refused(
+            current_route.clone(), cache.clone(), refreshes,
+            MediaConnError.NoHosts)
+    }
+    let plan: Option<BlobPlan> = try {
+        Option.Some(blob_plan_new(
+            reference.clone(), hosts.clone())?)
+    } catch {
+        e => {
+            return BlobRouteReport {
+                route: current_route.clone(),
+                download: BlobDownloadReport {
+                    outcome: BlobOutcome.Refused,
+                    plaintext: Option.None,
+                    attempts: [],
+                    delays_ms: [],
+                    error: Option.Some(e.message()),
+                    cache: cache.clone(),
+                },
+                refreshes,
+                route_error: Option.None,
+            }
+        }
+    }
+    let first_plan = match plan {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return blob_route_refused(
+                current_route.clone(), cache.clone(), refreshes,
+                MediaConnError.NoHosts)
+        },
+    }
+    let first = blob_download(
+        first_plan.clone(), cache.clone(), now_ms,
+        deadline_ms.clone(), false)
+    if first.outcome != BlobOutcome.RouteRefreshNeeded {
+        return BlobRouteReport {
+            route: current_route.clone(),
+            download: first.clone(),
+            refreshes,
+            route_error: Option.None,
+        }
+    }
+    let rejection = match first.error.clone() {
+        Option.Some(text) => text.clone(),
+        Option.None => "Download failed with status: 401",
+    }
+    let invalidated = media_conn_invalidate(current_route.clone())
+    let refreshed = media_conn_refresh_run(
+        invalidated.state.clone(), true, generation,
+        now_ms, flight_id + 1, request_id.clone())
+    refreshes += 1
+    let fresh = match refreshed.conn.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            let kept = first.clone()
+            kept.outcome = BlobOutcome.Refused
+            kept.error = Option.Some(rejection.clone())
+            return BlobRouteReport {
+                route: refreshed.state.clone(),
+                download: kept,
+                refreshes,
+                route_error: refreshed.error.clone(),
+            }
+        },
+    }
+    let fresh_hosts = media_conn_route_hosts(fresh.clone())
+    if fresh_hosts.is_empty() {
+        let kept = first.clone()
+        kept.outcome = BlobOutcome.Refused
+        kept.error = Option.Some(
+            MediaConnError.NoHostsAfterRefresh(
+                rejection.clone()).message())
+        return BlobRouteReport {
+            route: refreshed.state.clone(),
+            download: kept,
+            refreshes,
+            route_error: Option.Some(
+                MediaConnError.NoHostsAfterRefresh(
+                    rejection.clone())),
+        }
+    }
+    let second_plan: Option<BlobPlan> = try {
+        Option.Some(blob_plan_new(
+            reference.clone(), fresh_hosts.clone())?)
+    } catch {
+        e => {
+            let kept = first.clone()
+            kept.outcome = BlobOutcome.Refused
+            kept.error = Option.Some(e.message())
+            return BlobRouteReport {
+                route: refreshed.state.clone(),
+                download: kept,
+                refreshes,
+                route_error: Option.None,
+            }
+        }
+    }
+    let retry_plan = match second_plan {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return blob_route_refused(
+                refreshed.state.clone(), first.cache.clone(),
+                refreshes, MediaConnError.NoHosts)
+        },
+    }
+    let second = blob_download(
+        retry_plan.clone(), first.cache.clone(), now_ms,
+        deadline_ms.clone(), true)
+    let attempts = first.attempts.clone()
+    for attempt in second.attempts.clone() {
+        attempts.push(attempt.clone())
+    }
+    let delays = first.delays_ms.clone()
+    for delay in second.delays_ms.clone() {
+        delays.push(delay)
+    }
+    let combined = second.clone()
+    combined.attempts = attempts
+    combined.delays_ms = delays
+    BlobRouteReport {
+        route: refreshed.state.clone(),
+        download: combined,
+        refreshes,
+        route_error: Option.None,
+    }
+}
