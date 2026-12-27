@@ -665,3 +665,22 @@ AES-256-CBC, proto framing).
 Slice 10al out, declared: archived-session search,
 PQXDH/kyber sessions, fanout, retry/PDO, VoIP, real
 account proof.
+
+## Slice 10am covered
+| Oracle file | Status |
+|---|---|
+| DM send fanout (`dm_fanout_decision`, participant assembly, encrypt-per-device) | P+C: pong encrypts once per recipient and own-other device in one stanza through the real SignalCipher, bundle targets establish sessions, unkeyed targets drop partial, unresolved or recipient-less fanout sends nothing. |
+| Retry (`MAX_RETRY_COUNT`, receipt settlement) | P+C: reply pending under its stanza id until receipt, missing receipt resends under the same id with receiver dedup answering once, send failure stays due, attempts cap drops exhausted. |
+| `src/pdo.rs` placeholder resend, prekey fetch | P+C: one pending prekey fetch per newly observed device flushed as the fetch-prekeys request and cleared on bundle apply; one placeholder-resend peer-data-operation per undecryptable message, exact oracle protocol-message encoding, encrypted to the own primary. |
+Slice 10am divergences: fanout targets, retry and PDO
+queues are explicit in-memory state, not yet in the
+sealed SQLite store; device resolution and bundle
+fetch transport stay with their sealed models and the
+host. The placeholder proto vector is encoded
+independently in the seal script.
+Slice 10am out, declared: PDO response handling,
+history sync, store persistence of sessions and
+queues, PQXDH/kyber sessions, VoIP, real account
+proof. The pairing example runs the real Signal layer
+and stays owner-gated, never run here against a real
+account.

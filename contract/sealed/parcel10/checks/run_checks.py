@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10al.
+"""Sealed-check runner for parcel 10 slices 10a through 10am.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -54,6 +54,7 @@ from gen_10ai import gen_10ai  # noqa: E402
 from gen_10aj import gen_10aj  # noqa: E402
 from gen_10ak import gen_10ak  # noqa: E402
 from gen_10al import gen_10al  # noqa: E402
+from gen_10am import gen_10am  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -2094,6 +2095,344 @@ priv fn fx_al_exchange() -> (str, str)
      "${{outcome.1}};opk_left=${{consumed}}")
 }}
 
+priv fn fx_am_jid(text: str) -> parcel10_core.Jid {{
+    try {{
+        parcel10_core.parse_jid(text)?
+    }} catch {{
+        _ => parcel10_core.empty_jid(
+            parcel10_core.Server.Pn)
+    }}
+}}
+
+priv fn fx_am_addr(text: str) -> str {{
+    fx_am_jid(text).signal_address()
+}}
+
+priv fn fx_am_padded(text: str) -> Vec<u8> {{
+    parcel10_core.pad_message_v2_with_pad(
+        parcel10_core.conversation_proto(text), 7)
+}}
+
+priv fn fx_am_attr(
+    key: str, value: str) -> parcel10_core.StanzaAttr {{
+    parcel10_core.StanzaAttr {{
+        key: key.clone(), value: value.clone() }}
+}}
+
+priv fn fx_am_encs(node: parcel10_core.StanzaNode)
+    -> Vec<(str, str, Vec<u8>)> {{
+    let out: Vec<(str, str, Vec<u8>)> = []
+    for participants in parcel10_core.stanza_children(
+        node.clone()) {{
+        for to_node in parcel10_core.stanza_children(
+            participants.clone()) {{
+            let jid = parcel10_core.stanza_attr(
+                to_node.clone(), "jid") ?? ""
+            for enc in parcel10_core.stanza_children(
+                to_node.clone()) {{
+                let enc_type = parcel10_core.stanza_attr(
+                    enc.clone(), "type") ?? ""
+                let bytes = match enc.content {{
+                    parcel10_core.StanzaContent.Bytes(
+                        found) => found.clone(),
+                    _ => [],
+                }}
+                out.push((jid.clone(), enc_type, bytes))
+            }}
+        }}
+    }}
+    out
+}}
+
+priv fn fx_am_enc_for(
+    encs: Vec<(str, str, Vec<u8>)>, jid: str)
+    -> (str, Vec<u8>) {{
+    for entry in encs {{
+        if entry.0 == jid {{
+            return (entry.1.clone(), entry.2.clone())
+        }}
+    }}
+    ("", [])
+}}
+
+priv fn fx_am_decrypt_text(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    address: str, enc_type: str, ciphertext: Vec<u8>)
+    -> str needs {{ std.sys.Random }} fails {{
+        parcel10_core.SignalProtocolError,
+        parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move cell)
+    let kind = if enc_type == "pkmsg" {{
+        parcel10_core.CiphertextMessageType.PreKey
+    }} else {{
+        parcel10_core.CiphertextMessageType.Whisper
+    }}
+    provide {{
+        parcel10_core.SignalCipher.Real(cell.share())
+    }} {{
+        let result =
+            parcel10_core.signal_cipher_decrypt_pairwise(
+                address, kind, ciphertext.clone())?
+        let plain = parcel10_core.unpad_message(
+            result.plaintext, 2)?
+        parcel10_core.message_text_from_proto(plain)?
+            ?? ""
+    }}
+}}
+
+priv fn fx_am_ping_node(
+    sealed: parcel10_core.SerializedCiphertext)
+    -> parcel10_core.StanzaNode {{
+    let enc_type = if fx_al_kind(sealed.clone())
+        == "PreKey" {{
+        "pkmsg"
+    }} else {{
+        "msg"
+    }}
+    parcel10_core.stanza_node("message", [
+        fx_am_attr(
+            "from", "5511999999999:2@s.whatsapp.net"),
+        fx_am_attr("id", "PING1"),
+        fx_am_attr("type", "text"),
+        fx_am_attr("t", "1700000000"),
+    ], [parcel10_core.stanza_bytes_node("enc", [
+        fx_am_attr("v", "2"),
+        fx_am_attr("type", enc_type),
+    ], sealed.bytes.clone())])
+}}
+
+priv fn fx_am_pending(
+    reply_id: str, attempts: u64, last_sent_ms: u64)
+    -> parcel10_core.DmPendingReply {{
+    parcel10_core.DmPendingReply {{
+        chat: fx_am_jid("5511999999999@s.whatsapp.net"),
+        reply_id: reply_id.clone(),
+        padded: fx_am_padded("pong"),
+        recipient_devices: [
+            fx_am_jid("5511999999999:2@s.whatsapp.net")],
+        own_devices: [],
+        attempts,
+        last_sent_ms,
+    }}
+}}
+
+priv fn fx_am_server(
+    channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bundle: parcel10_core.PreKeyBundleRecord,
+) -> str needs {{ std.sys.Net, std.sys.Random }} fails {{
+    std.sys.IoError, std.sync.ChannelClosed,
+    parcel10_core.WaNoiseError,
+    parcel10_core.WaBinaryError,
+    parcel10_core.SignalProtocolError,
+    parcel10_core.PaddingError,
+    parcel10_core.ProtoDecodeError,
+}} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let buffer: Vec<u8> = []
+    let head = fx_wa_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = parcel10_core.wa_ws_accept_key(key)
+    std.sys.Net.send(conn, parcel10_core.bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let hello_decoder =
+        parcel10_core.wa_frame_decoder_new()
+    hello_decoder.feed(
+        fx_wa_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = parcel10_core.wa_xx_responder_new(
+        fx_wa_device_kp(163), fx_wa_cert_chain(),
+        fx_fill32(212))
+    let server_hello =
+        parcel10_core.wa_xx_responder_respond(
+            mut responder, hello)?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(
+            server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let finish_decoder =
+        parcel10_core.wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = parcel10_core.wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    let sealed = provide {{
+        parcel10_core.SignalCipher.Real(peer2.share())
+    }} {{
+        let _change =
+            parcel10_core.signal_cipher_process_bundle(
+                fx_am_addr(
+                    "5511000000000:4@s.whatsapp.net"),
+                bundle.clone())?
+        parcel10_core.signal_cipher_encrypt_pairwise(
+            fx_am_addr("5511000000000:4@s.whatsapp.net"),
+            fx_am_padded("ping"))?
+    }}
+    let message = fx_am_ping_node(sealed.clone())
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(
+            done.write.seal(
+                parcel10_core.wa_binary_pack_node(
+                    message.clone())?)?,
+            Option.None)?)?
+    let decoder = parcel10_core.wa_frame_decoder_new()
+    let reply = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let encs = fx_am_encs(reply.clone())
+    let for2 = fx_am_enc_for(
+        encs.clone(), "5511999999999:2@s.whatsapp.net")
+    let pong2 = fx_am_decrypt_text(
+        peer2.share(),
+        fx_am_addr("5511000000000:4@s.whatsapp.net"),
+        for2.0.clone(), for2.1.clone())?
+    let for3 = fx_am_enc_for(
+        encs.clone(), "5511999999999:3@s.whatsapp.net")
+    let pong3 = fx_am_decrypt_text(
+        peer3.share(),
+        fx_am_addr("5511000000000:4@s.whatsapp.net"),
+        for3.0.clone(), for3.1.clone())?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(
+            done.write.seal(
+                parcel10_core.wa_binary_pack_node(
+                    message.clone())?)?,
+            Option.None)?)?
+    let dup_ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "encs=${{encs.len()}};enc2=${{for2.0}};enc3=${{for3.0}};pong2=${{pong2}};pong3=${{pong3}};receipt=${{parcel10_core.stanza_render(receipt)}};ack=${{parcel10_core.stanza_render(ack)}};dup=${{parcel10_core.stanza_render(dup_ack)}}"
+}}
+
+priv fn fx_am_client(
+    channel: std.sync.Channel<str>,
+    peer3_bundle: parcel10_core.PreKeyBundleRecord,
+) -> str needs {{
+    parcel10_core.SignalCipher, std.sys.Net,
+    std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+}} fails {{
+    parcel10_core.WaNoiseError,
+    std.sync.ChannelClosed, parcel10_core.JidError,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let device = fx_wa_device(false)?
+    let config = fx_wa_config(port)
+    let own_pn = parcel10_core.parse_jid(
+        "5511000000000:4@s.whatsapp.net")?
+    let chat = parcel10_core.parse_jid(
+        "5511999999999@s.whatsapp.net")?
+    let peer2_jid = parcel10_core.parse_jid(
+        "5511999999999:2@s.whatsapp.net")?
+    let peer3_jid = parcel10_core.parse_jid(
+        "5511999999999:3@s.whatsapp.net")?
+    let session = parcel10_core.wa_session_connect(
+        config, device, 0)?
+    let host = parcel10_core.WaDmHostConfig {{
+        dm: parcel10_core.DmPipelineConfig {{
+            own_pn, active: true, pad: 7,
+        }},
+        reply_id_prefix: "R",
+    }}
+    let state = parcel10_core.WaDmHostFanoutState {{
+        context: parcel10_core.DmFanoutContext {{
+            chat,
+            recipient_targets: [
+                parcel10_core.dm_fanout_target(
+                    peer2_jid.clone()),
+                parcel10_core.dm_fanout_target_with_bundle(
+                    peer3_jid.clone(),
+                    peer3_bundle.clone())],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 0,
+        }},
+        retry: parcel10_core.dm_retry_queue_new(),
+        pdo: parcel10_core.pdo_queue_new(),
+    }}
+    let outcome = try {{
+        let (_window, report, next_state) =
+            parcel10_core.wa_dm_host_pump_fanout(
+                mut session,
+                parcel10_core.dedup_window_new(16),
+                host, state.clone(), 2, 15000)?
+        Option.Some((report, next_state))
+    }} catch {{
+        error => {{
+            parcel10_core.wa_session_close(move session)
+            fail error
+        }}
+    }}
+    parcel10_core.wa_session_close(move session)
+    match outcome {{
+        Option.Some(found) =>
+            "${{found.0.summary()}};outcomes=${{found.0.outcomes.len()}}:${{found.0.outcomes[0]}}:${{found.0.outcomes[1]}};retry=${{parcel10_core.dm_retry_pending_count(found.1.retry.clone())}};pdo=${{parcel10_core.pdo_pending_count(found.1.pdo.clone())}}",
+        Option.None => "none",
+    }}
+}}
+
+priv fn fx_am_exchange() -> (str, str) needs {{
+    std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+    std.sys.Poll, std.sys.Clock, std.sys.Random,
+    std.sys.TlsRoots,
+}} fails {{
+    parcel10_core.WaNoiseError, std.sys.IoError,
+    std.sync.ChannelClosed, parcel10_core.JidError,
+    parcel10_core.WaBinaryError,
+    parcel10_core.SignalProtocolError,
+    parcel10_core.PaddingError,
+    parcel10_core.ProtoDecodeError,
+}} {{
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer2 = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = fx_al_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let bundle = fx_al_bundle(bot.share(), 4)?
+    let peer3_bundle = fx_al_bundle(peer3.share(), 3)?
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    provide {{
+        parcel10_core.SignalCipher.Real(bot.share())
+    }} {{
+        scope {{
+            all {{
+                fx_am_server(
+                    channel, peer2.share(),
+                    peer3.share(), bundle.clone())?,
+                fx_am_client(
+                    channel, peer3_bundle.clone())?,
+            }}
+        }}
+    }}
+}}
 """
 
 
@@ -2173,6 +2512,7 @@ class Fixtures:
         self.binary_host = json.loads((contract / "fixtures/binary_host.json").read_text())
         self.pair_host = json.loads((contract / "fixtures/pair_host.json").read_text())
         self.signal_real = json.loads((contract / "fixtures/signal_real.json").read_text())
+        self.dm_fanout = json.loads((contract / "fixtures/dm_fanout.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -2266,6 +2606,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10ak(fx.pair_host, check)
     if kind.startswith("10al."):
         return gen_10al(fx.signal_real, check)
+    if kind.startswith("10am."):
+        return gen_10am(fx.dm_fanout, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

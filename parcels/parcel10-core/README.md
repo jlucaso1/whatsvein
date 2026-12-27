@@ -392,3 +392,12 @@ parcel 3 surface) and the `SignalCipher.Real` layer in
 the DM pipeline and host pumps run real sessions. Store
 persistence of session records, PQXDH, fanout and
 retry/PDO stay out.
+Slice 10am adds DM fanout, reply retry and PDO pending
+device operations in `dm_fanout.blood` behind the DM
+pipeline and host pump: per-device encrypt in one
+stanza, receipt-pending retry under the same stanza
+id, one prekey fetch per new device and one
+placeholder resend per undecryptable message. The
+pairing example now runs the real Signal layer.
+Store persistence of queues and sessions, PDO
+response handling and real account proof stay out.
