@@ -5321,3 +5321,14 @@ host, PDO response handling and history sync stay out,
 sessions stay in memory, kyber bundles stay refused,
 and real account proof stays out. This slice does not
 close parcel 10.
+
+Parcel 10 slice 10am sealed at 16 appended checks
+(P10-4935..P10-4950; parcel 10 total 4950). DM fanout
+to recipient and own-other devices, receipt-pending
+retry under the same stanza id, PDO prekey fetch per
+new device and placeholder resend per undecryptable
+message, fake-peer ping to two-device pong over Noise
+with redelivery dedup, and the owner-gated example on
+the real Signal layer. Store persistence of queues and
+sessions, PDO response handling and real account proof
+stay out.

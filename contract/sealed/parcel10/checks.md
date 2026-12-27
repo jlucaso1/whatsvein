@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am sealed checks
 
-4934 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4950 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4936,3 +4936,19 @@
 - P10-4932 10al.body 13: signal message wire round trip version refusal
 - P10-4933 10al.body 14: prekey message wire round trip fields
 - P10-4934 10al.body 15: reservation gate blocks then waive encrypts
+- P10-4935 10am.body 0: fanout pong two recipient devices decrypt both
+- P10-4936 10am.body 1: fanout own other dedup skip own partial drop
+- P10-4937 10am.body 2: fanout unresolved and unkeyed send nothing
+- P10-4938 10am.body 3: retry receipt clears unknown noop replace slot
+- P10-4939 10am.body 4: retry missing receipt resend same id dedup
+- P10-4940 10am.body 5: retry send failure stays due then lands
+- P10-4941 10am.body 6: retry attempts cap drops exhausted
+- P10-4942 10am.body 7: pdo new device fetch once leave return requeue
+- P10-4943 10am.body 8: pdo flush fetch render apply bundle clears
+- P10-4944 10am.body 9: pdo placeholder proto exact encoding
+- P10-4945 10am.body 10: pdo placeholder once per message flush decrypt
+- P10-4946 10am.body 11: pipeline fanout ping pong duplicate ack only
+- P10-4947 10am.body 12: pipeline undecryptable queues placeholder once
+- P10-4948 10am.body 13: fake peer fanout pong over noise dedup
+- P10-4949 10am.body 14: pipeline reply send failure retry due resend
+- P10-4950 10am.body 15: fanout stanza participants pkmsg shape

@@ -242,7 +242,7 @@ def body(case, fx):
             f"assert {P}.dm_outbound_nodes(outbound).len() == 0",
         ])
     if case == 7:
-        return [
+        return host(parties() + [
             f"let first = {P}.pdo_observe_devices(",
             f"    {P}.pdo_queue_new(), fx_am_jid({q(CHAT)}),",
             f"    [fx_am_jid({q(PEER)})])",
@@ -257,14 +257,20 @@ def body(case, fx):
             f"    [fx_am_jid({q(PEER)}), fx_am_jid({q(PEER3)})])",
             "assert grown.1.len() == 1",
             f"assert grown.1[0].device.render() == {q(PEER3)}",
+            f"let applied = provide {{ {P}.SignalCipher.Real(bot.share()) }} {{",
+            f"    {P}.pdo_apply_bundle(grown.0.clone(),",
+            f"        fx_am_jid({q(PEER3)}), "
+            "fx_al_bundle(peer3.share(), 3)?)",
+            "}",
+            "assert applied.1",
             f"let left = {P}.pdo_observe_devices(",
-            f"    grown.0.clone(), fx_am_jid({q(CHAT)}),",
+            f"    applied.0.clone(), fx_am_jid({q(CHAT)}),",
             f"    [fx_am_jid({q(PEER)})])",
             f"let back = {P}.pdo_observe_devices(",
             f"    left.0.clone(), fx_am_jid({q(CHAT)}),",
             f"    [fx_am_jid({q(PEER)}), fx_am_jid({q(PEER3)})])",
             "assert back.1.len() == 1",
-        ]
+        ])
     if case == 8:
         return host(parties() + outbound() + [
             f"let grown = {P}.pdo_observe_devices(",
