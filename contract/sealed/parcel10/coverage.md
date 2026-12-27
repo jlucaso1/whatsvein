@@ -541,3 +541,19 @@ Slice 10ad out, declared: message, notification and
 call handler bodies, pair IQ and post-authentication
 orchestration, real server or account proof, app-state
 resync execution (parcel 9).
+
+## Slice 10ae covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/store/traits.rs` pending lease, `storages/sqlite-storage/src/sqlite_store.rs` retry/barrier, `storages/sqlite-storage/src/shared.rs` | P+C: lease keepalive identity and charge with clone-without-reacquire and last-clone freeing, leased payload/record and owned mutation operation/lease extraction, retriable only for unknown kind with locked/busy wording, checkout as connection error, five retries (six attempts, 10/20/40/80/160 ms, warn from second failure) with exhaustion carrying op/count/last cause, permit dropped before backoff and cancellation during backoff, barrier awaited after write commit under the permit (build after migrations, write retry/blocking, shared run, snapshot) and never on reads, barrier failure wrapped post-commit with the row committed live, config builder, sibling/shared preservation and local-commit gates, and a real locked database classifying retriable then succeeding. |
+Slice 10ae divergences: the lease owner is an explicit
+ledger identity and charge where the oracle holds an
+opaque keepalive; permit, cancellation and attempt
+outcomes are explicit state where the oracle runs async
+workers under a semaphore; the barrier wrapper detail
+carries the source text after the oracle message where
+the oracle nests it as a source chain.
+Slice 10ae out, declared: async runtime and
+blocking-worker plumbing, connection-init hooks, device
+row provisioning and serialization, message, notification
+and call handler bodies, real server or account proof.

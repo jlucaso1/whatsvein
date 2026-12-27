@@ -316,3 +316,12 @@ warn-once unsupported children) and the dirty-batch
 decision core with the `IbHost` effect and live framed
 clean exchange in `ib_dirty_batch.blood`. Message,
 notification and call bodies stay delegated.
+
+Slice 10ae adds leases, retry and the commit barrier in
+`sqlite_lease_retry.blood`: pending-inbound lease ledger,
+leased payload/record and owned mutation, retriable
+classification and delay verdicts, the retry runner with
+permit/backoff/cancellation events, the `CommitBarrier`
+effect with site routing and local-commit gates, and live
+barrier/locked-database proof over real SQLite. Message,
+notification and call bodies stay delegated.
