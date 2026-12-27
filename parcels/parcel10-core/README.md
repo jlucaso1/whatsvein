@@ -339,3 +339,12 @@ dial with edge routing, encrypted session send/receive,
 keepalive pump over `HostHandler`, and bounded
 reconnect. Pair IQ, stanza handling and chain
 persistence stay with the caller.
+Slice 10ah adds the message and notification handler
+bodies in `message_handler.blood` and
+`notification_handler.blood`, and the DM ping-pong
+pipeline with its loopback fake-peer harness in
+`dm_pipeline.blood`: pairwise decrypt through the
+SignalCipher service, exact ping answered with pong,
+delivery receipt and transport ack, bounded dedup.
+Real session wiring, binary encoding and the host socket
+stay out.

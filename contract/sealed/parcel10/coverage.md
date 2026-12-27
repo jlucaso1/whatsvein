@@ -583,3 +583,21 @@ binary stanza codec is parcel 1.
 Slice 10ag out, declared: pair IQ, stanza and message
 handler bodies, cert chain persistence by the caller,
 real account or endpoint proof.
+
+## Slice 10ah covered
+| Oracle file | Status |
+|---|---|
+| `src/handlers/message.rs`, `src/handlers/notification/mod.rs`, `src/client.rs` ack encoding, `src/receipt.rs` delivery receipt | P+C: message body parse with non-AD chat, device-keeping sender, participant/recipient/type/category/timestamp/offline/push-name, enc extraction direct-then-participants, chat classification, missing-from drop; notification route table with devices refusal, raw-event fallback and subsystem claim; transport ack node (class/id/to, own-PN from only message/status, participant/recipient echo, type echo except encrypt notification); delivery receipt eligibility and node; conversation/extended/wrapper text extraction and conversation encoding; bounded FIFO dedup; DM ping-pong pipeline over SignalCipher and DmOutbound effects with reply, receipt, ack order, duplicate re-ack, and unacked failure paths; loopback fake-peer harness proving ping to pong locally. |
+Slice 10ah divergences: the loopback cipher is a declared
+harness fake (HMAC keystream, sequence, tag), not Signal;
+the pipeline answers one pairwise device copy, where the
+oracle fans out to every recipient and own device; ping
+matching is exact after trim, case-insensitive, a bot
+rule with no oracle counterpart; dedup commits only after
+reply, receipt and ack land, where the oracle durability
+machinery is subsystem-scale.
+Slice 10ah out, declared: real session engine wiring
+behind SignalCipher, binary node encoding, host socket,
+pair IQ, VoIP, group/status/newsletter/peer processing,
+retry receipts, PDO, read receipts, dispatch rewiring,
+real account proof.
