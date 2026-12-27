@@ -1,0 +1,422 @@
+namespace parcel10_core
+
+// Message handler body over the stanza node model: parse a
+// <message> stanza into the typed inbound value the oracle
+// MessageInfo carries, extract <enc> payloads in oracle
+// order, classify the chat, and build the transport ack
+// and delivery receipt nodes. Decryption, group sender-key
+// processing, newsletter and status bodies, retry receipts
+// and PDO stay with their subsystems; the DM pipeline in
+// dm_pipeline.blood drives this body for pairwise text.
+
+pub struct EncPayload {
+    pub enc_type: str,
+    pub ciphertext: Vec<u8>,
+    pub decrypt_fail_hide: bool,
+    pub version: u64,
+    pub mediatype: Option<str>,
+}
+
+@derive(Copy, Eq)
+pub enum ChatClass {
+    Dm,
+    Group,
+    Status,
+    Newsletter,
+    Broadcast,
+}
+
+pub fn ChatClass.code(class: ChatClass) -> str {
+    match class {
+        ChatClass.Dm => "Dm",
+        ChatClass.Group => "Group",
+        ChatClass.Status => "Status",
+        ChatClass.Newsletter => "Newsletter",
+        ChatClass.Broadcast => "Broadcast",
+    }
+}
+
+pub fn chat_class(chat: Jid) -> ChatClass {
+    if chat.is_group() {
+        ChatClass.Group
+    } else if chat.is_status_broadcast() {
+        ChatClass.Status
+    } else if chat.is_newsletter() {
+        ChatClass.Newsletter
+    } else if chat.server == Server.Broadcast {
+        ChatClass.Broadcast
+    } else {
+        ChatClass.Dm
+    }
+}
+
+pub struct InboundMessage {
+    pub id: str,
+    // Chat normalized non-AD so one chat maps to one lane,
+    // as the oracle handler normalizes before enqueueing.
+    pub chat: Jid,
+    // Author with its device qualifier kept: the participant
+    // for group and status, the stanza from otherwise.
+    pub sender: Jid,
+    pub participant: Option<Jid>,
+    pub recipient: Option<Jid>,
+    pub stanza_type: Option<str>,
+    pub category: MessageCategory,
+    pub timestamp: u64,
+    pub offline: bool,
+    pub push_name: Option<str>,
+    pub class: ChatClass,
+    pub encs: Vec<EncPayload>,
+}
+
+pub enum MessageOutcome {
+    Parsed(InboundMessage),
+    DroppedMissingFrom,
+}
+
+pub fn MessageOutcome.code(outcome: MessageOutcome) -> str {
+    match outcome {
+        MessageOutcome.Parsed(msg) =>
+            "Message:${msg.chat.render()}:${msg.id}:${msg.class.code()}:${msg.encs.len()}",
+        MessageOutcome.DroppedMissingFrom =>
+            "Message:DroppedMissingFrom",
+    }
+}
+
+priv fn enc_payload(node: StanzaNode) -> EncPayload {
+    let ciphertext: Vec<u8> = match node.content {
+        StanzaContent.Bytes(bytes) => bytes.clone(),
+        _ => {
+            let empty: Vec<u8> = []
+            empty
+        },
+    }
+    EncPayload {
+        enc_type: match stanza_attr(node.clone(), "type") {
+            Option.Some(value) => value.clone(),
+            Option.None => "",
+        },
+        ciphertext,
+        decrypt_fail_hide: stanza_attr(
+            node.clone(), "decrypt-fail") ==
+            Option.Some("hide"),
+        version: match stanza_u64_attr(node.clone(), "v") {
+            Option.Some(value) => value,
+            Option.None => 2,
+        },
+        mediatype: stanza_attr(node.clone(), "mediatype"),
+    }
+}
+
+// Oracle order: direct <enc> children first, then this
+// device's copies under <participants><to>.
+pub fn message_enc_payloads(
+    node: StanzaNode) -> Vec<EncPayload> {
+    let out: Vec<EncPayload> = []
+    for child in stanza_children(node.clone()) {
+        if child.tag == "enc" {
+            out.push(enc_payload(child.clone()))
+        }
+    }
+    for child in stanza_children(node.clone()) {
+        if child.tag != "participants" {
+            continue
+        }
+        for to in stanza_children(child.clone()) {
+            if to.tag != "to" {
+                continue
+            }
+            for enc in stanza_children(to.clone()) {
+                if enc.tag == "enc" {
+                    out.push(enc_payload(enc.clone()))
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn handle_message_stanza(
+    node: StanzaNode) -> MessageOutcome {
+    let from = match stanza_jid_attr(node.clone(), "from") {
+        Option.Some(jid) => jid.clone(),
+        Option.None =>
+            return MessageOutcome.DroppedMissingFrom,
+    }
+    let participant = stanza_jid_attr(
+        node.clone(), "participant")
+    let class = chat_class(from.clone())
+    let sender = match participant.clone() {
+        Option.Some(author) => author.clone(),
+        Option.None => from.clone(),
+    }
+    MessageOutcome.Parsed(InboundMessage {
+        id: match stanza_attr(node.clone(), "id") {
+            Option.Some(value) => value.clone(),
+            Option.None => "",
+        },
+        chat: from.to_non_ad(),
+        sender,
+        participant,
+        recipient: stanza_jid_attr(
+            node.clone(), "recipient"),
+        stanza_type: stanza_attr(node.clone(), "type"),
+        category: MessageCategory.parse(
+            match stanza_attr(node.clone(), "category") {
+                Option.Some(value) => value.clone(),
+                Option.None => "",
+            }),
+        timestamp: match stanza_u64_attr(node.clone(), "t") {
+            Option.Some(value) => value,
+            Option.None => 0,
+        },
+        offline: stanza_attr(node.clone(), "offline")
+            .is_some(),
+        push_name: stanza_attr(node.clone(), "notify"),
+        class,
+        encs: message_enc_payloads(node.clone()),
+    })
+}
+
+// First pairwise payload in oracle order; sender-key and
+// unknown enc types are not pairwise decryptable here.
+pub fn inbound_pairwise_enc(
+    msg: InboundMessage) -> Option<EncPayload> {
+    for enc in msg.encs {
+        if enc.enc_type == ENC_TYPE_MSG ||
+            enc.enc_type == ENC_TYPE_PKMSG {
+            return Option.Some(enc.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn enc_ciphertext_kind(
+    enc_type: str) -> Option<CiphertextMessageType> {
+    if enc_type == ENC_TYPE_MSG {
+        Option.Some(CiphertextMessageType.Whisper)
+    } else if enc_type == ENC_TYPE_PKMSG {
+        Option.Some(CiphertextMessageType.PreKey)
+    } else if enc_type == ENC_TYPE_SKMSG {
+        Option.Some(CiphertextMessageType.SenderKey)
+    } else {
+        Option.None
+    }
+}
+
+// --- Transport ack node ---
+
+// Oracle encode_ack_bytes: class is the original tag, id
+// and to (flipped from) are copied, the own device PN is
+// stamped as from only for message and status classes,
+// participant and recipient echo, and type echoes except
+// on encrypt notifications. A missing id or from, or a
+// message class without the own PN, builds no ack.
+pub fn transport_ack_node(
+    node: StanzaNode, own_pn: Option<Jid>)
+    -> Option<StanzaNode> {
+    let id = match stanza_attr(node.clone(), "id") {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    let from = match stanza_attr(node.clone(), "from") {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr { key: "class", value: node.tag.clone() },
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr { key: "to", value: from.clone() },
+    ]
+    if node.tag == "message" || node.tag == "status" {
+        match own_pn {
+            Option.Some(pn) => attrs.push(StanzaAttr {
+                key: "from", value: pn.render() }),
+            Option.None => return Option.None,
+        }
+    }
+    match stanza_attr(node.clone(), "participant") {
+        Option.Some(value) => attrs.push(StanzaAttr {
+            key: "participant", value: value.clone() }),
+        Option.None => {},
+    }
+    match stanza_attr(node.clone(), "recipient") {
+        Option.Some(value) => attrs.push(StanzaAttr {
+            key: "recipient", value: value.clone() }),
+        Option.None => {},
+    }
+    let encrypt_notification = node.tag == "notification" &&
+        stanza_attr(node.clone(), "type") ==
+            Option.Some("encrypt")
+    if !encrypt_notification {
+        match stanza_attr(node.clone(), "type") {
+            Option.Some(value) => attrs.push(StanzaAttr {
+                key: "type", value: value.clone() }),
+            Option.None => {},
+        }
+    }
+    Option.Some(stanza_empty_node("ack", attrs))
+}
+
+// --- Delivery receipt node ---
+
+// Oracle eligibility: no receipt for an empty id or a
+// newsletter; peer category and self-fanout are the
+// exceptions to skipping own messages.
+pub fn delivery_receipt_eligible(
+    msg: InboundMessage, is_from_me: bool,
+    is_self_fanout: bool) -> bool {
+    if msg.id.is_empty() || msg.chat.is_newsletter() {
+        return false
+    }
+    match msg.category {
+        MessageCategory.Peer => true,
+        _ => !is_from_me || is_self_fanout,
+    }
+}
+
+// Node form of the sealed delivery receipt model: to,
+// type, recipient (device-stripped), participant and the
+// status class marker, then id, in oracle attr order.
+pub fn delivery_receipt_node(
+    msg: InboundMessage, is_self_fanout: bool,
+    active: bool) -> StanzaNode {
+    let model = delivery_receipt_model(
+        msg.chat.clone(), msg.sender.clone(),
+        msg.recipient.clone(), msg.category.clone(),
+        msg.class == ChatClass.Group, is_self_fanout,
+        msg.class == ChatClass.Status, active,
+        msg.id.clone())
+    let attrs: Vec<StanzaAttr> = [
+        StanzaAttr {
+            key: "to", value: model.to.render() },
+    ]
+    match model.receipt_type {
+        Option.Some(value) => attrs.push(StanzaAttr {
+            key: "type", value: value.clone() }),
+        Option.None => {},
+    }
+    match model.recipient {
+        Option.Some(jid) => attrs.push(StanzaAttr {
+            key: "recipient",
+            value: jid.to_non_ad().render() }),
+        Option.None => {},
+    }
+    match model.participant {
+        Option.Some(jid) => attrs.push(StanzaAttr {
+            key: "participant", value: jid.render() }),
+        Option.None => {},
+    }
+    if model.status {
+        attrs.push(StanzaAttr {
+            key: "class", value: "status" })
+    }
+    attrs.push(StanzaAttr {
+        key: "id", value: model.id.clone() })
+    stanza_empty_node("receipt", attrs)
+}
+
+// --- Text proto ---
+
+// Conversation field 1, extended text field 6 with text
+// field 1, through wrapper fields (ephemeral and kin wrap
+// the inner message at field 1, device-sent at field 2).
+pub fn message_text_from_proto(
+    data: Vec<u8>) -> Option<str> fails { ProtoDecodeError } {
+    message_text_depth(data, PROTO_DECODE_DEPTH)?
+}
+
+priv fn message_text_depth(
+    data: Vec<u8>, depth: u64)
+    -> Option<str> fails { ProtoDecodeError } {
+    if depth == 0 {
+        fail ProtoDecodeError.RecursionLimitExceeded
+    }
+    let fields = proto_read_fields(data.clone())?
+    match proto_get_string(fields.clone(), 1)? {
+        Option.Some(text) =>
+            return Option.Some(text.clone()),
+        Option.None => {},
+    }
+    let extended = proto_get_bytes(fields.clone(), 6)?
+    match extended {
+        Option.Some(bytes) => {
+            let sub = proto_read_fields(bytes.clone())?
+            match proto_get_string(sub, 1)? {
+                Option.Some(text) =>
+                    return Option.Some(text.clone()),
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
+    for field in fields {
+        let inner_num: u64 =
+            if message_field_is_wrapper(field.num) {
+                1
+            } else if field.num == 31 {
+                2
+            } else {
+                0
+            }
+        if inner_num == 0 {
+            continue
+        }
+        let sub = proto_read_fields(field.bytes.clone())?
+        match proto_get_bytes(sub, inner_num)? {
+            Option.Some(bytes) => {
+                match message_text_depth(
+                    bytes.clone(), depth - 1)? {
+                    Option.Some(text) =>
+                        return Option.Some(text.clone()),
+                    Option.None => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+    Option.None
+}
+
+pub fn conversation_proto(text: str) -> Vec<u8> {
+    proto_encode_bytes_field(
+        1, std.bytes.of_str(text))
+}
+
+// --- Dedup window ---
+
+// Bounded seen set keyed by chat and message id, FIFO
+// eviction at capacity. Checking and committing are
+// separate so a failed pipeline run does not consume the
+// slot and server redelivery can still be processed.
+pub struct DedupWindow {
+    pub keys: Vec<str>,
+    pub capacity: u64,
+}
+
+pub fn dedup_window_new(capacity: u64) -> DedupWindow {
+    DedupWindow { keys: [], capacity }
+}
+
+pub fn dedup_key(chat: Jid, id: str) -> str {
+    chat_message_id(chat, id)
+}
+
+pub fn dedup_seen(
+    window: DedupWindow, key: str) -> bool {
+    window.keys.contains(key)
+}
+
+pub fn dedup_commit(
+    window: DedupWindow, key: str) -> DedupWindow {
+    if window.capacity == 0 ||
+        window.keys.contains(key.clone()) {
+        return window.clone()
+    }
+    let keys = window.keys.clone()
+    keys.push(key.clone())
+    while keys.len() > window.capacity {
+        keys = keys.slice(1, keys.len())
+    }
+    DedupWindow { keys, capacity: window.capacity }
+}

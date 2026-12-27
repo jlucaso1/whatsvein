@@ -1,0 +1,388 @@
+namespace parcel10_core
+
+priv fn p10ah_jid(text: str) -> Jid {
+    try {
+        parse_jid(text)?
+    } catch {
+        _ => empty_jid(Server.Pn)
+    }
+}
+
+priv fn p10ah_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+priv fn p10ah_enc(
+    enc_type: str, ciphertext: Vec<u8>) -> StanzaNode {
+    stanza_bytes_node("enc", [
+        p10ah_attr("v", "2"),
+        p10ah_attr("type", enc_type),
+    ], ciphertext)
+}
+
+priv fn p10ah_message(
+    from: str, id: str, enc: StanzaNode) -> StanzaNode {
+    stanza_node("message", [
+        p10ah_attr("from", from),
+        p10ah_attr("id", id),
+        p10ah_attr("type", "text"),
+        p10ah_attr("t", "1700000000"),
+        p10ah_attr("notify", "Peer"),
+    ], [enc.clone()])
+}
+
+priv fn p10ah_config() -> DmPipelineConfig {
+    DmPipelineConfig {
+        own_pn: p10ah_jid("5511000000000:4@s.whatsapp.net"),
+        active: true,
+        pad: 7,
+    }
+}
+
+priv fn p10ah_key() -> Vec<u8> {
+    std.bytes.of_str("loopback-test-key-0123456789")
+}
+
+// Peer encrypts one padded conversation text through its
+// loopback session, as a fake peer would on the wire.
+priv fn p10ah_peer_encrypt(
+    cell: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>,
+    text: str) -> Vec<u8> {
+    let padded = pad_message_v2_with_pad(
+        conversation_proto(text), 5)
+    let out: Vec<u8> = []
+    provide { SignalCipher.Loopback(cell.share()) } {
+        let sealed = try {
+            signal_cipher_encrypt_pairwise(
+                "5511000000000:4@s.whatsapp.net",
+                padded.clone())?
+        } catch {
+            _ => SerializedCiphertext {
+                kind: CiphertextMessageType.Whisper,
+                bytes: [],
+            }
+        }
+        for byte in sealed.bytes {
+            out.push(byte)
+        }
+    }
+    out
+}
+
+priv fn p10ah_peer_decrypt_text(
+    cell: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>,
+    ciphertext: Vec<u8>) -> str {
+    let out = ""
+    provide { SignalCipher.Loopback(cell.share()) } {
+        let plain = try {
+            let result = signal_cipher_decrypt_pairwise(
+                "5511999999999:2@s.whatsapp.net",
+                CiphertextMessageType.Whisper,
+                ciphertext.clone())?
+            let unpadded = unpad_message(
+                result.plaintext.clone(), 2)?
+            match message_text_from_proto(unpadded)? {
+                Option.Some(text) => text.clone(),
+                Option.None => "",
+            }
+        } catch {
+            _ => "decrypt-failed"
+        }
+        out.push(plain.clone())
+    }
+    out
+}
+
+test "message body parse class enc order" {
+    let node = stanza_node("message", [
+        p10ah_attr("from", "120363000000000000@g.us"),
+        p10ah_attr("id", "G1"),
+        p10ah_attr("participant",
+            "5511999999999:2@s.whatsapp.net"),
+        p10ah_attr("type", "text"),
+        p10ah_attr("offline", "1"),
+    ], [
+        p10ah_enc("skmsg", [1, 2]),
+        stanza_node("participants", [], [
+            stanza_node("to", [
+                p10ah_attr("jid",
+                    "5511000000000:4@s.whatsapp.net"),
+            ], [p10ah_enc("msg", [3, 4])]),
+        ]),
+    ])
+    let outcome = handle_message_stanza(node)
+    assert outcome.code() ==
+        "Message:120363000000000000@g.us:G1:Group:2"
+    match outcome {
+        MessageOutcome.Parsed(msg) => {
+            assert msg.sender.render() ==
+                "5511999999999:2@s.whatsapp.net"
+            assert msg.offline
+            assert msg.encs[0].enc_type == "skmsg"
+            assert msg.encs[1].enc_type == "msg"
+            assert msg.encs[1].version == 2
+        },
+        MessageOutcome.DroppedMissingFrom => {
+            assert false
+        },
+    }
+    let no_from = stanza_node("message", [
+        p10ah_attr("id", "X1")], [])
+    assert handle_message_stanza(no_from).code() ==
+        "Message:DroppedMissingFrom"
+    assert chat_class(p10ah_jid("status@broadcast")) ==
+        ChatClass.Status
+    assert chat_class(p10ah_jid("123@newsletter")) ==
+        ChatClass.Newsletter
+    assert chat_class(p10ah_jid(
+        "5511999999999@s.whatsapp.net")) == ChatClass.Dm
+}
+
+test "ack and receipt node shapes" {
+    let own = p10ah_jid("5511000000000:4@s.whatsapp.net")
+    let msg = p10ah_message(
+        "5511999999999:2@s.whatsapp.net", "M1",
+        p10ah_enc("msg", [9]))
+    match transport_ack_node(msg.clone(),
+        Option.Some(own.clone())) {
+        Option.Some(ack) => assert stanza_render(ack) ==
+            "<ack class=\"message\" id=\"M1\" to=\"5511999999999:2@s.whatsapp.net\" from=\"5511000000000:4@s.whatsapp.net\" type=\"text\"/>",
+        Option.None => assert false,
+    }
+    assert transport_ack_node(
+        msg.clone(), Option.None).is_none()
+    let encrypt_notif = stanza_node("notification", [
+        p10ah_attr("from", "s.whatsapp.net"),
+        p10ah_attr("id", "N1"),
+        p10ah_attr("type", "encrypt"),
+    ], [])
+    match transport_ack_node(encrypt_notif,
+        Option.Some(own.clone())) {
+        Option.Some(ack) => assert stanza_render(ack) ==
+            "<ack class=\"notification\" id=\"N1\" to=\"s.whatsapp.net\"/>",
+        Option.None => assert false,
+    }
+    match handle_message_stanza(msg) {
+        MessageOutcome.Parsed(parsed) => {
+            assert delivery_receipt_eligible(
+                parsed.clone(), false, false)
+            assert stanza_render(delivery_receipt_node(
+                parsed.clone(), false, true)) ==
+                "<receipt to=\"5511999999999:2@s.whatsapp.net\" id=\"M1\"/>"
+            assert stanza_render(delivery_receipt_node(
+                parsed.clone(), false, false)) ==
+                "<receipt to=\"5511999999999:2@s.whatsapp.net\" type=\"inactive\" id=\"M1\"/>"
+        },
+        MessageOutcome.DroppedMissingFrom =>
+            assert false,
+    }
+}
+
+test "notification routes and ack withholding" {
+    assert notification_route(Option.Some("encrypt")) ==
+        NotificationRoute.Encrypt
+    assert notification_route(Option.Some("w:gp2")) ==
+        NotificationRoute.WGp2
+    assert notification_route(Option.Some("devices")) ==
+        NotificationRoute.Devices
+    assert notification_route(Option.Some("unknown_x")) ==
+        NotificationRoute.RawEvent
+    assert notification_route(Option.None) ==
+        NotificationRoute.RawEvent
+    let node = stanza_node("notification", [
+        p10ah_attr("from", "s.whatsapp.net"),
+        p10ah_attr("id", "N2"),
+        p10ah_attr("type", "devices"),
+        p10ah_attr("t", "1700000001"),
+    ], [])
+    let refused = notification_inputs_default()
+    refused.devices_refused = true
+    let outcome = handle_notification_stanza(
+        node.clone(), refused, Option.None)
+    assert outcome.code() ==
+        "Notification:Devices:false:false"
+    assert outcome.ack.is_none()
+    let ok = handle_notification_stanza(
+        node, notification_inputs_default(), Option.None)
+    assert ok.handled
+    assert ok.ack.is_some()
+    let raw = handle_notification_stanza(
+        stanza_node("notification", [
+            p10ah_attr("from", "s.whatsapp.net"),
+            p10ah_attr("id", "N3"),
+            p10ah_attr("type", "mystery"),
+        ], []), notification_inputs_default(),
+        Option.None)
+    assert raw.raw_event
+}
+
+test "text proto conversation extended wrapper" {
+    assert message_text_from_proto(
+        conversation_proto("ping"))? ==
+        Option.Some("ping")
+    let extended = proto_encode_bytes_field(6,
+        proto_encode_bytes_field(1,
+            std.bytes.of_str("hello")))
+    assert message_text_from_proto(extended)? ==
+        Option.Some("hello")
+    let wrapped = proto_encode_bytes_field(40,
+        proto_encode_bytes_field(1,
+            conversation_proto("wrapped")))
+    assert message_text_from_proto(wrapped)? ==
+        Option.Some("wrapped")
+    assert message_text_from_proto(
+        proto_encode_bytes_field(3, [1, 2]))?.is_none()
+    assert is_ping_text(" Ping ")
+    assert !is_ping_text("ping!")
+    assert !is_ping_text("pong")
+}
+
+test "dedup window fifo eviction" {
+    let window = dedup_window_new(2)
+    window = dedup_commit(window, "a:1")
+    window = dedup_commit(window, "a:2")
+    assert dedup_seen(window.clone(), "a:1")
+    window = dedup_commit(window, "a:3")
+    assert !dedup_seen(window.clone(), "a:1")
+    assert dedup_seen(window.clone(), "a:3")
+    window = dedup_commit(window, "a:3")
+    assert window.keys.len() == 2
+    assert dedup_key(
+        p10ah_jid("5511999999999@s.whatsapp.net"),
+        "M1") == "5511999999999@s.whatsapp.net:M1"
+}
+
+test "loopback ping pong end to end" {
+    let peer = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move peer)
+    let bot = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move bot)
+    let outbound = dm_outbound_memory(0)
+    defer std.sync.Shared.release_mutex(move outbound)
+    let ciphertext = p10ah_peer_encrypt(peer, "ping")
+    assert ciphertext[0] == 51
+    let node = p10ah_message(
+        "5511999999999:2@s.whatsapp.net", "PING1",
+        p10ah_enc("msg", ciphertext))
+    let window = dedup_window_new(16)
+    provide { SignalCipher.Loopback(bot.share()) } {
+        provide { DmOutbound.Memory(outbound.share()) } {
+            let run = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                node.clone(), "PONG1")
+            window = run.0
+            assert run.1.code() == "Replied:PING1:ping:"
+            // Redelivery: acked again, never re-answered.
+            let again = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                node.clone(), "PONG2")
+            window = again.0
+            assert again.1.kind == DmOutcomeKind.Duplicate
+        }
+    }
+    let nodes = dm_outbound_nodes(outbound)
+    assert nodes.len() == 4
+    assert nodes[0].tag == "message"
+    assert stanza_attr(nodes[0].clone(), "to") ==
+        Option.Some("5511999999999@s.whatsapp.net")
+    assert stanza_attr(nodes[0].clone(), "id") ==
+        Option.Some("PONG1")
+    assert nodes[1].tag == "receipt"
+    assert nodes[2].tag == "ack"
+    assert nodes[3].tag == "ack"
+    // The peer decrypts pong from the reply stanza.
+    let reply_encs = message_enc_payloads(nodes[0].clone())
+    assert reply_encs.len() == 1
+    assert reply_encs[0].enc_type == "msg"
+    assert p10ah_peer_decrypt_text(
+        peer, reply_encs[0].ciphertext.clone()) == "pong"
+    assert loopback_cipher_calls(bot).len() == 2
+}
+
+test "pipeline not ping group undecryptable tamper" {
+    let peer = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move peer)
+    let bot = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move bot)
+    let outbound = dm_outbound_memory(0)
+    defer std.sync.Shared.release_mutex(move outbound)
+    let hello = p10ah_peer_encrypt(peer, "hello")
+    let window = dedup_window_new(16)
+    provide { SignalCipher.Loopback(bot.share()) } {
+        provide { DmOutbound.Memory(outbound.share()) } {
+            let run = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                p10ah_message(
+                    "5511999999999:2@s.whatsapp.net",
+                    "H1", p10ah_enc("msg", hello)),
+                "R1")
+            window = run.0
+            assert run.1.kind == DmOutcomeKind.NotPing
+            let group = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                p10ah_message("120363000000000000@g.us",
+                    "G9", p10ah_enc("skmsg", [1, 2, 3])),
+                "R2")
+            assert group.1.kind ==
+                DmOutcomeKind.IgnoredNotDm
+            let skdm = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                p10ah_message(
+                    "5511999999999:2@s.whatsapp.net",
+                    "S1", p10ah_enc("skmsg", [1, 2, 3])),
+                "R3")
+            assert skdm.1.kind ==
+                DmOutcomeKind.Undecryptable
+            assert skdm.1.detail == "skmsg"
+        }
+    }
+    // Only receipt + ack for the non-ping DM.
+    assert dm_outbound_nodes(outbound).len() == 2
+    // Tampered ciphertext fails decrypt and stays unacked;
+    // the dedup slot is not consumed.
+    let ping = p10ah_peer_encrypt(peer, "ping")
+    ping[12] = ping[12] ^ 255
+    provide { SignalCipher.Loopback(bot.share()) } {
+        provide { DmOutbound.Memory(outbound.share()) } {
+            let run = dm_ping_pong(
+                window.clone(), p10ah_config(),
+                p10ah_message(
+                    "5511999999999:2@s.whatsapp.net",
+                    "T1", p10ah_enc("msg", ping)),
+                "R4")
+            assert run.1.kind ==
+                DmOutcomeKind.DecryptFailed
+            assert !dedup_seen(run.0.clone(),
+                "5511999999999@s.whatsapp.net:T1")
+        }
+    }
+    assert dm_outbound_nodes(outbound).len() == 2
+}
+
+test "pipeline send failure leaves dedup uncommitted" {
+    let peer = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move peer)
+    let bot = loopback_cipher_memory(p10ah_key())
+    defer std.sync.Shared.release_mutex(move bot)
+    // First outbound send (the reply) fails.
+    let outbound = dm_outbound_memory(1)
+    defer std.sync.Shared.release_mutex(move outbound)
+    let ciphertext = p10ah_peer_encrypt(peer, "ping")
+    provide { SignalCipher.Loopback(bot.share()) } {
+        provide { DmOutbound.Memory(outbound.share()) } {
+            let run = dm_ping_pong(
+                dedup_window_new(16), p10ah_config(),
+                p10ah_message(
+                    "5511999999999:2@s.whatsapp.net",
+                    "F1", p10ah_enc("msg", ciphertext)),
+                "RF1")
+            assert run.1.kind == DmOutcomeKind.SendFailed
+            assert run.1.detail == "reply"
+            assert !dedup_seen(run.0.clone(),
+                "5511999999999@s.whatsapp.net:F1")
+        }
+    }
+    assert dm_outbound_nodes(outbound).len() == 0
+}

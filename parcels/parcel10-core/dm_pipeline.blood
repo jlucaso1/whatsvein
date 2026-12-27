@@ -1,0 +1,619 @@
+namespace parcel10_core
+
+// DM text pipeline over the message handler body: decrypt
+// a pairwise payload through the existing SignalCipher
+// service (the session engine stays behind it), read the
+// text, and answer an exact ping with pong. Outbound
+// stanzas leave through the DmOutbound service the host
+// socket layer provides; reply, delivery receipt and
+// transport ack go out in that order. A decrypt failure,
+// an undecryptable payload or a send failure leaves the
+// stanza unacked for server redelivery and does not
+// consume the dedup slot. A duplicate is acked again and
+// never reprocessed or re-answered.
+
+pub enum DmOutboundError {
+    Failed(str),
+}
+
+pub fn DmOutboundError.code(
+    error: DmOutboundError) -> str {
+    match error {
+        DmOutboundError.Failed(detail) => detail.clone(),
+    }
+}
+
+pub service DmOutbound {
+    fn send_node(node: StanzaNode)
+        fails { DmOutboundError };
+}
+
+pub struct DmOutboundState {
+    pub nodes: Vec<StanzaNode>,
+    pub sends: u64,
+    // 1-based send index that fails once; 0 never fails.
+    pub fail_on_send: u64,
+}
+
+pub fn dm_outbound_memory(fail_on_send: u64)
+    -> std.sync.Shared<std.sync.Mutex<DmOutboundState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        DmOutboundState {
+            nodes: [], sends: 0, fail_on_send }))
+}
+
+pub fn dm_outbound_nodes(
+    cell: std.sync.Shared<std.sync.Mutex<DmOutboundState>>)
+    -> Vec<StanzaNode> {
+    cell.with_mutex { mut state => state.nodes.clone() }
+}
+
+pub fn dm_outbound_renders(
+    cell: std.sync.Shared<std.sync.Mutex<DmOutboundState>>)
+    -> Vec<str> {
+    let out: Vec<str> = []
+    for node in dm_outbound_nodes(cell) {
+        out.push(stanza_render(node.clone()))
+    }
+    out
+}
+
+pub layer DmOutbound.Memory(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<DmOutboundState>>,
+): DmOutbound {
+    fn send_node(node: StanzaNode)
+        fails { DmOutboundError } {
+        let failed = cell.with_mutex { mut state =>
+            state.sends += 1
+            if state.fail_on_send == state.sends {
+                state.fail_on_send = 0
+                true
+            } else {
+                state.nodes.push(node.clone())
+                false
+            }
+        }
+        if failed {
+            fail DmOutboundError.Failed(
+                "scripted send failure")
+        }
+    }
+}
+
+pub fn dm_outbound_send(node: StanzaNode)
+    needs { DmOutbound } fails { DmOutboundError } {
+    DmOutbound.send_node(node)?
+}
+
+// --- Pipeline ---
+
+pub struct DmPipelineConfig {
+    pub own_pn: Jid,
+    // Receipt activity: a passive companion receipts
+    // inactive instead of delivered.
+    pub active: bool,
+    // Reply padding length, explicit like other slices;
+    // the live host draws it from the sealed random model.
+    pub pad: u64,
+}
+
+@derive(Copy, Eq)
+pub enum DmOutcomeKind {
+    Replied,
+    NotPing,
+    Duplicate,
+    IgnoredNotDm,
+    DroppedMissingFrom,
+    DroppedMissingId,
+    Undecryptable,
+    DecryptFailed,
+    DecodeFailed,
+    EncryptFailed,
+    SendFailed,
+}
+
+pub fn DmOutcomeKind.code(kind: DmOutcomeKind) -> str {
+    match kind {
+        DmOutcomeKind.Replied => "Replied",
+        DmOutcomeKind.NotPing => "NotPing",
+        DmOutcomeKind.Duplicate => "Duplicate",
+        DmOutcomeKind.IgnoredNotDm => "IgnoredNotDm",
+        DmOutcomeKind.DroppedMissingFrom =>
+            "DroppedMissingFrom",
+        DmOutcomeKind.DroppedMissingId =>
+            "DroppedMissingId",
+        DmOutcomeKind.Undecryptable => "Undecryptable",
+        DmOutcomeKind.DecryptFailed => "DecryptFailed",
+        DmOutcomeKind.DecodeFailed => "DecodeFailed",
+        DmOutcomeKind.EncryptFailed => "EncryptFailed",
+        DmOutcomeKind.SendFailed => "SendFailed",
+    }
+}
+
+pub struct DmOutcome {
+    pub kind: DmOutcomeKind,
+    pub chat: Option<Jid>,
+    pub id: str,
+    pub text: Option<str>,
+    pub reply_id: Option<str>,
+    pub detail: str,
+}
+
+pub fn DmOutcome.code(outcome: DmOutcome) -> str {
+    "${outcome.kind.code()}:${outcome.id}:${opt_str_or_dash(outcome.text.clone())}:${outcome.detail}"
+}
+
+priv fn dm_outcome(
+    kind: DmOutcomeKind, chat: Option<Jid>, id: str,
+    text: Option<str>, reply_id: Option<str>,
+    detail: str) -> DmOutcome {
+    DmOutcome {
+        kind, chat: chat.clone(), id: id.clone(),
+        text: text.clone(), reply_id: reply_id.clone(),
+        detail: detail.clone(),
+    }
+}
+
+pub fn is_ping_text(text: str) -> bool {
+    text.trim().lower() == "ping"
+}
+
+// Send receipt then ack for a processed DM; both must
+// land before the dedup slot commits.
+priv fn dm_receipt_and_ack(
+    msg: InboundMessage, node: StanzaNode,
+    config: DmPipelineConfig) -> Option<str>
+    needs { DmOutbound } {
+    if delivery_receipt_eligible(
+        msg.clone(), false, false) {
+        let receipt = delivery_receipt_node(
+            msg.clone(), false, config.active)
+        let sent = try {
+            dm_outbound_send(receipt)?
+            true
+        } catch {
+            _ => false
+        }
+        if !sent {
+            return Option.Some("receipt")
+        }
+    }
+    match transport_ack_node(
+        node.clone(), Option.Some(config.own_pn.clone())) {
+        Option.Some(ack) => {
+            let sent = try {
+                dm_outbound_send(ack)?
+                true
+            } catch {
+                _ => false
+            }
+            if !sent {
+                return Option.Some("ack")
+            }
+        },
+        Option.None => return Option.Some("ack"),
+    }
+    Option.None
+}
+
+pub fn dm_ping_pong(
+    window: DedupWindow, config: DmPipelineConfig,
+    node: StanzaNode, reply_id: str)
+    -> (DedupWindow, DmOutcome)
+    needs { SignalCipher, DmOutbound } {
+    let msg = match handle_message_stanza(node.clone()) {
+        MessageOutcome.Parsed(found) => found.clone(),
+        MessageOutcome.DroppedMissingFrom => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.DroppedMissingFrom,
+                Option.None, "", Option.None,
+                Option.None, ""))
+        },
+    }
+    if msg.class != ChatClass.Dm {
+        return (window.clone(), dm_outcome(
+            DmOutcomeKind.IgnoredNotDm,
+            Option.Some(msg.chat.clone()), msg.id.clone(),
+            Option.None, Option.None,
+            msg.class.code()))
+    }
+    if msg.id.is_empty() {
+        return (window.clone(), dm_outcome(
+            DmOutcomeKind.DroppedMissingId,
+            Option.Some(msg.chat.clone()), "",
+            Option.None, Option.None, ""))
+    }
+    let key = dedup_key(msg.chat.clone(), msg.id.clone())
+    if dedup_seen(window.clone(), key.clone()) {
+        // Redelivery of a processed message: ack again so
+        // the server stops replaying, never re-answer.
+        match transport_ack_node(
+            node.clone(),
+            Option.Some(config.own_pn.clone())) {
+            Option.Some(ack) => {
+                let sent = try {
+                    dm_outbound_send(ack)?
+                    true
+                } catch {
+                    _ => false
+                }
+                if !sent {
+                    return (window.clone(), dm_outcome(
+                        DmOutcomeKind.SendFailed,
+                        Option.Some(msg.chat.clone()),
+                        msg.id.clone(), Option.None,
+                        Option.None, "ack"))
+                }
+            },
+            Option.None => {},
+        }
+        return (window.clone(), dm_outcome(
+            DmOutcomeKind.Duplicate,
+            Option.Some(msg.chat.clone()), msg.id.clone(),
+            Option.None, Option.None, ""))
+    }
+    let enc = match inbound_pairwise_enc(msg.clone()) {
+        Option.Some(found) => found.clone(),
+        Option.None => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.Undecryptable,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), Option.None,
+                Option.None,
+                if msg.encs.is_empty() {
+                    "none"
+                } else {
+                    msg.encs[0].enc_type.clone()
+                }))
+        },
+    }
+    let kind = match enc_ciphertext_kind(
+        enc.enc_type.clone()) {
+        Option.Some(found) => found,
+        Option.None => CiphertextMessageType.Whisper,
+    }
+    let decrypted = try {
+        Option.Some(signal_cipher_decrypt_pairwise(
+            msg.sender.signal_address(), kind,
+            enc.ciphertext.clone())?)
+    } catch {
+        e => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.DecryptFailed,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), Option.None,
+                Option.None, SignalProtocolError.code(e)))
+        }
+    }
+    let plaintext = match decrypted {
+        Option.Some(result) => result.plaintext.clone(),
+        Option.None => {
+            let empty: Vec<u8> = []
+            empty
+        },
+    }
+    let version: u8 = if enc.version > 255 {
+        255
+    } else {
+        enc.version.to_u8()
+    }
+    let text = try {
+        let plain = unpad_message(
+            plaintext.clone(), version)?
+        message_text_from_proto(plain)?
+    } catch {
+        _ => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.DecodeFailed,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), Option.None,
+                Option.None, ""))
+        }
+    }
+    let found_text = match text.clone() {
+        Option.Some(value) => value.clone(),
+        Option.None => "",
+    }
+    if !is_ping_text(found_text.clone()) {
+        match dm_receipt_and_ack(
+            msg.clone(), node.clone(), config.clone()) {
+            Option.Some(stage) => {
+                return (window.clone(), dm_outcome(
+                    DmOutcomeKind.SendFailed,
+                    Option.Some(msg.chat.clone()),
+                    msg.id.clone(), text.clone(),
+                    Option.None, stage.clone()))
+            },
+            Option.None => {},
+        }
+        return (dedup_commit(window.clone(), key.clone()),
+            dm_outcome(
+                DmOutcomeKind.NotPing,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), text.clone(),
+                Option.None, ""))
+    }
+    let padded = pad_message_v2_with_pad(
+        conversation_proto("pong"), config.pad)
+    let encrypted = try {
+        Option.Some(signal_cipher_encrypt_pairwise(
+            msg.sender.signal_address(), padded.clone())?)
+    } catch {
+        e => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.EncryptFailed,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), text.clone(),
+                Option.None, SignalProtocolError.code(e)))
+        }
+    }
+    let serialized = match encrypted {
+        Option.Some(value) => value.clone(),
+        Option.None => SerializedCiphertext {
+            kind: CiphertextMessageType.Whisper,
+            bytes: [],
+        },
+    }
+    let classified = encrypt_one_classify(
+        serialized.clone(), false)
+    let one = match classified {
+        Option.Some(value) => value.clone(),
+        Option.None => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.EncryptFailed,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), text.clone(),
+                Option.None, "unclassified"))
+        },
+    }
+    let participant = encrypted_device_to_participant_node(
+        EncryptedDevice {
+            device_jid: msg.sender.clone(),
+            enc_type: one.enc_type.clone(),
+            is_prekey: one.is_prekey,
+            pq_session: false,
+            ciphertext: one.ciphertext.clone(),
+        }, Option.None, false)
+    let reply = dm_stanza_node(
+        msg.chat.clone(), reply_id.clone(), "text",
+        Option.None, Option.None, [participant],
+        Option.None, Option.None, [])
+    let sent = try {
+        dm_outbound_send(reply)?
+        true
+    } catch {
+        _ => false
+    }
+    if !sent {
+        return (window.clone(), dm_outcome(
+            DmOutcomeKind.SendFailed,
+            Option.Some(msg.chat.clone()), msg.id.clone(),
+            text.clone(), Option.Some(reply_id.clone()),
+            "reply"))
+    }
+    match dm_receipt_and_ack(
+        msg.clone(), node.clone(), config.clone()) {
+        Option.Some(stage) => {
+            return (window.clone(), dm_outcome(
+                DmOutcomeKind.SendFailed,
+                Option.Some(msg.chat.clone()),
+                msg.id.clone(), text.clone(),
+                Option.Some(reply_id.clone()),
+                stage.clone()))
+        },
+        Option.None => {},
+    }
+    (dedup_commit(window.clone(), key.clone()),
+        dm_outcome(
+            DmOutcomeKind.Replied,
+            Option.Some(msg.chat.clone()), msg.id.clone(),
+            text.clone(), Option.Some(reply_id.clone()),
+            ""))
+}
+
+// --- Loopback fake peer cipher ---
+
+// Harness only: a keyed fake session so a local peer can
+// prove the pipeline end to end without a real account.
+// HMAC-SHA256 keystream with a checked sequence and tag;
+// explicitly not Signal and not wire-compatible. The real
+// session engine reaches the pipeline through the same
+// SignalCipher service from the host.
+pub struct LoopbackCipherState {
+    pub key: Vec<u8>,
+    pub enc_seq: u64,
+    pub dec_seq: u64,
+    pub calls: Vec<str>,
+}
+
+pub fn loopback_cipher_memory(key: Vec<u8>)
+    -> std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        LoopbackCipherState {
+            key: key.clone(), enc_seq: 0, dec_seq: 0,
+            calls: [] }))
+}
+
+pub fn loopback_cipher_calls(
+    cell: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>)
+    -> Vec<str> {
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+priv fn loopback_seq_bytes(seq: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let shift: u64 = 56
+    while true {
+        out.push(((seq >> shift) & 255).to_u8())
+        if shift == 0 {
+            break
+        }
+        shift -= 8
+    }
+    out
+}
+
+priv fn loopback_hmac(
+    key: Vec<u8>, parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let mac = std.crypto.HmacSha256.new(key)
+    for part in parts {
+        mac.update(part)
+    }
+    mac.finish().to_vec()
+}
+
+priv fn loopback_xor(
+    key: Vec<u8>, seq: u64, data: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let block: u64 = 0
+    while out.len() < data.len() {
+        let stream = loopback_hmac(key.clone(), [
+            std.bytes.of_str("loopback-stream"),
+            loopback_seq_bytes(seq),
+            loopback_seq_bytes(block),
+        ])
+        for byte in stream {
+            if out.len() < data.len() {
+                out.push(data[out.len()] ^ byte)
+            }
+        }
+        block += 1
+    }
+    out
+}
+
+priv fn loopback_tag(
+    key: Vec<u8>, seq: u64,
+    ciphertext: Vec<u8>) -> Vec<u8> {
+    loopback_hmac(key, [
+        std.bytes.of_str("loopback-tag"),
+        loopback_seq_bytes(seq),
+        ciphertext.clone(),
+    ]).slice(0, 8)
+}
+
+priv fn loopback_seal(
+    key: Vec<u8>, seq: u64,
+    plaintext: Vec<u8>) -> Vec<u8> {
+    let ciphertext = loopback_xor(
+        key.clone(), seq, plaintext.clone())
+    let out: Vec<u8> = [51]
+    for byte in loopback_seq_bytes(seq) {
+        out.push(byte)
+    }
+    for byte in ciphertext.clone() {
+        out.push(byte)
+    }
+    for byte in loopback_tag(
+        key.clone(), seq, ciphertext.clone()) {
+        out.push(byte)
+    }
+    out
+}
+
+pub layer SignalCipher.Loopback(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>,
+): SignalCipher {
+    fn process_prekey_bundle(
+        address: str, bundle: PreKeyBundleRecord)
+        -> IdentityChange fails { SignalProtocolError } {
+        fail SignalProtocolError.InvalidState(
+            "loopback cipher", "no prekey bundles")
+    }
+
+    fn encrypt_pairwise(
+        address: str, plaintext: Vec<u8>)
+        -> SerializedCiphertext
+        fails { SignalProtocolError } {
+        let sealed = cell.with_mutex { mut state =>
+            state.calls.push(
+                "encrypt_pairwise ${address} ${plaintext.len()}")
+            let out = loopback_seal(
+                state.key.clone(), state.enc_seq,
+                plaintext.clone())
+            state.enc_seq += 1
+            out
+        }
+        SerializedCiphertext {
+            kind: CiphertextMessageType.Whisper,
+            bytes: sealed,
+        }
+    }
+
+    fn decrypt_pairwise(
+        address: str, kind: CiphertextMessageType,
+        bytes: Vec<u8>) -> DecryptionResult
+        fails { SignalProtocolError } {
+        if bytes.len() < 17 || bytes[0] != 51 {
+            fail SignalProtocolError.InvalidMessage(
+                kind.clone(), "loopback frame")
+        }
+        let seq: u64 = 0
+        for i in 1..9 {
+            seq = (seq << 8) | bytes[i].to_u64()
+        }
+        let ciphertext = bytes.slice(9, bytes.len() - 8)
+        let tag = bytes.slice(bytes.len() - 8, bytes.len())
+        let plain = cell.with_mutex { mut state =>
+            state.calls.push(
+                "decrypt_pairwise ${address} ${CiphertextMessageType.code(kind)} ${bytes.len()}")
+            if seq < state.dec_seq {
+                Option.None
+            } else if seq != state.dec_seq {
+                Option.None
+            } else if loopback_tag(
+                state.key.clone(), seq,
+                ciphertext.clone()) != tag {
+                Option.None
+            } else {
+                state.dec_seq += 1
+                Option.Some(loopback_xor(
+                    state.key.clone(), seq,
+                    ciphertext.clone()))
+            }
+        }
+        match plain {
+            Option.Some(found) => DecryptionResult {
+                plaintext: found.clone(),
+                consumed_prekey_id: Option.None,
+                used_kyber_prekey_id: Option.None,
+                identity_change:
+                    IdentityChange.NewOrUnchanged,
+            },
+            Option.None => {
+                fail SignalProtocolError.InvalidMessage(
+                    kind.clone(), "loopback sequence or tag")
+            },
+        }
+    }
+
+    fn create_sender_key_distribution(name: str)
+        -> Vec<u8> fails { SignalProtocolError } {
+        fail SignalProtocolError.InvalidState(
+            "loopback cipher", "no sender keys")
+    }
+
+    fn process_sender_key_distribution(
+        name: str, bytes: Vec<u8>) -> bool
+        fails { SignalProtocolError } {
+        fail SignalProtocolError.InvalidState(
+            "loopback cipher", "no sender keys")
+    }
+
+    fn group_encrypt(name: str, plaintext: Vec<u8>)
+        -> SerializedCiphertext
+        fails { SignalProtocolError } {
+        fail SignalProtocolError.InvalidState(
+            "loopback cipher", "no sender keys")
+    }
+
+    fn group_decrypt(name: str, bytes: Vec<u8>)
+        -> Vec<u8> fails { SignalProtocolError } {
+        fail SignalProtocolError.InvalidState(
+            "loopback cipher", "no sender keys")
+    }
+}

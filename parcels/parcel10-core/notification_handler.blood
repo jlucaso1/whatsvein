@@ -1,0 +1,170 @@
+namespace parcel10_core
+
+// Notification handler body over the stanza node model:
+// parse a <notification> stanza and route it by the oracle
+// dispatch table. The arm bodies (encrypt key upload,
+// device registry, group, privacy, profile, business,
+// newsletter, mex) stay with their subsystems; this body
+// decides which arm a stanza reaches, whether handling is
+// refused, and builds the transport ack. Unknown or
+// missing types reach the raw-event arm unless an attached
+// subsystem claims them.
+
+@derive(Copy, Eq)
+pub enum NotificationRoute {
+    Encrypt,
+    ServerSync,
+    AccountSync,
+    Devices,
+    LinkCodeCompanionReg,
+    CompanionRegRefresh,
+    Business,
+    Picture,
+    PrivacyToken,
+    Status,
+    Contacts,
+    WGp2,
+    DisappearingMode,
+    Newsletter,
+    Mex,
+    MediaRetry,
+    RawEvent,
+}
+
+pub fn NotificationRoute.code(
+    route: NotificationRoute) -> str {
+    match route {
+        NotificationRoute.Encrypt => "Encrypt",
+        NotificationRoute.ServerSync => "ServerSync",
+        NotificationRoute.AccountSync => "AccountSync",
+        NotificationRoute.Devices => "Devices",
+        NotificationRoute.LinkCodeCompanionReg =>
+            "LinkCodeCompanionReg",
+        NotificationRoute.CompanionRegRefresh =>
+            "CompanionRegRefresh",
+        NotificationRoute.Business => "Business",
+        NotificationRoute.Picture => "Picture",
+        NotificationRoute.PrivacyToken => "PrivacyToken",
+        NotificationRoute.Status => "Status",
+        NotificationRoute.Contacts => "Contacts",
+        NotificationRoute.WGp2 => "WGp2",
+        NotificationRoute.DisappearingMode =>
+            "DisappearingMode",
+        NotificationRoute.Newsletter => "Newsletter",
+        NotificationRoute.Mex => "Mex",
+        NotificationRoute.MediaRetry => "MediaRetry",
+        NotificationRoute.RawEvent => "RawEvent",
+    }
+}
+
+// The oracle dispatch arms by wire type. A modeled type
+// with no core arm and an unmodeled type both fall to the
+// raw-event arm.
+pub fn notification_route(
+    wire_type: Option<str>) -> NotificationRoute {
+    match wire_type {
+        Option.Some("encrypt") =>
+            NotificationRoute.Encrypt,
+        Option.Some("server_sync") =>
+            NotificationRoute.ServerSync,
+        Option.Some("account_sync") =>
+            NotificationRoute.AccountSync,
+        Option.Some("devices") =>
+            NotificationRoute.Devices,
+        Option.Some("link_code_companion_reg") =>
+            NotificationRoute.LinkCodeCompanionReg,
+        Option.Some("companion_reg_refresh") =>
+            NotificationRoute.CompanionRegRefresh,
+        Option.Some("business") =>
+            NotificationRoute.Business,
+        Option.Some("picture") =>
+            NotificationRoute.Picture,
+        Option.Some("privacy_token") =>
+            NotificationRoute.PrivacyToken,
+        Option.Some("status") =>
+            NotificationRoute.Status,
+        Option.Some("contacts") =>
+            NotificationRoute.Contacts,
+        Option.Some("w:gp2") => NotificationRoute.WGp2,
+        Option.Some("disappearing_mode") =>
+            NotificationRoute.DisappearingMode,
+        Option.Some("newsletter") =>
+            NotificationRoute.Newsletter,
+        Option.Some("mex") => NotificationRoute.Mex,
+        Option.Some("mediaretry") =>
+            NotificationRoute.MediaRetry,
+        _ => NotificationRoute.RawEvent,
+    }
+}
+
+pub struct NotificationInputs {
+    // The devices arm refused: handling returns false and
+    // the ack is withheld for server redelivery.
+    pub devices_refused: bool,
+    // An attached subsystem claimed a raw-event type.
+    pub subsystem_claimed: bool,
+    pub shutdown_fired: bool,
+}
+
+pub fn notification_inputs_default()
+    -> NotificationInputs {
+    NotificationInputs {
+        devices_refused: false,
+        subsystem_claimed: false,
+        shutdown_fired: false,
+    }
+}
+
+pub struct NotificationOutcome {
+    pub route: NotificationRoute,
+    pub wire_type: Option<str>,
+    pub from: Option<Jid>,
+    pub id: Option<str>,
+    pub timestamp: u64,
+    pub handled: bool,
+    pub raw_event: bool,
+    pub ack: Option<StanzaNode>,
+}
+
+pub fn NotificationOutcome.code(
+    outcome: NotificationOutcome) -> str {
+    "Notification:${outcome.route.code()}:${outcome.handled}:${outcome.raw_event}"
+}
+
+pub fn handle_notification_stanza(
+    node: StanzaNode, inputs: NotificationInputs,
+    own_pn: Option<Jid>) -> NotificationOutcome {
+    let wire_type = stanza_attr(node.clone(), "type")
+    let route = notification_route(wire_type.clone())
+    let raw = route == NotificationRoute.RawEvent
+    let handled = if inputs.shutdown_fired {
+        false
+    } else if route == NotificationRoute.Devices &&
+        inputs.devices_refused {
+        false
+    } else {
+        true
+    }
+    // The ack goes out only when handling succeeded; a
+    // refused or shutdown stanza stays unacked so the
+    // server redelivers it.
+    let ack: Option<StanzaNode> = if handled {
+        transport_ack_node(node.clone(), own_pn)
+    } else {
+        Option.None
+    }
+    NotificationOutcome {
+        route,
+        wire_type,
+        from: stanza_jid_attr(node.clone(), "from"),
+        id: stanza_attr(node.clone(), "id"),
+        timestamp: match stanza_u64_attr(node.clone(), "t") {
+            Option.Some(value) => value,
+            Option.None => 0,
+        },
+        handled,
+        raw_event: raw && !inputs.subsystem_claimed &&
+            handled,
+        ack,
+    }
+}
