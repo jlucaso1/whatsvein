@@ -4753,3 +4753,14 @@ runner permit/backoff/cancellation events, barrier sites
 and gates, and live barrier-failure-committed plus
 locked-database retry over real SQLite. Async runtime
 plumbing, device row and handler bodies stay out.
+Parcel 9 slice 9i sealed at 18 appended checks
+(P9-627..P9-644; parcel 9 total 644). Status classes and
+effective-ttl expiry, response parse sorting and
+refusals, refresh admission/join/force, invalidation and
+publication fences, waiter outcomes, driver cache/fetch/
+failure, blob 401 route refresh and empty refreshed
+route, recovery proto round-trip, registry windows,
+claim/end/take, apply commit with label ops, stale-first
+discard, refusal messages and winner/retired gates. Live
+sockets, the peer recovery message, key-share encryption
+and directory preparation in the commit stay out.
