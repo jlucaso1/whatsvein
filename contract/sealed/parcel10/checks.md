@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak sealed checks
 
-4902 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4918 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4904,3 +4904,19 @@
 - P10-4900 10aj.body 11: binary reply participants to enc shape round trip
 - P10-4901 10aj.body 12: binary ack shape round trip
 - P10-4902 10aj.body 13: binary inactive receipt shape round trip
+- P10-4903 10ak.body 0: pair qr data make parse five fields
+- P10-4904 10ak.body 1: pair qr parse refusals too few and empty
+- P10-4905 10ak.body 2: pair device refs rotation ack error nodes
+- P10-4906 10ak.body 3: pair crypto verify sign apply success
+- P10-4907 10ak.body 4: pair crypto forged adv hmac refused 401
+- P10-4908 10ak.body 5: pair lid migrated decision and absent props
+- P10-4909 10ak.body 6: pair code crockford encode validate
+- P10-4910 10ak.body 7: pair code hello finish iq and ref parse
+- P10-4911 10ak.body 8: pair code stage two bundle preparation
+- P10-4912 10ak.body 9: pair code flow state admission
+- P10-4913 10ak.body 10: post auth reconnect plan and apply
+- P10-4914 10ak.body 11: post auth fresh pairing plan ignored success
+- P10-4915 10ak.body 12: post auth passive presence unified nodes
+- P10-4916 10ak.body 13: chain identity session sqlite round trip scoped
+- P10-4917 10ak.body 14: fake peer pair success post auth dm ping persisted
+- P10-4918 10ak.body 15: pair code primary hello parse and completion

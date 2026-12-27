@@ -632,3 +632,21 @@ Slice 10aj out, declared: real Signal behind
 SignalCipher, fanout, retry/PDO, device/chain
 persistence, pair/post-auth, VoIP, group/status/
 newsletter/peer processing, real account proof.
+
+## Slice 10ak covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/pair.rs`, `src/pair.rs` | P+C: QR data make/parse, pair-device refs with 60s/20s rotation and exhaustion decision, ack/error nodes, pair-success extraction (device-identity, jid/lid, biz, platform, client-props lid-migrated), pair crypto (ADV HMAC hosted prefix, account signature, companion device signature), pair-device-sign response, device apply. |
+| `wacore/src/pair_code.rs`, `src/pair_code.rs` | P+C: Crockford encode/validate, companion_hello/finish IQ builders, hello ref parse, primary_hello parse, stage-two bundle with new ADV secret, typed flow state with validity, attempt cap and timeouts. |
+| `src/client/node_io.rs` handle_success, `wacore/src/iq/passive.rs`, `src/features/presence.rs`, `wacore/src/ib.rs` | P+C: post-auth plan in oracle order (lid, login counter when paired, unified, prekey gate, active, offline wait, background queries, initial sync gate, connected), passive/active, presence and unified session nodes, device apply. |
+| `src/pair.rs` host flow over 10ag session and 10aj codec | P+C: bounded pump routing pair-device/pair-success/success/message, device row persisted in SQLite before the sign response, success persistence, identity/session chain records scoped in SQLite; fake-peer loopback proof pair to post-auth to DM ping with the declared loopback cipher. |
+Slice 10ak divergences: signing and bundle randomness
+are explicit inputs where the oracle draws entropy;
+background query and initial app-state sync execution
+stay with their engines, named in the plan; the DM
+cipher is the declared loopback fake.
+Slice 10ak out, declared: real Signal, fanout,
+retry/PDO, mobile primary pairing, passkey/shortcake,
+VoIP, real account proof. The pairing example is
+prepared and owner-gated, never run here against a
+real account.

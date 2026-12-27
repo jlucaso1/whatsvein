@@ -5192,3 +5192,13 @@ background query execution beyond the plan, mobile
 primary pairing, passkey/shortcake, VoIP, and any
 real account proof. This slice does not close
 parcel 10.
+
+Parcel 10 slice 10ak sealed at 16 appended checks
+(P10-4903..P10-4918; parcel 10 total 4918). Pair IQ
+QR/code, pair crypto and device apply, post-auth plan
+and nodes, host pump persisting the device row before
+the sign response, identity/session chain records in
+SQLite, fake-peer pair to post-auth to DM ping, and
+the owner-gated pairing example. Real Signal, fanout,
+retry/PDO, initial sync execution and real account
+proof stay out.

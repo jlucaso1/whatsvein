@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10aj.
+"""Sealed-check runner for parcel 10 slices 10a through 10ak.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -52,6 +52,7 @@ from gen_10ag import gen_10ag  # noqa: E402
 from gen_10ah import gen_10ah  # noqa: E402
 from gen_10ai import gen_10ai  # noqa: E402
 from gen_10aj import gen_10aj  # noqa: E402
+from gen_10ak import gen_10ak  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -1561,6 +1562,303 @@ priv fn fx_aj_exchange(mode: str) -> (str, str)
     }}
 }}
 
+priv fn fx_ak_signed_pair_success(
+    device: parcel10_core.Device, account: parcel10_core.CurveKeyPair,
+    key_index: u32) -> parcel10_core.StanzaNode {{
+    let details = parcel10_core.adv_device_identity_encode(
+        parcel10_core.AdvDeviceIdentity {{
+            raw_id: Option.None,
+            timestamp: Option.None,
+            key_index: Option.Some(key_index),
+            account_type: Option.None,
+            device_type: Option.None,
+        }})
+    let message = parcel10_core.adv_account_signature_message(
+        details.clone(), device.identity_key.public_key,
+        Option.None)
+    let signature = parcel10_core.xeddsa_sign(
+        account.secret, message, fx_wa_fill64(21))
+    let identity = parcel10_core.adv_signed_device_identity_encode(
+        parcel10_core.AdvSignedDeviceIdentity {{
+            details: Option.Some(details),
+            account_signature_key: Option.Some(
+                account.public.to_vec()),
+            account_signature: Option.Some(
+                signature.to_vec()),
+            device_signature: Option.None,
+        }})
+    let mac = parcel10_core.hmac_sha256_parts(
+        device.adv_secret_key, [identity.clone()])
+    let payload = parcel10_core.adv_signed_device_identity_hmac_encode(
+        parcel10_core.AdvSignedDeviceIdentityHmac {{
+            details: Option.Some(identity),
+            hmac: Option.Some(mac.to_vec()),
+            account_type: Option.None,
+        }})
+    parcel10_core.stanza_node("iq", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+        fx_aj_attr("type", "set"),
+        fx_aj_attr("id", "pair-1"),
+    ], [parcel10_core.stanza_node("pair-success", [], [
+        parcel10_core.stanza_bytes_node("device-identity", [],
+            payload),
+        parcel10_core.stanza_node("device", [
+            fx_aj_attr("jid",
+                "5511000000000:4@s.whatsapp.net"),
+            fx_aj_attr("lid", "123456789012345:4@lid"),
+        ], []),
+        parcel10_core.stanza_node("biz", [
+            fx_aj_attr("name", "Biz Name"),
+        ], []),
+        parcel10_core.stanza_node("platform", [
+            fx_aj_attr("name", "android"),
+        ], []),
+    ])])
+}}
+
+
+priv const FX_AK_KEY: str = "loopback-sealed-key-0123456789"
+priv const FX_AK_PEER: str = "5511999999999:2@s.whatsapp.net"
+priv const FX_AK_OWN: str = "5511000000000:4@s.whatsapp.net"
+
+priv fn fx_aj_next_node(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher,
+) -> parcel10_core.StanzaNode needs {{ std.sys.Net }} fails {{
+    std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+}} {{
+    while true {{
+        match decoder.next_frame() {{
+            Option.Some(frame) => {{
+                return parcel10_core.wa_binary_unpack_node(
+                    read_cipher.open(frame)?)?
+            }},
+            Option.None => {{}},
+        }}
+        let (opcode, payload) = fx_wa_read_ws_frame(
+            conn, mut buffer)?
+        if opcode == 0 {{
+            fail parcel10_core.WaNoiseError.Disconnected
+        }}
+        if opcode == parcel10_core.WA_WS_OP_BINARY {{
+            decoder.feed(payload)
+        }}
+    }}
+    fail parcel10_core.WaNoiseError.Transport("ak recv loop ended")
+}}
+
+priv fn fx_fx_ak_server_send(
+    conn: std.os.Fd, mut write_cipher: parcel10_core.WaTransportCipher,
+    node: parcel10_core.StanzaNode) needs {{ std.sys.Net }} fails {{
+    std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+}} {{
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(write_cipher.seal(
+            parcel10_core.wa_binary_pack_node(node)?)?,
+            Option.None)?)?
+}}
+
+priv fn fx_ak_server(channel: std.sync.Channel<str>)
+    -> str needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, JidError,
+    }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let buffer: Vec<u8> = []
+    let head = fx_wa_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = parcel10_core.wa_ws_accept_key(key)
+    std.sys.Net.send(conn, parcel10_core.bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        fx_wa_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = parcel10_core.wa_xx_responder_new(
+        fx_wa_device_kp(163), fx_wa_cert_chain(),
+        fx_fill32(212))
+    let server_hello = parcel10_core.wa_xx_responder_respond(
+        mut responder, hello)?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = parcel10_core.wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    let decoder = wa_frame_decoder_new()
+    // pair-device, then read the ack.
+    fx_fx_ak_server_send(conn, mut done.write,
+        parcel10_core.stanza_node("iq", [
+            fx_aj_attr("from", "s.whatsapp.net"),
+            fx_aj_attr("type", "set"),
+            fx_aj_attr("id", "pair-device-1"),
+        ], [parcel10_core.stanza_node("pair-device", [], [
+            parcel10_core.stanza_bytes_node("ref", [],
+                parcel10_core.bytes_of_str("ref-alpha")),
+            parcel10_core.stanza_bytes_node("ref", [],
+                parcel10_core.bytes_of_str("ref-beta")),
+        ])]))?
+    let ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // Signed pair-success, then read pair-device-sign.
+    let device = fx_wa_device(false)?
+    fx_fx_ak_server_send(conn, mut done.write,
+        fx_ak_signed_pair_success(
+            device.clone(), fx_wa_kp(201), 7))?
+    let sign = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // Success: unified, active, presence come back.
+    fx_fx_ak_server_send(conn, mut done.write,
+        parcel10_core.stanza_node("success", [
+            fx_aj_attr("lid", "123456789012345:4@lid"),
+            fx_aj_attr("t", "1700000100"),
+        ], []))?
+    let unified = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let active = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let presence = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // DM ping through the declared loopback cipher.
+    let peer = parcel10_core.loopback_cipher_memory(
+        std.bytes.of_str(FX_AK_KEY))
+    defer std.sync.Shared.release_mutex(move peer)
+    let ciphertext = provide {{
+        parcel10_core.SignalCipher.Loopback(peer.share())
+    }} {{
+        parcel10_core.signal_cipher_encrypt_pairwise(
+            "5511000000000:4@s.whatsapp.net",
+            parcel10_core.pad_message_v2_with_pad(
+                parcel10_core.conversation_proto("ping"), 5))?.bytes
+    }}
+    fx_fx_ak_server_send(conn, mut done.write,
+        parcel10_core.stanza_node("message", [
+            fx_aj_attr("from", FX_AK_PEER),
+            fx_aj_attr("id", "PING1"),
+            fx_aj_attr("type", "text"),
+            fx_aj_attr("t", "1700000000"),
+        ], [parcel10_core.stanza_bytes_node("enc", [
+            fx_aj_attr("v", "2"),
+            fx_aj_attr("type", "msg"),
+        ], ciphertext)]))?
+    let reply = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let dm_ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "ack=${{parcel10_core.stanza_render(ack)}};sign=${{parcel10_core.stanza_render(sign)}};unified=${{parcel10_core.stanza_render(unified)}};active=${{parcel10_core.stanza_render(active)}};presence=${{parcel10_core.stanza_render(presence)}};reply=${{parcel10_core.stanza_render(reply)}};receipt=${{parcel10_core.stanza_render(receipt)}};dm_ack=${{parcel10_core.stanza_render(dm_ack)}}"
+}}
+
+priv fn fx_ak_client(
+    channel: std.sync.Channel<str>, db_path: str)
+    -> str needs {{
+        parcel10_core.SignalCipher, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaNoiseError, std.sync.ChannelClosed, JidError,
+        parcel10_core.StoreError,
+    }} {{
+    let port = std.sync.Channel.recv(channel)?
+    let device = fx_wa_device(false)?
+    let sqlite = parcel10_core.sqlite_config_default(db_path.clone())
+    parcel10_core.sqlite_provision_device(sqlite.clone(),
+        device.clone())?
+    let config = fx_wa_config(port)
+    let session = parcel10_core.wa_session_connect(
+        config, device.clone(), 0)?
+    defer parcel10_core.wa_session_close(move session)
+    let host = parcel10_core.WaPairHostConfig {{
+        sqlite: sqlite.clone(),
+        dm: parcel10_core.DmPipelineConfig {{
+            own_pn: parcel10_core.parse_jid(FX_AK_OWN)?,
+            active: true,
+            pad: 7,
+        }},
+        reply_id_prefix: "AK-",
+        client_type: "1",
+        generation: 1,
+        pairing_armed_sync: false,
+        now_secs: 1700000000,
+        now_ms: 1700000000000,
+        sign_randomness: fx_wa_fill64(22),
+        pair_code: parcel10_core.pair_code_state_new(),
+        pair_code_phone: "",
+        pair_code_ephemeral: Option.None,
+        pair_code_random_material: fx_fill32(31),
+        pair_code_salt: fx_fill32(32),
+        pair_code_nonce: [0u8; 12],
+    }}
+    let (paired_device, _window, report) =
+        parcel10_core.wa_pair_host_pump(
+            mut session, device.clone(),
+            parcel10_core.dedup_window_new(16), host, 4, 20000)?
+    let loaded = parcel10_core.sqlite_load_device(sqlite.clone())?
+    let persisted = match loaded {{
+        Option.Some(found) => parcel10_core.device_summary(found),
+        Option.None => "none",
+    }}
+    "${{report.summary()}};post_auth=${{report.post_auth}};qr0=${{report.qr_codes[0]}};pn=${{paired_device.pn.is_some()}};persisted=${{persisted}}"
+}}
+
+
+priv fn fx_ak_exchange() -> (str, str)
+    needs {{
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs, std.sys.Env,
+    }} fails {{
+        parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed,
+        parcel10_core.JidError,
+        parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError,
+        parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+        parcel10_core.StoreError,
+    }} {{
+    let dir = std.r#test.TempDir.with_prefix("p10ak")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let db_path = "${{dir.path()}}/store.db"
+    let bot = parcel10_core.loopback_cipher_memory(
+        std.bytes.of_str(FX_AK_KEY))
+    defer std.sync.Shared.release_mutex(move bot)
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    provide {{
+        parcel10_core.SignalCipher.Loopback(bot.share())
+    }} {{
+        scope {{
+            all {{
+                fx_ak_server(channel)?,
+                fx_ak_client(channel, db_path.clone())?,
+            }}
+        }}
+    }}
+}}
+
 """
 
 
@@ -1638,6 +1936,7 @@ class Fixtures:
         self.dm_pipeline = json.loads((contract / "fixtures/dm_pipeline.json").read_text())
         self.label_commit = json.loads((contract / "fixtures/label_commit.json").read_text())
         self.binary_host = json.loads((contract / "fixtures/binary_host.json").read_text())
+        self.pair_host = json.loads((contract / "fixtures/pair_host.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -1727,6 +2026,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10ai(fx.label_commit, check)
     if kind.startswith("10aj."):
         return gen_10aj(fx.binary_host, check)
+    if kind.startswith("10ak."):
+        return gen_10ak(fx.pair_host, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

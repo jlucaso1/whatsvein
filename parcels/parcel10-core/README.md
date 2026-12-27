@@ -364,3 +364,22 @@ ping iq), and the DM host pump in `wa_dm_host.blood`
 (session frames to binary stanzas to the DM pipeline and
 back over the same Noise session). Real Signal, fanout,
 retry/PDO, persistence and pair/post-auth stay out.
+Slice 10ak adds pair IQ, post-auth and device/chain
+persistence in `wa_pair.blood` (QR data, pair-device
+refs and rotation, ack/error nodes, pair-success
+extraction and crypto, sign response, device apply),
+`wa_pair_code.blood` (Crockford code, companion
+hello/finish IQs, primary_hello parse, stage-two
+bundle, typed flow state), `wa_post_auth.blood`
+(success plan in oracle order, passive/presence/
+unified nodes, lid and login-counter apply),
+`wa_pair_host.blood` (one bounded pump routing
+pair-device, pair-success, success and message
+stanzas, device row persisted in SQLite before the
+sign response, identity/session chain records through
+the SQLite backend), and `pair_example.blood`, a
+runnable pairing example that only provisions the
+local device row unless run with `--present` by the
+account owner at the phone. Real Signal, fanout,
+retry/PDO, initial app-state sync execution and real
+account proof stay out.
