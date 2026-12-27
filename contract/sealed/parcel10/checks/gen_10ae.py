@@ -327,6 +327,7 @@ def live(case: int, fx) -> list[str]:
             "config.clone(), \"chat@g.us\", \"200@lid\", "
             "\"m1\", [1], 100)?",
             "    let locker = bsqlite.Database.open_rw(path.clone())?",
+            "    defer bsqlite.Database.close(move locker)",
             "    let _ = locker.exec(\"BEGIN IMMEDIATE\")?",
             "    let _ = locker.exec("
             "\"UPDATE pending_inbound_messages "
@@ -350,7 +351,6 @@ def live(case: int, fx) -> list[str]:
             f"{P}.DieselErrorKind.Unknown, refused.clone()), 0)?",
             "    assert delay == 10",
             "    let _ = locker.exec(\"ROLLBACK\")?",
-            "    bsqlite.Database.close(move locker)",
             f"    {P}.sqlite_store_pending_inbound("
             "impatient.clone(), \"chat@g.us\", \"200@lid\", "
             "\"m2\", [2], 102)?",
