@@ -1,0 +1,260 @@
+namespace parcel10_core
+
+// Sender Keys group engine, restated standalone for
+// parcel 10 from the sealed parcel 3 surface
+// (wacore/libsignal): distribution create/process,
+// signed group encrypt and decrypt with skipped seeds,
+// duplicate and future refusal, and the counter
+// reservation gate. Randomness is injected explicitly.
+
+pub const SIG_MAX_SENDER_STATES: u64 = 5
+
+@derive(Copy, Eq)
+pub struct SigSenderSkipped {
+    pub iteration: u32,
+    pub seed: [u8; 32],
+}
+
+@derive(Eq)
+pub struct SigSenderKeyState {
+    pub id: u32,
+    pub iteration: u32,
+    pub chain_key: [u8; 32],
+    pub signing_public: [u8; 32],
+    pub signing_private: Option<[u8; 32]>,
+    pub skipped: Vec<SigSenderSkipped>,
+}
+
+@derive(Eq)
+pub struct SigSenderKeyRecord {
+    pub states: Vec<SigSenderKeyState>,
+    pub reservation: SigReservation,
+}
+
+pub fn sig_sender_record_new() -> SigSenderKeyRecord {
+    SigSenderKeyRecord {
+        states: [],
+        reservation: sig_reservation_new(),
+    }
+}
+
+pub fn sig_sender_step(mut state: SigSenderKeyState)
+    -> SigSenderSkipped fails { EngineErrorKind } {
+    if state.iteration == 4294967295 {
+        fail EngineErrorKind.CounterExhausted
+    }
+    let (seed, next_key) = sig_chain_step(state.chain_key)
+    let stepped = SigSenderSkipped {
+        iteration: state.iteration, seed }
+    state.chain_key = next_key
+    state.iteration += 1
+    stepped
+}
+
+pub fn sig_sender_take(mut state: SigSenderKeyState,
+                       iteration: u32)
+    -> SigSenderSkipped fails { EngineErrorKind } {
+    if iteration < state.iteration {
+        let pos: u64 = 0
+        let found = false
+        while pos < state.skipped.len() {
+            if state.skipped[pos].iteration == iteration {
+                found = true
+                break
+            }
+            pos += 1
+        }
+        if !found {
+            fail EngineErrorKind.Duplicate
+        }
+        let taken = state.skipped[pos]
+        let kept: Vec<SigSenderSkipped> = []
+        for i in 0..state.skipped.len() {
+            if i != pos {
+                kept.push(state.skipped[i])
+            }
+        }
+        state.skipped = kept
+        return taken
+    }
+    if iteration - state.iteration
+        > SIG_PEER_FUTURE_LIMIT {
+        fail EngineErrorKind.FutureMessage
+    }
+    while state.iteration < iteration {
+        let stepped = sig_sender_step(mut state)?
+        state.skipped.push(stepped)
+        if state.skipped.len() > 2000 {
+            state.skipped = state.skipped.slice(
+                1, state.skipped.len())
+        }
+    }
+    sig_sender_step(mut state)?
+}
+
+pub fn sig_sender_insert_front(
+    mut record: SigSenderKeyRecord,
+    state: SigSenderKeyState) {
+    let old = record.states.clone()
+    let states: Vec<SigSenderKeyState> = [state.clone()]
+    for i in 0..old.len() {
+        states.push(old[i].clone())
+    }
+    let capped: Vec<SigSenderKeyState> = []
+    let ci: u64 = 0
+    while ci < states.len()
+        && ci < SIG_MAX_SENDER_STATES {
+        capped.push(states[ci].clone())
+        ci += 1
+    }
+    record.states = capped
+}
+
+// Create (or reuse) the local sender state and return
+// its distribution message bytes.
+pub fn sig_create_sender_distribution(
+    mut record: SigSenderKeyRecord,
+    signing_random32: [u8; 32],
+    chain_random32: [u8; 32],
+    id_random4: [u8; 4]) -> Vec<u8> {
+    let needs_new = record.states.is_empty()
+        || record.states[0].signing_private.is_none()
+    if needs_new {
+        let signing = curve_key_pair_generate(
+            signing_random32)
+        let raw_id = id_random4[0].to_u32()
+            | (id_random4[1].to_u32() << 8)
+            | (id_random4[2].to_u32() << 16)
+            | (id_random4[3].to_u32() << 24)
+        let state = SigSenderKeyState {
+            id: raw_id & 2147483647,
+            iteration: 0,
+            chain_key: chain_random32,
+            signing_public: signing.public,
+            signing_private: Option.Some(signing.secret),
+            skipped: [],
+        }
+        sig_sender_insert_front(mut record, state.clone())
+        sig_reservation_reset(mut record.reservation)
+    }
+    if record.states.is_empty() {
+        return []
+    }
+    let first = record.states[0].clone()
+    sig_sender_distribution_encode(SigSenderDistribution {
+        id: first.id,
+        iteration: first.iteration,
+        chain_key: first.chain_key,
+        signing_key: first.signing_public,
+    })
+}
+
+// Process a peer distribution. A state with the same id
+// and signing key is retained as-is, so redelivery does
+// not rewind the chain.
+pub fn sig_process_sender_distribution(
+    mut record: SigSenderKeyRecord, input: [u8])
+    fails { EngineErrorKind } {
+    let dist = sig_sender_distribution_decode(input)?
+    let retained: Option<SigSenderKeyState> = Option.None
+    let kept: Vec<SigSenderKeyState> = []
+    for i in 0..record.states.len() {
+        let state = record.states[i].clone()
+        if state.id == dist.id
+            && state.signing_public == dist.signing_key
+            && retained.is_none() {
+            retained = Option.Some(state.clone())
+        }
+        if state.id != dist.id {
+            kept.push(state.clone())
+        }
+    }
+    let state = match retained {
+        Option.Some(existing) => existing.clone(),
+        Option.None => SigSenderKeyState {
+            id: dist.id,
+            iteration: dist.iteration,
+            chain_key: dist.chain_key,
+            signing_public: dist.signing_key,
+            signing_private: Option.None,
+            skipped: [],
+        },
+    }
+    record.states = kept
+    sig_sender_insert_front(mut record, state.clone())
+    sig_reservation_reset(mut record.reservation)
+}
+
+pub fn sig_encrypt_sender_key(
+    mut record: SigSenderKeyRecord, plaintext: [u8],
+    sign_randomness: [u8; 64]) -> Vec<u8>
+    fails { EngineErrorKind } {
+    if record.states.is_empty() {
+        fail EngineErrorKind.MissingKey
+    }
+    let state = record.states[0].clone()
+    if !sig_reservation_permits(
+        record.reservation, state.iteration) {
+        fail EngineErrorKind.ReservationRequired
+    }
+    let private = match state.signing_private.clone() {
+        Option.Some(priv_key) => priv_key,
+        Option.None => fail EngineErrorKind.MissingKey,
+    }
+    let stepped = sig_sender_step(mut state)?
+    let expanded = sig_expand_sender_key(stepped.seed)?
+    let ciphertext = sig_aes_cbc_encrypt(
+        expanded.cipher, expanded.iv, plaintext)
+    let unsigned = sig_sender_unsigned(SigSenderMessage {
+        id: state.id,
+        iteration: stepped.iteration,
+        ciphertext: ciphertext.clone(),
+        signature: [0u8; 64],
+    })
+    let signature = xeddsa_sign(
+        private, unsigned, sign_randomness)
+    let out: Vec<u8> = []
+    for byte in unsigned {
+        out.push(byte)
+    }
+    for i in 0..64 {
+        out.push(signature[i])
+    }
+    if out.len() - 65 > SIG_MAX_MESSAGE_SIZE {
+        fail EngineErrorKind.Encoding(
+            "protobuf size limit")
+    }
+    record.states[0] = state.clone()
+    out
+}
+
+pub fn sig_decrypt_sender_key(
+    mut record: SigSenderKeyRecord, input: [u8])
+    -> Vec<u8> fails { EngineErrorKind } {
+    let msg = sig_sender_decode(input)?
+    let index = record.states.len()
+    let find_i: u64 = 0
+    while find_i < record.states.len() {
+        if record.states[find_i].id == msg.id {
+            index = find_i
+            break
+        }
+        find_i += 1
+    }
+    if index >= record.states.len() {
+        fail EngineErrorKind.MissingKey
+    }
+    let state = record.states[index].clone()
+    let unsigned = sig_bytes_range(
+        input, 0, input.len() - 64)
+    if !xeddsa_verify(
+        state.signing_public, unsigned, msg.signature) {
+        fail EngineErrorKind.Authentication
+    }
+    let taken = sig_sender_take(mut state, msg.iteration)?
+    let expanded = sig_expand_sender_key(taken.seed)?
+    let plaintext = sig_aes_cbc_decrypt(
+        expanded.cipher, expanded.iv, msg.ciphertext)?
+    record.states[index] = state.clone()
+    plaintext
+}
