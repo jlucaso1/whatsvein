@@ -4980,3 +4980,77 @@ notification bodies, ack and receipt nodes, text proto,
 dedup, and the DM ping-pong pipeline with loopback
 fake-peer proof. Real session wiring, binary encoding,
 host socket and real account proof stay out.
+## 2026-12-27 Parcel 10 slice 10ai declared: chat label views and app-state commit coupling in SQLite
+
+Slice 10ai appends to parcel 10 after the 10ah seal (4870
+checks, P10-001..P10-4870), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the label surface
+earlier slices declared out (10z row level, 10ac/10af
+label views, 10w commit coupling), narrowed to the
+SQLite store body:
+
+- Label model restated standalone for parcel 10
+  (`wacore/src/types/labels.rs`): `ChatLabel` with
+  new/custom constructors and the custom predicate
+  (modern CUSTOM type, legacy omission of type and
+  predefined id, Meta AI list never custom),
+  memberships over the parcel 10 `Jid`, sync state
+  (uninitialized, partial, synced) with verified-version
+  and complete-empty readings, view lookups, label
+  ordering (order_index, none last; numeric ids before
+  non-numeric; lexical tie-break), membership ordering
+  (label, user, server, agent, device), and the
+  custom-only and all-labels view builders with the
+  oracle consistency gates: absent hash state, absent
+  label metadata, or a version mismatch reads
+  uninitialized; synced only when bootstrapped, not
+  mac-mismatch-fatal, and label-complete, else partial.
+  Unparseable membership JIDs drop from the view.
+- Hash state wire (`storages/sqlite-storage/src/wire.rs`
+  HashStateWire): proto fields version, 128-byte hash,
+  index/value map, mac-mismatch latch, bootstrapped;
+  proto3 default omission on encode, strict 128-byte
+  hash on decode, undecodable rows read as absent the
+  way the oracle label path reads them. Map entries
+  encode in key order where the oracle iterates a
+  hash map; the decoded state is identical.
+- Label commit application
+  (`apply_sqlite_label_commit`): regular collection
+  only, replace clears first, a missing or zero
+  previous baseline clears, a matching previous
+  projection keeps its storage kind, a stale or
+  undecodable projection is deleted and the commit
+  reports no storage, an empty projection with no
+  upsert op stays empty without creating the entries
+  table, upserts create the lazy table, and ops apply
+  in order (label upsert with order_index coalesce,
+  label delete with memberships, membership upsert,
+  membership remove).
+- Fused app-state commit (`write_app_state_for_device`
+  and its patch, snapshot and set-version wrappers):
+  one immediate transaction carries the label commit,
+  the version row, the label_version/label_flags stamp
+  (storage bit plus completeness bit from bootstrapped
+  and not mac-mismatch-fatal), the optional business
+  directory blob (missing device row is an error, never
+  a silent drop), and the mutation MAC batch (patch
+  delete-then-insert, snapshot clear-then-insert, and
+  a label-less regular snapshot deletes the label
+  projection). Deleting the regular version clears
+  the label entries in the same transaction.
+- Label view reads (`read_sqlite_chat_labels`): absent
+  version row, absent or out-of-range projection flags
+  read uninitialized; empty storage ignores any entry
+  rows; entries storage hydrates definitions and
+  memberships from the lazy table.
+
+Declared out, honestly: the sync engine that produces
+label commits (parcel 9 extraction and write-back stay
+there), guarded labels rebuild orchestration, alias
+cache resolution, directory preparation inside the
+recovery commit, retry and reader-pool plumbing around
+the store (sealed earlier as explicit state), pair IQ,
+VoIP, and any real account proof. This slice does not
+close parcel 10.
