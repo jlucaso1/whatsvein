@@ -4663,3 +4663,84 @@ are explicit state), connection-init hooks, device row
 provisioning and serialization, message, notification
 and call handler bodies, and real server or account
 proof. This slice does not close parcel 10.
+## 2026-12-26 Parcel 9 slice 9i declared: media-conn refresh, snapshot recovery
+
+Slice 9i appends to parcel 9 after the 9h seal (626
+checks, P9-1..P9-626), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, zero dependencies, std only, every
+file under 800 lines. Earlier slices modeled the 401
+route-refresh decision (9e) and snapshot recovery
+admission (9d) and declared both transports out; this
+slice closes them in parcel 9. Parcel 10 keeps its own
+client refresh state and parcel 8 the IQ vocabulary;
+parcel 9 restates what it needs standalone, as before.
+
+Scope:
+
+- Media-conn refresh (`src/mediaconn.rs`,
+  `wacore/src/iq/mediaconn.rs`, `src/download.rs` auth
+  loop): typed connection (auth, route ttl, auth ttl,
+  hosts primary-first, fetched-at), effective ttl is the
+  earlier of route and auth ttl, expiry is strict
+  greater-than, auth error is 401/403 while route refresh
+  is 401 only (403/404/410 are terminal for a signed
+  reference), throttle is 429/507, one refresh retry.
+  Request node is the `w:m` set IQ with an empty
+  `media_conn` child; response parse requires the
+  `media_conn` child and its auth, ttl defaults to 0,
+  unparsable hosts are skipped, hosts sort primary first
+  stable. Refresh state is one typed value: a warm cache
+  spends no fetch, force bypasses the cache but joins a
+  running flight, one leader fetches, waiters take the
+  flight outcome (refreshed, shared failure class, or
+  cancelled takeover), invalidation fences the flight
+  and sequence only when a cache entry was present so
+  concurrent refusals share the replacement, an older
+  fetch cannot publish over a newer sequence, and a
+  retired generation is refused before any fetch. The
+  fetch itself is a `MediaConnFetch` service effect with
+  a scripted loopback layer recording calls.
+- Blob route refresh: download through the cached or
+  freshly refreshed route hosts; a 401 invalidates,
+  force-refreshes once, re-plans on the new hosts and
+  retries inside the same call; a second 401 stops, a
+  refresh failure or an empty refreshed route keeps the
+  original 401 rejection in the report, and a cache hit
+  spends neither fetch nor refresh.
+- Snapshot recovery (`wacore/src/appstate_sync.rs`
+  recovery registry and `apply_snapshot_recovery`,
+  `SyncdSnapshotRecovery` proto): exact proto decode and
+  encode (version, collection name, plain-text records,
+  collection ltHash), the refusal vocabulary with oracle
+  messages, and the request registry as one typed value
+  (120s ask window, 900s answer window from the claim,
+  generation fence against older senders, claim by id,
+  already-answering versus unrequested, end-answer
+  releasing only what nothing else answers, take by id
+  for undecodable replies).
+- Recovery apply: name and version required, stale
+  offered version discarded before the ltHash or any
+  record is read (held 0 is never stale), ltHash exactly
+  128 bytes as given, distinct key ids resolved first in
+  record order, last record per (index, key id) wins,
+  winner refusals in oracle order (value, action value,
+  key id, MAC present and 32 bytes, index present,
+  readable non-empty JSON string index), index MAC
+  re-derived per record, every mutation SET, the
+  still-current gate asked after preparation and again
+  before the commit, and the baseline (version, ltHash,
+  bootstrapped, not mac-fatal) committed atomically with
+  the full MAC set through `AppSyncStore`. Label ops for
+  `regular` are extracted and returned to the caller.
+
+Declared out, honestly: live sockets and TLS (parcel 10
+host transport), the peer message carrying the recovery
+request and reply (encryption and stanza routing stay
+with the host; the registry and apply are the transport
+state), key-share encryption, guarded labels rebuild
+orchestration, directory preparation/publication inside
+the recovery commit (label ops are returned, directory
+effects stay with the caller), alias cache resolution,
+and a real account or CDN proof. This slice does not
+close parcel 9.
