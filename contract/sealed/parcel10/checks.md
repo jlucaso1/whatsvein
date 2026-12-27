@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj sealed checks
 
-4888 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4902 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4890,3 +4890,17 @@
 - P10-4886 10ai.body 15: directory commit atomic with device row
 - P10-4887 10ai.body 16: delete regular version clears labels only
 - P10-4888 10ai.body 17: label read stamp and blob gates
+- P10-4889 10aj.body 0: binary message stanza ad jid round trip
+- P10-4890 10aj.body 1: binary ping iq pack payload round trip
+- P10-4891 10aj.body 2: binary double token nibble hex packed forms
+- P10-4892 10aj.body 3: binary_20 long enc content round trip
+- P10-4893 10aj.body 4: binary jid pair group and lid ad forms
+- P10-4894 10aj.body 5: binary compressed format unpack
+- P10-4895 10aj.body 6: binary refusals empty format eof token leftover
+- P10-4896 10aj.body 7: binary invalid node and non-string key refusals
+- P10-4897 10aj.body 8: fake peer ping pong over noise binary presence counted
+- P10-4898 10aj.body 9: fake peer duplicate redelivery acked not re-answered
+- P10-4899 10aj.body 10: fake peer garbage frame counted ping still answered
+- P10-4900 10aj.body 11: binary reply participants to enc shape round trip
+- P10-4901 10aj.body 12: binary ack shape round trip
+- P10-4902 10aj.body 13: binary inactive receipt shape round trip

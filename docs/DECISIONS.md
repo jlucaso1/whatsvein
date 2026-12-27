@@ -5108,3 +5108,12 @@ retry/PDO, device/chain persistence, pair/post-auth and
 any real account proof stay out; pairing needs the
 account owner present. This slice does not close
 parcel 10.
+
+Parcel 10 slice 10aj sealed at 14 appended checks
+(P10-4889..P10-4902; parcel 10 total 4902). Binary
+stanza codec round-trips and refusals, compressed
+unpack, ping iq, and fake-peer ping to pong over Noise
+with presence counted, duplicate acked not re-answered
+and garbage counted. Real Signal, fanout, retry/PDO,
+persistence, pair/post-auth and real account proof
+stay out.
