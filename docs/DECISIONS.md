@@ -4833,3 +4833,56 @@ degradations and guarded binding, reset/remove purge,
 integer wrap, and the cert/expiration/status codecs, all
 live against real SQLite where the oracle uses a database.
 Label views and handler bodies stay out.
+## 2026-12-26 Parcel 10 slice 10ag declared: live host connection
+
+Slice 10ag appends to parcel 10 after the 10af seal (4838
+checks, P10-001..P10-4838), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the live host
+connection earlier slices declared out: the socket, TLS,
+WebSocket, Noise handshake, framing, keepalive and
+reconnect path that carries a device to the authenticated
+or pairable state. Pair IQ detail, message handler bodies
+and any real account stay out; proof is loopback against
+an in-process responder, never a real login.
+
+- `wa_noise.blood`: Noise XX, IK and XXfallback client
+  and responder over the parcel 10 curve, AES-GCM and
+  XEdDSA pieces, handshake protobuf through `proto_wire`,
+  server cert chain verification against the pinned root
+  with the strict and danger-skip policies, transport
+  ciphers with explicit counters, 3-byte framing with a
+  coalescing decoder, edge-routing pre-intro header, and
+  pattern selection over the device (registered, cached
+  verified chain in window, IK failure threshold). Error
+  classification mirrors the oracle runner: timeout,
+  transient and crypto-fatal.
+- `wa_ws.blood`: RFC 6455 client core (upgrade request
+  with the web origin, 101 and accept validation, masked
+  binary, ping, pong and close frames, incremental decode
+  with fragmentation reassembly, server mask and RSV
+  refusal, close code and reason) and the live byte pipe
+  over a plain socket or the official `pkg/tls.io` stream,
+  reusing the slice 10k dial and TLS drive.
+- `wa_session.blood`: endpoint dial over the primary and
+  fallback chat URLs with the ED edge-routing parameter,
+  client payload from the device, first frame carrying
+  the connection header, 20 second handshake budget,
+  buffered bytes after ServerHello retained, encrypted
+  send and receive over the transport ciphers, a pump
+  over the existing `HostHandler` effect with keepalive
+  ping scheduling and dead-socket failure, and a bounded
+  reconnect driver over the sealed backoff table. The
+  session reports pattern, fallback, verified chain for
+  persistence and counters; persisting the chain, pair
+  IQ and stanza handling stay with the caller.
+
+Declared divergences, honestly: endpoints dial
+sequentially, primary then fallback, where the oracle
+races them concurrently; at most one socket reaches
+Noise either way. TLS session resumption across dials
+and the PQ handshake patterns stay out. The keepalive
+ping payload is caller-supplied plaintext bytes because
+the binary stanza codec is parcel 1. This slice does
+not close parcel 10.
