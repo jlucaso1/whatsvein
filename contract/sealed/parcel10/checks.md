@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai sealed checks
 
-4870 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4888 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4872,3 +4872,21 @@
 - P10-4868 10ah.body 15: reply send failure dedup uncommitted
 - P10-4869 10ah.body 16: pkmsg ping uppercase replied msg enc
 - P10-4870 10ah.body 17: inactive receipt and ack renders in pipeline
+- P10-4871 10ai.body 0: chat label custom predicate and constructors
+- P10-4872 10ai.body 1: chat label ordering order index numeric lexical
+- P10-4873 10ai.body 2: membership ordering and unparseable jid drop
+- P10-4874 10ai.body 3: view gates absent hash label state mismatch
+- P10-4875 10ai.body 4: view synced partial complete empty
+- P10-4876 10ai.body 5: hash state wire roundtrip map sorted dedup
+- P10-4877 10ai.body 6: hash state wire default and refusals
+- P10-4878 10ai.body 7: snapshot replace custom all views stamp macs
+- P10-4879 10ai.body 8: patch keeps projection ops and mac batch
+- P10-4880 10ai.body 9: empty projection tableless then upsert partial
+- P10-4881 10ai.body 10: stale projection deleted on patch commit
+- P10-4882 10ai.body 11: zero baseline patch clears stale entries
+- P10-4883 10ai.body 12: labelless patch leaves stamp untouched
+- P10-4884 10ai.body 13: labelless snapshot deletes projection nonregular ignored
+- P10-4885 10ai.body 14: directory commit rollback without device row
+- P10-4886 10ai.body 15: directory commit atomic with device row
+- P10-4887 10ai.body 16: delete regular version clears labels only
+- P10-4888 10ai.body 17: label read stamp and blob gates

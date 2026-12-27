@@ -5054,3 +5054,10 @@ recovery commit, retry and reader-pool plumbing around
 the store (sealed earlier as explicit state), pair IQ,
 VoIP, and any real account proof. This slice does not
 close parcel 10.
+
+Parcel 10 slice 10ai sealed at 18 appended checks
+(P10-4871..P10-4888; parcel 10 total 4888). Chat label
+views, hash state wire, label commit application and
+the fused app-state commit over real SQLite. Sync
+engine extraction, guarded rebuild and real account
+proof stay out.
