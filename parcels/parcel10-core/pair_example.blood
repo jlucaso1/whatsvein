@@ -4,8 +4,10 @@ namespace parcel10_core
 // owner. Without --present it only provisions or loads
 // the local device row and prints the plan; it never
 // touches a real endpoint. With --present (owner at the
-// phone) it connects, prints the QR payload to scan or
-// the pair code to type, waits for pair-success, then
+// phone) it connects, prints the pair code to type (QR
+// payloads stay hidden unless --show-qr-payload is given:
+// they are pairing secrets, never share them), waits
+// for pair-success, then
 // reconnects and runs post-auth. The DM cipher is the
 // declared loopback fake until the Signal engine lands.
 //
@@ -95,6 +97,7 @@ pub fn main() -> u8 fails {
         let db_path = "whatsvein.db"
         let phone = ""
         let present = false
+        let show_qr_payload = false
         let index: u64 = 0
         while index < args.len() {
             if args[index] == "--db"
@@ -107,6 +110,9 @@ pub fn main() -> u8 fails {
                 index += 1
             } else if args[index] == "--present" {
                 present = true
+            } else if args[index]
+                == "--show-qr-payload" {
+                show_qr_payload = true
             }
             index += 1
         }
@@ -215,7 +221,7 @@ pub fn main() -> u8 fails {
                 session.send_plain(
                     wa_binary_pack_node(hello)?, 0)?
                 std.sys.Stdio.write_out(
-                    "pair code: ${code}\n")?
+                    "pair code: ${code} (type it on the phone; do not share it)\n")?
             }
             let window = dedup_window_new(64)
             let paired = false
@@ -228,14 +234,31 @@ pub fn main() -> u8 fails {
                         1, 30000)?
                 device = next_device
                 window = next_window
-                for qr in report.qr_codes {
+                host.pair_code =
+                    report.pair_code_state.clone()
+                if show_qr_payload {
+                    for qr in report.qr_codes {
+                        std.sys.Stdio.write_out(
+                            "scan this QR payload (do not share it): ${qr}\n")?
+                    }
+                } else if !report.qr_codes.is_empty() {
                     std.sys.Stdio.write_out(
-                        "scan this QR payload: ${qr}\n")?
+                        "QR pairing refs received: ${report.qr_codes.len()} (payload hidden; use --phone, or --show-qr-payload at the phone)\n")?
                 }
                 std.sys.Stdio.write_out(
                     "${report.summary()}\n")?
                 paired = report.paired
                 rounds += 1
+                if report.closed && !paired {
+                    std.sys.Stdio.write_out(
+                        "connection closed before pairing completed; stopping instead of pumping a dead session. Re-run to retry with a fresh code.\n")?
+                    return 1
+                }
+                if report.timed_out && !paired {
+                    std.sys.Stdio.write_out(
+                        "timed out waiting for pairing; stopping. Re-run to retry with a fresh code.\n")?
+                    return 1
+                }
             }
             if paired {
                 std.sys.Stdio.write_out(
