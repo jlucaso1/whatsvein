@@ -1,0 +1,468 @@
+namespace parcel10_core
+
+// Pair IQ companion side: QR data, pair-device refs and
+// their rotation budget, ack and error nodes, pair-success
+// extraction and crypto, the pair-device-sign response,
+// and applying pair-success to the device record. Signing
+// randomness is explicit; the host pump owns the socket
+// and persistence. No real account is paired here.
+
+pub const WA_SERVER_JID: str = "s.whatsapp.net"
+pub const PAIR_QR_FIRST_REF_TTL_SECS: u64 = 60
+pub const PAIR_QR_REF_TTL_SECS: u64 = 20
+
+pub enum PairError {
+    TooFewQrFields(u64),
+    EmptyQrField,
+    NoiseBase64,
+    IdentityBase64,
+    NoiseLength,
+    IdentityLength,
+    MissingRequestId,
+    MissingDeviceIdentity,
+    Crypto(u64, str),
+}
+
+pub fn PairError.code(error: PairError) -> str {
+    match error {
+        PairError.TooFewQrFields(count) =>
+            "TooFewQrFields:${count}",
+        PairError.EmptyQrField => "EmptyQrField",
+        PairError.NoiseBase64 => "NoiseBase64",
+        PairError.IdentityBase64 => "IdentityBase64",
+        PairError.NoiseLength => "NoiseLength",
+        PairError.IdentityLength => "IdentityLength",
+        PairError.MissingRequestId => "MissingRequestId",
+        PairError.MissingDeviceIdentity =>
+            "MissingDeviceIdentity",
+        PairError.Crypto(code, text) =>
+            "Crypto:${code}:${text}",
+    }
+}
+
+priv fn pair_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+// `<ref>,<noise>,<identity>,<adv>,<client_type>`; the
+// client type is the companion platform wire byte.
+pub fn pair_qr_data(
+    noise_public: [u8; 32], identity_public: [u8; 32],
+    adv_secret_key: [u8; 32], pairing_ref: str,
+    client_type: str) -> str {
+    let noise = base64_standard_encode(noise_public.to_vec())
+    let identity =
+        base64_standard_encode(identity_public.to_vec())
+    let adv = base64_standard_encode(adv_secret_key.to_vec())
+    "${pairing_ref},${noise},${identity},${adv},${client_type}"
+}
+
+pub struct PairQrParsed {
+    pub pairing_ref: str,
+    pub noise_public: [u8; 32],
+    pub identity_public: [u8; 32],
+}
+
+// Permissive parse: legacy four fields, current five, the
+// native-camera deep-link prefix, and trailing fields.
+pub fn pair_qr_parse(qr_code: str) -> PairQrParsed
+    fails { PairError } {
+    let prefix = "https://wa.me/settings/linked_devices#"
+    let body = if qr_code.starts_with(prefix.clone()) {
+        qr_code[prefix.len()..qr_code.len()].clone()
+    } else {
+        qr_code.clone()
+    }
+    let parts = body.split(",")
+    if parts.len() < 4 {
+        fail PairError.TooFewQrFields(parts.len())
+    }
+    for i in 0..parts.len() {
+        if parts[i].is_empty() {
+            fail PairError.EmptyQrField
+        }
+    }
+    let noise_bytes = match base64_decode_any(
+        parts[1].clone()) {
+        Option.Some(found) => found.clone(),
+        Option.None => fail PairError.NoiseBase64,
+    }
+    let identity_bytes = match base64_decode_any(
+        parts[2].clone()) {
+        Option.Some(found) => found.clone(),
+        Option.None => fail PairError.IdentityBase64,
+    }
+    if noise_bytes.len() != 32 {
+        fail PairError.NoiseLength
+    }
+    if identity_bytes.len() != 32 {
+        fail PairError.IdentityLength
+    }
+    PairQrParsed {
+        pairing_ref: parts[0].clone(),
+        noise_public: curve_slice32(noise_bytes, 0),
+        identity_public: curve_slice32(identity_bytes, 0),
+    }
+}
+
+// Refs carried by a pair-device child, UTF-8 only.
+pub fn pair_device_refs(child: StanzaNode) -> Vec<str> {
+    let refs: Vec<str> = []
+    for grandchild in stanza_children(child) {
+        if grandchild.tag != "ref" {
+            continue
+        }
+        match grandchild.content {
+            StanzaContent.Bytes(bytes) => {
+                let text: Option<str> = try {
+                    Option.Some(
+                        std.text.from_utf8_slice(bytes)?)
+                } catch {
+                    _ => Option.None
+                }
+                match text {
+                    Option.Some(found) =>
+                        refs.push(found.clone()),
+                    Option.None => {},
+                }
+            },
+            _ => {},
+        }
+    }
+    refs
+}
+
+// Rotation budget: the first ref lives 60 s, later refs
+// 20 s each.
+pub fn pair_qr_ref_ttl_secs(index: u64) -> u64 {
+    if index == 0 {
+        PAIR_QR_FIRST_REF_TTL_SECS
+    } else {
+        PAIR_QR_REF_TTL_SECS
+    }
+}
+
+pub enum PairQrExhausted {
+    KeepSocketPairCodeOutstanding,
+    DisconnectForFreshRefs,
+}
+
+pub fn PairQrExhausted.code(outcome: PairQrExhausted)
+    -> str {
+    match outcome {
+        PairQrExhausted.KeepSocketPairCodeOutstanding =>
+            "KeepSocketPairCodeOutstanding",
+        PairQrExhausted.DisconnectForFreshRefs =>
+            "DisconnectForFreshRefs",
+    }
+}
+
+// Exhaustion leaves the socket open while a pair-code
+// flow is outstanding; QR-only callers disconnect for
+// fresh refs.
+pub fn pair_qr_exhausted(pair_code_outstanding: bool)
+    -> PairQrExhausted {
+    if pair_code_outstanding {
+        PairQrExhausted.KeepSocketPairCodeOutstanding
+    } else {
+        PairQrExhausted.DisconnectForFreshRefs
+    }
+}
+
+pub fn pair_ack_node(request: StanzaNode)
+    -> Option<StanzaNode> {
+    match stanza_attr(request.clone(), "from") {
+        Option.Some(to) => match stanza_attr(
+            request.clone(), "id") {
+            Option.Some(id) => Option.Some(stanza_node(
+                "iq", [
+                    pair_attr("to", to),
+                    pair_attr("id", id),
+                    pair_attr("type", "result"),
+                ], [])),
+            Option.None => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+pub fn pair_error_node(
+    request_id: str, code: u64, text: str) -> StanzaNode {
+    stanza_node("iq", [
+        pair_attr("to", WA_SERVER_JID),
+        pair_attr("type", "error"),
+        pair_attr("id", request_id),
+    ], [stanza_node("error", [
+        pair_attr("code", "${code}"),
+        pair_attr("text", text),
+    ], [])])
+}
+
+priv fn pair_child(
+    node: StanzaNode, tag: str) -> Option<StanzaNode> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn pair_child_bytes(
+    node: StanzaNode, tag: str) -> Option<Vec<u8>> {
+    match pair_child(node, tag) {
+        Option.Some(child) => match child.content {
+            StanzaContent.Bytes(bytes) =>
+                Option.Some(bytes.clone()),
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+// The device-identity bytes, ignoring extra children a
+// QR-less flow adds beside them.
+pub fn pair_success_device_identity(
+    success: StanzaNode) -> Option<Vec<u8>> {
+    pair_child_bytes(success, "device-identity")
+}
+
+// ClientPairingProps field 1 carries the migrated flag;
+// a malformed payload reads absent, never a failure.
+pub fn pair_success_lid_migrated(
+    success: StanzaNode) -> bool {
+    match pair_child_bytes(success, "client-props") {
+        Option.Some(bytes) => {
+            let fields: Option<Vec<ProtoField>> = try {
+                Option.Some(proto_read_fields(bytes)?)
+            } catch {
+                _ => Option.None
+            }
+            match fields {
+                Option.Some(found) => {
+                    let value: Option<u64> = try {
+                        proto_get_varint(found, 1)?
+                    } catch {
+                        _ => Option.None
+                    }
+                    match value {
+                        Option.Some(flag) => flag != 0,
+                        Option.None => false,
+                    }
+                },
+                Option.None => false,
+            }
+        },
+        Option.None => false,
+    }
+}
+
+// Some(true) when the primary reports migrated,
+// Some(false) only for a different account, none keeps
+// the stored value on a same-account relink.
+pub fn pair_lid_migrated_update(
+    props_migrated: bool, account_changed: bool)
+    -> Option<bool> {
+    if props_migrated {
+        Option.Some(true)
+    } else if account_changed {
+        Option.Some(false)
+    } else {
+        Option.None
+    }
+}
+
+pub struct PairSuccessParsed {
+    pub request_id: str,
+    pub jid: Option<Jid>,
+    pub lid: Option<Jid>,
+    pub business_name: str,
+    pub platform: str,
+    pub device_identity: Vec<u8>,
+    pub lid_migrated: bool,
+}
+
+pub fn pair_success_parse(
+    request: StanzaNode, success: StanzaNode)
+    -> PairSuccessParsed fails { PairError } {
+    let request_id = match stanza_attr(
+        request.clone(), "id") {
+        Option.Some(found) => found.clone(),
+        Option.None => fail PairError.MissingRequestId,
+    }
+    let identity = match pair_success_device_identity(
+        success.clone()) {
+        Option.Some(found) => found.clone(),
+        Option.None =>
+            fail PairError.MissingDeviceIdentity,
+    }
+    let jid: Option<Jid> = Option.None
+    let lid: Option<Jid> = Option.None
+    match pair_child(success.clone(), "device") {
+        Option.Some(device) => {
+            jid = stanza_jid_attr(device.clone(), "jid")
+            lid = stanza_jid_attr(device.clone(), "lid")
+        },
+        Option.None => {},
+    }
+    let business_name = match pair_child(
+        success.clone(), "biz") {
+        Option.Some(biz) => stanza_attr(biz, "name")
+            ?? "",
+        Option.None => "",
+    }
+    let platform = match pair_child(
+        success.clone(), "platform") {
+        Option.Some(found) => stanza_attr(found, "name")
+            ?? "",
+        Option.None => "",
+    }
+    PairSuccessParsed {
+        request_id,
+        jid,
+        lid,
+        business_name: business_name.clone(),
+        platform: platform.clone(),
+        device_identity: identity,
+        lid_migrated: pair_success_lid_migrated(success),
+    }
+}
+
+pub struct PairCryptoOutcome {
+    pub self_signed_identity: Vec<u8>,
+    pub key_index: u32,
+}
+
+priv fn pair_crypto_fail(code: u64, text: str)
+    -> PairError {
+    PairError.Crypto(code, text.clone())
+}
+
+// Verify the ADV HMAC and account signature, then sign
+// as a regular companion. Randomness is explicit.
+pub fn pair_crypto(
+    identity_key: DeviceKeyPair, adv_secret_key: [u8; 32],
+    device_identity_bytes: Vec<u8>, randomness: [u8; 64])
+    -> PairCryptoOutcome fails { PairError } {
+    let container = try {
+        adv_signed_device_identity_hmac_decode(
+            device_identity_bytes)?
+    } catch {
+        _ => fail pair_crypto_fail(500, "internal-error")
+    }
+    let hosted = container.account_type
+        == Option.Some(AdvEncryptionType.Hosted)
+    let details = match container.details {
+        Option.Some(found) => found.clone(),
+        Option.None =>
+            fail pair_crypto_fail(500, "internal-error"),
+    }
+    let expected_hmac = match container.hmac {
+        Option.Some(found) => found.clone(),
+        Option.None =>
+            fail pair_crypto_fail(500, "internal-error"),
+    }
+    let mac_parts: Vec<Vec<u8>> = []
+    if hosted {
+        mac_parts.push([6, 5])
+    }
+    mac_parts.push(details.clone())
+    let mac = hmac_sha256_parts(
+        adv_secret_key, mac_parts)
+    if !curve_ct_eq(mac, expected_hmac) {
+        fail pair_crypto_fail(401, "hmac-mismatch")
+    }
+    let signed = try {
+        adv_signed_device_identity_decode(details)?
+    } catch {
+        _ => fail pair_crypto_fail(500, "internal-error")
+    }
+    let inner = match signed.details {
+        Option.Some(found) => found.clone(),
+        Option.None =>
+            fail pair_crypto_fail(500, "internal-error"),
+    }
+    let identity_details = try {
+        adv_device_identity_decode(inner.clone())?
+    } catch {
+        _ => fail pair_crypto_fail(500, "internal-error")
+    }
+    let account_key = signed.account_signature_key ?? []
+    if account_key.len() != 32 {
+        fail pair_crypto_fail(401, "invalid-key")
+    }
+    let account_signature =
+        signed.account_signature ?? []
+    let message = adv_account_signature_message(
+        inner.clone(), identity_key.public_key,
+        identity_details.device_type)
+    if !xeddsa_verify(
+        curve_slice32(account_key.clone(), 0),
+        message.clone(), account_signature) {
+        fail pair_crypto_fail(401, "signature-mismatch")
+    }
+    let key_index = match identity_details.key_index {
+        Option.Some(found) => found,
+        Option.None =>
+            fail pair_crypto_fail(500, "internal-error"),
+    }
+    // A regular companion signature, hosted or not.
+    let to_sign = adv_device_signature_message(
+        inner, identity_key.public_key,
+        identity_details.device_type,
+        curve_slice32(account_key, 0), false)
+    let device_signature = xeddsa_sign(
+        identity_key.private_key, to_sign, randomness)
+    signed.device_signature =
+        Option.Some(device_signature.to_vec())
+    PairCryptoOutcome {
+        self_signed_identity:
+            adv_signed_device_identity_encode(signed),
+        key_index,
+    }
+}
+
+pub fn pair_success_response_node(
+    request_id: str, self_signed_identity: Vec<u8>,
+    key_index: u32) -> StanzaNode {
+    stanza_node("iq", [
+        pair_attr("to", WA_SERVER_JID),
+        pair_attr("id", request_id),
+        pair_attr("type", "result"),
+    ], [stanza_node("pair-device-sign", [], [
+        stanza_bytes_node("device-identity", [
+            pair_attr("key-index", "${key_index}"),
+        ], self_signed_identity),
+    ])])
+}
+
+// Publish pair-success into the device record as one
+// mutation; persistence is the caller's next step,
+// before the sign response goes out.
+pub fn pair_apply_success(
+    device: Device, parsed: PairSuccessParsed,
+    outcome: PairCryptoOutcome) -> Device {
+    let out = device.clone()
+    let account_changed = match device.pn {
+        Option.Some(previous) => match parsed.jid {
+            Option.Some(jid) => previous.user != jid.user,
+            Option.None => true,
+        },
+        Option.None => true,
+    }
+    match pair_lid_migrated_update(
+        parsed.lid_migrated, account_changed) {
+        Option.Some(migrated) =>
+            out.lid_migrated = migrated,
+        Option.None => {},
+    }
+    out.pn = parsed.jid.clone()
+    out.account =
+        Option.Some(outcome.self_signed_identity.clone())
+    out.lid = parsed.lid.clone()
+    out.server_has_prekeys = false
+    if !parsed.business_name.is_empty() {
+        out.push_name = parsed.business_name.clone()
+    }
+    out
+}

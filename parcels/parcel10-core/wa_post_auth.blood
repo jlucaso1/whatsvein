@@ -1,0 +1,195 @@
+namespace parcel10_core
+
+// Post-authentication orchestration: the typed plan a
+// success stanza admits, in oracle order, plus the nodes
+// the plan sends and the device mutation it persists.
+// Execution of background queries and the initial
+// app-state sync stays with their engines; the plan
+// names them so nothing is silently skipped.
+
+pub enum PostAuthStep {
+    PersistLid,
+    IncrementLoginCounter,
+    SendUnifiedSession,
+    UploadPreKeys,
+    SendActiveIq,
+    WaitOfflineDelivery,
+    SendPresenceAvailable,
+    BackgroundQueries,
+    InitialAppStateSync,
+    DispatchConnected,
+}
+
+pub fn PostAuthStep.code(step: PostAuthStep) -> str {
+    match step {
+        PostAuthStep.PersistLid => "PersistLid",
+        PostAuthStep.IncrementLoginCounter =>
+            "IncrementLoginCounter",
+        PostAuthStep.SendUnifiedSession =>
+            "SendUnifiedSession",
+        PostAuthStep.UploadPreKeys => "UploadPreKeys",
+        PostAuthStep.SendActiveIq => "SendActiveIq",
+        PostAuthStep.WaitOfflineDelivery =>
+            "WaitOfflineDelivery",
+        PostAuthStep.SendPresenceAvailable =>
+            "SendPresenceAvailable",
+        PostAuthStep.BackgroundQueries =>
+            "BackgroundQueries",
+        PostAuthStep.InitialAppStateSync =>
+            "InitialAppStateSync",
+        PostAuthStep.DispatchConnected =>
+            "DispatchConnected",
+    }
+}
+
+pub struct PostAuthPlan {
+    pub steps: Vec<PostAuthStep>,
+    pub lid: Option<Jid>,
+    pub lid_warning: bool,
+    pub server_time_offset_ms: Option<i64>,
+    pub needs_initial_sync: bool,
+    pub already_paired: bool,
+}
+
+pub fn PostAuthPlan.summary(plan: PostAuthPlan) -> str {
+    let codes = ""
+    for i in 0..plan.steps.len() {
+        if i > 0 {
+            codes.push(",")
+        }
+        codes.push(plan.steps[i].code())
+    }
+    "steps=${codes};initial_sync=${plan.needs_initial_sync};paired=${plan.already_paired};lid_warning=${plan.lid_warning}"
+}
+
+// Build the plan from an admitted success. The login
+// counter bumps only for already-paired logins, never
+// during the pairing handshake. Initial sync runs when
+// pairing armed it or the push name is still empty;
+// presence waits for the sync on that path, and goes
+// out before Connected on the reconnect path.
+pub fn post_auth_plan(
+    handled: SuccessHandled, device: Device,
+    pairing_armed_sync: bool) -> Option<PostAuthPlan> {
+    match handled.action {
+        SuccessAction.Admitted => {},
+        _ => return Option.None,
+    }
+    let already_paired = device.pn.is_some()
+    let needs_pushname = device.push_name.is_empty()
+    let needs_initial_sync =
+        pairing_armed_sync || needs_pushname
+    let steps: Vec<PostAuthStep> = []
+    match handled.lid {
+        Option.Some(_) => steps.push(
+            PostAuthStep.PersistLid),
+        Option.None => {},
+    }
+    if already_paired {
+        steps.push(PostAuthStep.IncrementLoginCounter)
+    }
+    steps.push(PostAuthStep.SendUnifiedSession)
+    steps.push(PostAuthStep.UploadPreKeys)
+    steps.push(PostAuthStep.SendActiveIq)
+    steps.push(PostAuthStep.WaitOfflineDelivery)
+    steps.push(PostAuthStep.BackgroundQueries)
+    if needs_initial_sync {
+        steps.push(PostAuthStep.InitialAppStateSync)
+    } else {
+        if !needs_pushname {
+            steps.push(PostAuthStep.SendPresenceAvailable)
+        }
+        steps.push(PostAuthStep.DispatchConnected)
+    }
+    Option.Some(PostAuthPlan {
+        steps,
+        lid: handled.lid.clone(),
+        lid_warning: handled.lid_warning,
+        server_time_offset_ms:
+            handled.server_time_offset_ms,
+        needs_initial_sync,
+        already_paired,
+    })
+}
+
+// Persist lid and the login counter into the device
+// record; the caller saves the row.
+pub fn post_auth_apply(
+    device: Device, plan: PostAuthPlan) -> Device {
+    let out = device.clone()
+    match plan.lid {
+        Option.Some(lid) => out.lid = Option.Some(
+            lid.clone()),
+        Option.None => {},
+    }
+    if plan.already_paired {
+        out.login_counter += 1
+    }
+    out
+}
+
+priv fn post_auth_attr(
+    key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+// Passive/active IQ: set xmlns passive to the server
+// with the mode child. Active releases offline delivery.
+pub fn post_auth_passive_iq(
+    passive: bool, request_id: str) -> StanzaNode {
+    let tag = if passive { "passive" } else { "active" }
+    stanza_node("iq", [
+        post_auth_attr("id", request_id),
+        post_auth_attr("xmlns", "passive"),
+        post_auth_attr("type", "set"),
+        post_auth_attr("to", WA_SERVER_JID),
+    ], [stanza_node(tag, [], [])])
+}
+
+// Presence carries the push name; an empty name refuses.
+pub fn post_auth_presence_node(
+    available: bool, push_name: str)
+    -> Option<StanzaNode> {
+    if push_name.is_empty() {
+        return Option.None
+    }
+    let kind = if available {
+        "available"
+    } else {
+        "unavailable"
+    }
+    Option.Some(stanza_node("presence", [
+        post_auth_attr("type", kind),
+        post_auth_attr("name", push_name),
+    ], []))
+}
+
+// Unified session id: (now + offset + 3 days) mod week.
+pub fn post_auth_unified_session_id(
+    server_time_offset_ms: i64, now_ms: i64) -> str {
+    let day_ms: i64 = 86400000
+    let week_ms = 7 * day_ms
+    let shifted = now_ms + server_time_offset_ms
+        + 3 * day_ms
+    let id = shifted % week_ms
+    let normalized = if id < 0 { id + week_ms } else { id }
+    "${normalized}"
+}
+
+pub fn post_auth_unified_session_node(
+    server_time_offset_ms: i64, now_ms: i64)
+    -> StanzaNode {
+    stanza_node("ib", [], [
+        stanza_node("unified_session", [
+            post_auth_attr("id",
+                post_auth_unified_session_id(
+                    server_time_offset_ms, now_ms)),
+        ], []),
+    ])
+}
+
+// Background init queries, in oracle join order.
+pub fn post_auth_background_queries() -> Vec<str> {
+    ["props", "blocklist", "privacy", "digest",
+     "own_device_list", "tc_token_prune"]
+}

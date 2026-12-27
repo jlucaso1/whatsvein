@@ -1,0 +1,545 @@
+namespace parcel10_core
+
+// Host pump for pairing and post-auth: decrypted Noise
+// frames route iq pair-device and pair-success, success,
+// and message stanzas in one bounded pump. Pair-success
+// persists the device row in SQLite before the sign
+// response goes out; success persists lid and the login
+// counter, then sends unified session, active and
+// presence per the post-auth plan. Identity and session
+// chain records round-trip through the SQLite backend
+// tables, scoped to the device. The SignalCipher service
+// stays the caller's.
+
+pub struct WaPairHostConfig {
+    pub sqlite: SqliteConfig,
+    pub dm: DmPipelineConfig,
+    pub reply_id_prefix: str,
+    pub client_type: str,
+    pub generation: u64,
+    pub pairing_armed_sync: bool,
+    pub now_secs: i64,
+    pub now_ms: i64,
+    pub sign_randomness: [u8; 64],
+    pub pair_code: PairCodeState,
+    pub pair_code_phone: str,
+    pub pair_code_ephemeral: Option<CurveKeyPair>,
+    pub pair_code_random_material: [u8; 32],
+    pub pair_code_salt: [u8; 32],
+    pub pair_code_nonce: [u8; 12],
+}
+
+pub struct WaPairHostReport {
+    pub frames: u64,
+    pub qr_codes: Vec<str>,
+    pub paired: bool,
+    pub pair_code_flow: str,
+    pub pair_errors: u64,
+    pub expect_disconnect: bool,
+    pub post_auth: str,
+    pub connected: bool,
+    pub messages: u64,
+    pub outcomes: Vec<str>,
+    pub other: u64,
+    pub decode_failures: u64,
+    pub sent: u64,
+    pub closed: bool,
+    pub timed_out: bool,
+}
+
+pub fn WaPairHostReport.summary(
+    report: WaPairHostReport) -> str {
+    "frames=${report.frames};qr=${report.qr_codes.len()};paired=${report.paired};pair_errors=${report.pair_errors};expect_disconnect=${report.expect_disconnect};connected=${report.connected};messages=${report.messages};other=${report.other};decode_failures=${report.decode_failures};sent=${report.sent};closed=${report.closed};timed_out=${report.timed_out}"
+}
+
+priv fn wa_pair_host_now_ms() -> u64
+    needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn wa_pair_host_send(
+    mut session: WaSession, node: StanzaNode,
+    deadline_ms: u64) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} fails { WaNoiseError } {
+    let packed = try {
+        wa_binary_pack_node(node)?
+    } catch {
+        error => fail WaNoiseError.Transport(
+            "binary encode: ${WaBinaryError.code(error)}")
+    }
+    session.send_plain(packed, deadline_ms)?
+}
+
+priv fn wa_pair_host_child(
+    node: StanzaNode, tag: str) -> Option<StanzaNode> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+// Drive the session until max_frames frames were read
+// (0 is unbounded), the peer closes, or the budget
+// expires. Returns the device record as persisted and
+// the dedup window for a reconnect.
+pub fn wa_pair_host_pump(
+    mut session: WaSession, device: Device,
+    window: DedupWindow, config: WaPairHostConfig,
+    max_frames: u64, budget_ms: u64,
+) -> (Device, DedupWindow, WaPairHostReport) needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random, std.sys.Fs,
+} fails { WaNoiseError, StoreError } {
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        wa_pair_host_now_ms() + budget_ms
+    }
+    let report = WaPairHostReport {
+        frames: 0,
+        qr_codes: [],
+        paired: false,
+        pair_code_flow: "Idle",
+        pair_errors: 0,
+        expect_disconnect: false,
+        post_auth: "",
+        connected: false,
+        messages: 0,
+        outcomes: [],
+        other: 0,
+        decode_failures: 0,
+        sent: 0,
+        closed: false,
+        timed_out: false,
+    }
+    let current_device = device.clone()
+    let current_window = window.clone()
+    let pair_code_state = config.pair_code.clone()
+    report.pair_code_flow = pair_code_state.flow.code()
+    while max_frames == 0 || report.frames < max_frames {
+        let frame: Option<Vec<u8>> = try {
+            Option.Some(session.recv_plain(deadline_ms)?)
+        } catch {
+            error => match error {
+                WaNoiseError.Timeout => Option.None,
+                WaNoiseError.Disconnected => {
+                    report.closed = true
+                    return (current_device,
+                        current_window, report)
+                },
+                _ => fail error,
+            }
+        }
+        let plain = match frame {
+            Option.Some(found) => found,
+            Option.None => {
+                report.timed_out = true
+                return (current_device,
+                    current_window, report)
+            },
+        }
+        report.frames += 1
+        let decoded: Option<StanzaNode> = try {
+            Option.Some(wa_binary_unpack_node(plain)?)
+        } catch {
+            _ => Option.None
+        }
+        let stanza = match decoded {
+            Option.Some(found) => found,
+            Option.None => {
+                report.decode_failures += 1
+                continue
+            },
+        }
+        if stanza.tag == "iq" {
+            let from = stanza_attr(
+                stanza.clone(), "from") ?? ""
+            let pair_device = wa_pair_host_child(
+                stanza.clone(), "pair-device")
+            let pair_success = wa_pair_host_child(
+                stanza.clone(), "pair-success")
+            let link_code_reg = wa_pair_host_child(
+                stanza.clone(), "link_code_companion_reg")
+            if link_code_reg.is_some()
+                && pair_device.is_none()
+                && pair_success.is_none() {
+                match pair_code_hello_response_ref(
+                    stanza.clone()) {
+                    Option.Some(pairing_ref) => {
+                        pair_code_state =
+                            pair_code_state_waiting(
+                                pair_code_state.clone(),
+                                pairing_ref)
+                        report.pair_code_flow =
+                            pair_code_state.flow.code()
+                    },
+                    Option.None => report.other += 1,
+                }
+                continue
+            }
+            if from != WA_SERVER_JID
+                || (pair_device.is_none()
+                    && pair_success.is_none()) {
+                report.other += 1
+                continue
+            }
+            match pair_device {
+                Option.Some(child) => {
+                    match pair_ack_node(stanza.clone()) {
+                        Option.Some(ack) => {
+                            wa_pair_host_send(
+                                mut session, ack,
+                                deadline_ms)?
+                            report.sent += 1
+                        },
+                        Option.None => {},
+                    }
+                    for pairing_ref in pair_device_refs(
+                        child) {
+                        report.qr_codes.push(
+                            pair_qr_data(
+                                current_device
+                                    .noise_key
+                                    .public_key,
+                                current_device
+                                    .identity_key
+                                    .public_key,
+                                current_device
+                                    .adv_secret_key,
+                                pairing_ref,
+                                config.client_type
+                                    .clone()))
+                    }
+                    continue
+                },
+                Option.None => {},
+            }
+            let success_child = match pair_success {
+                Option.Some(found) => found.clone(),
+                Option.None => continue,
+            }
+            let parsed: Option<PairSuccessParsed> = try {
+                Option.Some(pair_success_parse(
+                    stanza.clone(),
+                    success_child.clone())?)
+            } catch {
+                error => {
+                    report.pair_errors += 1
+                    let request_id = stanza_attr(
+                        stanza.clone(), "id") ?? ""
+                    if !request_id.is_empty() {
+                        wa_pair_host_send(
+                            mut session,
+                            pair_error_node(
+                                request_id, 500,
+                                "internal-error"),
+                            deadline_ms)?
+                        report.sent += 1
+                    }
+                    let _ = PairError.code(error)
+                    Option.None
+                }
+            }
+            let found_parsed = match parsed {
+                Option.Some(found) => found.clone(),
+                Option.None => continue,
+            }
+            let outcome: Option<PairCryptoOutcome> = try {
+                Option.Some(pair_crypto(
+                    current_device.identity_key.clone(),
+                    current_device.adv_secret_key,
+                    found_parsed.device_identity
+                        .clone(),
+                    config.sign_randomness)?)
+            } catch {
+                error => {
+                    report.pair_errors += 1
+                    match error {
+                        PairError.Crypto(code, text) => {
+                            wa_pair_host_send(
+                                mut session,
+                                pair_error_node(
+                                    found_parsed
+                                        .request_id
+                                        .clone(),
+                                    code, text.clone()),
+                                deadline_ms)?
+                            report.sent += 1
+                        },
+                        _ => {},
+                    }
+                    Option.None
+                }
+            }
+            let found_outcome = match outcome {
+                Option.Some(found) => found.clone(),
+                Option.None => continue,
+            }
+            current_device = pair_apply_success(
+                current_device.clone(),
+                found_parsed.clone(),
+                found_outcome.clone())
+            // Persist before the sign response: a crash
+            // after sending must not lose the pairing.
+            sqlite_save_device(
+                config.sqlite.clone(),
+                current_device.clone())?
+            wa_pair_host_send(
+                mut session,
+                pair_success_response_node(
+                    found_parsed.request_id.clone(),
+                    found_outcome
+                        .self_signed_identity.clone(),
+                    found_outcome.key_index),
+                deadline_ms)?
+            report.sent += 1
+            pair_code_state = pair_code_state_complete(
+                pair_code_state.clone())
+            report.pair_code_flow =
+                pair_code_state.flow.code()
+            report.paired = true
+            report.expect_disconnect = true
+            continue
+        }
+        if stanza.tag == "success" {
+            let handled = handle_success_stanza(
+                stanza.clone(), false,
+                Option.Some(config.generation),
+                config.now_secs)
+            let plan = match post_auth_plan(
+                handled, current_device.clone(),
+                config.pairing_armed_sync) {
+                Option.Some(found) => found.clone(),
+                Option.None => {
+                    report.other += 1
+                    continue
+                },
+            }
+            report.post_auth = plan.summary()
+            current_device = post_auth_apply(
+                current_device.clone(), plan.clone())
+            sqlite_save_device(
+                config.sqlite.clone(),
+                current_device.clone())?
+            let offset = plan.server_time_offset_ms ?? 0
+            wa_pair_host_send(
+                mut session,
+                post_auth_unified_session_node(
+                    offset, config.now_ms),
+                deadline_ms)?
+            report.sent += 1
+            wa_pair_host_send(
+                mut session,
+                post_auth_passive_iq(false,
+                    "${config.reply_id_prefix}-active"),
+                deadline_ms)?
+            report.sent += 1
+            for step in plan.steps {
+                match step {
+                    PostAuthStep.SendPresenceAvailable =>
+                        {
+                            match post_auth_presence_node(
+                                true,
+                                current_device
+                                    .push_name.clone()) {
+                                Option.Some(node) => {
+                                    wa_pair_host_send(
+                                        mut session, node,
+                                        deadline_ms)?
+                                    report.sent += 1
+                                },
+                                Option.None => {},
+                            }
+                        },
+                    PostAuthStep.DispatchConnected =>
+                        report.connected = true,
+                    _ => {},
+                }
+            }
+            continue
+        }
+        if stanza.tag == "notification" {
+            let reg = wa_pair_host_child(
+                stanza.clone(), "link_code_companion_reg")
+            let hello: Option<PairCodePrimaryHello> = match reg {
+                Option.Some(found) =>
+                    pair_code_primary_hello_parse(found),
+                Option.None => Option.None,
+            }
+            let found_hello = match hello {
+                Option.Some(found) => found.clone(),
+                Option.None => {
+                    report.other += 1
+                    continue
+                },
+            }
+            let (next_state, admission) =
+                pair_code_hello_admit(
+                    pair_code_state.clone(),
+                    found_hello.pairing_ref.clone(),
+                    config.now_secs.to_u64())
+            pair_code_state = next_state
+            report.pair_code_flow =
+                pair_code_state.flow.code()
+            match admission {
+                PairCodeHelloAdmission.Admitted => {},
+                _ => continue,
+            }
+            let ephemeral = match config
+                .pair_code_ephemeral {
+                Option.Some(found) => found,
+                Option.None => continue,
+            }
+            let primary_ephemeral: Option<[u8; 32]> = try {
+                Option.Some(pair_code_unwrap_ephemeral_pub(
+                    found_hello
+                        .wrapped_primary_ephemeral
+                        .clone(),
+                    pair_code_state.code.clone())?)
+            } catch {
+                _ => Option.None
+            }
+            let primary_public = match primary_ephemeral {
+                Option.Some(found) => found,
+                Option.None => {
+                    report.pair_errors += 1
+                    continue
+                },
+            }
+            let bundle: Option<PairCodeBundle> = try {
+                Option.Some(pair_code_prepare_bundle(
+                    ephemeral, primary_public,
+                    found_hello
+                        .primary_identity_public,
+                    current_device.identity_key.clone(),
+                    config.pair_code_random_material,
+                    config.pair_code_salt,
+                    config.pair_code_nonce)?)
+            } catch {
+                _ => Option.None
+            }
+            let found_bundle = match bundle {
+                Option.Some(found) => found.clone(),
+                Option.None => {
+                    report.pair_errors += 1
+                    continue
+                },
+            }
+            current_device.adv_secret_key =
+                found_bundle.adv_secret_key
+            sqlite_save_device(
+                config.sqlite.clone(),
+                current_device.clone())?
+            wa_pair_host_send(
+                mut session,
+                pair_code_companion_finish_iq(
+                    config.pair_code_phone.clone(),
+                    found_bundle.wrapped_bundle.clone(),
+                    current_device.identity_key
+                        .public_key,
+                    found_hello.pairing_ref.clone(),
+                    "${config.reply_id_prefix}-finish"),
+                deadline_ms)?
+            report.sent += 1
+            continue
+        }
+        if stanza.tag == "message" {
+            report.messages += 1
+            let reply_id =
+                "${config.reply_id_prefix}${report.messages}"
+            let outbound = dm_outbound_memory(0)
+            let outcome = provide {
+                DmOutbound.Memory(outbound.share())
+            } {
+                let (next_window, found) = dm_ping_pong(
+                    current_window.clone(),
+                    config.dm.clone(),
+                    stanza.clone(), reply_id)
+                current_window = next_window
+                found
+            }
+            let nodes = dm_outbound_nodes(outbound)
+            std.sync.Shared.release_mutex(move outbound)
+            report.outcomes.push(outcome.kind.code())
+            for outbound_node in nodes {
+                wa_pair_host_send(
+                    mut session, outbound_node,
+                    deadline_ms)?
+                report.sent += 1
+            }
+            continue
+        }
+        report.other += 1
+    }
+    (current_device, current_window, report)
+}
+
+// --- Identity/session chain persistence ---
+
+// Chain records are opaque bytes from the Signal engine;
+// the store keys them by address, scoped to the device.
+pub fn wa_chain_save(
+    config: SqliteConfig, table: str, address: str,
+    record: Vec<u8>) needs { std.sys.Fs }
+    fails { StoreError } {
+    provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.put_batch(table, [(address.clone(), record.clone())])?
+    }
+}
+
+pub fn wa_chain_load(
+    config: SqliteConfig, table: str, address: str)
+    -> Option<Vec<u8>> needs { std.sys.Fs }
+    fails { StoreError } {
+    let rows = provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.get_batch(table, [address.clone()])?
+    }
+    if rows.is_empty() {
+        return Option.None
+    }
+    Option.Some(rows[0].1.clone())
+}
+
+pub fn wa_chain_delete(
+    config: SqliteConfig, table: str, address: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.delete_batch(table, [address.clone()])?
+    }
+}
+
+pub fn wa_chain_save_identity(
+    config: SqliteConfig, address: str, key: Vec<u8>)
+    needs { std.sys.Fs } fails { StoreError } {
+    wa_chain_save(config, "identities", address, key)?
+}
+
+pub fn wa_chain_load_identity(
+    config: SqliteConfig, address: str)
+    -> Option<Vec<u8>> needs { std.sys.Fs }
+    fails { StoreError } {
+    wa_chain_load(config, "identities", address)?
+}
+
+pub fn wa_chain_save_session(
+    config: SqliteConfig, address: str, record: Vec<u8>)
+    needs { std.sys.Fs } fails { StoreError } {
+    wa_chain_save(config, "sessions", address, record)?
+}
+
+pub fn wa_chain_load_session(
+    config: SqliteConfig, address: str)
+    -> Option<Vec<u8>> needs { std.sys.Fs }
+    fails { StoreError } {
+    wa_chain_load(config, "sessions", address)?
+}

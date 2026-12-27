@@ -1,0 +1,225 @@
+namespace parcel10_core
+
+// Runnable pairing example, prepared for the account
+// owner. Without --present it only provisions or loads
+// the local device row and prints the plan; it never
+// touches a real endpoint. With --present (owner at the
+// phone) it connects, prints the QR payload to scan or
+// the pair code to type, waits for pair-success, then
+// reconnects and runs post-auth. The DM cipher is the
+// declared loopback fake until the Signal engine lands.
+//
+// Run from this directory:
+//   blood run pair_example.blood -- --db whatsvein.db
+//   blood run pair_example.blood -- --db whatsvein.db --present
+//   blood run pair_example.blood -- --db whatsvein.db --present --phone 5511999999999
+
+priv fn pair_example_random32() -> [u8; 32]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = std.sys.Random.bytes(32)?
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn pair_example_random64() -> [u8; 64]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = std.sys.Random.bytes(64)?
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn pair_example_new_device() -> Device needs {
+    std.sys.Random, std.sys.Clock,
+} fails { CurveKeyError, std.os.Errno } {
+    let identity = curve_key_pair_generate_live()?
+    let noise = curve_key_pair_generate_live()?
+    let signed = curve_key_pair_generate_live()?
+    let signature = xeddsa_sign_live(
+        identity.secret,
+        curve_public_serialize(signed.public))?
+    let registration_bytes = std.sys.Random.bytes(4)?
+    let registration = (
+        (registration_bytes[0].to_u32() << 24)
+        | (registration_bytes[1].to_u32() << 16)
+        | (registration_bytes[2].to_u32() << 8)
+        | registration_bytes[3].to_u32())
+        % 2147483647 + 1
+    let now_ms = std.sys.Clock.wall().ns / 1000000
+    device_new_at(
+        now_ms, registration,
+        DeviceKeyPair {
+            public_key: noise.public,
+            private_key: noise.secret,
+        },
+        DeviceKeyPair {
+            public_key: identity.public,
+            private_key: identity.secret,
+        },
+        DeviceKeyPair {
+            public_key: signed.public,
+            private_key: signed.secret,
+        },
+        signature, pair_example_random32()?)
+}
+
+priv fn pair_example_load_or_provision(
+    config: SqliteConfig) -> Device needs {
+    std.sys.Fs, std.sys.Random, std.sys.Clock,
+} fails { StoreError, CurveKeyError, std.os.Errno } {
+    match sqlite_load_device(config.clone())? {
+        Option.Some(device) => device.clone(),
+        Option.None => {
+            let device = pair_example_new_device()?
+            sqlite_provision_device(
+                config.clone(), device.clone())?
+            device
+        },
+    }
+}
+
+pub fn main() -> u8 fails {
+    std.sys.IoError, StoreError, CurveKeyError,
+    std.os.Errno, WaNoiseError, JidError, WaBinaryError,
+} {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let db_path = "whatsvein.db"
+        let phone = ""
+        let present = false
+        let index: u64 = 0
+        while index < args.len() {
+            if args[index] == "--db"
+                && index + 1 < args.len() {
+                db_path = args[index + 1].clone()
+                index += 1
+            } else if args[index] == "--phone"
+                && index + 1 < args.len() {
+                phone = args[index + 1].clone()
+                index += 1
+            } else if args[index] == "--present" {
+                present = true
+            }
+            index += 1
+        }
+        let sqlite = sqlite_config_default(db_path.clone())
+        let device = pair_example_load_or_provision(
+            sqlite.clone())?
+        std.sys.Stdio.write_out(
+            "device row: ${device_summary(device.clone())}\n")?
+        if !present {
+            std.sys.Stdio.write_out(
+                "prepared only: re-run with --present at the phone to pair; no endpoint was touched\n")?
+            return 0
+        }
+        let own_pn = match device.pn {
+            Option.Some(jid) => jid.clone(),
+            Option.None => parse_jid(
+                "5511000000000:4@s.whatsapp.net")?,
+        }
+        let now_secs = std.sys.Clock.wall().ns
+            / 1000000000
+        let host = WaPairHostConfig {
+            sqlite: sqlite.clone(),
+            dm: DmPipelineConfig {
+                own_pn,
+                active: true,
+                pad: 7,
+            },
+            reply_id_prefix: "EXAMPLE-",
+            client_type: "1",
+            generation: 1,
+            pairing_armed_sync: true,
+            now_secs,
+            now_ms: now_secs * 1000,
+            sign_randomness: pair_example_random64()?,
+            pair_code: pair_code_state_new(),
+            pair_code_phone: phone.clone(),
+            pair_code_ephemeral: Option.None,
+            pair_code_random_material:
+                pair_example_random32()?,
+            pair_code_salt: pair_example_random32()?,
+            pair_code_nonce: [0u8; 12],
+        }
+        let nonce_bytes = std.sys.Random.bytes(12)?
+        for i in 0..12 {
+            host.pair_code_nonce[i] = nonce_bytes[i]
+        }
+        let cipher = loopback_cipher_memory(
+            pair_example_random32()?.to_vec())
+        defer std.sync.Shared.release_mutex(move cipher)
+        provide {
+            SignalCipher.Loopback(cipher.share())
+        } {
+            let session = wa_session_connect(
+                wa_session_config_default(),
+                device.clone(), 0)?
+            defer wa_session_close(move session)
+            if !phone.is_empty()
+                && device.pn.is_none() {
+                let code_bytes =
+                    std.sys.Random.bytes(5)?
+                let code_seed: [u8; 5] = [0u8; 5]
+                for i in 0..5 {
+                    code_seed[i] = code_bytes[i]
+                }
+                let code = pair_code_encode(code_seed)
+                let ephemeral =
+                    curve_key_pair_generate_live()?
+                host.pair_code_ephemeral =
+                    Option.Some(ephemeral)
+                host.pair_code =
+                    pair_code_state_hello_sent(
+                        code.clone(),
+                        now_secs.to_u64())
+                let iv_bytes = std.sys.Random.bytes(16)?
+                let iv: [u8; 16] = [0u8; 16]
+                for i in 0..16 {
+                    iv[i] = iv_bytes[i]
+                }
+                let wrapped = pair_code_wrap_ephemeral_pub(
+                    ephemeral.public, code.clone(),
+                    pair_example_random32()?, iv)
+                let hello = pair_code_companion_hello_iq(
+                    phone.clone(),
+                    device.noise_key.public_key,
+                    wrapped, "1", "Chrome (Linux)",
+                    true, "EXAMPLE-hello")
+                session.send_plain(
+                    wa_binary_pack_node(hello)?, 0)?
+                std.sys.Stdio.write_out(
+                    "pair code: ${code}\n")?
+            }
+            let window = dedup_window_new(64)
+            let paired = false
+            let rounds: u64 = 0
+            while !paired && rounds < 64 {
+                let (next_device, next_window, report) =
+                    wa_pair_host_pump(
+                        mut session, device.clone(),
+                        window.clone(), host.clone(),
+                        1, 30000)?
+                device = next_device
+                window = next_window
+                for qr in report.qr_codes {
+                    std.sys.Stdio.write_out(
+                        "scan this QR payload: ${qr}\n")?
+                }
+                std.sys.Stdio.write_out(
+                    "${report.summary()}\n")?
+                paired = report.paired
+                rounds += 1
+            }
+            if paired {
+                std.sys.Stdio.write_out(
+                    "paired and persisted; reconnect to run post-auth\n")?
+            }
+        }
+        0
+    }
+}

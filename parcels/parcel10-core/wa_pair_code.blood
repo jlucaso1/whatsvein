@@ -1,0 +1,358 @@
+namespace parcel10_core
+
+// Pair-code companion flow: Crockford code, the
+// companion_hello and companion_finish IQs, primary_hello
+// parsing, stage-two key bundle preparation over the
+// sealed pair-code primitives, and the typed flow state.
+// Entropy is explicit; the host owns timers and socket.
+
+pub const PAIR_CODE_VALIDITY_SECS: u64 = 180
+pub const PAIR_CODE_MAX_PRIMARY_HELLO_ATTEMPTS: u64 = 3
+pub const PAIR_CODE_PAIR_SUCCESS_TIMEOUT_SECS: u64 = 60
+pub const PAIR_CODE_FINISH_IQ_TIMEOUT_SECS: u64 = 30
+pub const PAIR_CODE_CROCKFORD: str =
+    "123456789ABCDEFGHJKLMNPQRSTVWXYZ"
+
+// Five bytes to eight Crockford characters.
+pub fn pair_code_encode(bytes: [u8; 5]) -> str {
+    let accumulator: u64 = 0
+    for i in 0..5 {
+        accumulator =
+            (accumulator << 8) | bytes[i].to_u64()
+    }
+    let out = ""
+    let shift: u64 = 35
+    while true {
+        let index = (accumulator >> shift) & 31
+        out.push(PAIR_CODE_CROCKFORD[index..index + 1])
+        if shift == 0 {
+            break
+        }
+        shift -= 5
+    }
+    out
+}
+
+pub fn pair_code_validate(code: str) -> bool {
+    if code.len() != 8 {
+        return false
+    }
+    for i in 0..8 {
+        let byte = code.byte(i)
+        let upper = if byte >= 97 && byte <= 122 {
+            byte - 32
+        } else {
+            byte
+        }
+        let found = false
+        for j in 0..32 {
+            if PAIR_CODE_CROCKFORD.byte(j) == upper {
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pair_code_attr(
+    key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+priv fn pair_code_bytes_child(
+    tag: str, bytes: Vec<u8>) -> StanzaNode {
+    stanza_bytes_node(tag, [], bytes)
+}
+
+// Stage 1. The nonce child is one zero byte, not "0".
+pub fn pair_code_companion_hello_iq(
+    phone_number: str, noise_public: [u8; 32],
+    wrapped_ephemeral: Vec<u8>, platform_id: str,
+    platform_display: str, show_push: bool,
+    request_id: str) -> StanzaNode {
+    let reg = stanza_node("link_code_companion_reg", [
+        pair_code_attr("jid",
+            "${phone_number}@s.whatsapp.net"),
+        pair_code_attr("stage", "companion_hello"),
+        pair_code_attr(
+            "should_show_push_notification",
+            "${show_push}"),
+    ], [
+        pair_code_bytes_child(
+            "link_code_pairing_wrapped_companion_ephemeral_pub",
+            wrapped_ephemeral),
+        pair_code_bytes_child(
+            "companion_server_auth_key_pub",
+            noise_public.to_vec()),
+        pair_code_bytes_child("companion_platform_id",
+            bytes_of_str(platform_id)),
+        pair_code_bytes_child(
+            "companion_platform_display",
+            bytes_of_str(platform_display)),
+        pair_code_bytes_child(
+            "link_code_pairing_nonce", [0]),
+    ])
+    stanza_node("iq", [
+        pair_code_attr("xmlns", "md"),
+        pair_code_attr("type", "set"),
+        pair_code_attr("to", WA_SERVER_JID),
+        pair_code_attr("id", request_id),
+    ], [reg])
+}
+
+priv fn pair_code_child(
+    node: StanzaNode, tag: str) -> Option<StanzaNode> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            return Option.Some(child.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn pair_code_child_bytes(
+    node: StanzaNode, tag: str) -> Option<Vec<u8>> {
+    match pair_code_child(node, tag) {
+        Option.Some(child) => match child.content {
+            StanzaContent.Bytes(bytes) =>
+                Option.Some(bytes.clone()),
+            _ => Option.None,
+        },
+        Option.None => Option.None,
+    }
+}
+
+// The pairing ref from the stage 1 answer.
+pub fn pair_code_hello_response_ref(
+    response: StanzaNode) -> Option<Vec<u8>> {
+    match pair_code_child(
+        response, "link_code_companion_reg") {
+        Option.Some(reg) => pair_code_child_bytes(
+            reg, "link_code_pairing_ref"),
+        Option.None => Option.None,
+    }
+}
+
+// Stage 2.
+pub fn pair_code_companion_finish_iq(
+    phone_number: str, wrapped_bundle: Vec<u8>,
+    identity_public: [u8; 32], pairing_ref: Vec<u8>,
+    request_id: str) -> StanzaNode {
+    let reg = stanza_node("link_code_companion_reg", [
+        pair_code_attr("jid",
+            "${phone_number}@s.whatsapp.net"),
+        pair_code_attr("stage", "companion_finish"),
+    ], [
+        pair_code_bytes_child(
+            "link_code_pairing_wrapped_key_bundle",
+            wrapped_bundle),
+        pair_code_bytes_child(
+            "companion_identity_public",
+            identity_public.to_vec()),
+        pair_code_bytes_child(
+            "link_code_pairing_ref", pairing_ref),
+    ])
+    stanza_node("iq", [
+        pair_code_attr("xmlns", "md"),
+        pair_code_attr("type", "set"),
+        pair_code_attr("to", WA_SERVER_JID),
+        pair_code_attr("id", request_id),
+    ], [reg])
+}
+
+pub struct PairCodePrimaryHello {
+    pub wrapped_primary_ephemeral: Vec<u8>,
+    pub primary_identity_public: [u8; 32],
+    pub pairing_ref: Vec<u8>,
+}
+
+// Parse a link_code_companion_reg primary_hello child.
+pub fn pair_code_primary_hello_parse(
+    reg: StanzaNode) -> Option<PairCodePrimaryHello> {
+    let wrapped = pair_code_child_bytes(reg.clone(),
+        "link_code_pairing_wrapped_primary_ephemeral_pub")?
+    let identity = pair_code_child_bytes(
+        reg.clone(), "primary_identity_pub")?
+    if identity.len() != 32 {
+        return Option.None
+    }
+    let pairing_ref = pair_code_child_bytes(
+        reg, "link_code_pairing_ref")?
+    Option.Some(PairCodePrimaryHello {
+        wrapped_primary_ephemeral: wrapped,
+        primary_identity_public:
+            curve_slice32(identity, 0),
+        pairing_ref,
+    })
+}
+
+pub struct PairCodeBundle {
+    pub wrapped_bundle: Vec<u8>,
+    pub adv_secret_key: [u8; 32],
+}
+
+// Stage-two bundle: two agreements, the ADV secret the
+// pair-success HMAC will verify against, and the sealed
+// bundle. Random material is explicit.
+pub fn pair_code_prepare_bundle(
+    ephemeral: CurveKeyPair,
+    primary_ephemeral_public: [u8; 32],
+    primary_identity_public: [u8; 32],
+    identity_key: DeviceKeyPair,
+    random_material: [u8; 32], salt: [u8; 32],
+    nonce: [u8; 12]) -> PairCodeBundle
+    fails { CurveKeyError, PrimaryLinkError } {
+    let ephemeral_shared = curve_agreement(
+        ephemeral.secret, primary_ephemeral_public)?
+    let identity_shared = curve_agreement(
+        identity_key.private_key,
+        primary_identity_public)?
+    let combined = curve_concat([
+        ephemeral_shared.to_vec(),
+        identity_shared.to_vec(),
+        random_material.to_vec(),
+    ])
+    let adv_secret_key = hkdf_sha256_32(
+        combined, Option.None, bytes_of_str("adv_secret"))?
+    let wrapped_bundle = pair_code_seal_bundle(
+        ephemeral_shared, salt, nonce,
+        identity_key.public_key,
+        primary_identity_public, random_material)?
+    PairCodeBundle { wrapped_bundle, adv_secret_key }
+}
+
+// Typed flow state. Deadlines are host clock readings in
+// seconds; the state only decides admission.
+pub enum PairCodeFlow {
+    Idle,
+    HelloSent,
+    WaitingPrimaryHello,
+    WaitingPairSuccess,
+    Completed,
+    Expired,
+    Failed,
+}
+
+pub fn PairCodeFlow.code(flow: PairCodeFlow) -> str {
+    match flow {
+        PairCodeFlow.Idle => "Idle",
+        PairCodeFlow.HelloSent => "HelloSent",
+        PairCodeFlow.WaitingPrimaryHello =>
+            "WaitingPrimaryHello",
+        PairCodeFlow.WaitingPairSuccess =>
+            "WaitingPairSuccess",
+        PairCodeFlow.Completed => "Completed",
+        PairCodeFlow.Expired => "Expired",
+        PairCodeFlow.Failed => "Failed",
+    }
+}
+
+pub struct PairCodeState {
+    pub flow: PairCodeFlow,
+    pub code: str,
+    pub pairing_ref: Vec<u8>,
+    pub issued_at_secs: u64,
+    pub primary_hello_attempts: u64,
+}
+
+pub fn pair_code_state_new() -> PairCodeState {
+    PairCodeState {
+        flow: PairCodeFlow.Idle,
+        code: "",
+        pairing_ref: [],
+        issued_at_secs: 0,
+        primary_hello_attempts: 0,
+    }
+}
+
+pub fn pair_code_state_hello_sent(
+    code: str, now_secs: u64) -> PairCodeState {
+    PairCodeState {
+        flow: PairCodeFlow.HelloSent,
+        code: code.clone(),
+        pairing_ref: [],
+        issued_at_secs: now_secs,
+        primary_hello_attempts: 0,
+    }
+}
+
+pub fn pair_code_state_waiting(
+    state: PairCodeState, pairing_ref: Vec<u8>)
+    -> PairCodeState {
+    let out = state.clone()
+    out.flow = PairCodeFlow.WaitingPrimaryHello
+    out.pairing_ref = pairing_ref.clone()
+    out
+}
+
+pub fn pair_code_state_outstanding(
+    state: PairCodeState, now_secs: u64) -> bool {
+    match state.flow {
+        PairCodeFlow.HelloSent => true,
+        PairCodeFlow.WaitingPrimaryHello =>
+            now_secs < state.issued_at_secs
+                + PAIR_CODE_VALIDITY_SECS,
+        PairCodeFlow.WaitingPairSuccess => true,
+        _ => false,
+    }
+}
+
+pub enum PairCodeHelloAdmission {
+    Admitted,
+    WrongRef,
+    Expired,
+    AttemptsExhausted,
+    NotWaiting,
+}
+
+pub fn PairCodeHelloAdmission.code(
+    admission: PairCodeHelloAdmission) -> str {
+    match admission {
+        PairCodeHelloAdmission.Admitted => "Admitted",
+        PairCodeHelloAdmission.WrongRef => "WrongRef",
+        PairCodeHelloAdmission.Expired => "Expired",
+        PairCodeHelloAdmission.AttemptsExhausted =>
+            "AttemptsExhausted",
+        PairCodeHelloAdmission.NotWaiting => "NotWaiting",
+    }
+}
+
+// Only a matching, unexpired hello spends an attempt.
+pub fn pair_code_hello_admit(
+    state: PairCodeState, pairing_ref: Vec<u8>,
+    now_secs: u64) -> (PairCodeState,
+    PairCodeHelloAdmission) {
+    let out = state.clone()
+    match state.flow {
+        PairCodeFlow.WaitingPrimaryHello => {},
+        _ => return (out,
+            PairCodeHelloAdmission.NotWaiting),
+    }
+    if state.pairing_ref != pairing_ref {
+        return (out, PairCodeHelloAdmission.WrongRef)
+    }
+    if now_secs >= state.issued_at_secs
+        + PAIR_CODE_VALIDITY_SECS {
+        out.flow = PairCodeFlow.Expired
+        return (out, PairCodeHelloAdmission.Expired)
+    }
+    if state.primary_hello_attempts
+        >= PAIR_CODE_MAX_PRIMARY_HELLO_ATTEMPTS {
+        out.flow = PairCodeFlow.Failed
+        return (out,
+            PairCodeHelloAdmission.AttemptsExhausted)
+    }
+    out.primary_hello_attempts += 1
+    out.flow = PairCodeFlow.WaitingPairSuccess
+    (out, PairCodeHelloAdmission.Admitted)
+}
+
+pub fn pair_code_state_complete(
+    state: PairCodeState) -> PairCodeState {
+    let out = state.clone()
+    out.flow = PairCodeFlow.Completed
+    out
+}

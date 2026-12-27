@@ -1,0 +1,608 @@
+namespace parcel10_core
+
+// Slice 10ak pair IQ, post-auth and persistence: QR and
+// pair-code shapes, pair crypto, the post-auth plan,
+// chain records over real SQLite, and a fake peer over a
+// real socket driving pair-device to pair-success to
+// success to a DM ping, with the device row persisted
+// before the sign response. No real account or endpoint.
+
+priv fn ak_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+priv fn ak_signed_pair_success(
+    device: Device, account: CurveKeyPair,
+    key_index: u32) -> StanzaNode {
+    let details = adv_device_identity_encode(
+        AdvDeviceIdentity {
+            raw_id: Option.None,
+            timestamp: Option.None,
+            key_index: Option.Some(key_index),
+            account_type: Option.None,
+            device_type: Option.None,
+        })
+    let message = adv_account_signature_message(
+        details.clone(), device.identity_key.public_key,
+        Option.None)
+    let signature = xeddsa_sign(
+        account.secret, message, wa_test_fill64(21))
+    let identity = adv_signed_device_identity_encode(
+        AdvSignedDeviceIdentity {
+            details: Option.Some(details),
+            account_signature_key: Option.Some(
+                account.public.to_vec()),
+            account_signature: Option.Some(
+                signature.to_vec()),
+            device_signature: Option.None,
+        })
+    let mac = hmac_sha256_parts(
+        device.adv_secret_key, [identity.clone()])
+    let payload = adv_signed_device_identity_hmac_encode(
+        AdvSignedDeviceIdentityHmac {
+            details: Option.Some(identity),
+            hmac: Option.Some(mac.to_vec()),
+            account_type: Option.None,
+        })
+    stanza_node("iq", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("type", "set"),
+        ak_attr("id", "pair-1"),
+    ], [stanza_node("pair-success", [], [
+        stanza_bytes_node("device-identity", [],
+            payload),
+        stanza_node("device", [
+            ak_attr("jid",
+                "5511000000000:4@s.whatsapp.net"),
+            ak_attr("lid", "123456789012345:4@lid"),
+        ], []),
+        stanza_node("biz", [
+            ak_attr("name", "Biz Name"),
+        ], []),
+        stanza_node("platform", [
+            ak_attr("name", "android"),
+        ], []),
+    ])])
+}
+
+test "wa pair qr data make parse and refusals" {
+    let qr = pair_qr_data(
+        wa_test_fill32(1), wa_test_fill32(2),
+        wa_test_fill32(3), "the-ref", "1")
+    let parts = qr.split(",")
+    assert parts.len() == 5
+    assert parts[0] == "the-ref"
+    assert parts[4] == "1"
+    let parsed = pair_qr_parse(qr.clone())?
+    assert parsed.pairing_ref == "the-ref"
+    assert parsed.noise_public == wa_test_fill32(1)
+    assert parsed.identity_public == wa_test_fill32(2)
+    let legacy = pair_qr_parse(
+        "https://wa.me/settings/linked_devices#${parts[0]},${parts[1]},${parts[2]},${parts[3]}")?
+    assert legacy.pairing_ref == "the-ref"
+    let refused = try {
+        let _ = pair_qr_parse("a,b,c")?
+        "ok"
+    } catch {
+        error => PairError.code(error)
+    }
+    assert refused == "TooFewQrFields:3"
+    let empty = try {
+        let _ = pair_qr_parse("a,,c,d,e")?
+        "ok"
+    } catch {
+        error => PairError.code(error)
+    }
+    assert empty == "EmptyQrField"
+}
+
+test "wa pair device refs rotation and nodes" {
+    let child = stanza_node("pair-device", [], [
+        stanza_bytes_node("ref", [],
+            bytes_of_str("ref-one")),
+        stanza_bytes_node("ref", [],
+            bytes_of_str("ref-two")),
+        stanza_node("other", [], []),
+    ])
+    let refs = pair_device_refs(child)
+    assert refs.len() == 2
+    assert refs[0] == "ref-one"
+    assert pair_qr_ref_ttl_secs(0) == 60
+    assert pair_qr_ref_ttl_secs(1) == 20
+    assert pair_qr_ref_ttl_secs(5) == 20
+    assert pair_qr_exhausted(true).code()
+        == "KeepSocketPairCodeOutstanding"
+    assert pair_qr_exhausted(false).code()
+        == "DisconnectForFreshRefs"
+    let request = stanza_node("iq", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("id", "iq-1"),
+        ak_attr("type", "set"),
+    ], [])
+    let ack = pair_ack_node(request.clone())
+    assert ack.is_some()
+    assert stanza_render(ack.get()?)
+        == "<iq to=\"s.whatsapp.net\" id=\"iq-1\" type=\"result\"></iq>"
+    assert stanza_render(pair_error_node(
+        "iq-2", 401, "hmac-mismatch"))
+        == "<iq to=\"s.whatsapp.net\" type=\"error\" id=\"iq-2\"><error code=\"401\" text=\"hmac-mismatch\"></error></iq>"
+}
+
+test "wa pair crypto verify sign and apply" {
+    let device = wa_test_device(false)?
+    let account = wa_test_kp(201)
+    let node = ak_signed_pair_success(
+        device.clone(), account, 7)
+    let success = stanza_children(node.clone())[0]
+    let parsed = pair_success_parse(
+        node.clone(), success.clone())?
+    assert parsed.request_id == "pair-1"
+    assert parsed.business_name == "Biz Name"
+    assert parsed.platform == "android"
+    assert parsed.jid.is_some()
+    assert parsed.lid.is_some()
+    assert !parsed.lid_migrated
+    let outcome = pair_crypto(
+        device.identity_key.clone(),
+        device.adv_secret_key,
+        parsed.device_identity.clone(),
+        wa_test_fill64(22))?
+    assert outcome.key_index == 7
+    let signed = adv_signed_device_identity_decode(
+        outcome.self_signed_identity.clone())?
+    assert signed.device_signature.is_some()
+    let response = pair_success_response_node(
+        "pair-1", outcome.self_signed_identity.clone(),
+        outcome.key_index)
+    assert stanza_render(response).contains(
+        "pair-device-sign")
+    assert stanza_render(response).contains(
+        "key-index=\"7\"")
+    let applied = pair_apply_success(
+        device.clone(), parsed.clone(), outcome.clone())
+    assert applied.pn.is_some()
+    assert applied.lid.is_some()
+    assert applied.account.is_some()
+    assert !applied.server_has_prekeys
+    assert applied.push_name == "Biz Name"
+    // Wrong ADV secret: forged container, 401.
+    let forged = try {
+        let _ = pair_crypto(
+            device.identity_key.clone(),
+            wa_test_fill32(99),
+            parsed.device_identity.clone(),
+            wa_test_fill64(22))?
+        "ok"
+    } catch {
+        error => PairError.code(error)
+    }
+    assert forged == "Crypto:401:hmac-mismatch"
+    // Lid migrated decision table.
+    assert pair_lid_migrated_update(true, false)
+        == Option.Some(true)
+    assert pair_lid_migrated_update(false, true)
+        == Option.Some(false)
+    assert pair_lid_migrated_update(false, false)
+        .is_none()
+}
+
+test "wa pair code crockford iq bundle and state" {
+    assert pair_code_encode([0, 0, 0, 0, 0])
+        == "11111111"
+    assert pair_code_encode([255, 255, 255, 255, 255])
+        == "ZZZZZZZZ"
+    assert pair_code_validate("ABCD2345")
+    assert pair_code_validate("abcd2345")
+    assert !pair_code_validate("ABCD234")
+    assert !pair_code_validate("ABCD2340")
+    assert !pair_code_validate("ABCD234I")
+    let hello = pair_code_companion_hello_iq(
+        "5511999999999", wa_test_fill32(4),
+        wa_test_fill32(5).to_vec(), "1",
+        "Chrome (Linux)", true, "hello-1")
+    let rendered = stanza_render(hello.clone())
+    assert rendered.contains("companion_hello")
+    assert rendered.contains(
+        "jid=\"5511999999999@s.whatsapp.net\"")
+    assert rendered.contains("link_code_pairing_nonce")
+    let response = stanza_node("iq", [
+        ak_attr("type", "result"),
+        ak_attr("id", "hello-1"),
+    ], [stanza_node("link_code_companion_reg", [], [
+        stanza_bytes_node("link_code_pairing_ref", [],
+            bytes_of_str("code-ref")),
+    ])])
+    let pairing_ref = pair_code_hello_response_ref(
+        response)
+    assert pairing_ref.is_some()
+    assert pairing_ref.get()?
+        == bytes_of_str("code-ref")
+    let finish = pair_code_companion_finish_iq(
+        "5511999999999", [1, 2, 3], wa_test_fill32(6),
+        bytes_of_str("code-ref"), "finish-1")
+    assert stanza_render(finish).contains(
+        "companion_finish")
+    // Stage-two bundle over real agreements.
+    let device = wa_test_device(false)?
+    let ephemeral = wa_test_kp(210)
+    let primary_ephemeral = wa_test_kp(211)
+    let primary_identity = wa_test_kp(212)
+    let bundle = pair_code_prepare_bundle(
+        ephemeral, primary_ephemeral.public,
+        primary_identity.public,
+        device.identity_key.clone(),
+        wa_test_fill32(31), wa_test_fill32(32),
+        [0u8; 12])?
+    assert bundle.wrapped_bundle.len() == 156
+    assert bundle.adv_secret_key != wa_test_fill32(0)
+    // Flow state admission.
+    let state = pair_code_state_waiting(
+        pair_code_state_hello_sent("ABCD2345", 1000),
+        bytes_of_str("code-ref"))
+    assert pair_code_state_outstanding(state.clone(), 1100)
+    assert !pair_code_state_outstanding(state.clone(), 2000)
+    let (wrong_state, wrong) = pair_code_hello_admit(
+        state.clone(), bytes_of_str("other"), 1100)
+    assert wrong.code() == "WrongRef"
+    assert wrong_state.primary_hello_attempts == 0
+    let (admitted_state, admitted) =
+        pair_code_hello_admit(
+            state.clone(), bytes_of_str("code-ref"),
+            1100)
+    assert admitted.code() == "Admitted"
+    assert admitted_state.primary_hello_attempts == 1
+    assert admitted_state.flow.code()
+        == "WaitingPairSuccess"
+    let (_expired_state, expired) =
+        pair_code_hello_admit(
+            state.clone(), bytes_of_str("code-ref"),
+            2000)
+    assert expired.code() == "Expired"
+}
+
+test "wa post auth plan nodes and apply" {
+    let device = wa_test_device(true)?
+    device.push_name = "Example"
+    device.login_counter = 3
+    let success = stanza_node("success", [
+        ak_attr("lid", "123456789012345:4@lid"),
+        ak_attr("t", "1700000100"),
+    ], [])
+    let handled = handle_success_stanza(
+        success.clone(), false, Option.Some(9),
+        1700000000)
+    let plan = post_auth_plan(
+        handled, device.clone(), false)
+    assert plan.is_some()
+    let found = plan.get()?
+    assert !found.needs_initial_sync
+    assert found.already_paired
+    assert found.summary().contains("PersistLid")
+    assert found.summary().contains(
+        "IncrementLoginCounter")
+    assert found.summary().contains("SendActiveIq")
+    assert found.summary().contains(
+        "SendPresenceAvailable")
+    assert found.summary().contains("DispatchConnected")
+    let applied = post_auth_apply(device.clone(), found)
+    assert applied.login_counter == 4
+    assert applied.lid.is_some()
+    // Fresh pairing: initial sync, no Connected yet, no
+    // login counter bump before pairing completes.
+    let fresh = wa_test_device(false)?
+    let handled_fresh = handle_success_stanza(
+        success.clone(), false, Option.Some(1),
+        1700000000)
+    let fresh_plan = post_auth_plan(
+        handled_fresh, fresh.clone(), true)
+    assert fresh_plan.is_some()
+    assert fresh_plan.clone().get()?.needs_initial_sync
+    assert fresh_plan.clone().get()?.summary().contains(
+        "InitialAppStateSync")
+    assert !fresh_plan.clone().get()?.summary().contains(
+        "DispatchConnected")
+    assert !fresh_plan.clone().get()?.summary().contains(
+        "IncrementLoginCounter")
+    // Ignored success admits no plan.
+    let ignored = handle_success_stanza(
+        success.clone(), true, Option.Some(1),
+        1700000000)
+    assert post_auth_plan(ignored, device.clone(), false)
+        .is_none()
+    assert stanza_render(post_auth_passive_iq(
+        false, "a-1")).contains("<active>")
+    assert stanza_render(post_auth_passive_iq(
+        true, "a-2")).contains("<passive>")
+    let presence = post_auth_presence_node(
+        true, "Example")
+    assert presence.is_some()
+    assert stanza_render(presence.get()?)
+        == "<presence type=\"available\" name=\"Example\"></presence>"
+    assert post_auth_presence_node(true, "").is_none()
+    assert post_auth_unified_session_id(0, 0)
+        == "259200000"
+    assert stanza_render(post_auth_unified_session_node(
+        0, 0)).contains("unified_session")
+    assert post_auth_background_queries().len() == 6
+}
+
+test "wa chain identity session sqlite round trip" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ak")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert wa_chain_load_identity(
+            config.clone(), "peer:2")?.is_none()
+        wa_chain_save_identity(
+            config.clone(), "peer:2", [1, 2, 3])?
+        wa_chain_save_session(
+            config.clone(), "peer:2", [4, 5, 6, 7])?
+        assert wa_chain_load_identity(
+            config.clone(), "peer:2")?
+            == Option.Some([1, 2, 3])
+        assert wa_chain_load_session(
+            config.clone(), "peer:2")?
+            == Option.Some([4, 5, 6, 7])
+        // Scoped to the device row.
+        let other = sqlite_config_default(path.clone())
+        other.device_id = 2
+        assert wa_chain_load_session(
+            other.clone(), "peer:2")?.is_none()
+        wa_chain_delete(config.clone(), "sessions",
+            "peer:2")?
+        assert wa_chain_load_session(
+            config.clone(), "peer:2")?.is_none()
+    }
+}
+
+// --- Fake peer over a real socket ---
+
+priv const AK_KEY: str = "loopback-sealed-key-0123456789"
+priv const AK_PEER: str = "5511999999999:2@s.whatsapp.net"
+priv const AK_OWN: str = "5511000000000:4@s.whatsapp.net"
+
+priv fn ak_next_node(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher,
+) -> StanzaNode needs { std.sys.Net } fails {
+    std.sys.IoError, WaNoiseError, WaBinaryError,
+} {
+    while true {
+        match decoder.next_frame() {
+            Option.Some(frame) => {
+                return wa_binary_unpack_node(
+                    read_cipher.open(frame)?)?
+            },
+            Option.None => {},
+        }
+        let (opcode, payload) = wa_test_read_ws_frame(
+            conn, mut buffer)?
+        if opcode == 0 {
+            fail WaNoiseError.Disconnected
+        }
+        if opcode == WA_WS_OP_BINARY {
+            decoder.feed(payload)
+        }
+    }
+    fail WaNoiseError.Transport("ak recv loop ended")
+}
+
+priv fn ak_server_send(
+    conn: std.os.Fd, mut write_cipher: WaTransportCipher,
+    node: StanzaNode) needs { std.sys.Net } fails {
+    std.sys.IoError, WaNoiseError, WaBinaryError,
+} {
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(write_cipher.seal(
+            wa_binary_pack_node(node)?)?,
+            Option.None)?)?
+}
+
+priv fn ak_server(channel: std.sync.Channel<str>)
+    -> str needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, JidError,
+    } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let buffer: Vec<u8> = []
+    let head = wa_test_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = wa_ws_accept_key(key)
+    std.sys.Net.send(conn, bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        wa_test_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = wa_xx_responder_new(
+        wa_test_device_kp(163), wa_test_cert_chain(),
+        wa_test_fill32(212))
+    let server_hello = wa_xx_responder_respond(
+        mut responder, hello)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    let decoder = wa_frame_decoder_new()
+    // pair-device, then read the ack.
+    ak_server_send(conn, mut done.write,
+        stanza_node("iq", [
+            ak_attr("from", "s.whatsapp.net"),
+            ak_attr("type", "set"),
+            ak_attr("id", "pair-device-1"),
+        ], [stanza_node("pair-device", [], [
+            stanza_bytes_node("ref", [],
+                bytes_of_str("ref-alpha")),
+            stanza_bytes_node("ref", [],
+                bytes_of_str("ref-beta")),
+        ])]))?
+    let ack = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // Signed pair-success, then read pair-device-sign.
+    let device = wa_test_device(false)?
+    ak_server_send(conn, mut done.write,
+        ak_signed_pair_success(
+            device.clone(), wa_test_kp(201), 7))?
+    let sign = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // Success: unified, active, presence come back.
+    ak_server_send(conn, mut done.write,
+        stanza_node("success", [
+            ak_attr("lid", "123456789012345:4@lid"),
+            ak_attr("t", "1700000100"),
+        ], []))?
+    let unified = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let active = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let presence = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    // DM ping through the declared loopback cipher.
+    let peer = loopback_cipher_memory(
+        std.bytes.of_str(AK_KEY))
+    defer std.sync.Shared.release_mutex(move peer)
+    let ciphertext = provide {
+        SignalCipher.Loopback(peer.share())
+    } {
+        aj_peer_encrypt_ping()?
+    }
+    ak_server_send(conn, mut done.write,
+        stanza_node("message", [
+            ak_attr("from", AK_PEER),
+            ak_attr("id", "PING1"),
+            ak_attr("type", "text"),
+            ak_attr("t", "1700000000"),
+        ], [stanza_bytes_node("enc", [
+            ak_attr("v", "2"),
+            ak_attr("type", "msg"),
+        ], ciphertext)]))?
+    let reply = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let dm_ack = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "ack=${stanza_render(ack)};sign=${stanza_render(sign)};unified=${stanza_render(unified)};active=${stanza_render(active)};presence=${stanza_render(presence)};reply=${stanza_render(reply)};receipt=${stanza_render(receipt)};dm_ack=${stanza_render(dm_ack)}"
+}
+
+priv fn ak_client(
+    channel: std.sync.Channel<str>, db_path: str)
+    -> str needs {
+        SignalCipher, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaNoiseError, std.sync.ChannelClosed, JidError,
+        StoreError,
+    } {
+    let port = std.sync.Channel.recv(channel)?
+    let device = wa_test_device(false)?
+    let sqlite = sqlite_config_default(db_path.clone())
+    sqlite_provision_device(sqlite.clone(),
+        device.clone())?
+    let config = wa_test_config(port)
+    let session = wa_session_connect(
+        config, device.clone(), 0)?
+    defer wa_session_close(move session)
+    let host = WaPairHostConfig {
+        sqlite: sqlite.clone(),
+        dm: DmPipelineConfig {
+            own_pn: parse_jid(AK_OWN)?,
+            active: true,
+            pad: 7,
+        },
+        reply_id_prefix: "AK-",
+        client_type: "1",
+        generation: 1,
+        pairing_armed_sync: false,
+        now_secs: 1700000000,
+        now_ms: 1700000000000,
+        sign_randomness: wa_test_fill64(22),
+        pair_code: pair_code_state_new(),
+        pair_code_phone: "",
+        pair_code_ephemeral: Option.None,
+        pair_code_random_material: wa_test_fill32(31),
+        pair_code_salt: wa_test_fill32(32),
+        pair_code_nonce: [0u8; 12],
+    }
+    let (paired_device, _window, report) =
+        wa_pair_host_pump(
+            mut session, device.clone(),
+            dedup_window_new(16), host, 4, 20000)?
+    let loaded = sqlite_load_device(sqlite.clone())?
+    let persisted = match loaded {
+        Option.Some(found) => device_summary(found),
+        Option.None => "none",
+    }
+    "${report.summary()};post_auth=${report.post_auth};qr0=${report.qr_codes[0]};pn=${paired_device.pn.is_some()};persisted=${persisted}"
+}
+
+test "wa pair host fake peer pair success post auth ping" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("p10ak")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db_path = "${dir.path()}/store.db"
+        let bot = loopback_cipher_memory(
+            std.bytes.of_str(AK_KEY))
+        defer std.sync.Shared.release_mutex(move bot)
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = provide {
+            SignalCipher.Loopback(bot.share())
+        } {
+            scope {
+                all {
+                    ak_server(channel)?,
+                    ak_client(channel, db_path.clone())?,
+                }
+            }
+        }
+        assert outcome.0.contains(
+            "id=\"pair-device-1\" type=\"result\"")
+        assert outcome.0.contains("pair-device-sign")
+        assert outcome.0.contains("key-index=\"7\"")
+        assert outcome.0.contains("unified_session")
+        assert outcome.0.contains("<active/>")
+        assert outcome.0.contains(
+            "type=\"available\" name=\"Biz Name\"")
+        assert outcome.0.contains(
+            "<receipt to=\"${AK_PEER}\" id=\"PING1\"/>")
+        assert outcome.1.contains("frames=4")
+        assert outcome.1.contains("qr=2")
+        assert outcome.1.contains("paired=true")
+        assert outcome.1.contains(
+            "expect_disconnect=true")
+        assert outcome.1.contains("connected=true")
+        assert outcome.1.contains("messages=1")
+        assert outcome.1.contains("qr0=ref-alpha,")
+        assert outcome.1.contains("pn=true")
+        assert outcome.1.contains(
+            "pn=5511000000000:4@s.whatsapp.net")
+        assert outcome.1.contains("push=Biz Name")
+        assert outcome.1.contains("login=1")
+    }
+}
