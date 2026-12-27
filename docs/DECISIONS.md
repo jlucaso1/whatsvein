@@ -4744,3 +4744,12 @@ the recovery commit (label ops are returned, directory
 effects stay with the caller), alias cache resolution,
 and a real account or CDN proof. This slice does not
 close parcel 9.
+
+Parcel 10 slice 10ae sealed at 17 appended checks
+(P10-4806..P10-4822; parcel 10 total 4822). Lease
+retention and last-clone freeing, retriable
+classification, delay and exhaustion verdicts, retry
+runner permit/backoff/cancellation events, barrier sites
+and gates, and live barrier-failure-committed plus
+locked-database retry over real SQLite. Async runtime
+plumbing, device row and handler bodies stay out.

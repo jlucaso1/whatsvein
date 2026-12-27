@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae sealed checks
 
-4805 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4822 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4807,3 +4807,20 @@
 - P10-4803 10ad.scenario 20: live clean reply timeout is failure
 - P10-4804 invariant.10ad.collections None: resync collections invariant
 - P10-4805 invariant.10ad.barrier None: dirty barrier invariant
+- P10-4806 10ae.lease 0: lease clone retains charge, release frees last clone
+- P10-4807 10ae.lease 1: leased payload, record and owned mutation
+- P10-4808 10ae.retry 0: retriable classification by kind and wording
+- P10-4809 10ae.retry 1: delay table, warn start and rendered warning
+- P10-4810 10ae.retry 2: exhaustion, checkout and fatal verdicts
+- P10-4811 10ae.run 0: write retry succeeds, barrier once under permit
+- P10-4812 10ae.run 1: barrier failure committed, read never barriers
+- P10-4813 10ae.run 2: six busy attempts exhaust, syntax fails once
+- P10-4814 10ae.run 3: checkout and join failures never retry
+- P10-4815 10ae.run 4: cancellation during backoff, successor succeeds
+- P10-4816 10ae.run 5: leased mutation retained per attempt
+- P10-4817 10ae.barrier 0: barrier sites: writes await, readers never
+- P10-4818 10ae.barrier 1: config builder, sharing, gates and error wrap
+- P10-4819 10ae.live 0: live barrier failure keeps row committed, read skips
+- P10-4820 10ae.live 1: live barrier success exactly once, read skips
+- P10-4821 10ae.live 2: live locked database retries then succeeds
+- P10-4822 invariant.10ae.delay_budget None: backoff budget is five delays totalling 310 ms
