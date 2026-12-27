@@ -5117,3 +5117,78 @@ with presence counted, duplicate acked not re-answered
 and garbage counted. Real Signal, fanout, retry/PDO,
 persistence, pair/post-auth and real account proof
 stay out.
+## 2026-12-27 Parcel 10 slice 10ak declared: pair IQ, post-auth and device/chain persistence
+
+Slice 10ak appends to parcel 10 after the 10aj seal (4902
+checks, P10-001..P10-4902), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the pair/post-auth
+and persistence stitching 10ag-10aj declared out, so a
+fake peer can drive pair-device to pair-success to
+success to the DM pump, with the device row and the
+identity/session chain records persisted in SQLite
+through `pkg/bsqlite`. No real account is paired: the
+example prepares pairing and stops before any real
+endpoint unless the account owner runs it present.
+
+- Pair IQ (`wacore/src/pair.rs`, `src/pair.rs`): QR data
+  make/parse (five fields, legacy four accepted on
+  parse), pair-device refs with the rotation budget
+  (first ref 60 s, later refs 20 s, exhaustion keeps
+  the socket when a pair-code flow is outstanding),
+  ack and pair error nodes, pair-success extraction
+  (device-identity, device jid/lid, biz, platform,
+  client-props lid-migrated decision), pair crypto
+  (ADV HMAC with hosted prefix, account signature
+  verify, companion device signature), the
+  pair-device-sign response, and applying pair-success
+  to the device record (pn, lid, account,
+  server_has_prekeys cleared, push name from biz,
+  lid_migrated rule).
+- Pair code (`wacore/src/pair_code.rs`,
+  `src/pair_code.rs`): Crockford code encode/validate,
+  companion_hello and companion_finish IQ builders,
+  hello response ref parse, primary_hello parse
+  (wrapped primary ephemeral, primary identity, ref),
+  stage-two key bundle preparation over the sealed
+  pair-code primitives (new ADV secret returned for
+  persistence), and the typed flow state with code
+  validity, primary_hello attempt cap and timeouts.
+- Post-auth (`src/client/node_io.rs` handle_success):
+  success admission outcome carried into a typed
+  post-auth plan in oracle order (persist lid, login
+  counter only when already paired, unified session,
+  prekey upload gate, active IQ, offline wait,
+  presence, background queries, initial sync gate on
+  the pairing arm or empty push name, connected),
+  with the passive/active, presence and unified
+  session nodes built exactly.
+- Host pump and persistence: decrypted session frames
+  route iq pair-device/pair-success, success and
+  message stanzas in one bounded pump; pair-success
+  persists the device row before the sign response is
+  sent, success persists lid and login counter, and
+  identity/session chain records round-trip through
+  the SQLite backend tables scoped to the device.
+  Loopback proof: an in-process fake peer completes
+  Noise XX, sends pair-device and a signed
+  pair-success, reads ack and pair-device-sign, then
+  on a second connection sends success and a DM ping
+  and reads active, presence and pong, with the
+  persisted device row reloaded from SQLite between
+  connections. The DM cipher stays the declared
+  loopback fake, not Signal.
+- Example: a runnable pairing example that provisions
+  or loads the device row, connects, prints the QR
+  payload or pair code, and waits for pair-success;
+  it is prepared and compile-checked only here, never
+  run against a real account without the owner.
+
+Declared out, honestly: real Signal behind
+SignalCipher (another front), fanout, retry/PDO,
+app-state initial sync execution (parcel 9 engine),
+background query execution beyond the plan, mobile
+primary pairing, passkey/shortcake, VoIP, and any
+real account proof. This slice does not close
+parcel 10.
