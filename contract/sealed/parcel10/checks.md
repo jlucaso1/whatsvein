@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah sealed checks
 
-4852 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4870 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4854,3 +4854,21 @@
 - P10-4850 10ag.live 3: live endpoint fallback dials second url
 - P10-4851 10ag.live 4: live keepalive pump loopback
 - P10-4852 10ag.live 5: live reconnect bounded refusal backoff
+- P10-4853 10ah.body 0: message body parse dm chat sender enc
+- P10-4854 10ah.body 1: message body group participant enc order offline
+- P10-4855 10ah.body 2: message missing from and chat classes
+- P10-4856 10ah.body 3: transport ack message shape own pn gate
+- P10-4857 10ah.body 4: transport ack encrypt notification omits type
+- P10-4858 10ah.body 5: delivery receipt eligibility and node shapes
+- P10-4859 10ah.body 6: notification dispatch route table
+- P10-4860 10ah.body 7: notification devices refused raw event ack
+- P10-4861 10ah.body 8: text proto conversation extended wrapper
+- P10-4862 10ah.body 9: dedup window fifo eviction key
+- P10-4863 10ah.body 10: loopback ping pong end to end peer decrypts pong
+- P10-4864 10ah.body 11: duplicate redelivery acked never re-answered
+- P10-4865 10ah.body 12: non-ping receipt and ack without reply
+- P10-4866 10ah.body 13: group ignored sender-key undecryptable
+- P10-4867 10ah.body 14: tampered ciphertext decrypt fails unacked
+- P10-4868 10ah.body 15: reply send failure dedup uncommitted
+- P10-4869 10ah.body 16: pkmsg ping uppercase replied msg enc
+- P10-4870 10ah.body 17: inactive receipt and ack renders in pipeline

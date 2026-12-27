@@ -4973,3 +4973,10 @@ PDO, read receipts, stanza dispatch rewiring (the sealed
 dispatch delegation is unchanged; the host calls these
 bodies), and any real account proof, which needs the
 account owner. This slice does not close parcel 10.
+
+Parcel 10 slice 10ah sealed at 18 appended checks
+(P10-4853..P10-4870; parcel 10 total 4870). Message and
+notification bodies, ack and receipt nodes, text proto,
+dedup, and the DM ping-pong pipeline with loopback
+fake-peer proof. Real session wiring, binary encoding,
+host socket and real account proof stay out.
