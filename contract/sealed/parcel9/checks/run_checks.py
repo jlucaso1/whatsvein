@@ -22,6 +22,7 @@ from gen_9e import PRELUDE_9E, gen_check_9e
 from gen_9f import PRELUDE_9F, gen_check_9f
 from gen_9g import PRELUDE_9G, gen_check_9g
 from gen_9h import PRELUDE_9H, gen_check_9h
+from gen_9i import PRELUDE_9I, gen_check_9i
 
 P = "parcel9_appstate"
 
@@ -531,6 +532,8 @@ def gen_check(case: dict) -> list[str]:
         if body is None:
             body = gen_check_9h(case, expect)
         if body is None:
+            body = gen_check_9i(case, expect)
+        if body is None:
             raise ValueError(f"unknown kind {kind}")
     return body.split("\n")
 
@@ -562,7 +565,7 @@ def main() -> int:
         if len(checks) != len(wanted):
             print(f"unknown check ids: {wanted - {c['id'] for c in checks}}", file=sys.stderr)
             return 2
-    lines = [PRELUDE + PRELUDE_9B + PRELUDE_9C + PRELUDE_9D + PRELUDE_9E + PRELUDE_9F + PRELUDE_9G + PRELUDE_9H]
+    lines = [PRELUDE + PRELUDE_9B + PRELUDE_9C + PRELUDE_9D + PRELUDE_9E + PRELUDE_9F + PRELUDE_9G + PRELUDE_9H + PRELUDE_9I]
     for check in checks:
         case = fixtures[check["fixture"]][check["index"]]
         assert case["kind"] == check["kind"]

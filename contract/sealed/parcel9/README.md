@@ -21,7 +21,10 @@ label write-back and inbound dispatch
 (`fixtures/writeback.json`, sealed by `oracle/seal_9g.py`,
 bodies in `checks/gen_9g.py`), 9h directory contents
 (`fixtures/directory.json`, sealed by `oracle/seal_9h.py`,
-bodies in `checks/gen_9h.py`). Inventory and declared
+bodies in `checks/gen_9h.py`), 9i media-conn refresh
+and snapshot recovery (`fixtures/recovery.json`, sealed
+by `oracle/seal_9i.py`, bodies in `checks/gen_9i.py`).
+Inventory and declared
 gaps are in `coverage.md`.
 
 ## Files

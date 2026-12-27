@@ -109,3 +109,25 @@ out: live sockets/TLS, snapshot recovery transport,
 media-conn refresh, key-share encryption, guarded labels
 rebuild orchestration, alias cache resolution,
 preparation/publication/finalization orchestration.
+
+Slice 9i (appended after P9-626): media-conn refresh and
+snapshot recovery transport. Refresh state from
+`src/mediaconn.rs` (effective ttl, strict expiry, warm
+cache, force joins a running flight, invalidation and
+publication sequence fences, waiter failure classes),
+request/response parse from `wacore/src/iq/mediaconn.rs`,
+the 401-only route refresh loop from `src/download.rs`
+applied to external blob download (invalidate,
+force-refresh once, re-plan, empty refreshed route keeps
+the rejection), and snapshot recovery from
+`wacore/src/appstate_sync.rs` (proto shape, refusal
+messages, 120s/900s registry with generation fence and
+claim semantics, apply with stale-before-read discard,
+distinct-key resolution, last-per-(index,key) winner,
+index refusals, still-current gates, atomic baseline
+commit, label ops returned). Oracle read, not executed;
+expectations transcribed from its rules. Still out: live
+sockets/TLS, the peer message carrying recovery request
+and reply, key-share encryption, guarded labels rebuild,
+directory preparation inside the recovery commit, alias
+cache resolution, real account or CDN proof.
