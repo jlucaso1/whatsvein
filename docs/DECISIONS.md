@@ -5267,3 +5267,57 @@ and Double Ratchet behind SignalCipher with sender-key
 groups and fake-peer ping to pong over Noise with real
 Signal on both ends. Store persistence, PQXDH, fanout,
 retry/PDO and real account proof stay out.
+## 2026-12-27 Parcel 10 slice 10am declared: DM fanout, retry and PDO
+
+Slice 10am appends to parcel 10 after the 10al seal (4934
+checks, P10-001..P10-4934), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is multi-device DM
+fanout, reply retry and PDO pending device operations
+behind the existing DM pipeline and the real
+`SignalCipher` layer, plus the owner-gated ping-pong
+example on the real cipher. No real account and no VoIP;
+pairing needs the account owner present.
+
+- Fanout: a pong encrypts once per recipient device and
+  once per own other device, each participant node
+  carrying its own ciphertext, in one message stanza.
+  A target with a supplied prekey bundle establishes its
+  session first; a target that cannot encrypt is dropped
+  and reported, and the sealed fanout decision still
+  refuses to send when no recipient node survives or the
+  device list is unresolved.
+- Retry: a sent or send-failed reply stays pending under
+  its stanza id until a receipt clears it. A missing
+  receipt past the timeout resends under the same id, so
+  a receiver dedup window answers at most once; attempts
+  cap at the sealed retry maximum and then drop.
+- PDO: observing a device list queues one pending
+  prekey-fetch operation per newly seen device, flushed
+  as the sealed fetch-prekeys request and cleared when
+  its bundle is applied. An undecryptable DM queues one
+  placeholder-resend peer-data-operation request per
+  message, encoded as the oracle protocol message, sent
+  to the own primary; a repeat for the same message
+  queues nothing.
+- Proof: a fake peer over a real socket driving ping to
+  pong through Noise, binary stanzas and the DM pipeline
+  with real Signal, the pong fanning out to two peer
+  devices and decrypting on both, a redelivered ping
+  acked without a second pong; retry and PDO proofs run
+  in process over the same pipeline.
+- Example: the pairing example runs the real
+  `SignalCipher` layer over the device identity and
+  signed prekey with fresh one-time prekeys; without
+  `--present` it touches no endpoint, with `--present`
+  it prints the QR payload or pair code.
+
+Declared divergences, honestly: fanout targets, retry
+and PDO queues are explicit in-memory state, not yet in
+the sealed SQLite store; device resolution and bundle
+fetch transport stay with their sealed models and the
+host, PDO response handling and history sync stay out,
+sessions stay in memory, kyber bundles stay refused,
+and real account proof stays out. This slice does not
+close parcel 10.
