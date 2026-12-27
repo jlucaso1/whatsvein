@@ -1,0 +1,316 @@
+namespace parcel10_core
+
+test "lease clone retains charge release frees last" {
+    let acquired = lease_acquire(lease_ledger_new(), 16)
+    let ledger = acquired.0
+    let lease = acquired.1
+    assert lease.debug() == "PendingInboundLease { .. }"
+    assert lease_live_charge(ledger.clone()) == 16
+    let cloned = lease_clone(ledger.clone(), lease.clone())
+    assert cloned.1
+    ledger = cloned.0
+    assert lease_clone_count(ledger.clone(), lease.clone()) == 2
+    assert lease_live_charge(ledger.clone()) == 16
+    let released = lease_release(ledger.clone(), lease.clone())
+    assert !released.1
+    ledger = released.0
+    assert lease_owner_alive(ledger.clone(), lease.clone())
+    assert lease_live_charge(ledger.clone()) == 16
+    let freed = lease_release(ledger.clone(), lease.clone())
+    assert freed.1
+    ledger = freed.0
+    assert !lease_owner_alive(ledger.clone(), lease.clone())
+    assert lease_live_charge(ledger.clone()) == 0
+    let unknown = lease_release(ledger.clone(), lease.clone())
+    assert !unknown.1
+    let second = lease_acquire(ledger.clone(), 8)
+    assert second.1.owner_id == 2
+    assert !pending_lease_same_owner(second.1, lease)
+}
+
+test "leased payload record and owned mutation" {
+    let lease = pending_lease_new(7, 4)
+    let payload = leased_pending_payload_new([1, 2], lease.clone())
+    assert payload.bytes == [1, 2]
+    assert pending_revision_eq(
+        payload.revision.clone(),
+        pending_revision_for_bytes([1, 2]))
+    assert leased_pending_payload_lease(payload.clone()).owner_id == 7
+    let record = leased_pending_record_new([3], lease.clone())
+    let taken = leased_pending_record_into_bytes(record)
+    assert taken.0 == [3]
+    assert taken.1.owner_id == 7
+    let replace = OwnedPendingMutation.Replace(
+        payload.clone(), payload.revision.clone())
+    assert replace.operation() == "replace_pending_inbound_if"
+    assert replace.lease().owner_id == 7
+    let delete = OwnedPendingMutation.Delete(lease.clone())
+    assert delete.operation() == "delete_pending_inbound_if"
+    assert delete.lease().charge_bytes == 4
+}
+
+test "retry classification and delay table" {
+    assert sqlite_retry_is_retriable(
+        DieselErrorKind.Unknown, "database is locked")
+    assert sqlite_retry_is_retriable(
+        DieselErrorKind.Unknown, "DATABASE IS BUSY")
+    assert !sqlite_retry_is_retriable(
+        DieselErrorKind.Unknown, "syntax error")
+    assert !sqlite_retry_is_retriable(
+        DieselErrorKind.UniqueViolation, "database is locked")
+    assert sqlite_retry_delay_table() == [10, 20, 40, 80, 160]
+    assert sqlite_retry_total_backoff_ms() == 310
+    assert !sqlite_retry_warns(0)
+    assert sqlite_retry_warns(1)
+    assert sqlite_retry_warn_message("op", "database is busy", 1, 20)
+        == "op busy/locked, retry 2/6 in 20ms: database is busy"
+    for attempt in 0..5 {
+        let delay = sqlite_retry_delay(
+            "op",
+            RetryQueryError.Diesel(
+                DieselErrorKind.Unknown, "database is busy"),
+            attempt)?
+        assert delay == sqlite_retry_delay_table()[attempt]
+    }
+    let exhausted = try {
+        let _ = sqlite_retry_delay(
+            "bounded_retry",
+            RetryQueryError.Diesel(
+                DieselErrorKind.Unknown,
+                "database is busy, attempt 6"),
+            5)?
+        ""
+    } catch {
+        e => "${StoreError.code(e)}:${StoreError.message(e)}:${store_error_detail(e)}"
+    }
+    assert exhausted.contains("RetriesExhausted")
+    assert exhausted.contains("exhausted retries after 6 attempts")
+    assert exhausted.contains("attempt 6")
+    let checkout = try {
+        let _ = sqlite_retry_delay(
+            "op", RetryQueryError.Checkout("pool gone"), 0)?
+        ""
+    } catch {
+        e => StoreError.code(e)
+    }
+    assert checkout == "Connection"
+    let fatal = try {
+        let _ = sqlite_retry_delay(
+            "op",
+            RetryQueryError.Diesel(
+                DieselErrorKind.Unknown, "syntax error"),
+            0)?
+        ""
+    } catch {
+        e => StoreError.code(e)
+    }
+    assert fatal == "Database"
+}
+
+test "retry runner write barrier and exhaustion" {
+    let busy = RetryAttemptOutcome.DieselError(
+        DieselErrorKind.Unknown, "database is busy")
+    let run = sqlite_retry_run(
+        "send_only_retry",
+        [busy.clone(), busy.clone(),
+         RetryAttemptOutcome.Success("42")],
+        true, Option.None, Option.None)
+    assert run.outcome.code() == "Succeeded:42"
+    assert run.attempts == 3
+    assert run.delays == [10, 20]
+    assert run.barrier_calls == 1
+    assert run.committed
+    assert !run.permit_held_at_end
+    assert run.events.contains("barrier:await:permit-held")
+    assert run.events.contains(
+        "warn:send_only_retry busy/locked, retry 2/6 in 20ms: database is busy")
+    let failed = sqlite_retry_run(
+        "write_op", [RetryAttemptOutcome.Success("v")], true,
+        Option.Some(StoreError.Io("disk gone")), Option.None)
+    assert failed.outcome.code() == "Failed:Database"
+    assert failed.committed
+    assert failed.barrier_calls == 1
+    let read = sqlite_retry_run(
+        "read_op", [RetryAttemptOutcome.Success("v")], false,
+        Option.Some(StoreError.Io("disk gone")), Option.None)
+    assert read.outcome.code() == "Succeeded:v"
+    assert read.barrier_calls == 0
+    assert !read.committed
+    let exhausted = sqlite_retry_run(
+        "bounded_retry",
+        [busy.clone(), busy.clone(), busy.clone(), busy.clone(),
+         busy.clone(), busy.clone()],
+        true, Option.None, Option.None)
+    assert exhausted.outcome.code() == "Failed:RetriesExhausted"
+    assert exhausted.attempts == 6
+    assert exhausted.delays == [10, 20, 40, 80, 160]
+    assert exhausted.barrier_calls == 0
+    let syntax = sqlite_retry_run(
+        "bounded_retry",
+        [RetryAttemptOutcome.DieselError(
+            DieselErrorKind.Unknown, "syntax error")],
+        true, Option.None, Option.None)
+    assert syntax.outcome.code() == "Failed:Database"
+    assert syntax.attempts == 1
+    let checkout = sqlite_retry_run(
+        "op", [RetryAttemptOutcome.CheckoutError("pool gone")],
+        true, Option.None, Option.None)
+    assert checkout.outcome.code() == "Failed:Connection"
+    assert checkout.attempts == 1
+    let join = sqlite_retry_run(
+        "op", [RetryAttemptOutcome.JoinError("worker panicked")],
+        true, Option.None, Option.None)
+    assert join.outcome.code() == "Failed:Database"
+    assert join.attempts == 1
+}
+
+test "retry cancellation during backoff and lease retention" {
+    let busy = RetryAttemptOutcome.DieselError(
+        DieselErrorKind.Unknown, "database is busy")
+    let cancelled = sqlite_retry_run(
+        "cancelled_backoff",
+        [busy.clone(), RetryAttemptOutcome.Success("7")],
+        true, Option.None, Option.Some(0))
+    assert cancelled.outcome.code() == "Cancelled"
+    assert cancelled.attempts == 1
+    assert cancelled.delays == [10]
+    assert !cancelled.permit_held_at_end
+    assert cancelled.events.contains("cancelled:during-backoff")
+    let successor = sqlite_retry_run(
+        "successor", [RetryAttemptOutcome.Success("7")],
+        true, Option.None, Option.None)
+    assert successor.outcome.code() == "Succeeded:7"
+    let lease = pending_lease_new(3, 16)
+    let mutation = OwnedPendingMutation.Delete(lease.clone())
+    let leased = sqlite_retry_run_leased(
+        mutation,
+        [busy.clone(), RetryAttemptOutcome.Success("done")],
+        true, Option.None, Option.None)
+    assert leased.outcome.code() == "Succeeded:done"
+    assert leased.events.contains("lease:retain:0:3")
+    assert leased.events.contains("lease:retain:1:3")
+    assert leased.events.contains("lease:release")
+}
+
+test "commit barrier sites config and gates" {
+    assert !sqlite_barrier_awaits(
+        BarrierSite.WriteRetry, false)
+    assert sqlite_barrier_awaits(BarrierSite.WriteRetry, true)
+    assert sqlite_barrier_awaits(
+        BarrierSite.BuildAfterMigrations, true)
+    assert sqlite_barrier_awaits(BarrierSite.WriteBlocking, true)
+    assert sqlite_barrier_awaits(BarrierSite.SharedRun, true)
+    assert sqlite_barrier_awaits(BarrierSite.Snapshot, true)
+    assert !sqlite_barrier_awaits(BarrierSite.ReadRetry, true)
+    assert !sqlite_barrier_awaits(BarrierSite.SharedRead, true)
+    let config = sqlite_barrier_config_default()
+    assert sqlite_barrier_supports_insert_batch(config.clone())
+    let installed = sqlite_config_with_commit_barrier(config.clone())
+    assert installed.hook_present
+    assert !sqlite_barrier_supports_insert_batch(installed.clone())
+    assert sqlite_barrier_share(installed.clone()).hook_present
+    assert sqlite_delete_batch_declined(true, 5)
+    assert sqlite_delete_batch_declined(false, 1)
+    assert !sqlite_delete_batch_declined(false, 2)
+    let wrapped = commit_barrier_error(StoreError.Io("disk gone"))
+    assert StoreError.code(wrapped.clone()) == "Database"
+    assert commit_barrier_is_wrapped(wrapped.clone())
+    assert store_error_detail(wrapped.clone()).contains(
+        "post-commit durability barrier failed")
+    assert store_error_detail(wrapped).contains("disk gone")
+    assert !commit_barrier_is_wrapped(
+        StoreError.Database("database is locked"))
+}
+
+test "live barrier failure keeps row committed read skips" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ae")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let cell = commit_barrier_memory(
+            Option.Some(StoreError.Io("backend gone")))
+        defer std.sync.Shared.release_mutex(move cell)
+        provide { CommitBarrier.Memory(cell.share()) } {
+            let refused = try {
+                sqlite_write_pending_with_barrier(
+                    config.clone(), "chat@g.us", "200@lid",
+                    "m1", [1, 2, 3], 100, true)?
+                ""
+            } catch {
+                e => "${StoreError.code(e)}:${store_error_detail(e)}"
+            }
+            assert refused.contains("Database")
+            assert refused.contains(
+                "post-commit durability barrier failed")
+            assert refused.contains("backend gone")
+            // The mutation committed before the barrier ran.
+            let got = sqlite_read_pending_with_barrier(
+                config.clone(), "chat@g.us", "200@lid",
+                "m1", true)?
+            assert got == Option.Some([1, 2, 3])
+            // No hook installed: the write succeeds silently.
+            sqlite_write_pending_with_barrier(
+                config.clone(), "chat@g.us", "200@lid",
+                "m2", [4], 101, false)?
+        }
+        // Exactly one barrier call: the failed write. The
+        // read and the hookless write never called it.
+        assert commit_barrier_calls(cell) == 1
+        let ok_cell = commit_barrier_memory(Option.None)
+        defer std.sync.Shared.release_mutex(move ok_cell)
+        provide { CommitBarrier.Memory(ok_cell.share()) } {
+            sqlite_write_pending_with_barrier(
+                config.clone(), "chat@g.us", "200@lid",
+                "m3", [5], 102, true)?
+            let got = sqlite_read_pending_with_barrier(
+                config.clone(), "chat@g.us", "200@lid",
+                "m3", true)?
+            assert got == Option.Some([5])
+        }
+        assert commit_barrier_calls(ok_cell) == 1
+    }
+}
+
+test "live locked database retries then succeeds" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ae")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_store_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m1",
+            [1], 100)?
+        let locker = bsqlite.Database.open_rw(path.clone())?
+        let _ = locker.exec("BEGIN IMMEDIATE")?
+        let _ = locker.exec(
+            "UPDATE pending_inbound_messages SET inserted_at = 101")?
+        let impatient = sqlite_config_default(path.clone())
+        impatient.busy_timeout_ms = 0
+        let refused = try {
+            sqlite_store_pending_inbound(
+                impatient.clone(), "chat@g.us", "200@lid",
+                "m2", [2], 102)?
+            ""
+        } catch {
+            e => store_error_detail(e)
+        }
+        assert refused.len() > 0
+        assert sqlite_retry_is_retriable(
+            DieselErrorKind.Unknown, refused.clone())
+        let delay = sqlite_retry_delay(
+            "store_pending_inbound",
+            RetryQueryError.Diesel(
+                DieselErrorKind.Unknown, refused.clone()),
+            0)?
+        assert delay == 10
+        let _ = locker.exec("ROLLBACK")?
+        bsqlite.Database.close(move locker)
+        sqlite_store_pending_inbound(
+            impatient.clone(), "chat@g.us", "200@lid", "m2",
+            [2], 102)?
+        assert sqlite_get_pending_inbound(
+            config.clone(), "chat@g.us", "200@lid", "m2")?
+            == Option.Some([2])
+    }
+}

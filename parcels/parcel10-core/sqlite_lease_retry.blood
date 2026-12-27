@@ -1,0 +1,798 @@
+namespace parcel10_core
+
+// Leases, retry and the commit barrier (slice 10ae): the
+// machinery earlier SQLite slices declared out. The oracle
+// lease is an opaque keepalive the caller supplies with its
+// identity lock and byte-budget reservation together;
+// cloning it must not reacquire the lock or release the
+// reservation, and backends capture a clone in every retry
+// factory and detached worker. Retry and barrier decisions
+// are pure over explicit outcomes; the barrier itself is a
+// service effect, and permit and cancellation state are
+// explicit where the oracle holds a semaphore permit.// --- Pending-inbound lease ---
+
+pub struct PendingInboundLease {
+    pub owner_id: u64,
+    pub charge_bytes: u64,
+}
+
+pub fn pending_lease_new(
+    owner_id: u64, charge_bytes: u64)
+    -> PendingInboundLease {
+    PendingInboundLease { owner_id, charge_bytes }
+}
+
+// The oracle Debug form is non-exhaustive: the keepalive
+// owner never renders.
+pub fn PendingInboundLease.debug(
+    lease: PendingInboundLease) -> str {
+    let _unused = lease.owner_id
+    "PendingInboundLease { .. }"
+}
+
+pub fn pending_lease_same_owner(
+    a: PendingInboundLease, b: PendingInboundLease) -> bool {
+    a.owner_id == b.owner_id
+}
+
+pub struct LeaseOwner {
+    pub owner_id: u64,
+    pub charge_bytes: u64,
+    pub clones: u64,
+}
+
+pub struct LeaseLedger {
+    pub next_owner_id: u64,
+    pub owners: Vec<LeaseOwner>,
+}
+
+pub fn lease_ledger_new() -> LeaseLedger {
+    LeaseLedger { next_owner_id: 1, owners: [] }
+}
+
+// Acquiring registers the owner once with its charge; the
+// returned lease is the first clone.
+pub fn lease_acquire(
+    ledger: LeaseLedger, charge_bytes: u64)
+    -> (LeaseLedger, PendingInboundLease) {
+    let out = ledger.clone()
+    let owner_id = out.next_owner_id
+    out.next_owner_id = owner_id + 1
+    out.owners.push(LeaseOwner {
+        owner_id,
+        charge_bytes,
+        clones: 1,
+    })
+    (out, pending_lease_new(owner_id, charge_bytes))
+}
+
+// Cloning a lease retains the same owner and charge; it
+// neither reacquires the identity lock nor charges the
+// budget again. An unknown owner does not clone.
+pub fn lease_clone(
+    ledger: LeaseLedger, lease: PendingInboundLease)
+    -> (LeaseLedger, bool) {
+    let out = ledger.clone()
+    for i in 0..out.owners.len() {
+        if out.owners[i].owner_id == lease.owner_id {
+            out.owners[i].clones =
+                out.owners[i].clones + 1
+            return (out, true)
+        }
+    }
+    (out, false)
+}
+
+// Releasing drops one clone. The owner, its lock and its
+// charge are freed only when the last clone goes; the
+// second value reports that freeing.
+pub fn lease_release(
+    ledger: LeaseLedger, lease: PendingInboundLease)
+    -> (LeaseLedger, bool) {
+    let out = ledger.clone()
+    for i in 0..out.owners.len() {
+        if out.owners[i].owner_id == lease.owner_id {
+            if out.owners[i].clones <= 1 {
+                let kept: Vec<LeaseOwner> = []
+                for j in 0..out.owners.len() {
+                    if j != i {
+                        kept.push(out.owners[j].clone())
+                    }
+                }
+                out.owners = kept
+                return (out, true)
+            }
+            out.owners[i].clones =
+                out.owners[i].clones - 1
+            return (out, false)
+        }
+    }
+    (out, false)
+}
+
+pub fn lease_live_charge(ledger: LeaseLedger) -> u64 {
+    let total: u64 = 0
+    for owner in ledger.owners {
+        total = total + owner.charge_bytes
+    }
+    total
+}
+
+pub fn lease_owner_alive(
+    ledger: LeaseLedger, lease: PendingInboundLease)
+    -> bool {
+    for owner in ledger.owners {
+        if owner.owner_id == lease.owner_id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn lease_clone_count(
+    ledger: LeaseLedger, lease: PendingInboundLease)
+    -> u64 {
+    for owner in ledger.owners {
+        if owner.owner_id == lease.owner_id {
+            return owner.clones
+        }
+    }
+    0
+}
+
+// Immutable replacement bytes and the ownership that
+// accounts for them. Bytes sit before the lease so they
+// die before their charge, the oracle field order.
+pub struct LeasedPendingPayload {
+    pub bytes: Vec<u8>,
+    pub revision: PendingInboundRevision,
+    pub lease: PendingInboundLease,
+}
+
+pub fn leased_pending_payload_new(
+    bytes: Vec<u8>, lease: PendingInboundLease)
+    -> LeasedPendingPayload {
+    LeasedPendingPayload {
+        bytes: bytes.clone(),
+        revision: pending_revision_for_bytes(bytes),
+        lease: lease.clone(),
+    }
+}
+
+pub fn leased_pending_payload_lease(
+    payload: LeasedPendingPayload) -> PendingInboundLease {
+    payload.lease.clone()
+}
+
+// One bounded pending row with its lease. Keep the record,
+// or a clone of its lease, while decoded data remains live.
+pub struct LeasedPendingRecord {
+    pub bytes: Vec<u8>,
+    pub revision: PendingInboundRevision,
+    pub lease: PendingInboundLease,
+}
+
+pub fn leased_pending_record_new(
+    bytes: Vec<u8>, lease: PendingInboundLease)
+    -> LeasedPendingRecord {
+    LeasedPendingRecord {
+        bytes: bytes.clone(),
+        revision: pending_revision_for_bytes(bytes),
+        lease: lease.clone(),
+    }
+}
+
+pub fn leased_pending_record_lease(
+    record: LeasedPendingRecord) -> PendingInboundLease {
+    record.lease.clone()
+}
+
+// Transfer the owned backing without copying it. Keep the
+// returned lease through decoding, then release mutation
+// exclusion before a new write.
+pub fn leased_pending_record_into_bytes(
+    record: LeasedPendingRecord)
+    -> (Vec<u8>, PendingInboundLease) {
+    (record.bytes.clone(), record.lease.clone())
+}
+
+// The owned pending mutation a retry factory rebuilds per
+// attempt, retaining its lease in the worker even when the
+// awaiting caller is cancelled.
+pub enum OwnedPendingMutation {
+    Replace(LeasedPendingPayload, PendingInboundRevision),
+    Delete(PendingInboundLease),
+}
+
+pub fn OwnedPendingMutation.operation(
+    mutation: OwnedPendingMutation) -> str {
+    match mutation {
+        OwnedPendingMutation.Replace(_, _) =>
+            "replace_pending_inbound_if",
+        OwnedPendingMutation.Delete(_) =>
+            "delete_pending_inbound_if",
+    }
+}
+
+pub fn OwnedPendingMutation.lease(
+    mutation: OwnedPendingMutation)
+    -> PendingInboundLease {
+    match mutation {
+        OwnedPendingMutation.Replace(payload, _) =>
+            payload.lease.clone(),
+        OwnedPendingMutation.Delete(lease) =>
+            lease.clone(),
+    }
+}// --- Retry classification and delay ---
+
+pub const SQLITE_RETRY_MAX_RETRIES: u64 = 5
+pub const SQLITE_RETRY_MAX_ATTEMPTS: u64 = 6
+
+@derive(Copy, Eq)
+pub enum DieselErrorKind {
+    Unknown,
+    UniqueViolation,
+    ForeignKeyViolation,
+    NotNullViolation,
+    CheckViolation,
+    SerializationFailure,
+    ReadOnlyTransaction,
+    Other,
+}
+
+pub fn DieselErrorKind.code(
+    kind: DieselErrorKind) -> str {
+    match kind {
+        DieselErrorKind.Unknown => "Unknown",
+        DieselErrorKind.UniqueViolation =>
+            "UniqueViolation",
+        DieselErrorKind.ForeignKeyViolation =>
+            "ForeignKeyViolation",
+        DieselErrorKind.NotNullViolation =>
+            "NotNullViolation",
+        DieselErrorKind.CheckViolation =>
+            "CheckViolation",
+        DieselErrorKind.SerializationFailure =>
+            "SerializationFailure",
+        DieselErrorKind.ReadOnlyTransaction =>
+            "ReadOnlyTransaction",
+        DieselErrorKind.Other => "Other",
+    }
+}
+
+pub enum RetryQueryError {
+    Checkout(str),
+    Diesel(DieselErrorKind, str),
+}
+
+// Only the unknown kind carrying locked or busy wording
+// (case-insensitive) retries; every other kind is final
+// even when its message mentions a lock.
+pub fn sqlite_retry_is_retriable(
+    kind: DieselErrorKind, message: str) -> bool {
+    kind == DieselErrorKind.Unknown
+        && text_indicates_contention(message)
+}
+
+pub fn sqlite_retry_delay_table() -> Vec<u64> {
+    [10, 20, 40, 80, 160]
+}
+
+pub fn sqlite_retry_total_backoff_ms() -> u64 {
+    let total: u64 = 0
+    for delay in sqlite_retry_delay_table() {
+        total = total + delay
+    }
+    total
+}
+
+// The first failure retries silently; the warning starts
+// at the second failure.
+pub fn sqlite_retry_warns(attempt: u64) -> bool {
+    attempt >= 1
+}
+
+pub fn sqlite_retry_warn_message(
+    op: str, message: str, attempt: u64, delay_ms: u64)
+    -> str {
+    "${op} busy/locked, retry ${attempt + 1}/${SQLITE_RETRY_MAX_ATTEMPTS} in ${delay_ms}ms: ${message}"
+}
+
+// One failure's verdict: the backoff delay, or the final
+// error. Checkout failure is a connection error and never
+// retries; a non-retriable diesel failure is a database
+// error; the sixth failure exhausts with the operation,
+// the total attempt count and the last cause.
+pub fn sqlite_retry_delay(
+    op: str, error: RetryQueryError, attempt: u64)
+    -> u64 fails { StoreError } {
+    match error {
+        RetryQueryError.Checkout(detail) =>
+            fail StoreError.Connection(detail.clone()),
+        RetryQueryError.Diesel(kind, message) => {
+            if !sqlite_retry_is_retriable(
+                kind, message.clone()) {
+                fail StoreError.Database(message.clone())
+            }
+            if attempt == SQLITE_RETRY_MAX_RETRIES {
+                fail StoreError.RetriesExhausted(
+                    op.clone(),
+                    (attempt + 1).to_u32(),
+                    message.clone())
+            }
+            let shift = if attempt < 4 {
+                attempt
+            } else {
+                4
+            }
+            let delay: u64 = 10
+            for _i in 0..shift {
+                delay = delay * 2
+            }
+            delay
+        },
+    }
+}// --- Commit barrier ---
+
+pub const COMMIT_BARRIER_MESSAGE: str =
+    "post-commit durability barrier failed"
+
+// A write reached SQLite's commit boundary but its backing
+// durability hook failed afterwards: the mutation is
+// committed in the live connection, and the caller retains
+// any retry state. The wrapper rides inside a database
+// error, oracle shape.
+pub fn commit_barrier_error(
+    source: StoreError) -> StoreError {
+    StoreError.Database(
+        "${COMMIT_BARRIER_MESSAGE}: ${store_error_detail(source)}")
+}
+
+pub fn commit_barrier_is_wrapped(
+    error: StoreError) -> bool {
+    match error {
+        StoreError.Database(detail) =>
+            detail.starts_with(COMMIT_BARRIER_MESSAGE),
+        _ => false,
+    }
+}
+
+pub service CommitBarrier {
+    fn await_barrier() fails { StoreError };
+}
+
+pub struct CommitBarrierScript {
+    pub failure: Option<StoreError>,
+    pub calls: u64,
+}
+
+pub fn commit_barrier_memory(
+    failure: Option<StoreError>)
+    -> std.sync.Shared<
+        std.sync.Mutex<CommitBarrierScript>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        CommitBarrierScript {
+            failure: failure.clone(),
+            calls: 0,
+        }))
+}
+
+pub fn commit_barrier_calls(
+    cell: std.sync.Shared<
+        std.sync.Mutex<CommitBarrierScript>>) -> u64 {
+    cell.with_mutex { mut script => script.calls }
+}
+
+pub layer CommitBarrier.Memory(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<CommitBarrierScript>>,
+): CommitBarrier {
+    fn await_barrier() fails { StoreError } {
+        let failure = cell.with_mutex { mut script =>
+            script.calls = script.calls + 1
+            script.failure.clone()
+        }
+        match failure {
+            Option.Some(error) => fail error.clone(),
+            Option.None => {},
+        }
+    }
+}
+
+// Await the hook when one is installed; no hook is a
+// successful no-op. Failure wraps, never rolls back.
+pub fn sqlite_await_commit_barrier(hook_present: bool)
+    needs { CommitBarrier } fails { StoreError } {
+    if !hook_present {
+        return
+    }
+    try {
+        CommitBarrier.await_barrier()?
+    } catch {
+        e => fail commit_barrier_error(e)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BarrierSite {
+    BuildAfterMigrations,
+    WriteRetry,
+    ReadRetry,
+    WriteBlocking,
+    SharedRun,
+    SharedRead,
+    Snapshot,
+}
+
+pub fn BarrierSite.code(site: BarrierSite) -> str {
+    match site {
+        BarrierSite.BuildAfterMigrations =>
+            "BuildAfterMigrations",
+        BarrierSite.WriteRetry => "WriteRetry",
+        BarrierSite.ReadRetry => "ReadRetry",
+        BarrierSite.WriteBlocking => "WriteBlocking",
+        BarrierSite.SharedRun => "SharedRun",
+        BarrierSite.SharedRead => "SharedRead",
+        BarrierSite.Snapshot => "Snapshot",
+    }
+}
+
+// Readers never call the barrier. Writes await it after
+// the commit while the write permit is held, and store
+// build awaits it once after migrations, before readers
+// open.
+pub fn sqlite_barrier_awaits(
+    site: BarrierSite, hook_present: bool) -> bool {
+    if !hook_present {
+        return false
+    }
+    match site {
+        BarrierSite.ReadRetry => false,
+        BarrierSite.SharedRead => false,
+        _ => true,
+    }
+}
+
+pub struct SqliteBarrierConfig {
+    pub hook_present: bool,
+}
+
+pub fn sqlite_barrier_config_default() -> SqliteBarrierConfig {
+    SqliteBarrierConfig { hook_present: false }
+}
+
+// Install the awaitable that confirms a write reached the
+// configured backend before the write returns.
+pub fn sqlite_config_with_commit_barrier(
+    config: SqliteBarrierConfig) -> SqliteBarrierConfig {
+    let out = config.clone()
+    out.hook_present = true
+    out
+}
+
+// Sibling stores and the shared handle carry the same
+// barrier; only the device scope changes.
+pub fn sqlite_barrier_share(
+    config: SqliteBarrierConfig) -> SqliteBarrierConfig {
+    config.clone()
+}
+
+// The local-commit gates read the same state: the insert
+// batch needs a local commit, and the delete batch
+// declines under a barrier or below two rows so per-row
+// recovery stays possible.
+pub fn sqlite_barrier_supports_insert_batch(
+    config: SqliteBarrierConfig) -> bool {
+    sqlite_supports_pending_insert_batch(
+        config.hook_present)
+}
+
+pub fn sqlite_delete_batch_declined(
+    hook_present: bool, rows: u64) -> bool {
+    hook_present || rows < 2
+}// --- Retry runner over explicit outcomes ---
+
+pub enum RetryAttemptOutcome {
+    Success(str),
+    CheckoutError(str),
+    DieselError(DieselErrorKind, str),
+    JoinError(str),
+}
+
+pub enum RetryRunOutcome {
+    Succeeded(str),
+    Failed(StoreError),
+    Cancelled,
+}
+
+pub fn RetryRunOutcome.code(
+    outcome: RetryRunOutcome) -> str {
+    match outcome {
+        RetryRunOutcome.Succeeded(value) =>
+            "Succeeded:${value}",
+        RetryRunOutcome.Failed(error) =>
+            "Failed:${StoreError.code(error)}",
+        RetryRunOutcome.Cancelled => "Cancelled",
+    }
+}
+
+pub struct RetryRunReport {
+    pub outcome: RetryRunOutcome,
+    pub attempts: u64,
+    pub delays: Vec<u64>,
+    pub barrier_calls: u64,
+    pub committed: bool,
+    pub permit_held_at_end: bool,
+    pub events: Vec<str>,
+}
+
+priv fn sqlite_retry_run_inner(
+    op: str, outcomes: Vec<RetryAttemptOutcome>,
+    write: bool, barrier_failure: Option<StoreError>,
+    cancel_during_backoff: Option<u64>,
+    lease: Option<PendingInboundLease>)
+    -> RetryRunReport {
+    let events: Vec<str> = []
+    let delays: Vec<u64> = []
+    let attempt: u64 = 0
+    for outcome in outcomes {
+        events.push("permit:acquire:${attempt}")
+        match lease.clone() {
+            Option.Some(held) => events.push(
+                "lease:retain:${attempt}:${held.owner_id}"),
+            Option.None => {},
+        }
+        match outcome {
+            RetryAttemptOutcome.Success(value) => {
+                events.push(
+                    "attempt:${attempt}:success")
+                if write {
+                    events.push(
+                        "barrier:await:permit-held")
+                    events.push("permit:drop")
+                    match barrier_failure.clone() {
+                        Option.Some(error) => {
+                            events.push(
+                                "lease:release")
+                            return RetryRunReport {
+                                outcome:
+                                    RetryRunOutcome.Failed(
+                                        commit_barrier_error(
+                                            error.clone())),
+                                attempts: attempt + 1,
+                                delays: delays.clone(),
+                                barrier_calls: 1,
+                                committed: true,
+                                permit_held_at_end:
+                                    false,
+                                events: events.clone(),
+                            }
+                        },
+                        Option.None => {
+                            events.push(
+                                "lease:release")
+                            return RetryRunReport {
+                                outcome:
+                                    RetryRunOutcome.Succeeded(
+                                        value.clone()),
+                                attempts: attempt + 1,
+                                delays: delays.clone(),
+                                barrier_calls: 1,
+                                committed: true,
+                                permit_held_at_end:
+                                    false,
+                                events: events.clone(),
+                            }
+                        },
+                    }
+                }
+                events.push("barrier:skip:read")
+                events.push("permit:drop")
+                events.push("lease:release")
+                return RetryRunReport {
+                    outcome: RetryRunOutcome.Succeeded(
+                        value.clone()),
+                    attempts: attempt + 1,
+                    delays: delays.clone(),
+                    barrier_calls: 0,
+                    committed: false,
+                    permit_held_at_end: false,
+                    events: events.clone(),
+                }
+            },
+            RetryAttemptOutcome.JoinError(detail) => {
+                events.push("permit:drop")
+                events.push("lease:release")
+                return RetryRunReport {
+                    outcome: RetryRunOutcome.Failed(
+                        StoreError.Database(
+                            detail.clone())),
+                    attempts: attempt + 1,
+                    delays: delays.clone(),
+                    barrier_calls: 0,
+                    committed: false,
+                    permit_held_at_end: false,
+                    events: events.clone(),
+                }
+            },
+            RetryAttemptOutcome.CheckoutError(detail) => {
+                let verdict: Result<u64, StoreError> =
+                    try {
+                        Result.Ok(sqlite_retry_delay(
+                            op.clone(),
+                            RetryQueryError.Checkout(
+                                detail.clone()),
+                            attempt)?)
+                    } catch {
+                        e => Result.Err(e)
+                    }
+                events.push("permit:drop")
+                events.push("lease:release")
+                match verdict {
+                    Result.Err(error) => {
+                        return RetryRunReport {
+                            outcome:
+                                RetryRunOutcome.Failed(
+                                    error.clone()),
+                            attempts: attempt + 1,
+                            delays: delays.clone(),
+                            barrier_calls: 0,
+                            committed: false,
+                            permit_held_at_end: false,
+                            events: events.clone(),
+                        }
+                    },
+                    Result.Ok(_) => {
+                        return RetryRunReport {
+                            outcome:
+                                RetryRunOutcome.Failed(
+                                    StoreError.Connection(
+                                        detail.clone())),
+                            attempts: attempt + 1,
+                            delays: delays.clone(),
+                            barrier_calls: 0,
+                            committed: false,
+                            permit_held_at_end: false,
+                            events: events.clone(),
+                        }
+                    },
+                }
+            },
+            RetryAttemptOutcome.DieselError(
+                kind, message) => {
+                let verdict: Result<u64, StoreError> =
+                    try {
+                        Result.Ok(sqlite_retry_delay(
+                            op.clone(),
+                            RetryQueryError.Diesel(
+                                kind, message.clone()),
+                            attempt)?)
+                    } catch {
+                        e => Result.Err(e)
+                    }
+                match verdict {
+                    Result.Err(error) => {
+                        events.push("permit:drop")
+                        events.push("lease:release")
+                        return RetryRunReport {
+                            outcome:
+                                RetryRunOutcome.Failed(
+                                    error.clone()),
+                            attempts: attempt + 1,
+                            delays: delays.clone(),
+                            barrier_calls: 0,
+                            committed: false,
+                            permit_held_at_end: false,
+                            events: events.clone(),
+                        }
+                    },
+                    Result.Ok(delay) => {
+                        // The permit drops before the
+                        // backoff timer, so a cancelled
+                        // wait holds nothing and stops
+                        // further attempts.
+                        events.push("permit:drop")
+                        if sqlite_retry_warns(attempt) {
+                            events.push(
+                                "warn:${sqlite_retry_warn_message(op.clone(), message.clone(), attempt, delay)}")
+                        }
+                        events.push(
+                            "backoff:${delay}")
+                        delays.push(delay)
+                        match cancel_during_backoff {
+                            Option.Some(at) => {
+                                if at == attempt {
+                                    events.push(
+                                        "cancelled:during-backoff")
+                                    events.push(
+                                        "lease:release")
+                                    return RetryRunReport {
+                                        outcome:
+                                            RetryRunOutcome.Cancelled,
+                                        attempts:
+                                            attempt + 1,
+                                        delays:
+                                            delays.clone(),
+                                        barrier_calls: 0,
+                                        committed: false,
+                                        permit_held_at_end:
+                                            false,
+                                        events:
+                                            events.clone(),
+                                    }
+                                }
+                            },
+                            Option.None => {},
+                        }
+                    },
+                }
+            },
+        }
+        attempt = attempt + 1
+    }
+    events.push("lease:release")
+    RetryRunReport {
+        outcome: RetryRunOutcome.Failed(
+            StoreError.Validation(
+                "retry outcome script exhausted")),
+        attempts: attempt,
+        delays: delays.clone(),
+        barrier_calls: 0,
+        committed: false,
+        permit_held_at_end: false,
+        events: events.clone(),
+    }
+}
+
+// The write runner awaits the barrier after a successful
+// commit; the read runner never does.
+pub fn sqlite_retry_run(
+    op: str, outcomes: Vec<RetryAttemptOutcome>,
+    write: bool, barrier_failure: Option<StoreError>,
+    cancel_during_backoff: Option<u64>)
+    -> RetryRunReport {
+    sqlite_retry_run_inner(
+        op, outcomes, write, barrier_failure,
+        cancel_during_backoff, Option.None)
+}
+
+// The leased runner retains the mutation lease on every
+// attempt and releases it only when the run settles.
+pub fn sqlite_retry_run_leased(
+    mutation: OwnedPendingMutation,
+    outcomes: Vec<RetryAttemptOutcome>, write: bool,
+    barrier_failure: Option<StoreError>,
+    cancel_during_backoff: Option<u64>)
+    -> RetryRunReport {
+    sqlite_retry_run_inner(
+        mutation.operation(), outcomes, write,
+        barrier_failure, cancel_during_backoff,
+        Option.Some(mutation.lease()))
+}// --- Live barrier over real SQLite ---
+
+// A real pending-row write, then the barrier. A barrier
+// failure surfaces wrapped while the row stays committed.
+pub fn sqlite_write_pending_with_barrier(
+    config: SqliteConfig, chat: str, sender: str,
+    id: str, message: Vec<u8>, inserted_at: i64,
+    hook_present: bool)
+    needs { std.sys.Fs, CommitBarrier }
+    fails { StoreError } {
+    sqlite_store_pending_inbound(
+        config.clone(), chat.clone(), sender.clone(),
+        id.clone(), message.clone(), inserted_at)?
+    sqlite_await_commit_barrier(hook_present)?
+}
+
+// A real pending-row read. Readers never call the barrier,
+// installed or not.
+pub fn sqlite_read_pending_with_barrier(
+    config: SqliteConfig, chat: str, sender: str,
+    id: str, hook_present: bool) -> Option<Vec<u8>>
+    needs { std.sys.Fs, CommitBarrier }
+    fails { StoreError } {
+    let _unused = hook_present
+    sqlite_get_pending_inbound(
+        config.clone(), chat.clone(), sender.clone(),
+        id.clone())?
+}
