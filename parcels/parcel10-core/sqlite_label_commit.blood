@@ -1,0 +1,692 @@
+namespace parcel10_core
+
+// Chat label commit coupling and view reads in SQLite
+// (slice 10ai): the label projection applies inside the
+// same immediate transaction as the regular collection
+// version row, its label stamp, the optional business
+// directory blob and the mutation MAC batch. The sync
+// engine producing label commits stays parcel 9.
+
+// Ordered delta extracted from validated regular label
+// mutations.
+pub enum LabelMutationOp {
+    UpsertLabel { label: ChatLabel },
+    DeleteLabel { label_id: str },
+    UpsertMembership { membership: ChatLabelMembership },
+    RemoveMembership { label_id: str, chat_jid: Jid },
+}
+
+// Materialized label update committed atomically with a
+// regular collection write. Replace clears the
+// projection before applying ops (snapshot, snapshot
+// recovery, empty bootstrap confirmation).
+pub struct LabelCommit {
+    pub replace: bool,
+    pub ops: Vec<LabelMutationOp>,
+}
+
+// Mutation MAC side of one fused app-state commit.
+pub enum AppStateMacBatch {
+    None,
+    Patch {
+        removed: Vec<Vec<u8>>,
+        added: Vec<(Vec<u8>, Vec<u8>)>,
+    },
+    Snapshot { macs: Vec<(Vec<u8>, Vec<u8>)> },
+}
+
+priv enum LabelStorage {
+    Empty,
+    Entries,
+}
+
+// Stamp flags: storage bit over completeness bit.
+priv fn label_storage_flags(
+    storage: LabelStorage, complete: bool) -> i64 {
+    let storage_bit: i64 = match storage {
+        LabelStorage.Entries => 2,
+        LabelStorage.Empty => 0,
+    }
+    storage_bit + if complete { 1 } else { 0 }
+}
+
+priv struct StoredLabelState {
+    pub version: u64,
+    pub complete: bool,
+    pub storage: LabelStorage,
+}
+
+priv fn label_exec(
+    mut db: bsqlite.Database, sql: str,
+    params: Vec<bsqlite.OwnedVal>) -> i64
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        db.exec_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn label_query(
+    mut db: bsqlite.Database, sql: str,
+    params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet
+    needs { std.sys.Fs } fails { StoreError } {
+    try {
+        db.query_params(sql.clone(), params)?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+// One app_state_versions row: state blob and the label
+// projection stamp, absent row as none.
+priv fn label_load_version_row(
+    mut db: bsqlite.Database, device_id: i64, name: str)
+    -> Option<(Option<Vec<u8>>, Option<i64>, Option<i64>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = label_query(
+        mut db,
+        "SELECT state_data, label_version, label_flags FROM app_state_versions WHERE name = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(name.clone()),
+         bsqlite.OwnedVal.Int(device_id)])?
+    if rows.rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some((
+            sqlite_blob_cell(rows.cell(0, 0)),
+            sqlite_int_cell(rows.cell(0, 1)),
+            sqlite_int_cell(rows.cell(0, 2))))
+    }
+}
+
+// Decode the stamp: flags outside 0..3 or a missing
+// label version is no projection, oracle shape.
+priv fn label_stored_state(
+    row: (Option<Vec<u8>>, Option<i64>, Option<i64>))
+    -> Option<StoredLabelState> {
+    let flags = match row.2 {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let storage = match flags {
+        0 => LabelStorage.Empty,
+        1 => LabelStorage.Empty,
+        2 => LabelStorage.Entries,
+        3 => LabelStorage.Entries,
+        _ => return Option.None,
+    }
+    let version = match row.1 {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    Option.Some(StoredLabelState {
+        version: version.to_u64(),
+        complete: flags == 1 || flags == 3,
+        storage,
+    })
+}
+
+priv fn label_entries_exist_db(
+    mut db: bsqlite.Database) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = label_query(
+        mut db,
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'chat_label_entries')",
+        [])?
+    if rows.rows.is_empty() {
+        false
+    } else {
+        (sqlite_int_cell(rows.cell(0, 0)) ?? 0) != 0
+    }
+}
+
+// Clear every entry for the device; the delete only
+// runs when the lazy table exists, and the return says
+// whether it did.
+priv fn label_clear_entries_db(
+    mut db: bsqlite.Database, device_id: i64) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let exists = label_entries_exist_db(mut db)?
+    if exists {
+        let _ = label_exec(
+            mut db,
+            "DELETE FROM chat_label_entries WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(device_id)])?
+    }
+    exists
+}
+
+priv fn label_delete_projection_db(
+    mut db: bsqlite.Database, device_id: i64, name: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = label_clear_entries_db(mut db, device_id)?
+    let _ = label_exec(
+        mut db,
+        "UPDATE app_state_versions SET label_version = NULL, label_flags = NULL WHERE name = ? AND device_id = ?",
+        [bsqlite.OwnedVal.text(name.clone()),
+         bsqlite.OwnedVal.Int(device_id)])?
+}
+
+priv fn label_apply_op_db(
+    mut db: bsqlite.Database, device_id: i64,
+    op: LabelMutationOp)
+    needs { std.sys.Fs } fails { StoreError } {
+    match op {
+        LabelMutationOp.UpsertLabel { label } => {
+            let _ = label_exec(
+                mut db,
+                "INSERT INTO chat_label_entries (device_id, label_id, chat_jid, name, color, predefined_id, order_index, is_active, list_type, is_immutable, mute_end_time_ms, action_timestamp_ms) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, label_id, chat_jid) DO UPDATE SET name = excluded.name, color = excluded.color, predefined_id = excluded.predefined_id, order_index = COALESCE(excluded.order_index, chat_label_entries.order_index), is_active = excluded.is_active, list_type = excluded.list_type, is_immutable = excluded.is_immutable, mute_end_time_ms = excluded.mute_end_time_ms, action_timestamp_ms = excluded.action_timestamp_ms",
+                [bsqlite.OwnedVal.Int(device_id),
+                 bsqlite.OwnedVal.text(label.id.clone()),
+                 bsqlite.OwnedVal.text(label.name.clone()),
+                 sqlite_opt_int_param(label.color),
+                 sqlite_opt_int_param(label.predefined_id),
+                 sqlite_opt_int_param(label.order_index),
+                 sqlite_opt_bool_param(label.is_active),
+                 sqlite_opt_int_param(label.list_type),
+                 sqlite_opt_bool_param(label.is_immutable),
+                 sqlite_opt_int_param(
+                     label.mute_end_time_ms),
+                 sqlite_opt_int_param(
+                     label.action_timestamp_ms)])?
+        },
+        LabelMutationOp.DeleteLabel { label_id } => {
+            let _ = label_exec(
+                mut db,
+                "DELETE FROM chat_label_entries WHERE device_id = ? AND label_id = ?",
+                [bsqlite.OwnedVal.Int(device_id),
+                 bsqlite.OwnedVal.text(label_id.clone())])?
+        },
+        LabelMutationOp.UpsertMembership {
+            membership } => {
+            let _ = label_exec(
+                mut db,
+                "INSERT INTO chat_label_entries (device_id, label_id, chat_jid, action_timestamp_ms) VALUES (?, ?, ?, ?) ON CONFLICT (device_id, label_id, chat_jid) DO UPDATE SET action_timestamp_ms = excluded.action_timestamp_ms",
+                [bsqlite.OwnedVal.Int(device_id),
+                 bsqlite.OwnedVal.text(
+                     membership.label_id.clone()),
+                 bsqlite.OwnedVal.text(
+                     membership.chat_jid.render()),
+                 sqlite_opt_int_param(
+                     membership.action_timestamp_ms)])?
+        },
+        LabelMutationOp.RemoveMembership {
+            label_id, chat_jid } => {
+            let _ = label_exec(
+                mut db,
+                "DELETE FROM chat_label_entries WHERE device_id = ? AND label_id = ? AND chat_jid = ?",
+                [bsqlite.OwnedVal.Int(device_id),
+                 bsqlite.OwnedVal.text(label_id.clone()),
+                 bsqlite.OwnedVal.text(
+                     chat_jid.render())])?
+        },
+    }
+}
+
+priv fn label_op_is_upsert(op: LabelMutationOp) -> bool {
+    match op {
+        LabelMutationOp.UpsertLabel { label: _ } => true,
+        LabelMutationOp.UpsertMembership {
+            membership: _ } => true,
+        _ => false,
+    }
+}
+
+// Apply one label commit inside the caller's
+// transaction, oracle decision order: no commit or a
+// non-regular collection reports no storage; replace
+// and a missing or zero previous baseline clear first;
+// a matching previous projection keeps its storage
+// kind; anything else deletes the stale projection and
+// reports no storage. An empty projection with no
+// upsert op stays empty and never creates the table.
+priv fn label_apply_commit_db(
+    mut db: bsqlite.Database, device_id: i64, name: str,
+    commit: Option<LabelCommit>)
+    -> Option<LabelStorage>
+    needs { std.sys.Fs } fails { StoreError } {
+    let label_commit = match commit {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    if name != REGULAR_COLLECTION {
+        return Option.None
+    }
+    let storage = LabelStorage.Empty
+    let table_exists = false
+    if label_commit.replace {
+        storage = LabelStorage.Empty
+        table_exists =
+            label_clear_entries_db(mut db, device_id)?
+    } else {
+        let prev_row = label_load_version_row(
+            mut db, device_id, REGULAR_COLLECTION.clone())?
+        let prev_hash: Option<HashState> = match prev_row.clone() {
+            Option.Some(row) => match row.0.clone() {
+                Option.Some(data) =>
+                    hash_state_decode(data.clone()),
+                Option.None => Option.None,
+            },
+            Option.None => Option.None,
+        }
+        let baseline_missing = match prev_hash.clone() {
+            Option.Some(state) => state.is_zero_baseline(),
+            Option.None => true,
+        }
+        if baseline_missing {
+            storage = LabelStorage.Empty
+            table_exists =
+                label_clear_entries_db(mut db, device_id)?
+        } else {
+            let prev_state: Option<StoredLabelState> =
+                match prev_row.clone() {
+                Option.Some(row) =>
+                    label_stored_state(row.clone()),
+                Option.None => Option.None,
+            }
+            let prev_version = match prev_hash.clone() {
+                Option.Some(state) => state.version,
+                Option.None => 0,
+            }
+            match prev_state {
+                Option.Some(meta) => {
+                    if meta.version != prev_version {
+                        label_delete_projection_db(
+                            mut db, device_id,
+                            name.clone())?
+                        return Option.None
+                    }
+                    storage = meta.storage
+                    table_exists = match meta.storage {
+                        LabelStorage.Entries => true,
+                        LabelStorage.Empty => false,
+                    }
+                },
+                Option.None => {
+                    label_delete_projection_db(
+                        mut db, device_id, name.clone())?
+                    return Option.None
+                },
+            }
+        }
+    }
+    let is_empty = match storage {
+        LabelStorage.Empty => true,
+        LabelStorage.Entries => false,
+    }
+    if is_empty {
+        let any_upsert = false
+        for op in label_commit.ops {
+            if label_op_is_upsert(op.clone()) {
+                any_upsert = true
+            }
+        }
+        if !any_upsert {
+            return Option.Some(LabelStorage.Empty)
+        }
+        if !table_exists {
+            let _ = label_exec(
+                mut db,
+                SQLITE_CHAT_LABEL_ENTRIES_DDL.clone(),
+                [])?
+        }
+    }
+    for op in label_commit.ops {
+        label_apply_op_db(mut db, device_id, op.clone())?
+    }
+    Option.Some(LabelStorage.Entries)
+}
+
+priv fn label_upsert_version_db(
+    mut db: bsqlite.Database, device_id: i64, name: str,
+    state: HashState)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _ = label_exec(
+        mut db,
+        "INSERT INTO app_state_versions (name, state_data, device_id) VALUES (?, ?, ?) ON CONFLICT(name, device_id) DO UPDATE SET state_data = excluded.state_data",
+        [bsqlite.OwnedVal.text(name.clone()),
+         bsqlite.OwnedVal.blob(
+             hash_state_encode(state.clone())),
+         bsqlite.OwnedVal.Int(device_id)])?
+}
+
+priv fn label_insert_macs_db(
+    mut db: bsqlite.Database, device_id: i64, name: str,
+    version: u64, macs: Vec<(Vec<u8>, Vec<u8>)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    for mac in macs {
+        let _ = label_exec(
+            mut db,
+            "INSERT INTO app_state_mutation_macs (name, version, index_mac, value_mac, device_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(name, index_mac, device_id) DO UPDATE SET version = excluded.version, value_mac = excluded.value_mac",
+            [bsqlite.OwnedVal.text(name.clone()),
+             bsqlite.OwnedVal.Int(version.to_i64()),
+             bsqlite.OwnedVal.blob(mac.0.clone()),
+             bsqlite.OwnedVal.blob(mac.1.clone()),
+             bsqlite.OwnedVal.Int(device_id)])?
+    }
+}
+
+// The fused commit body, oracle order inside one
+// transaction: label commit, version row, label stamp,
+// directory blob, MAC batch. A label-less regular
+// snapshot deletes the label projection.
+priv fn label_commit_app_state_db(
+    mut db: bsqlite.Database, device_id: i64, name: str,
+    state: HashState, mac_batch: AppStateMacBatch,
+    label_commit: Option<LabelCommit>,
+    directory: Option<Vec<u8>>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let plain = label_commit.is_none()
+        && directory.is_none()
+        && match mac_batch {
+            AppStateMacBatch.None => true,
+            _ => false,
+        }
+    if plain {
+        label_upsert_version_db(
+            mut db, device_id, name.clone(),
+            state.clone())?
+        return
+    }
+    let storage = label_apply_commit_db(
+        mut db, device_id, name.clone(),
+        label_commit.clone())?
+    label_upsert_version_db(
+        mut db, device_id, name.clone(), state.clone())?
+    match storage {
+        Option.Some(kind) => {
+            let _ = label_exec(
+                mut db,
+                "UPDATE app_state_versions SET label_version = ?, label_flags = ? WHERE name = ? AND device_id = ?",
+                [bsqlite.OwnedVal.Int(
+                     state.version.to_i64()),
+                 bsqlite.OwnedVal.Int(label_storage_flags(
+                     kind, state.is_complete())),
+                 bsqlite.OwnedVal.text(name.clone()),
+                 bsqlite.OwnedVal.Int(device_id)])?
+        },
+        Option.None => {},
+    }
+    match directory {
+        Option.Some(bytes) => {
+            let changed = label_exec(
+                mut db,
+                "UPDATE device SET business_directory = ? WHERE id = ?",
+                [bsqlite.OwnedVal.blob(bytes.clone()),
+                 bsqlite.OwnedVal.Int(device_id)])?
+            if changed == 0 {
+                fail StoreError.Database(
+                    "business directory without device row")
+            }
+        },
+        Option.None => {},
+    }
+    match mac_batch {
+        AppStateMacBatch.None => {},
+        AppStateMacBatch.Patch { removed, added } => {
+            for index_mac in removed {
+                let _ = label_exec(
+                    mut db,
+                    "DELETE FROM app_state_mutation_macs WHERE name = ? AND index_mac = ? AND device_id = ?",
+                    [bsqlite.OwnedVal.text(name.clone()),
+                     bsqlite.OwnedVal.blob(
+                         index_mac.clone()),
+                     bsqlite.OwnedVal.Int(device_id)])?
+            }
+            label_insert_macs_db(
+                mut db, device_id, name.clone(),
+                state.version, added.clone())?
+        },
+        AppStateMacBatch.Snapshot { macs } => {
+            if label_commit.is_none()
+                && name == REGULAR_COLLECTION {
+                label_delete_projection_db(
+                    mut db, device_id, name.clone())?
+            }
+            let _ = label_exec(
+                mut db,
+                "DELETE FROM app_state_mutation_macs WHERE name = ? AND device_id = ?",
+                [bsqlite.OwnedVal.text(name.clone()),
+                 bsqlite.OwnedVal.Int(device_id)])?
+            label_insert_macs_db(
+                mut db, device_id, name.clone(),
+                state.version, macs.clone())?
+        },
+    }
+}
+
+priv fn label_settle(
+    mut db: bsqlite.Database,
+    outcome: Result<(), StoreError>)
+    needs { std.sys.Fs } fails { StoreError } {
+    match outcome {
+        Result.Ok(_) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}
+
+// Commit collection state, MAC changes, an optional
+// label projection and an optional directory blob in
+// one immediate transaction.
+pub fn sqlite_commit_app_state_with_labels(
+    config: SqliteConfig, name: str, state: HashState,
+    mac_batch: AppStateMacBatch,
+    label_commit: Option<LabelCommit>,
+    directory: Option<Vec<u8>>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<(), StoreError> = try {
+        label_commit_app_state_db(
+            mut db, config.device_id, name.clone(),
+            state.clone(), mac_batch.clone(),
+            label_commit.clone(), directory.clone())?
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    label_settle(mut db, outcome)?
+}
+
+pub fn sqlite_commit_patch_with_labels(
+    config: SqliteConfig, name: str, state: HashState,
+    removed_index_macs: Vec<Vec<u8>>,
+    added: Vec<(Vec<u8>, Vec<u8>)>,
+    label_commit: Option<LabelCommit>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_commit_app_state_with_labels(
+        config, name, state,
+        AppStateMacBatch.Patch {
+            removed: removed_index_macs.clone(),
+            added: added.clone(),
+        },
+        label_commit, Option.None)?
+}
+
+pub fn sqlite_commit_snapshot_with_labels(
+    config: SqliteConfig, name: str, state: HashState,
+    mutation_macs: Vec<(Vec<u8>, Vec<u8>)>,
+    label_commit: Option<LabelCommit>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_commit_app_state_with_labels(
+        config, name, state,
+        AppStateMacBatch.Snapshot {
+            macs: mutation_macs.clone(),
+        },
+        label_commit, Option.None)?
+}
+
+pub fn sqlite_set_version_with_labels(
+    config: SqliteConfig, name: str, state: HashState,
+    label_commit: Option<LabelCommit>)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_commit_app_state_with_labels(
+        config, name, state, AppStateMacBatch.None,
+        label_commit, Option.None)?
+}
+
+// Delete one collection version; deleting regular also
+// clears the label entries, same transaction.
+pub fn sqlite_delete_app_state_version_clearing_labels(
+    config: SqliteConfig, name: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, true)?
+    let outcome: Result<(), StoreError> = try {
+        let _ = label_exec(
+            mut db,
+            "DELETE FROM app_state_versions WHERE name = ? AND device_id = ?",
+            [bsqlite.OwnedVal.text(name.clone()),
+             bsqlite.OwnedVal.Int(config.device_id)])?
+        if name == REGULAR_COLLECTION {
+            let _ = label_clear_entries_db(
+                mut db, config.device_id)?
+        }
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    label_settle(mut db, outcome)?
+}
+
+// --- view reads ---
+
+priv fn label_read_view_db(
+    mut db: bsqlite.Database, device_id: i64,
+    custom_only: bool) -> ChatLabelsView
+    needs { std.sys.Fs } fails { StoreError } {
+    let row = match label_load_version_row(
+        mut db, device_id, REGULAR_COLLECTION.clone())? {
+        Option.Some(value) => value.clone(),
+        Option.None => return chat_labels_uninitialized(),
+    }
+    let stored = match label_stored_state(row.clone()) {
+        Option.Some(value) => value.clone(),
+        Option.None => return chat_labels_uninitialized(),
+    }
+    let raw_labels: Vec<ChatLabel> = []
+    let raw_memberships: Vec<(str, str, Option<i64>)> = []
+    let has_entries = match stored.storage {
+        LabelStorage.Entries => true,
+        LabelStorage.Empty => false,
+    }
+    if has_entries {
+        let rows = label_query(
+            mut db,
+            "SELECT label_id, chat_jid, name, color, predefined_id, order_index, is_active, list_type, is_immutable, mute_end_time_ms, action_timestamp_ms FROM chat_label_entries WHERE device_id = ?",
+            [bsqlite.OwnedVal.Int(device_id)])?
+        for i in 0..rows.rows.len() {
+            let label_id =
+                sqlite_text_cell(rows.cell(i, 0))
+            let chat_jid =
+                sqlite_text_cell(rows.cell(i, 1))
+            if chat_jid.is_empty() {
+                raw_labels.push(ChatLabel {
+                    id: label_id.clone(),
+                    name: sqlite_text_cell(
+                        rows.cell(i, 2)),
+                    color: sqlite_int_cell(
+                        rows.cell(i, 3)),
+                    predefined_id: sqlite_int_cell(
+                        rows.cell(i, 4)),
+                    order_index: sqlite_int_cell(
+                        rows.cell(i, 5)),
+                    is_active: sqlite_opt_bool_cell(
+                        rows.cell(i, 6)),
+                    list_type: sqlite_int_cell(
+                        rows.cell(i, 7)),
+                    is_immutable: sqlite_opt_bool_cell(
+                        rows.cell(i, 8)),
+                    mute_end_time_ms: sqlite_int_cell(
+                        rows.cell(i, 9)),
+                    action_timestamp_ms: sqlite_int_cell(
+                        rows.cell(i, 10)),
+                })
+            } else {
+                raw_memberships.push((
+                    label_id.clone(),
+                    chat_jid.clone(),
+                    sqlite_int_cell(rows.cell(i, 10))))
+            }
+        }
+    }
+    let hash_state: Option<HashState> = match row.0.clone() {
+        Option.Some(data) => hash_state_decode(data.clone()),
+        Option.None => Option.None,
+    }
+    let label_state = Option.Some((
+        stored.version, stored.complete))
+    if custom_only {
+        build_chat_labels_view(
+            hash_state.clone(), label_state,
+            raw_labels.clone(), raw_memberships.clone())
+    } else {
+        build_all_chat_labels_view(
+            hash_state.clone(), label_state,
+            raw_labels.clone(), raw_memberships.clone())
+    }
+}
+
+priv fn sqlite_read_chat_labels_inner(
+    config: SqliteConfig, custom_only: bool)
+    -> ChatLabelsView
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    sqlite_pending_begin(mut db, false)?
+    let outcome: Result<ChatLabelsView, StoreError> =
+        try {
+            Result.Ok(label_read_view_db(
+                mut db, config.device_id, custom_only)?)
+        } catch {
+            e => Result.Err(e)
+        }
+    match outcome {
+        Result.Ok(view) => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+            view.clone()
+        },
+        Result.Err(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error.clone()
+        },
+    }
+}
+
+// Custom-label view over the persisted projection.
+pub fn sqlite_read_chat_labels(config: SqliteConfig)
+    -> ChatLabelsView
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_read_chat_labels_inner(config, true)?
+}
+
+// Every persisted definition and membership, predefined
+// and system lists included.
+pub fn sqlite_read_all_chat_labels(config: SqliteConfig)
+    -> ChatLabelsView
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_read_chat_labels_inner(config, false)?
+}

@@ -1,0 +1,648 @@
+namespace parcel10_core
+
+priv fn p10ai_state(
+    version: u64, fill: u8, bootstrapped: bool,
+    fatal: bool) -> HashState {
+    let hash: Vec<u8> = []
+    for _ in 0..128 {
+        hash.push(fill)
+    }
+    HashState {
+        version,
+        hash: hash.clone(),
+        index_value_map: [],
+        mac_mismatch_fatal: fatal,
+        bootstrapped,
+    }
+}
+
+priv fn p10ai_label(
+    id: str, name: str, order_index: Option<i64>,
+    list_type: Option<i64>,
+    predefined_id: Option<i64>) -> ChatLabel {
+    let label = chat_label_new(id.clone(), name.clone())
+    label.order_index = order_index
+    label.list_type = list_type
+    label.predefined_id = predefined_id
+    label
+}
+
+priv fn p10ai_jid(text: str) -> Jid {
+    try {
+        parse_jid(text)?
+    } catch {
+        _ => empty_jid(Server.Pn)
+    }
+}
+
+priv fn p10ai_raw(path: str, sql: str)
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = try {
+        bsqlite.Database.open_rw(path.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(sql.clone())?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+}
+
+priv fn p10ai_ids(view: ChatLabelsView) -> str {
+    let out = ""
+    for label in view.labels {
+        if !out.is_empty() {
+            out.push(",")
+        }
+        out.push(label.id.clone())
+    }
+    out
+}
+
+test "chat label custom predicate and constructors" {
+    let custom = chat_label_custom("42", "Work")
+    assert custom.is_custom()
+    assert custom.list_type == Option.Some(5)
+    assert custom.is_active == Option.Some(true)
+    assert chat_label_new("7", "Legacy").is_custom()
+    assert p10ai_label("8", "None", Option.None,
+        Option.Some(0), Option.None).is_custom()
+    assert !p10ai_label("1", "New", Option.None,
+        Option.None, Option.Some(1)).is_custom()
+    assert !p10ai_label("3", "Fav", Option.None,
+        Option.Some(3), Option.None).is_custom()
+    assert !chat_label_new(
+        "__meta_ai_list__", "Meta AI").is_custom()
+    assert p10ai_label("9", "Typed", Option.None,
+        Option.Some(5), Option.Some(2)).is_custom()
+}
+
+test "chat label and membership ordering" {
+    let labels: Vec<ChatLabel> = [
+        p10ai_label("1a", "Alpha", Option.Some(1),
+            Option.Some(5), Option.None),
+        p10ai_label("10", "Ten", Option.Some(1),
+            Option.Some(5), Option.None),
+        p10ai_label("2", "Two", Option.Some(1),
+            Option.Some(5), Option.None),
+        p10ai_label("5", "First", Option.Some(0),
+            Option.Some(5), Option.None),
+        p10ai_label("3", "Last", Option.None,
+            Option.Some(5), Option.None),
+        p10ai_label("-4", "Neg", Option.Some(1),
+            Option.Some(5), Option.None),
+        p10ai_label("100000", "Big", Option.Some(1),
+            Option.Some(5), Option.None),
+    ]
+    let sorted = sort_chat_labels(labels.clone())
+    let ids = ""
+    for label in sorted {
+        if !ids.is_empty() {
+            ids.push(",")
+        }
+        ids.push(label.id.clone())
+    }
+    assert ids == "5,-4,2,10,100000,1a,3"
+    let view = build_all_chat_labels_view(
+        Option.Some(p10ai_state(7, 1, true, false)),
+        Option.Some((7, true)),
+        [chat_label_custom("2", "Two")],
+        [("2", "12025550111@lid", Option.Some(3)),
+         ("2", "12025550111@s.whatsapp.net",
+          Option.Some(1)),
+         ("2", "12025550110@g.us", Option.Some(2)),
+         ("2", "not a jid@@@", Option.Some(4))])
+    assert view.memberships.len() == 3
+    assert view.memberships[0].chat_jid.render()
+        == "12025550110@g.us"
+    assert view.memberships[1].chat_jid.render()
+        == "12025550111@s.whatsapp.net"
+    assert view.memberships[2].chat_jid.render()
+        == "12025550111@lid"
+}
+
+test "chat labels view consistency gates" {
+    let state = p10ai_state(7, 1, true, false)
+    let raw: Vec<ChatLabel> = [chat_label_custom("2", "Two")]
+    assert build_chat_labels_view(
+        Option.None, Option.Some((7, true)),
+        raw.clone(), []).sync_state.code()
+        == "Uninitialized"
+    assert build_chat_labels_view(
+        Option.Some(state.clone()), Option.None,
+        raw.clone(), []).sync_state.code()
+        == "Uninitialized"
+    assert build_chat_labels_view(
+        Option.Some(state.clone()),
+        Option.Some((6, true)),
+        raw.clone(), []).sync_state.code()
+        == "Uninitialized"
+    let synced = build_chat_labels_view(
+        Option.Some(state.clone()),
+        Option.Some((7, true)), raw.clone(), [])
+    assert synced.sync_state.code() == "Synced:7"
+    assert synced.verified_version() == Option.Some(7)
+    assert !synced.is_complete_empty()
+    assert build_chat_labels_view(
+        Option.Some(p10ai_state(7, 1, true, true)),
+        Option.Some((7, true)),
+        raw.clone(), []).sync_state.code()
+        == "Partial:7"
+    assert build_chat_labels_view(
+        Option.Some(p10ai_state(7, 1, false, false)),
+        Option.Some((7, true)),
+        raw.clone(), []).sync_state.code()
+        == "Partial:7"
+    assert build_chat_labels_view(
+        Option.Some(state.clone()),
+        Option.Some((7, false)),
+        raw.clone(), []).sync_state.code()
+        == "Partial:7"
+    let empty = build_chat_labels_view(
+        Option.Some(p10ai_state(0, 0, true, false)),
+        Option.Some((0, true)), [], [])
+    assert empty.is_complete_empty()
+    assert empty.version() == Option.Some(0)
+}
+
+test "hash state wire roundtrip and refusals" {
+    let state = p10ai_state(42, 7, true, true)
+    state.index_value_map = [
+        ("bb", [2, 2]), ("aa", [1]), ("bb", [3]),
+    ]
+    let encoded = hash_state_encode(state.clone())
+    let decoded = hash_state_decode(encoded.clone())
+    match decoded {
+        Option.Some(value) => {
+            assert value.version == 42
+            assert value.hash.len() == 128
+            assert value.hash[0] == 7
+            assert value.mac_mismatch_fatal
+            assert value.bootstrapped
+            assert value.index_value_map.len() == 2
+            assert value.index_value_map[0].0 == "aa"
+            assert value.index_value_map[1].1 == [3]
+            assert hash_state_encode(value.clone())
+                == encoded
+        },
+        Option.None => assert false,
+    }
+    let default_encoded =
+        hash_state_encode(hash_state_default())
+    assert default_encoded.len() == 131
+    assert default_encoded[0] == 18
+    match hash_state_decode(default_encoded.clone()) {
+        Option.Some(value) => {
+            assert value.version == 0
+            assert value.is_zero_baseline()
+            assert !value.bootstrapped
+            assert !value.mac_mismatch_fatal
+        },
+        Option.None => assert false,
+    }
+    assert hash_state_decode([]).is_none()
+    assert hash_state_decode([255, 255]).is_none()
+    let short = p10ai_state(1, 1, false, false)
+    short.hash = [1, 2, 3]
+    assert hash_state_decode(
+        hash_state_encode(short.clone())).is_none()
+    let wrong_wire = proto_join([
+        proto_encode_bytes_field(1, [1]),
+        proto_encode_bytes_field(
+            2, p10ai_state(0, 0, false, false).hash),
+    ])
+    assert hash_state_decode(wrong_wire.clone()).is_none()
+}
+
+test "sqlite label snapshot replace and view reads" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+        let work = chat_label_custom("5", "Work")
+        work.order_index = Option.Some(1)
+        let fav = p10ai_label("3", "Favorites",
+            Option.Some(0), Option.Some(3), Option.None)
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false),
+            [([1], [10]), ([2], [20])],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [
+                    LabelMutationOp.UpsertLabel {
+                        label: work.clone() },
+                    LabelMutationOp.UpsertLabel {
+                        label: fav.clone() },
+                    LabelMutationOp.UpsertMembership {
+                        membership: ChatLabelMembership {
+                            label_id: "5",
+                            chat_jid: p10ai_jid(
+                                "12025550111@s.whatsapp.net"),
+                            action_timestamp_ms:
+                                Option.Some(10),
+                        } },
+                    LabelMutationOp.UpsertMembership {
+                        membership: ChatLabelMembership {
+                            label_id: "3",
+                            chat_jid: p10ai_jid(
+                                "12025550112@s.whatsapp.net"),
+                            action_timestamp_ms:
+                                Option.Some(20),
+                        } },
+                ],
+            }))?
+        let custom = sqlite_read_chat_labels(
+            config.clone())?
+        assert custom.sync_state.code() == "Synced:9"
+        assert p10ai_ids(custom.clone()) == "5"
+        assert custom.memberships.len() == 1
+        assert custom.chats_for_label("5").len() == 1
+        assert custom.labels_for_chat(p10ai_jid(
+            "12025550111@s.whatsapp.net")).len() == 1
+        let all = sqlite_read_all_chat_labels(
+            config.clone())?
+        assert p10ai_ids(all.clone()) == "3,5"
+        assert all.memberships.len() == 2
+        let stamp = sqlite_get_label_projection(
+            config.clone(), "regular")?
+        assert stamp == Option.Some((
+            Option.Some(9), Option.Some(3)))
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [1])?
+            == Option.Some([10])
+    }
+}
+
+test "sqlite label patch keeps projection and macs" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false),
+            [([1], [10]), ([2], [20])],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [
+                    LabelMutationOp.UpsertLabel {
+                        label: chat_label_custom(
+                            "5", "Work") },
+                    LabelMutationOp.UpsertLabel {
+                        label: chat_label_custom(
+                            "6", "Home") },
+                    LabelMutationOp.UpsertMembership {
+                        membership: ChatLabelMembership {
+                            label_id: "5",
+                            chat_jid: p10ai_jid(
+                                "12025550111@s.whatsapp.net"),
+                            action_timestamp_ms:
+                                Option.Some(10),
+                        } },
+                ],
+            }))?
+        let renamed = chat_label_custom("5", "Job")
+        sqlite_commit_patch_with_labels(
+            config.clone(), "regular",
+            p10ai_state(10, 4, true, false),
+            [[1]], [([3], [30])],
+            Option.Some(LabelCommit {
+                replace: false,
+                ops: [
+                    LabelMutationOp.UpsertLabel {
+                        label: renamed.clone() },
+                    LabelMutationOp.DeleteLabel {
+                        label_id: "6" },
+                    LabelMutationOp.RemoveMembership {
+                        label_id: "5",
+                        chat_jid: p10ai_jid(
+                            "12025550111@s.whatsapp.net") },
+                ],
+            }))?
+        let view = sqlite_read_chat_labels(config.clone())?
+        assert view.sync_state.code() == "Synced:10"
+        assert p10ai_ids(view.clone()) == "5"
+        assert view.labels[0].name == "Job"
+        assert view.memberships.is_empty()
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [1])?.is_none()
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [2])?
+            == Option.Some([20])
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [3])?
+            == Option.Some([30])
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.Some(10),
+                Option.Some(3)))
+    }
+}
+
+test "sqlite empty label projection stays tableless" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(4, 1, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.DeleteLabel {
+                    label_id: "5" }],
+            }))?
+        assert !sqlite_chat_label_entries_exist(
+            config.clone())?
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.Some(4),
+                Option.Some(1)))
+        let view = sqlite_read_chat_labels(config.clone())?
+        assert view.is_complete_empty()
+        sqlite_commit_patch_with_labels(
+            config.clone(), "regular",
+            p10ai_state(5, 2, false, false), [], [],
+            Option.Some(LabelCommit {
+                replace: false,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }))?
+        assert sqlite_chat_label_entries_exist(
+            config.clone())?
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.Some(5),
+                Option.Some(2)))
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Partial:5"
+    }
+}
+
+test "sqlite stale label projection deleted on patch" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }))?
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(8), Option.Some(3))?
+        sqlite_commit_patch_with_labels(
+            config.clone(), "regular",
+            p10ai_state(10, 4, true, false),
+            [], [([9], [90])],
+            Option.Some(LabelCommit {
+                replace: false,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "6", "Home") }],
+            }))?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.None, Option.None))
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+        assert sqlite_get_mutation_mac(
+            config.clone(), "regular", [9])?
+            == Option.Some([90])
+        match sqlite_get_app_state_version(
+            config.clone(), "regular")? {
+            Option.Some(data) => {
+                match hash_state_decode(data.clone()) {
+                    Option.Some(state) =>
+                        assert state.version == 10,
+                    Option.None => assert false,
+                }
+            },
+            Option.None => assert false,
+        }
+    }
+}
+
+test "sqlite zero baseline patch clears stale entries" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_set_app_state_version(
+            config.clone(), "regular",
+            hash_state_encode(hash_state_default()))?
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(0), Option.Some(2))?
+        sqlite_put_chat_label(config.clone(),
+            SqliteChatLabelEntry {
+                label_id: "5",
+                chat_jid: "",
+                name: Option.Some("Stale"),
+                color: Option.None,
+                predefined_id: Option.None,
+                order_index: Option.None,
+                is_active: Option.Some(true),
+                list_type: Option.Some(5),
+                is_immutable: Option.None,
+                mute_end_time_ms: Option.None,
+                action_timestamp_ms: Option.None,
+            })?
+        sqlite_commit_patch_with_labels(
+            config.clone(), "regular",
+            p10ai_state(1, 1, true, false), [], [],
+            Option.Some(LabelCommit {
+                replace: false,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "6", "Home") }],
+            }))?
+        let view = sqlite_read_chat_labels(config.clone())?
+        assert p10ai_ids(view.clone()) == "6"
+        assert view.sync_state.code() == "Synced:1"
+    }
+}
+
+test "sqlite labelless snapshot and patch semantics" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }))?
+        sqlite_commit_patch_with_labels(
+            config.clone(), "regular",
+            p10ai_state(10, 4, true, false),
+            [], [], Option.None)?
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.Some(9),
+                Option.Some(3)))
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(11, 5, true, false),
+            [], Option.None)?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert sqlite_get_label_projection(
+            config.clone(), "regular")?
+            == Option.Some((Option.None, Option.None))
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "critical_block",
+            p10ai_state(2, 1, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "7", "Nope") }],
+            }))?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert sqlite_get_label_projection(
+            config.clone(), "critical_block")?
+            == Option.Some((Option.None, Option.None))
+    }
+}
+
+test "sqlite directory commit atomicity and rollback" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        let refused = try {
+            sqlite_commit_app_state_with_labels(
+                config.clone(), "regular",
+                p10ai_state(9, 3, true, false),
+                AppStateMacBatch.Snapshot { macs: [] },
+                Option.Some(LabelCommit {
+                    replace: true,
+                    ops: [LabelMutationOp.UpsertLabel {
+                        label: chat_label_custom(
+                            "5", "Work") }],
+                }),
+                Option.Some([1, 2, 3]))?
+            false
+        } catch {
+            e => store_error_detail(e).contains(
+                "business directory")
+        }
+        assert refused
+        assert sqlite_get_app_state_version(
+            config.clone(), "regular")?.is_none()
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        sqlite_ensure_device_row(config.clone())?
+        sqlite_commit_app_state_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false),
+            AppStateMacBatch.Snapshot { macs: [] },
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }),
+            Option.Some([1, 2, 3]))?
+        assert sqlite_read_business_directory(
+            config.clone())? == Option.Some([1, 2, 3])
+        assert p10ai_ids(sqlite_read_chat_labels(
+            config.clone())?) == "5"
+    }
+}
+
+test "sqlite delete regular version clears labels" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }))?
+        sqlite_delete_app_state_version_clearing_labels(
+            config.clone(), "critical_block")?
+        assert sqlite_chat_label_entries(config.clone())?
+            .len() == 1
+        sqlite_delete_app_state_version_clearing_labels(
+            config.clone(), "regular")?
+        assert sqlite_chat_label_entries(config.clone())?
+            .is_empty()
+        assert sqlite_get_app_state_version(
+            config.clone(), "regular")?.is_none()
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+    }
+}
+
+test "sqlite label read stamp and blob gates" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("p10ai")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/store.db"
+        let config = sqlite_config_default(path.clone())
+        sqlite_commit_snapshot_with_labels(
+            config.clone(), "regular",
+            p10ai_state(9, 3, true, false), [],
+            Option.Some(LabelCommit {
+                replace: true,
+                ops: [LabelMutationOp.UpsertLabel {
+                    label: chat_label_custom(
+                        "5", "Work") }],
+            }))?
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(9), Option.Some(9))?
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(9), Option.Some(1))?
+        let empty = sqlite_read_chat_labels(
+            config.clone())?
+        assert empty.is_complete_empty()
+        assert sqlite_chat_label_entries(config.clone())?
+            .len() == 1
+        sqlite_set_label_projection(
+            config.clone(), "regular",
+            Option.Some(9), Option.Some(3))?
+        p10ai_raw(path.clone(),
+            "UPDATE app_state_versions SET state_data = X'FFFF' WHERE name = 'regular'")?
+        assert sqlite_read_chat_labels(config.clone())?
+            .sync_state.code() == "Uninitialized"
+    }
+}
