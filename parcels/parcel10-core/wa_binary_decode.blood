@@ -1,0 +1,400 @@
+namespace parcel10_core
+
+// Binary stanza decoding: the inverse of wa_binary.blood
+// encode, plus session payload unpack and the keepalive
+// ping stanza.
+
+
+pub struct WaBinaryDecoder {
+    pub data: Vec<u8>,
+    pub pos: u64,
+}
+
+priv fn wa_bin_read_u8(
+    mut decoder: WaBinaryDecoder) -> u8
+    fails { WaBinaryError } {
+    if decoder.pos >= decoder.data.len() {
+        fail WaBinaryError.UnexpectedEof
+    }
+    let byte = decoder.data[decoder.pos]
+    decoder.pos += 1
+    byte
+}
+
+priv fn wa_bin_read_bytes(
+    mut decoder: WaBinaryDecoder, count: u64)
+    -> Vec<u8> fails { WaBinaryError } {
+    if count > decoder.data.len() - decoder.pos {
+        fail WaBinaryError.UnexpectedEof
+    }
+    let out = decoder.data.slice(
+        decoder.pos, decoder.pos + count)
+    decoder.pos += count
+    out
+}
+
+priv fn wa_bin_read_u16_be(
+    mut decoder: WaBinaryDecoder) -> u64
+    fails { WaBinaryError } {
+    let hi = wa_bin_read_u8(mut decoder)?.to_u64()
+    let lo = wa_bin_read_u8(mut decoder)?.to_u64()
+    hi * 256 + lo
+}
+
+priv enum WaBinDecoded {
+    Absent,
+    Text(str),
+    BytesVal(Vec<u8>),
+    NodesVal(Vec<StanzaNode>),
+}
+
+priv fn wa_bin_read_packed(
+    mut decoder: WaBinaryDecoder, hex: bool) -> str
+    fails { WaBinaryError } {
+    let header = wa_bin_read_u8(mut decoder)?
+    let count = (header & 127).to_u64()
+    let odd = (header & 128) != 0
+    let payload = wa_bin_read_bytes(mut decoder, count)?
+    let total = count * 2
+    let keep = if odd && total > 0 {
+        total - 1
+    } else {
+        total
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < keep {
+        let byte = payload[i / 2]
+        let nib = if i % 2 == 0 {
+            byte >> 4
+        } else {
+            byte & 15
+        }
+        if hex {
+            if nib < 10 {
+                out.push("${nib}")
+            } else {
+                let letters = "ABCDEF"
+                let index = (nib - 10).to_u64()
+                out.push(letters[index..index + 1])
+            }
+        } else if nib < 10 {
+            out.push("${nib}")
+        } else if nib == 10 {
+            out.push("-")
+        } else if nib == 11 {
+            out.push(".")
+        } else if nib == 15 {
+            out.push("\u{0}")
+        } else {
+            fail WaBinaryError.InvalidToken(nib)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn wa_bin_bytes_to_str(bytes: Vec<u8>) -> str
+    fails { WaBinaryError } {
+    try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        _ => fail WaBinaryError.InvalidNode
+    }
+}
+
+priv fn wa_bin_read_opt_string(
+    mut decoder: WaBinaryDecoder) -> Option<str>
+    fails { WaBinaryError } {
+    match wa_bin_read_value(mut decoder, 2, 0)? {
+        WaBinDecoded.Absent => Option.None,
+        WaBinDecoded.Text(text) =>
+            Option.Some(text.clone()),
+        WaBinDecoded.BytesVal(bytes) =>
+            Option.Some(wa_bin_bytes_to_str(bytes)?),
+        WaBinDecoded.NodesVal(_) =>
+            fail WaBinaryError.InvalidNode,
+    }
+}
+
+priv fn wa_bin_read_jid_form(
+    mut decoder: WaBinaryDecoder, token: u8) -> str
+    fails { WaBinaryError } {
+    if token == WA_BIN_AD_JID {
+        let domain = wa_bin_read_u8(mut decoder)?
+        let device = wa_bin_read_u8(mut decoder)?.to_u64()
+        let user = match wa_bin_read_opt_string(
+            mut decoder)? {
+            Option.Some(found) => found,
+            Option.None => fail WaBinaryError.InvalidNode,
+        }
+        let server = if domain == 0 {
+            Server.Pn
+        } else if domain == 1 {
+            Server.Lid
+        } else if domain == 129 {
+            Server.HostedLid
+        } else if domain >= 128 && domain % 2 == 0 {
+            Server.Hosted
+        } else {
+            fail WaBinaryError.AttrParse(
+                "read_ad_jid - Invalid domain type encoding ${domain}")
+        }
+        return make_jid(
+            user, server, 0, device.to_u16(), 0).render()
+    }
+    if token == WA_BIN_JID_PAIR {
+        let user = wa_bin_read_opt_string(mut decoder)?
+            ?? ""
+        let server_text =
+            wa_bin_read_opt_string(mut decoder)? ?? ""
+        let server = match server_parse_known(
+            server_text.clone()) {
+            Option.Some(found) => found,
+            Option.None => fail WaBinaryError.AttrParse(
+                "JID_PAIR unknown server (${server_text.len()} bytes)"),
+        }
+        return make_jid(user, server, 0, 0, 0).render()
+    }
+    if token == WA_BIN_FB_JID {
+        let user = match wa_bin_read_opt_string(
+            mut decoder)? {
+            Option.Some(found) => found,
+            Option.None => fail WaBinaryError.InvalidNode,
+        }
+        let device = wa_bin_read_u16_be(mut decoder)?
+        let server_text =
+            wa_bin_read_opt_string(mut decoder)? ?? ""
+        if server_text != "msgr" {
+            fail WaBinaryError.InvalidNode
+        }
+        return make_jid(
+            user, Server.Messenger, 0,
+            device.to_u16(), 0).render()
+    }
+    let user = match wa_bin_read_opt_string(
+        mut decoder)? {
+        Option.Some(found) => found,
+        Option.None => fail WaBinaryError.InvalidNode,
+    }
+    let device = wa_bin_read_u16_be(mut decoder)?
+    let integrator = wa_bin_read_u16_be(mut decoder)?
+    let server_text =
+        wa_bin_read_opt_string(mut decoder)? ?? ""
+    if server_text != "interop" {
+        fail WaBinaryError.InvalidNode
+    }
+    make_jid(
+        user, Server.Interop, 0, device.to_u16(),
+        integrator.to_u16()).render()
+}
+
+priv fn wa_bin_read_binary_payload(
+    mut decoder: WaBinaryDecoder, token: u8)
+    -> Vec<u8> fails { WaBinaryError } {
+    let len: u64 = 0
+    if token == WA_BIN_BINARY_8 {
+        len = wa_bin_read_u8(mut decoder)?.to_u64()
+    } else if token == WA_BIN_BINARY_20 {
+        let a = wa_bin_read_u8(mut decoder)?.to_u64() & 15
+        let b = wa_bin_read_u8(mut decoder)?.to_u64()
+        let c = wa_bin_read_u8(mut decoder)?.to_u64()
+        len = a * 65536 + b * 256 + c
+    } else {
+        let a = wa_bin_read_u8(mut decoder)?.to_u64()
+        let b = wa_bin_read_u8(mut decoder)?.to_u64()
+        let c = wa_bin_read_u8(mut decoder)?.to_u64()
+        let d = wa_bin_read_u8(mut decoder)?.to_u64()
+        len = a * 16777216 + b * 65536 + c * 256 + d
+    }
+    wa_bin_read_bytes(mut decoder, len)?
+}
+
+// Context: 0 tag, 1 attr key, 2 attr value, 3 content.
+priv fn wa_bin_read_value(
+    mut decoder: WaBinaryDecoder, ctx: u64,
+    depth: u64) -> WaBinDecoded
+    fails { WaBinaryError } {
+    let token = wa_bin_read_u8(mut decoder)?
+    if token == WA_BIN_LIST_EMPTY {
+        return WaBinDecoded.Absent
+    }
+    if token >= 1 && token <= 235 {
+        return WaBinDecoded.Text(
+            wa_bin_single_token(token.to_u64())
+                ?? "")
+    }
+    if token >= WA_BIN_DICTIONARY_0
+        && token <= WA_BIN_DICTIONARY_0 + 3 {
+        let dict = (token - WA_BIN_DICTIONARY_0).to_u64()
+        let index = wa_bin_read_u8(mut decoder)?.to_u64()
+        match wa_bin_double_token(dict, index) {
+            Option.Some(text) =>
+                return WaBinDecoded.Text(text),
+            Option.None =>
+                fail WaBinaryError.InvalidToken(token),
+        }
+    }
+    if token >= 240 && token <= 244 {
+        fail WaBinaryError.InvalidToken(token)
+    }
+    if token == WA_BIN_INTEROP_JID
+        || token == WA_BIN_FB_JID
+        || token == WA_BIN_AD_JID
+        || token == WA_BIN_JID_PAIR {
+        return WaBinDecoded.Text(
+            wa_bin_read_jid_form(mut decoder, token)?)
+    }
+    if token == WA_BIN_LIST_8
+        || token == WA_BIN_LIST_16 {
+        let count = if token == WA_BIN_LIST_8 {
+            wa_bin_read_u8(mut decoder)?.to_u64()
+        } else {
+            wa_bin_read_u16_be(mut decoder)?
+        }
+        if ctx != 3 {
+            if ctx == 1 {
+                fail WaBinaryError.NonStringKey
+            }
+            fail WaBinaryError.InvalidNode
+        }
+        let children: Vec<StanzaNode> = []
+        for _i in 0..count {
+            children.push(wa_bin_decode_node(
+                mut decoder, depth + 1)?)
+        }
+        return WaBinDecoded.NodesVal(children)
+    }
+    if token == WA_BIN_HEX_8 {
+        return WaBinDecoded.Text(
+            wa_bin_read_packed(mut decoder, true)?)
+    }
+    if token == WA_BIN_NIBBLE_8 {
+        return WaBinDecoded.Text(
+            wa_bin_read_packed(mut decoder, false)?)
+    }
+    let payload =
+        wa_bin_read_binary_payload(mut decoder, token)?
+    if ctx == 3 {
+        WaBinDecoded.BytesVal(payload)
+    } else {
+        WaBinDecoded.Text(wa_bin_bytes_to_str(payload)?)
+    }
+}
+
+priv fn wa_bin_decode_node(
+    mut decoder: WaBinaryDecoder, depth: u64)
+    -> StanzaNode fails { WaBinaryError } {
+    if depth >= WA_BIN_MAX_DEPTH {
+        fail WaBinaryError.MaxDepthExceeded
+    }
+    let token = wa_bin_read_u8(mut decoder)?
+    let size: u64 = 0
+    if token == WA_BIN_LIST_8 {
+        size = wa_bin_read_u8(mut decoder)?.to_u64()
+    } else if token == WA_BIN_LIST_16 {
+        size = wa_bin_read_u16_be(mut decoder)?
+    } else if token == WA_BIN_LIST_EMPTY {
+        fail WaBinaryError.InvalidNode
+    } else {
+        fail WaBinaryError.InvalidToken(token)
+    }
+    if size == 0 {
+        fail WaBinaryError.InvalidNode
+    }
+    let tag = match wa_bin_read_value(
+        mut decoder, 0, depth)? {
+        WaBinDecoded.Text(text) => text.clone(),
+        _ => fail WaBinaryError.InvalidNode,
+    }
+    let attr_count = (size - 1) / 2
+    let has_content = size % 2 == 0
+    let attrs: Vec<StanzaAttr> = []
+    for _i in 0..attr_count {
+        let key = match wa_bin_read_value(
+            mut decoder, 1, depth)? {
+            WaBinDecoded.Text(text) => text.clone(),
+            _ => fail WaBinaryError.NonStringKey,
+        }
+        let value = match wa_bin_read_value(
+            mut decoder, 2, depth)? {
+            WaBinDecoded.Absent => "",
+            WaBinDecoded.Text(text) => text.clone(),
+            _ => fail WaBinaryError.InvalidNode,
+        }
+        attrs.push(StanzaAttr { key, value })
+    }
+    let content = StanzaContent.Empty
+    if has_content {
+        content = match wa_bin_read_value(
+            mut decoder, 3, depth)? {
+            WaBinDecoded.Absent => StanzaContent.Empty,
+            WaBinDecoded.Text(text) =>
+                StanzaContent.Bytes(bytes_of_str(text)),
+            WaBinDecoded.BytesVal(bytes) =>
+                StanzaContent.Bytes(bytes.clone()),
+            WaBinDecoded.NodesVal(children) =>
+                StanzaContent.Nodes(children.clone()),
+        }
+    }
+    StanzaNode { tag, attrs, content }
+}
+
+// Decode node bytes without the format byte; trailing
+// bytes are refused.
+pub fn wa_binary_decode_node(bytes: Vec<u8>)
+    -> StanzaNode fails { WaBinaryError } {
+    let decoder = WaBinaryDecoder {
+        data: bytes.clone(), pos: 0 }
+    let node = wa_bin_decode_node(mut decoder, 0)?
+    if decoder.pos < decoder.data.len() {
+        fail WaBinaryError.LeftoverData(
+            decoder.data.len() - decoder.pos)
+    }
+    node
+}
+
+// Decode a session payload: format byte 0 is plain, the
+// compressed bit inflates through the sealed bounded
+// inflate, anything else is refused.
+pub fn wa_binary_unpack_node(packed: Vec<u8>)
+    -> StanzaNode fails { WaBinaryError } {
+    if packed.is_empty() {
+        fail WaBinaryError.EmptyData
+    }
+    let format = packed[0]
+    let rest = packed.slice(1, packed.len())
+    if (format & 2) != 0 {
+        let inflated = try {
+            history_inflate(rest, WA_BIN_MAX_INFLATED)?
+        } catch {
+            error => fail WaBinaryError.Zlib(
+                HistorySyncError.code(error))
+        }
+        return wa_binary_decode_node(inflated)?
+    }
+    if format != 0 {
+        fail WaBinaryError.UnexpectedFormatByte(format)
+    }
+    if rest.is_empty() {
+        fail WaBinaryError.EmptyData
+    }
+    wa_binary_decode_node(rest)?
+}
+
+// Keepalive ping stanza and its packed payload, closing
+// the caller-supplied ping payload gap: an iq get with
+// the urn:xmpp:ping child, as the oracle sends.
+pub fn wa_binary_ping_iq(id: str) -> StanzaNode {
+    stanza_node("iq", [
+        StanzaAttr { key: "id", value: id.clone() },
+        StanzaAttr { key: "to", value: "s.whatsapp.net" },
+        StanzaAttr { key: "type", value: "get" },
+        StanzaAttr { key: "xmlns", value: "urn:xmpp:ping" },
+    ], [stanza_empty_node("ping", [])])
+}
+
+pub fn wa_binary_ping_payload(id: str) -> Vec<u8>
+    fails { WaBinaryError } {
+    wa_binary_pack_node(wa_binary_ping_iq(id))?
+}

@@ -1,0 +1,330 @@
+namespace parcel10_core
+
+// Slice 10aj binary stanza codec and DM host stitching:
+// codec round-trips and refusals, plus a fake peer over
+// a real socket driving ping to pong through Noise,
+// binary stanzas and the DM pipeline with the declared
+// loopback fake cipher. No real account or endpoint.
+
+priv fn aj_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+test "wa binary message stanza round trip" {
+    let node = stanza_node("message", [
+        aj_attr("from", "5511999999999:2@s.whatsapp.net"),
+        aj_attr("id", "M1"),
+        aj_attr("type", "text"),
+        aj_attr("t", "1700000000"),
+    ], [stanza_bytes_node("enc", [
+        aj_attr("v", "2"), aj_attr("type", "msg"),
+    ], [9, 8, 7])])
+    let packed = wa_binary_pack_node(node.clone())?
+    assert packed[0] == 0
+    let decoded = wa_binary_unpack_node(packed)?
+    assert stanza_render(decoded)
+        == stanza_render(node)
+    // The from attr carries an AD JID form on the wire.
+    let bytes = wa_binary_encode_node(node.clone())?
+    let seen_ad = false
+    for byte in bytes {
+        if byte == WA_BIN_AD_JID {
+            seen_ad = true
+        }
+    }
+    assert seen_ad
+}
+
+test "wa binary ping iq and token forms" {
+    let ping = wa_binary_ping_iq("P1")
+    let decoded = wa_binary_unpack_node(
+        wa_binary_pack_node(ping.clone())?)?
+    assert stanza_render(decoded)
+        == stanza_render(ping)
+    assert stanza_attr(decoded.clone(), "xmlns")
+        == Option.Some("urn:xmpp:ping")
+    // Double-dictionary token and packed nibble values.
+    let node = stanza_node("iq", [
+        aj_attr("id", "123-456.7"),
+        aj_attr("xmlns", "w:gp2"),
+    ], [])
+    let round = wa_binary_decode_node(
+        wa_binary_encode_node(node.clone())?)?
+    assert stanza_render(round)
+        == "<iq id=\"123-456.7\" xmlns=\"w:gp2\"/>"
+}
+
+test "wa binary compressed unpack and refusals" {
+    let node = wa_binary_ping_iq("P2")
+    let plain = wa_binary_encode_node(node.clone())?
+    let compressed: Vec<u8> = [2]
+    for byte in std.compress.deflate.deflate_zlib(plain) {
+        compressed.push(byte)
+    }
+    let decoded = wa_binary_unpack_node(compressed)?
+    assert stanza_render(decoded)
+        == stanza_render(node)
+    let empty = try {
+        let _ = wa_binary_unpack_node([])?
+        "ok"
+    } catch {
+        error => WaBinaryError.code(error)
+    }
+    assert empty == "EmptyData"
+    let bad_format = try {
+        let _ = wa_binary_unpack_node([9, 248, 1, 19])?
+        "ok"
+    } catch {
+        error => WaBinaryError.code(error)
+    }
+    assert bad_format == "UnexpectedFormatByte:9"
+    let truncated = try {
+        let _ = wa_binary_decode_node([248, 3, 19])?
+        "ok"
+    } catch {
+        error => WaBinaryError.code(error)
+    }
+    assert truncated == "UnexpectedEof"
+    let leftover_bytes = wa_binary_encode_node(
+        node.clone())?
+    leftover_bytes.push(0)
+    let leftover = try {
+        let _ = wa_binary_decode_node(leftover_bytes)?
+        "ok"
+    } catch {
+        error => WaBinaryError.code(error)
+    }
+    assert leftover == "LeftoverData:1"
+    let bad_token = try {
+        let _ = wa_binary_decode_node([248, 1, 240])?
+        "ok"
+    } catch {
+        error => WaBinaryError.code(error)
+    }
+    assert bad_token == "InvalidToken:240"
+}
+
+// --- Fake peer over a real socket ---
+
+priv const AJ_KEY: str = "loopback-sealed-key-0123456789"
+priv const AJ_PEER: str = "5511999999999:2@s.whatsapp.net"
+priv const AJ_OWN: str = "5511000000000:4@s.whatsapp.net"
+
+priv fn aj_peer_encrypt_ping() -> Vec<u8>
+    needs { SignalCipher }
+    fails { SignalProtocolError } {
+    let sealed = signal_cipher_encrypt_pairwise(
+        AJ_OWN,
+        pad_message_v2_with_pad(
+            conversation_proto("ping"), 5))?
+    sealed.bytes
+}
+
+priv fn aj_peer_decrypt_text(ciphertext: Vec<u8>)
+    -> str needs { SignalCipher } fails {
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    let result = signal_cipher_decrypt_pairwise(
+        AJ_OWN, CiphertextMessageType.Whisper,
+        ciphertext)?
+    let plain = unpad_message(result.plaintext, 2)?
+    message_text_from_proto(plain)? ?? ""
+}
+
+priv fn aj_next_node(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher,
+) -> StanzaNode needs { std.sys.Net } fails {
+    std.sys.IoError, WaNoiseError, WaBinaryError,
+} {
+    while true {
+        match decoder.next_frame() {
+            Option.Some(frame) => {
+                return wa_binary_unpack_node(
+                    read_cipher.open(frame)?)?
+            },
+            Option.None => {},
+        }
+        let (opcode, payload) = wa_test_read_ws_frame(
+            conn, mut buffer)?
+        if opcode == 0 {
+            fail WaNoiseError.Disconnected
+        }
+        if opcode == WA_WS_OP_BINARY {
+            decoder.feed(payload)
+        }
+    }
+    fail WaNoiseError.Transport("aj recv loop ended")
+}
+
+priv fn aj_server(channel: std.sync.Channel<str>)
+    -> str needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let buffer: Vec<u8> = []
+    let head = wa_test_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = wa_ws_accept_key(key)
+    std.sys.Net.send(conn, bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        wa_test_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = wa_xx_responder_new(
+        wa_test_device_kp(163), wa_test_cert_chain(),
+        wa_test_fill32(212))
+    let server_hello = wa_xx_responder_respond(
+        mut responder, hello)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    // A non-message stanza first: counted, never acked.
+    let presence = stanza_node("presence", [
+        aj_attr("from", AJ_PEER),
+        aj_attr("type", "available"),
+    ], [])
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(done.write.seal(
+            wa_binary_pack_node(presence)?)?,
+            Option.None)?)?
+    // The DM ping, encrypted with the fake peer cipher.
+    let peer = loopback_cipher_memory(
+        std.bytes.of_str(AJ_KEY))
+    defer std.sync.Shared.release_mutex(move peer)
+    let ciphertext = provide {
+        SignalCipher.Loopback(peer.share())
+    } {
+        aj_peer_encrypt_ping()?
+    }
+    let message = stanza_node("message", [
+        aj_attr("from", AJ_PEER),
+        aj_attr("id", "PING1"),
+        aj_attr("type", "text"),
+        aj_attr("t", "1700000000"),
+    ], [stanza_bytes_node("enc", [
+        aj_attr("v", "2"), aj_attr("type", "msg"),
+    ], ciphertext)])
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(done.write.seal(
+            wa_binary_pack_node(message)?)?,
+            Option.None)?)?
+    let decoder = wa_frame_decoder_new()
+    let reply = aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let ack = aj_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let participants = stanza_children(reply.clone())
+    let to_nodes = stanza_children(participants[0].clone())
+    let enc_nodes = stanza_children(to_nodes[0].clone())
+    let reply_ciphertext = match enc_nodes[0].content {
+        StanzaContent.Bytes(bytes) => bytes.clone(),
+        _ => [],
+    }
+    let pong = provide {
+        SignalCipher.Loopback(peer.share())
+    } {
+        aj_peer_decrypt_text(reply_ciphertext)?
+    }
+    "reply=${stanza_render(reply)};receipt=${stanza_render(receipt)};ack=${stanza_render(ack)};pong=${pong}"
+}
+
+priv fn aj_client(channel: std.sync.Channel<str>)
+    -> str needs {
+        SignalCipher, std.sys.Net, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    } fails {
+        WaNoiseError, std.sync.ChannelClosed, JidError,
+    } {
+    let port = std.sync.Channel.recv(channel)?
+    let device = wa_test_device(false)?
+    let config = wa_test_config(port)
+    let own_pn = parse_jid(AJ_OWN)?
+    let session = wa_session_connect(config, device, 0)?
+    let host = WaDmHostConfig {
+        dm: DmPipelineConfig {
+            own_pn,
+            active: true,
+            pad: 7,
+        },
+        reply_id_prefix: "R",
+    }
+    let outcome = try {
+        let (_window, report) = wa_dm_host_pump(
+            mut session, dedup_window_new(16), host,
+            2, 15000)?
+        Option.Some(report)
+    } catch {
+        error => {
+            wa_session_close(move session)
+            fail error
+        }
+    }
+    wa_session_close(move session)
+    match outcome {
+        Option.Some(report) =>
+            "${report.summary()};outcomes=${report.outcomes.len()}:${report.outcomes[0]}",
+        Option.None => "none",
+    }
+}
+
+test "wa dm host fake peer ping pong over noise" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bot = loopback_cipher_memory(
+            std.bytes.of_str(AJ_KEY))
+        defer std.sync.Shared.release_mutex(move bot)
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = provide {
+            SignalCipher.Loopback(bot.share())
+        } {
+            scope {
+                all {
+                    aj_server(channel)?,
+                    aj_client(channel)?,
+                }
+            }
+        }
+        assert outcome.0.contains("pong=pong")
+        assert outcome.0.contains(
+            "<receipt to=\"${AJ_PEER}\" id=\"PING1\"/>")
+        assert outcome.0.contains(
+            "<ack class=\"message\" id=\"PING1\"")
+        assert outcome.0.contains("id=\"R1\"")
+        assert outcome.1.contains("frames=2")
+        assert outcome.1.contains("messages=1")
+        assert outcome.1.contains("non_message=1")
+        assert outcome.1.contains("sent=3")
+        assert outcome.1.contains("outcomes=1:Replied")
+    }
+}

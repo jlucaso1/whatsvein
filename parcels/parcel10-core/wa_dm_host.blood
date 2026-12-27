@@ -1,0 +1,134 @@
+namespace parcel10_core
+
+// DM host stitching: decrypted Noise session frames
+// decode as binary stanzas; message stanzas run the
+// sealed DM pipeline and its outbound nodes (reply,
+// delivery receipt, transport ack, in pipeline order)
+// are binary-encoded and sent back over the same
+// session. Non-message stanzas are counted and left to
+// their handlers; a decode failure is counted and never
+// acked, so the server redelivers. The SignalCipher
+// service stays the caller's: the real session engine
+// or the declared loopback fake.
+
+pub struct WaDmHostConfig {
+    pub dm: DmPipelineConfig,
+    // Reply ids are prefix plus a 1-based counter.
+    pub reply_id_prefix: str,
+}
+
+pub struct WaDmHostReport {
+    pub frames: u64,
+    pub messages: u64,
+    pub non_message: u64,
+    pub decode_failures: u64,
+    pub sent: u64,
+    pub outcomes: Vec<str>,
+    pub closed: bool,
+    pub timed_out: bool,
+}
+
+pub fn WaDmHostReport.summary(
+    report: WaDmHostReport) -> str {
+    "frames=${report.frames};messages=${report.messages};non_message=${report.non_message};decode_failures=${report.decode_failures};sent=${report.sent};closed=${report.closed};timed_out=${report.timed_out}"
+}
+
+priv fn wa_dm_host_now_ms() -> u64
+    needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+// Drive the session until max_frames frames were read
+// (0 is unbounded), the peer closes, or the budget
+// expires. Returns the dedup window so a reconnect
+// keeps duplicate suppression.
+pub fn wa_dm_host_pump(
+    mut session: WaSession, window: DedupWindow,
+    config: WaDmHostConfig, max_frames: u64,
+    budget_ms: u64,
+) -> (DedupWindow, WaDmHostReport) needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random,
+} fails { WaNoiseError } {
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        wa_dm_host_now_ms() + budget_ms
+    }
+    let report = WaDmHostReport {
+        frames: 0,
+        messages: 0,
+        non_message: 0,
+        decode_failures: 0,
+        sent: 0,
+        outcomes: [],
+        closed: false,
+        timed_out: false,
+    }
+    let current = window.clone()
+    while max_frames == 0 || report.frames < max_frames {
+        let frame: Option<Vec<u8>> = try {
+            Option.Some(session.recv_plain(deadline_ms)?)
+        } catch {
+            error => match error {
+                WaNoiseError.Timeout => Option.None,
+                WaNoiseError.Disconnected => {
+                    report.closed = true
+                    return (current, report)
+                },
+                _ => fail error,
+            }
+        }
+        let plain = match frame {
+            Option.Some(found) => found,
+            Option.None => {
+                report.timed_out = true
+                return (current, report)
+            },
+        }
+        report.frames += 1
+        let node: Option<StanzaNode> = try {
+            Option.Some(wa_binary_unpack_node(plain)?)
+        } catch {
+            _ => Option.None
+        }
+        let stanza = match node {
+            Option.Some(found) => found,
+            Option.None => {
+                report.decode_failures += 1
+                continue
+            },
+        }
+        if stanza.tag != "message" {
+            report.non_message += 1
+            continue
+        }
+        report.messages += 1
+        let reply_id =
+            "${config.reply_id_prefix}${report.messages}"
+        let outbound = dm_outbound_memory(0)
+        let outcome = provide {
+            DmOutbound.Memory(outbound.share())
+        } {
+            let (next_window, found) = dm_ping_pong(
+                current.clone(), config.dm.clone(),
+                stanza.clone(), reply_id)
+            current = next_window
+            found
+        }
+        let nodes = dm_outbound_nodes(outbound)
+        std.sync.Shared.release_mutex(move outbound)
+        report.outcomes.push(outcome.kind.code())
+        for outbound_node in nodes {
+            let packed = try {
+                wa_binary_pack_node(outbound_node.clone())?
+            } catch {
+                error => fail WaNoiseError.Transport(
+                    "binary encode: ${WaBinaryError.code(error)}")
+            }
+            session.send_plain(packed, deadline_ms)?
+            report.sent += 1
+        }
+    }
+    (current, report)
+}

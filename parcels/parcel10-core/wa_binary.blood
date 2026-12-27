@@ -1,0 +1,482 @@
+namespace parcel10_core
+
+// Binary stanza codec over the parcel 10 StanzaNode,
+// restated standalone from the sealed parcel 1 surface
+// (wacore/binary): token dictionaries, list, binary and
+// packed string forms, JID pair, AD JID, interop and FB
+// JID forms, plain format pack and compressed format
+// unpack through the sealed bounded inflate. Attr values
+// are strings here, so a JID-shaped value encodes through
+// the oracle string-to-JID form and decodes back to its
+// render; the oracle NodeValue distinction is not
+// carried.
+
+pub const WA_BIN_LIST_EMPTY: u8 = 0
+pub const WA_BIN_DICTIONARY_0: u8 = 236
+pub const WA_BIN_INTEROP_JID: u8 = 245
+pub const WA_BIN_FB_JID: u8 = 246
+pub const WA_BIN_AD_JID: u8 = 247
+pub const WA_BIN_LIST_8: u8 = 248
+pub const WA_BIN_LIST_16: u8 = 249
+pub const WA_BIN_JID_PAIR: u8 = 250
+pub const WA_BIN_HEX_8: u8 = 251
+pub const WA_BIN_BINARY_8: u8 = 252
+pub const WA_BIN_BINARY_20: u8 = 253
+pub const WA_BIN_BINARY_32: u8 = 254
+pub const WA_BIN_NIBBLE_8: u8 = 255
+pub const WA_BIN_PACKED_MAX: u64 = 127
+pub const WA_BIN_MAX_DEPTH: u64 = 128
+pub const WA_BIN_MAX_INFLATED: u64 = 16777216
+
+pub enum WaBinaryError {
+    EmptyData,
+    UnexpectedFormatByte(u8),
+    UnexpectedEof,
+    InvalidToken(u8),
+    InvalidNode,
+    NonStringKey,
+    MaxDepthExceeded,
+    LeftoverData(u64),
+    AttrParse(str),
+    Zlib(str),
+}
+
+pub fn WaBinaryError.code(error: WaBinaryError) -> str {
+    match error {
+        WaBinaryError.EmptyData => "EmptyData",
+        WaBinaryError.UnexpectedFormatByte(byte) =>
+            "UnexpectedFormatByte:${byte}",
+        WaBinaryError.UnexpectedEof => "UnexpectedEof",
+        WaBinaryError.InvalidToken(byte) =>
+            "InvalidToken:${byte}",
+        WaBinaryError.InvalidNode => "InvalidNode",
+        WaBinaryError.NonStringKey => "NonStringKey",
+        WaBinaryError.MaxDepthExceeded =>
+            "MaxDepthExceeded",
+        WaBinaryError.LeftoverData(count) =>
+            "LeftoverData:${count}",
+        WaBinaryError.AttrParse(detail) =>
+            "AttrParse:${detail}",
+        WaBinaryError.Zlib(detail) => "Zlib:${detail}",
+    }
+}
+
+// --- Token lookup ---
+
+priv fn wa_bin_single_token(index: u64) -> Option<str> {
+    if index >= 236 {
+        return Option.None
+    }
+    Option.Some(WA_BIN_SINGLE_TOKENS[index])
+}
+
+priv fn wa_bin_double_token(
+    dict: u64, index: u64) -> Option<str> {
+    if dict >= 4 || index >= 256 {
+        return Option.None
+    }
+    let token = match dict {
+        0 => WA_BIN_DOUBLE_TOKENS_0[index],
+        1 => WA_BIN_DOUBLE_TOKENS_1[index],
+        2 => WA_BIN_DOUBLE_TOKENS_2[index],
+        _ => WA_BIN_DOUBLE_TOKENS_3[index],
+    }
+    if token.len() == 0 {
+        Option.None
+    } else {
+        Option.Some(token)
+    }
+}
+
+priv fn wa_bin_index_of_token(text: str) -> Option<u64> {
+    if text.len() == 0 || text.len() > 48 {
+        return Option.None
+    }
+    let lo: u64 = 0
+    let hi: u64 = WA_BIN_SORTED_TOKENS.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let token = WA_BIN_SORTED_TOKENS[mid]
+        if token == text {
+            return Option.Some(WA_BIN_SORTED_CODES[mid])
+        }
+        if token < text {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    Option.None
+}
+
+// --- Encode ---
+
+priv fn wa_bin_enc_list_start(
+    mut out: Vec<u8>, count: u64)
+    fails { WaBinaryError } {
+    if count == 0 {
+        out.push(WA_BIN_LIST_EMPTY)
+    } else if count < 256 {
+        out.push(WA_BIN_LIST_8)
+        out.push(count.to_u8())
+    } else if count <= 65535 {
+        out.push(WA_BIN_LIST_16)
+        out.push((count >> 8).to_u8())
+        out.push((count & 255).to_u8())
+    } else {
+        fail WaBinaryError.InvalidNode
+    }
+}
+
+priv fn wa_bin_enc_binary_header(
+    mut out: Vec<u8>, len: u64) {
+    if len < 256 {
+        out.push(WA_BIN_BINARY_8)
+        out.push(len.to_u8())
+    } else if len < 1048576 {
+        out.push(WA_BIN_BINARY_20)
+        out.push(((len >> 16) & 15).to_u8())
+        out.push(((len >> 8) & 255).to_u8())
+        out.push((len & 255).to_u8())
+    } else {
+        out.push(WA_BIN_BINARY_32)
+        out.push(((len >> 24) & 255).to_u8())
+        out.push(((len >> 16) & 255).to_u8())
+        out.push(((len >> 8) & 255).to_u8())
+        out.push((len & 255).to_u8())
+    }
+}
+
+priv fn wa_bin_enc_bytes(
+    mut out: Vec<u8>, data: Vec<u8>) {
+    wa_bin_enc_binary_header(mut out, data.len())
+    for byte in data {
+        out.push(byte)
+    }
+}
+
+priv fn wa_bin_is_nibble_char(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57) || byte == 45
+        || byte == 46
+}
+
+priv fn wa_bin_is_hex_char(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57)
+        || (byte >= 65 && byte <= 70)
+}
+
+priv fn wa_bin_enc_packed(
+    mut out: Vec<u8>, text: str, hex: bool) {
+    out.push(if hex {
+        WA_BIN_HEX_8
+    } else {
+        WA_BIN_NIBBLE_8
+    })
+    let count = (text.len() + 1) / 2
+    let header = count
+        | (if text.len() % 2 == 1 { 128 } else { 0 })
+    out.push(header.to_u8())
+    let i: u64 = 0
+    while i < text.len() {
+        let hi_char = text.byte(i)
+        let hi = if hex {
+            if hi_char >= 65 {
+                hi_char - 55
+            } else {
+                hi_char - 48
+            }
+        } else if hi_char == 45 {
+            10
+        } else if hi_char == 46 {
+            11
+        } else {
+            hi_char - 48
+        }
+        let lo: u8 = 15
+        if i + 1 < text.len() {
+            let lo_char = text.byte(i + 1)
+            lo = if hex {
+                if lo_char >= 65 {
+                    lo_char - 55
+                } else {
+                    lo_char - 48
+                }
+            } else if lo_char == 45 {
+                10
+            } else if lo_char == 46 {
+                11
+            } else {
+                lo_char - 48
+            }
+        }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+}
+
+priv fn wa_bin_find_byte(
+    text: str, byte: u8) -> Option<u64> {
+    for i in 0..text.len() {
+        if text.byte(i) == byte {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn wa_bin_rfind_byte(
+    text: str, byte: u8) -> Option<u64> {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == byte {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn wa_bin_parse_component(
+    text: str) -> (bool, u64) {
+    if text.len() == 0 || text.len() > 10 {
+        return (false, 0)
+    }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 48 || byte > 57 {
+            return (false, 0)
+        }
+        value = value * 10 + (byte - 48).to_u64()
+    }
+    (true, value)
+}
+
+priv fn wa_bin_all_digits(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 48 || byte > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn wa_bin_ad_domain_byte(server: Server) -> u8 {
+    match server {
+        Server.Pn => 0,
+        Server.Lid => 1,
+        Server.Hosted => 128,
+        Server.HostedLid => 129,
+        _ => 0,
+    }
+}
+
+priv fn wa_bin_server_is_ad(server: Server) -> bool {
+    server.is_pn_family() || server.is_lid_family()
+}
+
+priv fn wa_bin_enc_string(
+    mut out: Vec<u8>, text: str)
+    fails { WaBinaryError } {
+    if text.len() == 0 {
+        out.push(WA_BIN_BINARY_8)
+        out.push(0)
+        return
+    }
+    if text.len() > WA_BIN_PACKED_MAX {
+        wa_bin_enc_bytes(mut out, bytes_of_str(text))
+        return
+    }
+    match wa_bin_index_of_token(text.clone()) {
+        Option.Some(code) => {
+            if code < 256 {
+                out.push(code.to_u8())
+            } else {
+                let rest = code - 256
+                out.push((236 + rest / 256).to_u8())
+                out.push((rest % 256).to_u8())
+            }
+            return
+        },
+        Option.None => {},
+    }
+    let nibble = true
+    let hex = true
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if !wa_bin_is_nibble_char(byte) {
+            nibble = false
+        }
+        if !wa_bin_is_hex_char(byte) {
+            hex = false
+        }
+    }
+    if nibble {
+        wa_bin_enc_packed(mut out, text.clone(), false)
+        return
+    }
+    if hex {
+        wa_bin_enc_packed(mut out, text.clone(), true)
+        return
+    }
+    if text.len() <= 48 && text.contains("@") {
+        wa_bin_enc_jid_string(mut out, text.clone())?
+        return
+    }
+    wa_bin_enc_bytes(mut out, bytes_of_str(text))
+}
+
+priv fn wa_bin_enc_jid_string(
+    mut out: Vec<u8>, text: str)
+    fails { WaBinaryError } {
+    let at = match wa_bin_find_byte(text.clone(), 64) {
+        Option.Some(index) => index,
+        Option.None => {
+            wa_bin_enc_bytes(
+                mut out, bytes_of_str(text))
+            return
+        },
+    }
+    let user_part = text[0..at].clone()
+    let server_part = text[at + 1..text.len()].clone()
+    let known = server_parse_known(server_part.clone())
+    let user_core = user_part.clone()
+    let device: Option<u64> = Option.None
+    let colon = if server_part == "lid" {
+        wa_bin_rfind_byte(user_part.clone(), 58)
+    } else {
+        wa_bin_find_byte(user_part.clone(), 58)
+    }
+    match colon {
+        Option.Some(at_colon) => {
+            let suffix = user_part[
+                at_colon + 1..user_part.len()].clone()
+            let (ok, value) =
+                wa_bin_parse_component(suffix)
+            if ok && value <= 255 {
+                device = Option.Some(value)
+                user_core = user_part[0..at_colon].clone()
+            }
+        },
+        Option.None => {},
+    }
+    match wa_bin_rfind_byte(user_core.clone(), 95) {
+        Option.Some(at_underscore) => {
+            let suffix = user_core[
+                at_underscore + 1..user_core.len()].clone()
+            if wa_bin_all_digits(suffix) {
+                user_core =
+                    user_core[0..at_underscore].clone()
+            }
+        },
+        Option.None => {},
+    }
+    let strip_agent = match known {
+        Option.Some(Server.Pn) => true,
+        Option.Some(Server.Hosted) => true,
+        Option.Some(Server.HostedLid) => true,
+        _ => false,
+    }
+    if strip_agent {
+        match wa_bin_rfind_byte(user_core.clone(), 46) {
+            Option.Some(at_dot) => {
+                let suffix = user_core[
+                    at_dot + 1..user_core.len()].clone()
+                let (ok, _) =
+                    wa_bin_parse_component(suffix)
+                if ok {
+                    user_core =
+                        user_core[0..at_dot].clone()
+                }
+            },
+            Option.None => {},
+        }
+    }
+    let is_ad = match known {
+        Option.Some(server) =>
+            wa_bin_server_is_ad(server),
+        Option.None => false,
+    }
+    match device {
+        Option.Some(dev) => {
+            if is_ad && dev <= 255 {
+                let server = match known {
+                    Option.Some(found) => found,
+                    Option.None => Server.Pn,
+                }
+                out.push(WA_BIN_AD_JID)
+                out.push(wa_bin_ad_domain_byte(server))
+                out.push(dev.to_u8())
+                wa_bin_enc_string(
+                    mut out, user_core.clone())?
+                return
+            }
+        },
+        Option.None => {},
+    }
+    out.push(WA_BIN_JID_PAIR)
+    if user_core.len() == 0 {
+        out.push(WA_BIN_LIST_EMPTY)
+    } else if user_core.contains("@") {
+        wa_bin_enc_bytes(mut out, bytes_of_str(user_core))
+    } else {
+        wa_bin_enc_string(mut out, user_core.clone())?
+    }
+    match known {
+        Option.Some(server) => wa_bin_enc_string(
+            mut out, server.wire())?,
+        Option.None => wa_bin_enc_string(
+            mut out, server_part.clone())?,
+    }
+}
+
+priv fn wa_bin_enc_node(
+    mut out: Vec<u8>, node: StanzaNode)
+    fails { WaBinaryError } {
+    let size = 1 + 2 * node.attrs.len()
+        + (match node.content {
+            StanzaContent.Empty => 0,
+            _ => 1,
+        })
+    wa_bin_enc_list_start(mut out, size)?
+    wa_bin_enc_string(mut out, node.tag.clone())?
+    for attr in node.attrs {
+        wa_bin_enc_string(mut out, attr.key.clone())?
+        wa_bin_enc_string(mut out, attr.value.clone())?
+    }
+    match node.content {
+        StanzaContent.Empty => {},
+        StanzaContent.Bytes(bytes) =>
+            wa_bin_enc_bytes(mut out, bytes.clone()),
+        StanzaContent.Nodes(children) => {
+            wa_bin_enc_list_start(
+                mut out, children.len())?
+            for child in children {
+                wa_bin_enc_node(mut out, child.clone())?
+            }
+        },
+    }
+}
+
+// Node bytes without the format byte.
+pub fn wa_binary_encode_node(node: StanzaNode)
+    -> Vec<u8> fails { WaBinaryError } {
+    let out: Vec<u8> = []
+    wa_bin_enc_node(mut out, node.clone())?
+    out
+}
+
+// Plain-format payload ready for the Noise session:
+// format byte 0 followed by the node bytes.
+pub fn wa_binary_pack_node(node: StanzaNode)
+    -> Vec<u8> fails { WaBinaryError } {
+    let out: Vec<u8> = [0]
+    for byte in wa_binary_encode_node(node.clone())? {
+        out.push(byte)
+    }
+    out
+}
