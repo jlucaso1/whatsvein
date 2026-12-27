@@ -4886,3 +4886,12 @@ and the PQ handshake patterns stay out. The keepalive
 ping payload is caller-supplied plaintext bytes because
 the binary stanza codec is parcel 1. This slice does
 not close parcel 10.
+
+Parcel 10 slice 10ag sealed at 14 appended checks
+(P10-4839..P10-4852; parcel 10 total 4852). WebSocket
+upgrade and decoder, Noise XX/IK/XXfallback with strict
+cert verification, pattern selection, edge routing and
+framing, and live session, keepalive and reconnect
+loopback proof over a real socket. Pair IQ, stanza
+handling, chain persistence and real account proof stay
+out.

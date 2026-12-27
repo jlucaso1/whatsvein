@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag sealed checks
 
-4838 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4852 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4840,3 +4840,17 @@
 - P10-4836 10af.codec 1: cert chain missing leaf and bad key length
 - P10-4837 10af.codec 2: client expiration json shape and corrupt rows
 - P10-4838 10af.codec 3: status privacy binding admission scoped tables
+- P10-4839 10ag.invariant 0: endpoint defaults origin budgets header
+- P10-4840 10ag.ws 0: websocket accept vector upgrade validation
+- P10-4841 10ag.ws 1: websocket decoder fragmentation ping close
+- P10-4842 10ag.ws 2: websocket decoder refusals client masking
+- P10-4843 10ag.noise 0: noise xx strict handshake transport tamper
+- P10-4844 10ag.noise 1: noise ik continue handshake transport
+- P10-4845 10ag.noise 2: noise ik fallback xxfallback handshake
+- P10-4846 10ag.noise 3: pattern selection edge routing framing errors
+- P10-4847 10ag.live 0: live xx session loopback echo ws ping pong
+- P10-4848 10ag.live 1: live ik session loopback echo
+- P10-4849 10ag.live 2: live ik fallback session loopback echo
+- P10-4850 10ag.live 3: live endpoint fallback dials second url
+- P10-4851 10ag.live 4: live keepalive pump loopback
+- P10-4852 10ag.live 5: live reconnect bounded refusal backoff
