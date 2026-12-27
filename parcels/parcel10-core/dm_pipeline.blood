@@ -202,13 +202,30 @@ pub fn dm_ping_pong(
     node: StanzaNode, reply_id: str)
     -> (DedupWindow, DmOutcome)
     needs { SignalCipher, DmOutbound } {
+    let result = dm_ping_pong_with_fanout(
+        window.clone(), config.clone(), node.clone(),
+        reply_id.clone(), Option.None)
+    (result.0, result.1)
+}
+
+// With a fanout context the pong encrypts per recipient
+// and own-other device in one stanza and the fanout
+// report rides along; without one the reply goes to the
+// sender device only, as before.
+pub fn dm_ping_pong_with_fanout(
+    window: DedupWindow, config: DmPipelineConfig,
+    node: StanzaNode, reply_id: str,
+    fanout: Option<DmFanoutContext>)
+    -> (DedupWindow, DmOutcome,
+        Option<DmFanoutReport>)
+    needs { SignalCipher, DmOutbound } {
     let msg = match handle_message_stanza(node.clone()) {
         MessageOutcome.Parsed(found) => found.clone(),
         MessageOutcome.DroppedMissingFrom => {
             return (window.clone(), dm_outcome(
                 DmOutcomeKind.DroppedMissingFrom,
                 Option.None, "", Option.None,
-                Option.None, ""))
+                Option.None, ""), Option.None)
         },
     }
     if msg.class != ChatClass.Dm {
@@ -216,13 +233,13 @@ pub fn dm_ping_pong(
             DmOutcomeKind.IgnoredNotDm,
             Option.Some(msg.chat.clone()), msg.id.clone(),
             Option.None, Option.None,
-            msg.class.code()))
+            msg.class.code()), Option.None)
     }
     if msg.id.is_empty() {
         return (window.clone(), dm_outcome(
             DmOutcomeKind.DroppedMissingId,
             Option.Some(msg.chat.clone()), "",
-            Option.None, Option.None, ""))
+            Option.None, Option.None, ""), Option.None)
     }
     let key = dedup_key(msg.chat.clone(), msg.id.clone())
     if dedup_seen(window.clone(), key.clone()) {
@@ -243,7 +260,7 @@ pub fn dm_ping_pong(
                         DmOutcomeKind.SendFailed,
                         Option.Some(msg.chat.clone()),
                         msg.id.clone(), Option.None,
-                        Option.None, "ack"))
+                        Option.None, "ack"), Option.None)
                 }
             },
             Option.None => {},
@@ -251,7 +268,7 @@ pub fn dm_ping_pong(
         return (window.clone(), dm_outcome(
             DmOutcomeKind.Duplicate,
             Option.Some(msg.chat.clone()), msg.id.clone(),
-            Option.None, Option.None, ""))
+            Option.None, Option.None, ""), Option.None)
     }
     let enc = match inbound_pairwise_enc(msg.clone()) {
         Option.Some(found) => found.clone(),
@@ -265,7 +282,7 @@ pub fn dm_ping_pong(
                     "none"
                 } else {
                     msg.encs[0].enc_type.clone()
-                }))
+                }), Option.None)
         },
     }
     let kind = match enc_ciphertext_kind(
@@ -283,7 +300,7 @@ pub fn dm_ping_pong(
                 DmOutcomeKind.DecryptFailed,
                 Option.Some(msg.chat.clone()),
                 msg.id.clone(), Option.None,
-                Option.None, SignalProtocolError.code(e)))
+                Option.None, SignalProtocolError.code(e)), Option.None)
         }
     }
     let plaintext = match decrypted {
@@ -308,7 +325,7 @@ pub fn dm_ping_pong(
                 DmOutcomeKind.DecodeFailed,
                 Option.Some(msg.chat.clone()),
                 msg.id.clone(), Option.None,
-                Option.None, ""))
+                Option.None, ""), Option.None)
         }
     }
     let found_text = match text.clone() {
@@ -323,7 +340,7 @@ pub fn dm_ping_pong(
                     DmOutcomeKind.SendFailed,
                     Option.Some(msg.chat.clone()),
                     msg.id.clone(), text.clone(),
-                    Option.None, stage.clone()))
+                    Option.None, stage.clone()), Option.None)
             },
             Option.None => {},
         }
@@ -332,27 +349,52 @@ pub fn dm_ping_pong(
                 DmOutcomeKind.NotPing,
                 Option.Some(msg.chat.clone()),
                 msg.id.clone(), text.clone(),
-                Option.None, ""))
+                Option.None, ""), Option.None)
     }
     let padded = pad_message_v2_with_pad(
         conversation_proto("pong"), config.pad)
-    let encrypted = try {
-        Option.Some(signal_cipher_encrypt_pairwise(
-            msg.sender.signal_address(), padded.clone())?)
-    } catch {
-        e => {
-            return (window.clone(), dm_outcome(
-                DmOutcomeKind.EncryptFailed,
-                Option.Some(msg.chat.clone()),
-                msg.id.clone(), text.clone(),
-                Option.None, SignalProtocolError.code(e)))
+    let fanout_report: Option<DmFanoutReport> =
+        Option.None
+    match fanout.clone() {
+        Option.Some(context) => {
+            let report = dm_fanout_send(
+                msg.chat.clone(), reply_id.clone(),
+                padded.clone(),
+                context.recipient_targets.clone(),
+                context.own_targets.clone(),
+                config.own_pn.clone(),
+                context.own_lid.clone())
+            fanout_report =
+                Option.Some(report.clone())
+            if report.kind != DmFanoutKind.Sent
+                && report.kind != DmFanoutKind.Partial {
+                return (window.clone(), dm_outcome(
+                    DmOutcomeKind.SendFailed,
+                    Option.Some(msg.chat.clone()),
+                    msg.id.clone(), text.clone(),
+                    Option.Some(reply_id.clone()),
+                    report.code()),
+                    fanout_report.clone())
+            }
+        },
+        Option.None => {
+        let encrypted = try {
+            Option.Some(signal_cipher_encrypt_pairwise(
+                msg.sender.signal_address(), padded.clone())?)
+        } catch {
+            e => {
+                return (window.clone(), dm_outcome(
+                    DmOutcomeKind.EncryptFailed,
+                    Option.Some(msg.chat.clone()),
+                    msg.id.clone(), text.clone(),
+                    Option.None, SignalProtocolError.code(e)), Option.None)
+            }
         }
-    }
-    let serialized = match encrypted {
-        Option.Some(value) => value.clone(),
-        Option.None => SerializedCiphertext {
-            kind: CiphertextMessageType.Whisper,
-            bytes: [],
+        let serialized = match encrypted {
+            Option.Some(value) => value.clone(),
+            Option.None => SerializedCiphertext {
+                kind: CiphertextMessageType.Whisper,
+                bytes: [],
         },
     }
     let classified = encrypt_one_classify(
@@ -364,7 +406,7 @@ pub fn dm_ping_pong(
                 DmOutcomeKind.EncryptFailed,
                 Option.Some(msg.chat.clone()),
                 msg.id.clone(), text.clone(),
-                Option.None, "unclassified"))
+                Option.None, "unclassified"), Option.None)
         },
     }
     let participant = encrypted_device_to_participant_node(
@@ -390,7 +432,9 @@ pub fn dm_ping_pong(
             DmOutcomeKind.SendFailed,
             Option.Some(msg.chat.clone()), msg.id.clone(),
             text.clone(), Option.Some(reply_id.clone()),
-            "reply"))
+            "reply"), Option.None)
+    }
+        },
     }
     match dm_receipt_and_ack(
         msg.clone(), node.clone(), config.clone()) {
@@ -400,7 +444,7 @@ pub fn dm_ping_pong(
                 Option.Some(msg.chat.clone()),
                 msg.id.clone(), text.clone(),
                 Option.Some(reply_id.clone()),
-                stage.clone()))
+                stage.clone()), fanout_report.clone())
         },
         Option.None => {},
     }
@@ -409,7 +453,10 @@ pub fn dm_ping_pong(
             DmOutcomeKind.Replied,
             Option.Some(msg.chat.clone()), msg.id.clone(),
             text.clone(), Option.Some(reply_id.clone()),
-            ""))
+            match fanout_report.clone() {
+                Option.Some(report) => report.code(),
+                Option.None => "",
+            }), fanout_report.clone())
 }
 
 // --- Loopback fake peer cipher ---

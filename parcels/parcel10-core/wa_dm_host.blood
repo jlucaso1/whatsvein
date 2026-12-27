@@ -33,6 +33,15 @@ pub fn WaDmHostReport.summary(
     "frames=${report.frames};messages=${report.messages};non_message=${report.non_message};decode_failures=${report.decode_failures};sent=${report.sent};closed=${report.closed};timed_out=${report.timed_out}"
 }
 
+// Fanout state threaded through the pump: resolved
+// targets plus the retry and PDO queues the pipeline
+// updates per message.
+pub struct WaDmHostFanoutState {
+    pub context: DmFanoutContext,
+    pub retry: DmRetryQueue,
+    pub pdo: PdoQueue,
+}
+
 priv fn wa_dm_host_now_ms() -> u64
     needs { std.sys.Clock } {
     std.sys.Clock.now() / 1000000
@@ -47,6 +56,43 @@ pub fn wa_dm_host_pump(
     config: WaDmHostConfig, max_frames: u64,
     budget_ms: u64,
 ) -> (DedupWindow, WaDmHostReport) needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random,
+} fails { WaNoiseError } {
+    let result = wa_dm_host_pump_inner(
+        mut session, window.clone(), config.clone(),
+        Option.None, max_frames, budget_ms)?
+    (result.0, result.1)
+}
+
+pub fn wa_dm_host_pump_fanout(
+    mut session: WaSession, window: DedupWindow,
+    config: WaDmHostConfig,
+    state: WaDmHostFanoutState, max_frames: u64,
+    budget_ms: u64,
+) -> (DedupWindow, WaDmHostReport,
+    WaDmHostFanoutState) needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random,
+} fails { WaNoiseError } {
+    let result = wa_dm_host_pump_inner(
+        mut session, window.clone(), config.clone(),
+        Option.Some(state.clone()), max_frames,
+        budget_ms)?
+    let next_state = match result.2 {
+        Option.Some(found) => found.clone(),
+        Option.None => state.clone(),
+    }
+    (result.0, result.1, next_state)
+}
+
+priv fn wa_dm_host_pump_inner(
+    mut session: WaSession, window: DedupWindow,
+    config: WaDmHostConfig,
+    fanout_state: Option<WaDmHostFanoutState>,
+    max_frames: u64, budget_ms: u64,
+) -> (DedupWindow, WaDmHostReport,
+    Option<WaDmHostFanoutState>) needs {
     SignalCipher, std.sys.Net, std.sys.Poll,
     std.sys.Clock, std.sys.Random,
 } fails { WaNoiseError } {
@@ -66,6 +112,7 @@ pub fn wa_dm_host_pump(
         timed_out: false,
     }
     let current = window.clone()
+    let state = fanout_state.clone()
     while max_frames == 0 || report.frames < max_frames {
         let frame: Option<Vec<u8>> = try {
             Option.Some(session.recv_plain(deadline_ms)?)
@@ -74,7 +121,7 @@ pub fn wa_dm_host_pump(
                 WaNoiseError.Timeout => Option.None,
                 WaNoiseError.Disconnected => {
                     report.closed = true
-                    return (current, report)
+                    return (current, report, fanout_state.clone())
                 },
                 _ => fail error,
             }
@@ -83,7 +130,7 @@ pub fn wa_dm_host_pump(
             Option.Some(found) => found,
             Option.None => {
                 report.timed_out = true
-                return (current, report)
+                return (current, report, fanout_state.clone())
             },
         }
         report.frames += 1
@@ -110,11 +157,39 @@ pub fn wa_dm_host_pump(
         let outcome = provide {
             DmOutbound.Memory(outbound.share())
         } {
-            let (next_window, found) = dm_ping_pong(
-                current.clone(), config.dm.clone(),
-                stanza.clone(), reply_id)
-            current = next_window
-            found
+            match state.clone() {
+                Option.Some(found_state) => {
+                    let context =
+                        found_state.context.clone()
+                    context.now_ms =
+                        wa_dm_host_now_ms()
+                    let result = dm_ping_pong_fanout(
+                        current.clone(),
+                        config.dm.clone(),
+                        stanza.clone(), reply_id,
+                        context,
+                        found_state.retry.clone(),
+                        found_state.pdo.clone())
+                    current = result.0
+                    state = Option.Some(
+                        WaDmHostFanoutState {
+                            context:
+                                found_state.context.clone(),
+                            retry: result.2,
+                            pdo: result.3,
+                        })
+                    result.1
+                },
+                Option.None => {
+                    let (next_window, found) =
+                        dm_ping_pong(
+                            current.clone(),
+                            config.dm.clone(),
+                            stanza.clone(), reply_id)
+                    current = next_window
+                    found
+                },
+            }
         }
         let nodes = dm_outbound_nodes(outbound)
         std.sync.Shared.release_mutex(move outbound)
@@ -130,5 +205,5 @@ pub fn wa_dm_host_pump(
             report.sent += 1
         }
     }
-    (current, report)
+    (current, report, state.clone())
 }

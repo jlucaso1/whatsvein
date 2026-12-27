@@ -1,0 +1,785 @@
+namespace parcel10_core
+
+// Multi-device DM fanout, reply retry and PDO pending
+// device operations behind the DM pipeline. Fanout
+// encrypts once per recipient device and once per own
+// other device through the SignalCipher service, in one
+// message stanza; a target carrying a prekey bundle
+// establishes its session first, a target that cannot
+// encrypt is dropped and reported, and the sealed fanout
+// decision refuses the send when no recipient node
+// survives. A reply stays pending under its stanza id
+// until a receipt clears it; a missing receipt past the
+// timeout resends under the same id so receiver dedup
+// answers at most once. PDO queues one prekey fetch per
+// newly observed device and one placeholder resend per
+// undecryptable message. State is explicit and in
+// memory; durable store coupling stays with the sealed
+// store slices.
+
+pub struct DmFanoutTarget {
+    pub device: Jid,
+    pub bundle: Option<PreKeyBundleRecord>,
+}
+
+pub fn dm_fanout_target(device: Jid) -> DmFanoutTarget {
+    DmFanoutTarget {
+        device: device.clone(), bundle: Option.None }
+}
+
+pub fn dm_fanout_target_with_bundle(
+    device: Jid, bundle: PreKeyBundleRecord)
+    -> DmFanoutTarget {
+    DmFanoutTarget {
+        device: device.clone(),
+        bundle: Option.Some(bundle.clone()) }
+}
+
+@derive(Copy, Eq)
+pub enum DmFanoutKind {
+    Sent,
+    Partial,
+    EncryptionFailed,
+    Unresolved,
+    NoOwnDevice,
+    SendFailed,
+}
+
+pub fn DmFanoutKind.code(kind: DmFanoutKind) -> str {
+    match kind {
+        DmFanoutKind.Sent => "Sent",
+        DmFanoutKind.Partial => "Partial",
+        DmFanoutKind.EncryptionFailed =>
+            "EncryptionFailed",
+        DmFanoutKind.Unresolved => "Unresolved",
+        DmFanoutKind.NoOwnDevice => "NoOwnDevice",
+        DmFanoutKind.SendFailed => "SendFailed",
+    }
+}
+
+pub struct DmFanoutReport {
+    pub kind: DmFanoutKind,
+    pub reply_id: str,
+    pub encrypted: Vec<Jid>,
+    pub dropped: Vec<Jid>,
+    pub includes_prekey: bool,
+    pub detail: str,
+}
+
+pub fn DmFanoutReport.code(
+    report: DmFanoutReport) -> str {
+    "${report.kind.code()}:${report.reply_id}:enc=${report.encrypted.len()}:drop=${report.dropped.len()}:pk=${report.includes_prekey}:${report.detail}"
+}
+
+priv fn dm_fanout_dedup_targets(
+    targets: Vec<DmFanoutTarget>, skip: Jid)
+    -> Vec<DmFanoutTarget> {
+    let out: Vec<DmFanoutTarget> = []
+    for target in targets {
+        if jid_eq(target.device.clone(), skip.clone()) {
+            continue
+        }
+        let seen = false
+        for prior in out {
+            if jid_eq(
+                prior.device.clone(),
+                target.device.clone()) {
+                seen = true
+            }
+        }
+        if !seen {
+            out.push(target.clone())
+        }
+    }
+    out
+}
+
+priv fn dm_fanout_encrypt_targets(
+    targets: Vec<DmFanoutTarget>, padded: Vec<u8>)
+    -> (Vec<StanzaNode>, Vec<Jid>, Vec<Jid>, bool, str)
+    needs { SignalCipher } {
+    let nodes: Vec<StanzaNode> = []
+    let encrypted: Vec<Jid> = []
+    let dropped: Vec<Jid> = []
+    let includes_prekey = false
+    let detail = ""
+    for target in targets {
+        let address = target.device.signal_address()
+        let sealed: Option<SerializedCiphertext> = try {
+            match target.bundle.clone() {
+                Option.Some(bundle) => {
+                    let _change =
+                        signal_cipher_process_bundle(
+                            address.clone(), bundle)?
+                },
+                Option.None => {},
+            }
+            Option.Some(signal_cipher_encrypt_pairwise(
+                address.clone(), padded.clone())?)
+        } catch {
+            error => {
+                if detail.is_empty() {
+                    detail = SignalProtocolError.code(error)
+                }
+                Option.None
+            }
+        }
+        let one: Option<EncryptOneResult> =
+            match sealed {
+            Option.Some(value) =>
+                encrypt_one_classify(value.clone(), false),
+            Option.None => Option.None,
+        }
+        match one {
+            Option.Some(found) => {
+                if found.is_prekey {
+                    includes_prekey = true
+                }
+                encrypted.push(target.device.clone())
+                nodes.push(
+                    encrypted_device_to_participant_node(
+                        EncryptedDevice {
+                            device_jid:
+                                target.device.clone(),
+                            enc_type: found.enc_type.clone(),
+                            is_prekey: found.is_prekey,
+                            pq_session: false,
+                            ciphertext:
+                                found.ciphertext.clone(),
+                        }, Option.None, false))
+            },
+            Option.None =>
+                dropped.push(target.device.clone()),
+        }
+    }
+    (nodes, encrypted, dropped, includes_prekey, detail)
+}
+
+// Encrypt and send one DM stanza fanning out to every
+// recipient and own-other target. The stanza leaves
+// through DmOutbound only when the sealed decision
+// proceeds; a send failure is reported, never retried
+// here, so the retry queue owns resending.
+pub fn dm_fanout_send(
+    chat: Jid, reply_id: str, padded: Vec<u8>,
+    recipient_targets: Vec<DmFanoutTarget>,
+    own_targets: Vec<DmFanoutTarget>,
+    own: Jid, own_lid: Option<Jid>)
+    -> DmFanoutReport
+    needs { SignalCipher, DmOutbound } {
+    let recipients = dm_fanout_dedup_targets(
+        recipient_targets.clone(), own.clone())
+    let own_others: Vec<DmFanoutTarget> = []
+    for target in dm_fanout_dedup_targets(
+        own_targets.clone(), own.clone()) {
+        let duplicate = false
+        for recipient in recipients {
+            if jid_eq(
+                recipient.device.clone(),
+                target.device.clone()) {
+                duplicate = true
+            }
+        }
+        if !duplicate {
+            own_others.push(target.clone())
+        }
+    }
+    let recipient_part = dm_fanout_encrypt_targets(
+        recipients.clone(), padded.clone())
+    let own_part = dm_fanout_encrypt_targets(
+        own_others.clone(), padded.clone())
+    let nodes = recipient_part.0.clone()
+    for node in own_part.0 {
+        nodes.push(node.clone())
+    }
+    let encrypted = recipient_part.1.clone()
+    for device in own_part.1 {
+        encrypted.push(device.clone())
+    }
+    let dropped = recipient_part.2.clone()
+    for device in own_part.2 {
+        dropped.push(device.clone())
+    }
+    let detail = if recipient_part.4.is_empty() {
+        own_part.4.clone()
+    } else {
+        recipient_part.4.clone()
+    }
+    let decision = dm_fanout_decision(
+        recipients.len(), recipient_part.0.len(),
+        chat.clone(), own.clone(), own_lid.clone(),
+        false, own_others.len(), nodes.len(),
+        recipients.len() + own_others.len())
+    let base = DmFanoutReport {
+        kind: DmFanoutKind.Sent,
+        reply_id: reply_id.clone(),
+        encrypted: encrypted.clone(),
+        dropped: dropped.clone(),
+        includes_prekey:
+            recipient_part.3 || own_part.3,
+        detail: detail.clone(),
+    }
+    match decision {
+        DmFanoutDecision.Proceed => {},
+        DmFanoutDecision.EncryptionFailed => {
+            base.kind = DmFanoutKind.EncryptionFailed
+            return base
+        },
+        DmFanoutDecision.Unresolved => {
+            base.kind = DmFanoutKind.Unresolved
+            return base
+        },
+        DmFanoutDecision.NoOwnDevice => {
+            base.kind = DmFanoutKind.NoOwnDevice
+            return base
+        },
+    }
+    let stanza = dm_stanza_node(
+        chat.clone(), reply_id.clone(), "text",
+        Option.None, Option.None, nodes,
+        Option.None, Option.None, [])
+    let sent = try {
+        dm_outbound_send(stanza)?
+        true
+    } catch {
+        _ => false
+    }
+    if !sent {
+        base.kind = DmFanoutKind.SendFailed
+        base.detail = "reply"
+        return base
+    }
+    if !dropped.is_empty() {
+        base.kind = DmFanoutKind.Partial
+    }
+    base
+}
+
+// --- Reply retry queue ---
+
+pub struct DmPendingReply {
+    pub chat: Jid,
+    pub reply_id: str,
+    pub padded: Vec<u8>,
+    pub recipient_devices: Vec<Jid>,
+    pub own_devices: Vec<Jid>,
+    pub attempts: u64,
+    pub last_sent_ms: u64,
+}
+
+pub struct DmRetryQueue {
+    pub pending: Vec<DmPendingReply>,
+    pub dropped_exhausted: u64,
+}
+
+pub fn dm_retry_queue_new() -> DmRetryQueue {
+    DmRetryQueue { pending: [], dropped_exhausted: 0 }
+}
+
+pub fn dm_retry_pending_count(
+    queue: DmRetryQueue) -> u64 {
+    queue.pending.len()
+}
+
+// Queue a reply awaiting its receipt. Re-queueing the
+// same id replaces the entry: one pending slot per id.
+pub fn dm_retry_enqueue(
+    queue: DmRetryQueue, pending: DmPendingReply)
+    -> DmRetryQueue {
+    let out = queue.clone()
+    let kept: Vec<DmPendingReply> = []
+    for prior in out.pending {
+        if prior.reply_id != pending.reply_id {
+            kept.push(prior.clone())
+        }
+    }
+    kept.push(pending.clone())
+    out.pending = kept
+    out
+}
+
+// A delivery receipt for the reply id clears its slot;
+// an unknown id changes nothing.
+pub fn dm_retry_receipt(
+    queue: DmRetryQueue, reply_id: str)
+    -> (DmRetryQueue, bool) {
+    let out = queue.clone()
+    let kept: Vec<DmPendingReply> = []
+    let cleared = false
+    for prior in out.pending {
+        if prior.reply_id == reply_id {
+            cleared = true
+        } else {
+            kept.push(prior.clone())
+        }
+    }
+    out.pending = kept
+    (out, cleared)
+}
+
+pub fn dm_retry_due_count(
+    queue: DmRetryQueue, now_ms: u64,
+    timeout_ms: u64) -> u64 {
+    let due: u64 = 0
+    for pending in queue.pending {
+        if now_ms >= pending.last_sent_ms + timeout_ms {
+            due += 1
+        }
+    }
+    due
+}
+
+// Resend every due reply under its original stanza id.
+// A resend that lands re-arms the timeout; a resend
+// that fails stays due. Attempts cap at the sealed
+// retry maximum, then the entry drops exhausted.
+pub fn dm_retry_flush(
+    queue: DmRetryQueue, own: Jid,
+    own_lid: Option<Jid>, now_ms: u64,
+    timeout_ms: u64)
+    -> (DmRetryQueue, Vec<DmFanoutReport>)
+    needs { SignalCipher, DmOutbound } {
+    let out = queue.clone()
+    let kept: Vec<DmPendingReply> = []
+    let reports: Vec<DmFanoutReport> = []
+    for pending in out.pending {
+        if now_ms < pending.last_sent_ms + timeout_ms {
+            kept.push(pending.clone())
+            continue
+        }
+        if pending.attempts >= MAX_RETRY_COUNT.to_u64() {
+            out.dropped_exhausted += 1
+            continue
+        }
+        let recipients: Vec<DmFanoutTarget> = []
+        for device in pending.recipient_devices {
+            recipients.push(dm_fanout_target(
+                device.clone()))
+        }
+        let own_targets: Vec<DmFanoutTarget> = []
+        for device in pending.own_devices {
+            own_targets.push(dm_fanout_target(
+                device.clone()))
+        }
+        let report = dm_fanout_send(
+            pending.chat.clone(),
+            pending.reply_id.clone(),
+            pending.padded.clone(), recipients,
+            own_targets, own.clone(), own_lid.clone())
+        reports.push(report.clone())
+        let next = pending.clone()
+        next.attempts += 1
+        if report.kind == DmFanoutKind.Sent
+            || report.kind == DmFanoutKind.Partial {
+            next.last_sent_ms = now_ms
+        }
+        kept.push(next)
+    }
+    out.pending = kept
+    (out, reports)
+}
+
+// --- PDO pending device operations ---
+
+@derive(Copy, Eq)
+pub enum PdoOpKind {
+    PreKeyFetch,
+    PlaceholderResend,
+}
+
+pub fn PdoOpKind.code(kind: PdoOpKind) -> str {
+    match kind {
+        PdoOpKind.PreKeyFetch => "PreKeyFetch",
+        PdoOpKind.PlaceholderResend =>
+            "PlaceholderResend",
+    }
+}
+
+pub struct PdoPendingOp {
+    pub kind: PdoOpKind,
+    pub device: Jid,
+    pub chat: Jid,
+    pub message_id: str,
+    pub attempts: u64,
+}
+
+pub fn PdoPendingOp.code(op: PdoPendingOp) -> str {
+    "${op.kind.code()}:${op.device.render()}:${op.message_id}:${op.attempts}"
+}
+
+pub struct PdoQueue {
+    pub ops: Vec<PdoPendingOp>,
+    pub known_devices: Vec<Jid>,
+    // Placeholder resends already requested, by
+    // chat and message id: at most once per message.
+    pub requested: Vec<str>,
+}
+
+pub fn pdo_queue_new() -> PdoQueue {
+    PdoQueue { ops: [], known_devices: [], requested: [] }
+}
+
+pub fn pdo_pending_count(queue: PdoQueue) -> u64 {
+    queue.ops.len()
+}
+
+priv fn pdo_has_op(
+    queue: PdoQueue, kind: PdoOpKind, device: Jid,
+    message_id: str) -> bool {
+    for op in queue.ops {
+        if op.kind == kind
+            && jid_eq(op.device.clone(), device.clone())
+            && op.message_id == message_id {
+            return true
+        }
+    }
+    false
+}
+
+// Observe a resolved device list: every device not seen
+// before queues one prekey fetch, and the known set
+// becomes the observed list so a device that leaves and
+// returns queues again.
+pub fn pdo_observe_devices(
+    queue: PdoQueue, chat: Jid, devices: Vec<Jid>)
+    -> (PdoQueue, Vec<PdoPendingOp>) {
+    let out = queue.clone()
+    let queued: Vec<PdoPendingOp> = []
+    for device in devices {
+        let known = false
+        for prior in out.known_devices {
+            if jid_eq(prior.clone(), device.clone()) {
+                known = true
+            }
+        }
+        if !known && !pdo_has_op(
+            out.clone(), PdoOpKind.PreKeyFetch,
+            device.clone(), "") {
+            let op = PdoPendingOp {
+                kind: PdoOpKind.PreKeyFetch,
+                device: device.clone(),
+                chat: chat.clone(),
+                message_id: "",
+                attempts: 0,
+            }
+            out.ops.push(op.clone())
+            queued.push(op.clone())
+        }
+    }
+    out.known_devices = devices.clone()
+    (out, queued)
+}
+
+// Queue a placeholder resend for an undecryptable
+// message, at most once per chat and message id even
+// after the pending op completes.
+pub fn pdo_request_placeholder(
+    queue: PdoQueue, own_primary: Jid, chat: Jid,
+    message_id: str) -> (PdoQueue, bool) {
+    let key = "${chat.render()}:${message_id}"
+    for prior in queue.requested {
+        if prior == key {
+            return (queue.clone(), false)
+        }
+    }
+    let out = queue.clone()
+    out.requested.push(key)
+    out.ops.push(PdoPendingOp {
+        kind: PdoOpKind.PlaceholderResend,
+        device: own_primary.clone(),
+        chat: chat.clone(),
+        message_id: message_id.clone(),
+        attempts: 0,
+    })
+    (out, true)
+}
+
+priv fn pdo_proto_varint(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let rest = value
+    while true {
+        let byte = (rest & 127).to_u8()
+        rest >>= 7
+        if rest == 0 {
+            out.push(byte)
+            break
+        }
+        out.push(byte | 128)
+    }
+    out
+}
+
+priv fn pdo_proto_bytes(
+    field: u64, data: Vec<u8>) -> Vec<u8> {
+    let out = pdo_proto_varint((field << 3) | 2)
+    for byte in pdo_proto_varint(data.len()) {
+        out.push(byte)
+    }
+    for byte in data {
+        out.push(byte)
+    }
+    out
+}
+
+priv fn pdo_proto_uint(field: u64, value: u64)
+    -> Vec<u8> {
+    let out = pdo_proto_varint(field << 3)
+    for byte in pdo_proto_varint(value) {
+        out.push(byte)
+    }
+    out
+}
+
+// Placeholder-resend peer data operation as the oracle
+// protocol message: Message.protocolMessage (12) with
+// type PEER_DATA_OPERATION_REQUEST_MESSAGE (16) and
+// peerDataOperationRequestMessage (16) carrying type
+// PLACEHOLDER_MESSAGE_RESEND (4) and one
+// placeholderMessageResendRequest (5) whose messageKey
+// (1) names chat, fromMe false and the message id.
+pub fn pdo_placeholder_proto(
+    chat: Jid, message_id: str) -> Vec<u8> {
+    let key = pdo_proto_bytes(
+        1, std.bytes.of_str(chat.render()))
+    for byte in pdo_proto_uint(2, 0) {
+        key.push(byte)
+    }
+    for byte in pdo_proto_bytes(
+        3, std.bytes.of_str(message_id.clone())) {
+        key.push(byte)
+    }
+    let resend = pdo_proto_bytes(1, key)
+    let request = pdo_proto_uint(1, 4)
+    for byte in pdo_proto_bytes(5, resend) {
+        request.push(byte)
+    }
+    let protocol = pdo_proto_uint(2, 16)
+    for byte in pdo_proto_bytes(16, request) {
+        protocol.push(byte)
+    }
+    pdo_proto_bytes(12, protocol)
+}
+
+// The stanza one pending op sends: the sealed
+// fetch-prekeys request for a new device, or a peer
+// message to the own primary carrying the placeholder
+// proto encrypted pairwise.
+pub fn pdo_op_node(
+    op: PdoPendingOp, stanza_id: str,
+    own: Jid) -> Option<StanzaNode>
+    needs { SignalCipher } {
+    match op.kind {
+        PdoOpKind.PreKeyFetch => Option.Some(
+            build_fetch_prekeys_request(
+                [op.device.clone()],
+                Option.Some("identity"), false)),
+        PdoOpKind.PlaceholderResend => {
+            let padded = pad_message_v2_with_pad(
+                pdo_placeholder_proto(
+                    op.chat.clone(),
+                    op.message_id.clone()), 5)
+            let sealed: Option<SerializedCiphertext> =
+                try {
+                    Option.Some(
+                        signal_cipher_encrypt_pairwise(
+                            op.device.signal_address(),
+                            padded)?)
+                } catch {
+                    _ => Option.None
+                }
+            match sealed {
+                Option.Some(value) => {
+                    match encrypt_one_classify(
+                        value.clone(), false) {
+                        Option.Some(one) => Option.Some(
+                            dm_stanza_node(
+                                op.device.to_user_jid(),
+                                stanza_id.clone(),
+                                "text", Option.None,
+                                Option.None,
+                                [encrypted_device_to_participant_node(
+                                    EncryptedDevice {
+                                        device_jid:
+                                            op.device.clone(),
+                                        enc_type:
+                                            one.enc_type.clone(),
+                                        is_prekey:
+                                            one.is_prekey,
+                                        pq_session: false,
+                                        ciphertext:
+                                            one.ciphertext.clone(),
+                                    },
+                                    Option.None, false)],
+                                Option.None, Option.None,
+                                [])),
+                        Option.None => Option.None,
+                    }
+                },
+                Option.None => Option.None,
+            }
+        },
+    }
+}
+
+// Send every pending op once. An op whose stanza
+// cannot build or send stays pending; attempts cap at
+// the sealed retry maximum, then the op drops. The
+// placeholder once-per-message slot is kept either way.
+pub fn pdo_flush(
+    queue: PdoQueue, own: Jid, id_prefix: str)
+    -> (PdoQueue, Vec<str>)
+    needs { SignalCipher, DmOutbound } {
+    let out = queue.clone()
+    let kept: Vec<PdoPendingOp> = []
+    let sent: Vec<str> = []
+    let index: u64 = 0
+    for op in out.ops {
+        index += 1
+        if op.attempts >= MAX_RETRY_COUNT.to_u64() {
+            continue
+        }
+        let stanza_id = "${id_prefix}${index}"
+        let node = pdo_op_node(
+            op.clone(), stanza_id, own.clone())
+        let delivered = match node {
+            Option.Some(found) => try {
+                dm_outbound_send(found)?
+                true
+            } catch {
+                _ => false
+            },
+            Option.None => false,
+        }
+        let next = op.clone()
+        next.attempts += 1
+        if delivered {
+            sent.push(PdoPendingOp.code(next.clone()))
+            if op.kind == PdoOpKind.PlaceholderResend {
+                continue
+            }
+            kept.push(next)
+        } else {
+            kept.push(next)
+        }
+    }
+    out.ops = kept
+    (out, sent)
+}
+
+// Apply a fetched bundle for a device: establishes the
+// session and clears its pending prekey fetch. A
+// refused bundle keeps the op pending.
+pub fn pdo_apply_bundle(
+    queue: PdoQueue, device: Jid,
+    bundle: PreKeyBundleRecord)
+    -> (PdoQueue, bool) needs { SignalCipher } {
+    let applied = try {
+        let _change = signal_cipher_process_bundle(
+            device.signal_address(), bundle.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    if !applied {
+        return (queue.clone(), false)
+    }
+    let out = queue.clone()
+    let kept: Vec<PdoPendingOp> = []
+    for op in out.ops {
+        if op.kind == PdoOpKind.PreKeyFetch
+            && jid_eq(op.device.clone(), device.clone()) {
+            continue
+        }
+        kept.push(op.clone())
+    }
+    out.ops = kept
+    (out, true)
+}
+
+// --- Pipeline coupling ---
+
+pub struct DmFanoutContext {
+    pub chat: Jid,
+    pub recipient_targets: Vec<DmFanoutTarget>,
+    pub own_targets: Vec<DmFanoutTarget>,
+    pub own_lid: Option<Jid>,
+    pub now_ms: u64,
+}
+
+// One DM through the pipeline with fanout: newly seen
+// recipient devices queue PDO prekey fetches, the pong
+// fans out and stays pending for its receipt, and an
+// undecryptable message queues one PDO placeholder
+// resend to the own primary.
+pub fn dm_ping_pong_fanout(
+    window: DedupWindow, config: DmPipelineConfig,
+    node: StanzaNode, reply_id: str,
+    context: DmFanoutContext,
+    retry: DmRetryQueue, pdo: PdoQueue)
+    -> (DedupWindow, DmOutcome, DmRetryQueue, PdoQueue)
+    needs { SignalCipher, DmOutbound } {
+    let devices: Vec<Jid> = []
+    for target in context.recipient_targets {
+        devices.push(target.device.clone())
+    }
+    let observed = pdo_observe_devices(
+        pdo.clone(), context.chat.clone(), devices)
+    let next_pdo = observed.0
+    let result = dm_ping_pong_with_fanout(
+        window.clone(), config.clone(), node.clone(),
+        reply_id.clone(), Option.Some(context.clone()))
+    let outcome = result.1
+    let next_retry = retry.clone()
+    match result.2 {
+        Option.Some(report) => {
+            if report.kind == DmFanoutKind.Sent
+                || report.kind == DmFanoutKind.Partial
+                || report.kind
+                    == DmFanoutKind.SendFailed {
+                let recipient_devices: Vec<Jid> = []
+                for target in context.recipient_targets {
+                    recipient_devices.push(
+                        target.device.clone())
+                }
+                let own_devices: Vec<Jid> = []
+                for target in context.own_targets {
+                    own_devices.push(
+                        target.device.clone())
+                }
+                let landed = report.kind
+                    != DmFanoutKind.SendFailed
+                next_retry = dm_retry_enqueue(
+                    next_retry.clone(), DmPendingReply {
+                        chat: context.chat.clone(),
+                        reply_id: reply_id.clone(),
+                        padded: pad_message_v2_with_pad(
+                            conversation_proto("pong"),
+                            config.pad),
+                        recipient_devices,
+                        own_devices,
+                        attempts: if landed { 1 } else { 0 },
+                        last_sent_ms: if landed {
+                            context.now_ms
+                        } else {
+                            0
+                        },
+                    })
+            }
+        },
+        Option.None => {},
+    }
+    if outcome.kind == DmOutcomeKind.Undecryptable
+        || outcome.kind == DmOutcomeKind.DecryptFailed {
+        let primary = config.own_pn.clone()
+        primary.device = 0
+        let chat = match outcome.chat.clone() {
+            Option.Some(found) => found.clone(),
+            Option.None => context.chat.clone(),
+        }
+        let queued = pdo_request_placeholder(
+            next_pdo.clone(), primary, chat,
+            outcome.id.clone())
+        next_pdo = queued.0
+    }
+    (result.0, outcome, next_retry, next_pdo)
+}

@@ -1,0 +1,209 @@
+namespace parcel10_core
+
+// Slice 10am fake-peer proof: ping to a two-device
+// fanout pong over a real socket, Noise and binary
+// stanzas with real Signal, redelivery acked only.
+
+// --- Fake peer over a real socket, fanout pong ---
+
+priv fn am_server(
+    channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bundle: PreKeyBundleRecord,
+) -> str needs { std.sys.Net, std.sys.Random } fails {
+    std.sys.IoError, std.sync.ChannelClosed,
+    WaNoiseError, WaBinaryError,
+    SignalProtocolError, PaddingError,
+    ProtoDecodeError,
+} {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let buffer: Vec<u8> = []
+    let head = wa_test_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = wa_ws_accept_key(key)
+    std.sys.Net.send(conn, bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        wa_test_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = wa_xx_responder_new(
+        wa_test_device_kp(163), wa_test_cert_chain(),
+        wa_test_fill32(212))
+    let server_hello = wa_xx_responder_respond(
+        mut responder, hello)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    let sealed = provide {
+        SignalCipher.Real(peer2.share())
+    } {
+        let _change = signal_cipher_process_bundle(
+            am_addr(AL_OWN), bundle.clone())?
+        signal_cipher_encrypt_pairwise(
+            am_addr(AL_OWN), am_padded("ping"))?
+    }
+    let message = am_ping_node(sealed.clone())
+    let frame = wa_frame_encode(done.write.seal(
+        wa_binary_pack_node(message.clone())?)?,
+        Option.None)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY, frame)?
+    let decoder = wa_frame_decoder_new()
+    let reply = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let receipt = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let ack = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let encs = am_participant_encs(reply.clone())
+    let for2 = am_enc_for(encs.clone(), AL_PEER)
+    let pong2 = am_decrypt_text(
+        peer2.share(), am_addr(AL_OWN), for2.0.clone(),
+        for2.1.clone())?
+    let for3 = am_enc_for(encs.clone(), AM_PEER3)
+    let pong3 = am_decrypt_text(
+        peer3.share(), am_addr(AL_OWN), for3.0.clone(),
+        for3.1.clone())?
+    // Redeliver the same ping stanza, re-sealed under
+    // the next transport counter: ack only.
+    let frame2 = wa_frame_encode(done.write.seal(
+        wa_binary_pack_node(message.clone())?)?,
+        Option.None)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY, frame2)?
+    let dup_ack = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "encs=${encs.len()};enc2=${for2.0};enc3=${for3.0};pong2=${pong2};pong3=${pong3};receipt=${stanza_render(receipt)};ack=${stanza_render(ack)};dup=${stanza_render(dup_ack)}"
+}
+
+priv fn am_client(
+    channel: std.sync.Channel<str>,
+    peer3_bundle: PreKeyBundleRecord,
+) -> str needs {
+    SignalCipher, std.sys.Net, std.sys.Dns,
+    std.sys.Poll, std.sys.Clock, std.sys.Random,
+    std.sys.TlsRoots,
+} fails {
+    WaNoiseError, std.sync.ChannelClosed, JidError,
+} {
+    let port = std.sync.Channel.recv(channel)?
+    let device = wa_test_device(false)?
+    let config = wa_test_config(port)
+    let own_pn = parse_jid(AL_OWN)?
+    let chat = parse_jid(AM_CHAT)?
+    let peer2_jid = parse_jid(AL_PEER)?
+    let peer3_jid = parse_jid(AM_PEER3)?
+    let session = wa_session_connect(config, device, 0)?
+    let host = WaDmHostConfig {
+        dm: DmPipelineConfig {
+            own_pn,
+            active: true,
+            pad: 7,
+        },
+        reply_id_prefix: "R",
+    }
+    let state = WaDmHostFanoutState {
+        context: DmFanoutContext {
+            chat,
+            recipient_targets: [
+                dm_fanout_target(peer2_jid.clone()),
+                dm_fanout_target_with_bundle(
+                    peer3_jid.clone(),
+                    peer3_bundle.clone())],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 0,
+        },
+        retry: dm_retry_queue_new(),
+        pdo: pdo_queue_new(),
+    }
+    let outcome = try {
+        let (_window, report, next_state) =
+            wa_dm_host_pump_fanout(
+                mut session, dedup_window_new(16), host,
+                state.clone(), 2, 15000)?
+        Option.Some((report, next_state))
+    } catch {
+        error => {
+            wa_session_close(move session)
+            fail error
+        }
+    }
+    wa_session_close(move session)
+    match outcome {
+        Option.Some(found) =>
+            "${found.0.summary()};outcomes=${found.0.outcomes.len()}:${found.0.outcomes[0]}:${found.0.outcomes[1]};retry=${dm_retry_pending_count(found.1.retry.clone())};pdo=${pdo_pending_count(found.1.pdo.clone())}",
+        Option.None => "none",
+    }
+}
+
+test "fanout fake peer ping pong over noise dedup" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let peer3 = am_party(0x22, 3333, 0x88, 0x99)
+        defer std.sync.Shared.release_mutex(move peer3)
+        let bundle = al_bundle(bot.share(), 4)?
+        let peer3_bundle = al_bundle(peer3.share(), 3)?
+        let channel = std.sync.Channel.new<str>(2)
+        defer std.sync.Channel.release(move channel)
+        let outcome = provide {
+            SignalCipher.Real(bot.share())
+        } {
+            scope {
+                all {
+                    am_server(
+                        channel, peer2.share(),
+                        peer3.share(), bundle.clone())?,
+                    am_client(
+                        channel, peer3_bundle.clone())?,
+                }
+            }
+        }
+        assert outcome.0.contains("encs=2")
+        assert outcome.0.contains("enc2=msg")
+        assert outcome.0.contains("enc3=pkmsg")
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.0.contains("pong3=pong")
+        assert outcome.0.contains(
+            "<receipt to=\"${AL_PEER}\" id=\"PING1\"/>")
+        assert outcome.0.contains(
+            "<ack class=\"message\" id=\"PING1\"")
+        assert outcome.0.contains(
+            "dup=<ack class=\"message\" id=\"PING1\"")
+        assert outcome.1.contains("frames=2")
+        assert outcome.1.contains("messages=2")
+        assert outcome.1.contains("sent=4")
+        assert outcome.1.contains(
+            "outcomes=2:Replied:Duplicate")
+        assert outcome.1.contains("retry=1")
+        assert outcome.1.contains("pdo=2")
+    }
+}

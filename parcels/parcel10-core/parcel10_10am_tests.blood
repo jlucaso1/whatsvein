@@ -1,0 +1,637 @@
+namespace parcel10_core
+
+// Slice 10am DM fanout, retry and PDO: pong encrypts
+// per recipient and own-other device with real Signal,
+// a missing receipt resends under the same stanza id
+// with receiver dedup answering once, PDO queues one
+// prekey fetch per new device and one placeholder
+// resend per undecryptable message, and a fake peer
+// over a real socket drives ping to a two-device pong
+// through Noise. No real account or endpoint.
+
+priv const AM_PEER3: str =
+    "5511999999999:3@s.whatsapp.net"
+priv const AM_OWN5: str =
+    "5511000000000:5@s.whatsapp.net"
+priv const AM_CHAT: str = "5511999999999@s.whatsapp.net"
+
+priv fn am_jid(text: str) -> Jid {
+    try {
+        parse_jid(text)?
+    } catch {
+        _ => empty_jid(Server.Pn)
+    }
+}
+
+priv fn am_party(
+    identity_fill: u8, registration: u64,
+    signed_fill: u8, opk_fill: u8)
+    -> std.sync.Shared<
+        std.sync.Mutex<SignalRealState>> {
+    al_party(
+        identity_fill, registration, signed_fill,
+        opk_fill)
+}
+
+priv fn am_addr(text: str) -> str {
+    am_jid(text).signal_address()
+}
+
+priv fn am_padded(text: str) -> Vec<u8> {
+    pad_message_v2_with_pad(conversation_proto(text), 7)
+}
+
+priv fn am_decrypt_text(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    address: str, enc_type: str, ciphertext: Vec<u8>)
+    -> str needs { std.sys.Random }
+    fails { SignalProtocolError, PaddingError,
+        ProtoDecodeError } {
+    defer std.sync.Shared.release_mutex(move cell)
+    let kind = if enc_type == "pkmsg" {
+        CiphertextMessageType.PreKey
+    } else {
+        CiphertextMessageType.Whisper
+    }
+    provide { SignalCipher.Real(cell.share()) } {
+        let result = signal_cipher_decrypt_pairwise(
+            address, kind, ciphertext.clone())?
+        let plain = unpad_message(result.plaintext, 2)?
+        message_text_from_proto(plain)? ?? ""
+    }
+}
+
+// Participant encs of one fanout stanza, by device jid.
+priv fn am_participant_encs(node: StanzaNode)
+    -> Vec<(str, str, Vec<u8>)> {
+    let out: Vec<(str, str, Vec<u8>)> = []
+    for participants in stanza_children(node.clone()) {
+        for to_node in stanza_children(
+            participants.clone()) {
+            let jid = stanza_attr(
+                to_node.clone(), "jid") ?? ""
+            for enc in stanza_children(to_node.clone()) {
+                let enc_type = stanza_attr(
+                    enc.clone(), "type") ?? ""
+                let bytes = match enc.content {
+                    StanzaContent.Bytes(found) =>
+                        found.clone(),
+                    _ => [],
+                }
+                out.push((jid.clone(), enc_type, bytes))
+            }
+        }
+    }
+    out
+}
+
+priv fn am_enc_for(
+    encs: Vec<(str, str, Vec<u8>)>, jid: str)
+    -> (str, Vec<u8>) {
+    for entry in encs {
+        if entry.0 == jid {
+            return (entry.1.clone(), entry.2.clone())
+        }
+    }
+    ("", [])
+}
+
+test "fanout pong two recipient devices decrypt both" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let peer3 = am_party(0x22, 3333, 0x88, 0x99)
+        defer std.sync.Shared.release_mutex(move peer3)
+        // Peer2 ping establishes the bot session.
+        let _change = al_process_bundle(
+            peer2.share(), am_addr(AL_OWN),
+            al_bundle(bot.share(), 4)?)?
+        let ping = al_encrypt(
+            peer2.share(), am_addr(AL_OWN), "ping")?
+        let _opened = al_decrypt(
+            bot.share(), am_addr(AL_PEER), ping.clone())?
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let report = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_fanout_send(
+                am_jid(AM_CHAT), "R1", am_padded("pong"),
+                [dm_fanout_target(am_jid(AL_PEER)),
+                 dm_fanout_target_with_bundle(
+                     am_jid(AM_PEER3),
+                     al_bundle(peer3.share(), 3)?)],
+                [], am_jid(AL_OWN), Option.None)
+        }
+        assert report.code()
+            == "Sent:R1:enc=2:drop=0:pk=true:"
+        let nodes = dm_outbound_nodes(outbound)
+        assert nodes.len() == 1
+        assert stanza_attr(nodes[0].clone(), "id")
+            == Option.Some("R1")
+        let encs = am_participant_encs(nodes[0].clone())
+        assert encs.len() == 2
+        let for2 = am_enc_for(encs.clone(), AL_PEER)
+        assert for2.0 == "msg"
+        assert am_decrypt_text(
+            peer2.share(), am_addr(AL_OWN), for2.0.clone(),
+            for2.1.clone())? == "pong"
+        let for3 = am_enc_for(encs.clone(), AM_PEER3)
+        assert for3.0 == "pkmsg"
+        assert am_decrypt_text(
+            peer3.share(), am_addr(AL_OWN), for3.0.clone(),
+            for3.1.clone())? == "pong"
+    }
+}
+
+test "fanout own other dedup skip own partial drop" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let own5 = am_party(0x44, 4444, 0x55, 0x66)
+        defer std.sync.Shared.release_mutex(move own5)
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        // Own sending device and a duplicate target are
+        // skipped; an unkeyed recipient drops partial.
+        let report = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_fanout_send(
+                am_jid(AM_CHAT), "R2", am_padded("pong"),
+                [dm_fanout_target_with_bundle(
+                     am_jid(AL_PEER),
+                     al_bundle(peer2.share(), 2)?),
+                 dm_fanout_target(am_jid(AL_PEER)),
+                 dm_fanout_target(am_jid(AM_PEER3))],
+                [dm_fanout_target_with_bundle(
+                     am_jid(AM_OWN5),
+                     al_bundle(own5.share(), 5)?),
+                 dm_fanout_target(am_jid(AL_OWN))],
+                am_jid(AL_OWN), Option.None)
+        }
+        assert report.code()
+            == "Partial:R2:enc=2:drop=1:pk=true:SessionNotFound"
+        let nodes = dm_outbound_nodes(outbound)
+        let encs = am_participant_encs(nodes[0].clone())
+        assert encs.len() == 2
+        let for5 = am_enc_for(encs.clone(), AM_OWN5)
+        assert am_decrypt_text(
+            own5.share(), am_addr(AL_OWN), for5.0.clone(),
+            for5.1.clone())? == "pong"
+        // No recipient device at all: unresolved, and
+        // nothing leaves.
+        let empty = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_fanout_send(
+                am_jid(AM_CHAT), "R3", am_padded("pong"),
+                [], [], am_jid(AL_OWN), Option.None)
+        }
+        assert empty.kind == DmFanoutKind.Unresolved
+        assert dm_outbound_nodes(outbound).len()
+            == 1
+    }
+}
+
+priv fn am_pending(reply_id: str, attempts: u64,
+                  last_sent_ms: u64) -> DmPendingReply {
+    DmPendingReply {
+        chat: am_jid(AM_CHAT),
+        reply_id: reply_id.clone(),
+        padded: am_padded("pong"),
+        recipient_devices: [am_jid(AL_PEER)],
+        own_devices: [],
+        attempts,
+        last_sent_ms,
+    }
+}
+
+test "retry receipt clears missing receipt resends" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let queue = dm_retry_enqueue(
+            dm_retry_queue_new(),
+            am_pending("R1", 1, 1000))
+        // Not due before the timeout.
+        assert dm_retry_due_count(queue.clone(), 1500,
+            1000) == 0
+        let early = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_retry_flush(
+                queue.clone(), am_jid(AL_OWN),
+                Option.None, 1500, 1000)
+        }
+        assert early.1.len() == 0
+        // Establish the session, then the missing
+        // receipt resends under the same id.
+        let _change = provide {
+            SignalCipher.Real(bot.share())
+        } {
+            signal_cipher_process_bundle(
+                am_addr(AL_PEER), al_bundle(peer2.share(), 2)?)?
+        }
+        let flushed = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_retry_flush(
+                early.0.clone(), am_jid(AL_OWN),
+                Option.None, 2000, 1000)
+        }
+        assert flushed.1.len() == 1
+        assert flushed.1[0].reply_id == "R1"
+        assert flushed.1[0].kind == DmFanoutKind.Sent
+        assert dm_retry_pending_count(flushed.0.clone())
+            == 1
+        // Receiver dedup: the resent stanza id is
+        // processed once, the duplicate only acked.
+        let nodes = dm_outbound_nodes(outbound)
+        assert nodes.len() == 1
+        let window = dedup_commit(
+            dedup_window_new(16),
+            dedup_key(am_jid(AM_CHAT), "R1"))
+        assert dedup_seen(
+            window.clone(),
+            dedup_key(am_jid(AM_CHAT), "R1"))
+        // Receipt clears; unknown receipt is a no-op.
+        let cleared = dm_retry_receipt(
+            flushed.0.clone(), "R1")
+        assert cleared.1
+        assert dm_retry_pending_count(cleared.0.clone())
+            == 0
+        let unknown = dm_retry_receipt(
+            cleared.0.clone(), "NOPE")
+        assert !unknown.1
+    }
+}
+
+test "retry send failure stays due cap drops" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let _change = provide {
+            SignalCipher.Real(bot.share())
+        } {
+            signal_cipher_process_bundle(
+                am_addr(AL_PEER), al_bundle(peer2.share(), 2)?)?
+        }
+        let outbound = dm_outbound_memory(1)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let queue = dm_retry_enqueue(
+            dm_retry_queue_new(),
+            am_pending("R9", 0, 0))
+        let failed = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_retry_flush(
+                queue.clone(), am_jid(AL_OWN),
+                Option.None, 5000, 1000)
+        }
+        assert failed.1[0].kind
+            == DmFanoutKind.SendFailed
+        assert dm_outbound_nodes(outbound).len()
+            == 0
+        // Still due immediately; the next flush lands.
+        let landed = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_retry_flush(
+                failed.0.clone(), am_jid(AL_OWN),
+                Option.None, 5001, 1000)
+        }
+        assert landed.1[0].kind == DmFanoutKind.Sent
+        assert dm_outbound_nodes(outbound).len()
+            == 1
+        // Attempts at the cap drop exhausted, no send.
+        let capped = dm_retry_enqueue(
+            dm_retry_queue_new(),
+            am_pending("R10", 5, 0))
+        let dropped = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_retry_flush(
+                capped.clone(), am_jid(AL_OWN),
+                Option.None, 9000, 1000)
+        }
+        assert dropped.1.len() == 0
+        assert dropped.0.dropped_exhausted == 1
+        assert dm_retry_pending_count(dropped.0.clone())
+            == 0
+    }
+}
+
+test "pdo new device fetch once apply bundle clears" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer3 = am_party(0x22, 3333, 0x88, 0x99)
+        defer std.sync.Shared.release_mutex(move peer3)
+        let first = pdo_observe_devices(
+            pdo_queue_new(), am_jid(AM_CHAT),
+            [am_jid(AL_PEER)])
+        assert first.1.len() == 1
+        assert first.1[0].code()
+            == "PreKeyFetch:${AL_PEER}::0"
+        // Same list again queues nothing; a new device
+        // queues exactly one fetch.
+        let again = pdo_observe_devices(
+            first.0.clone(), am_jid(AM_CHAT),
+            [am_jid(AL_PEER)])
+        assert again.1.len() == 0
+        let grown = pdo_observe_devices(
+            again.0.clone(), am_jid(AM_CHAT),
+            [am_jid(AL_PEER), am_jid(AM_PEER3)])
+        assert grown.1.len() == 1
+        assert grown.1[0].device.render() == AM_PEER3
+        assert pdo_pending_count(grown.0.clone()) == 2
+        // Flush sends the sealed fetch request shape.
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let flushed = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            pdo_flush(
+                grown.0.clone(), am_jid(AL_OWN), "PDO-")
+        }
+        assert flushed.1.len() == 2
+        let renders = dm_outbound_renders(outbound)
+        assert renders[1].contains(
+            "<user jid=\"${AM_PEER3}\" reason=\"identity\"/>")
+        // Applying the fetched bundle clears its op and
+        // establishes the session.
+        let applied = provide {
+            SignalCipher.Real(bot.share())
+        } {
+            pdo_apply_bundle(
+                flushed.0.clone(), am_jid(AM_PEER3),
+                al_bundle(peer3.share(), 3)?)
+        }
+        assert applied.1
+        assert pdo_pending_count(applied.0.clone()) == 1
+        assert signal_real_has_session(
+            bot.share(), am_addr(AM_PEER3))
+        // A device that leaves and returns queues again.
+        let left = pdo_observe_devices(
+            applied.0.clone(), am_jid(AM_CHAT),
+            [am_jid(AL_PEER)])
+        let back = pdo_observe_devices(
+            left.0.clone(), am_jid(AM_CHAT),
+            [am_jid(AL_PEER), am_jid(AM_PEER3)])
+        assert back.1.len() == 1
+    }
+}
+
+test "pdo placeholder proto once per message" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let primary = am_party(0x55, 5555, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(
+            move primary)
+        // Exact oracle protocol-message encoding.
+        let proto = pdo_placeholder_proto(
+            am_jid(AM_CHAT), "M1")
+        assert al_hex(proto)
+            == "622f101082012a08042a260a240a1c3535313139393939393939393940732e77686174736170702e6e657410001a024d31"
+        let own_primary =
+            am_jid("5511000000000@s.whatsapp.net")
+        let queued = pdo_request_placeholder(
+            pdo_queue_new(), own_primary.clone(),
+            am_jid(AM_CHAT), "M1")
+        assert queued.1
+        let repeat = pdo_request_placeholder(
+            queued.0.clone(), own_primary.clone(),
+            am_jid(AM_CHAT), "M1")
+        assert !repeat.1
+        assert pdo_pending_count(repeat.0.clone()) == 1
+        // Flush encrypts the proto to the own primary;
+        // the primary decrypts the exact bytes.
+        let _change = provide {
+            SignalCipher.Real(bot.share())
+        } {
+            signal_cipher_process_bundle(
+                own_primary.signal_address(),
+                al_bundle(primary.share(), 0)?)?
+        }
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let flushed = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            pdo_flush(
+                repeat.0.clone(), am_jid(AL_OWN), "PDO-")
+        }
+        assert flushed.1.len() == 1
+        assert pdo_pending_count(flushed.0.clone()) == 0
+        let nodes = dm_outbound_nodes(outbound)
+        let encs = am_participant_encs(nodes[0].clone())
+        let entry = am_enc_for(
+            encs.clone(), own_primary.render())
+        let opened = provide {
+            SignalCipher.Real(primary.share())
+        } {
+            let result = signal_cipher_decrypt_pairwise(
+                am_addr(AL_OWN), CiphertextMessageType.PreKey,
+                entry.1.clone())?
+            unpad_message(result.plaintext, 2)?
+        }
+        assert al_hex(opened) == al_hex(proto)
+        // Completed once: asking again still queues
+        // nothing.
+        let after = pdo_request_placeholder(
+            flushed.0.clone(), own_primary.clone(),
+            am_jid(AM_CHAT), "M1")
+        assert !after.1
+    }
+}
+
+priv fn am_attr(key: str, value: str) -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+priv fn am_ping_node(
+    sealed: SerializedCiphertext) -> StanzaNode {
+    let enc_type = if CiphertextMessageType.code(
+        sealed.kind) == "PreKey" {
+        "pkmsg"
+    } else {
+        "msg"
+    }
+    stanza_node("message", [
+        am_attr("from", AL_PEER),
+        am_attr("id", "PING1"),
+        am_attr("type", "text"),
+        am_attr("t", "1700000000"),
+    ], [stanza_bytes_node("enc", [
+        am_attr("v", "2"), am_attr("type", enc_type),
+    ], sealed.bytes.clone())])
+}
+
+test "pipeline fanout ping pong retry pdo duplicate" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer2 = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(move peer2)
+        let peer3 = am_party(0x22, 3333, 0x88, 0x99)
+        defer std.sync.Shared.release_mutex(move peer3)
+        let _change = al_process_bundle(
+            peer2.share(), am_addr(AL_OWN),
+            al_bundle(bot.share(), 4)?)?
+        let sealed = provide {
+            SignalCipher.Real(peer2.share())
+        } {
+            signal_cipher_encrypt_pairwise(
+                am_addr(AL_OWN), am_padded("ping"))?
+        }
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let context = DmFanoutContext {
+            chat: am_jid(AM_CHAT),
+            recipient_targets: [
+                dm_fanout_target(am_jid(AL_PEER)),
+                dm_fanout_target_with_bundle(
+                    am_jid(AM_PEER3),
+                    al_bundle(peer3.share(), 3)?)],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 10000,
+        }
+        let config = DmPipelineConfig {
+            own_pn: am_jid(AL_OWN), active: true,
+            pad: 7,
+        }
+        let result = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_ping_pong_fanout(
+                dedup_window_new(16), config.clone(),
+                am_ping_node(sealed.clone()), "R1",
+                context.clone(), dm_retry_queue_new(),
+                pdo_queue_new())
+        }
+        assert result.1.kind == DmOutcomeKind.Replied
+        assert result.1.detail
+            == "Sent:R1:enc=2:drop=0:pk=true:"
+        assert dm_retry_pending_count(result.2.clone())
+            == 1
+        assert pdo_pending_count(result.3.clone()) == 2
+        let nodes = dm_outbound_nodes(outbound)
+        assert nodes.len() == 3
+        let encs = am_participant_encs(nodes[0].clone())
+        let for3 = am_enc_for(encs.clone(), AM_PEER3)
+        assert am_decrypt_text(
+            peer3.share(), am_addr(AL_OWN), for3.0.clone(),
+            for3.1.clone())? == "pong"
+        // Redelivered ping: ack only, no second pong,
+        // retry and PDO queues unchanged.
+        let again = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_ping_pong_fanout(
+                result.0.clone(), config.clone(),
+                am_ping_node(sealed.clone()), "R2",
+                context.clone(), result.2.clone(),
+                result.3.clone())
+        }
+        assert again.1.kind == DmOutcomeKind.Duplicate
+        assert dm_outbound_nodes(outbound).len()
+            == 4
+        assert dm_retry_pending_count(again.2.clone())
+            == 1
+        // Receipt for R1 clears the pending reply.
+        let cleared = dm_retry_receipt(
+            again.2.clone(), "R1")
+        assert cleared.1
+        assert dm_retry_pending_count(cleared.0.clone())
+            == 0
+    }
+}
+
+test "pipeline undecryptable queues placeholder once" {
+    provide { std.sys.Host } {
+        let bot = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bot)
+        let outbound = dm_outbound_memory(0)
+        defer std.sync.Shared.release_mutex(
+            move outbound)
+        let context = DmFanoutContext {
+            chat: am_jid(AM_CHAT),
+            recipient_targets: [
+                dm_fanout_target(am_jid(AL_PEER))],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 10000,
+        }
+        let config = DmPipelineConfig {
+            own_pn: am_jid(AL_OWN), active: true,
+            pad: 7,
+        }
+        let node = stanza_node("message", [
+            am_attr("from", AL_PEER),
+            am_attr("id", "BAD1"),
+            am_attr("type", "text"),
+        ], [stanza_bytes_node("enc", [
+            am_attr("v", "2"), am_attr("type", "msg"),
+        ], [51, 1, 2, 3])])
+        let result = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_ping_pong_fanout(
+                dedup_window_new(16), config.clone(),
+                node.clone(), "R1", context.clone(),
+                dm_retry_queue_new(), pdo_queue_new())
+        }
+        assert result.1.kind
+            == DmOutcomeKind.DecryptFailed
+        // One prekey fetch for the new device plus one
+        // placeholder resend; nothing was acked.
+        assert pdo_pending_count(result.3.clone()) == 2
+        assert dm_outbound_nodes(outbound).len()
+            == 0
+        let again = provide {
+            SignalCipher.Real(bot.share()),
+            DmOutbound.Memory(outbound.share()),
+        } {
+            dm_ping_pong_fanout(
+                result.0.clone(), config.clone(),
+                node.clone(), "R2", context.clone(),
+                result.2.clone(), result.3.clone())
+        }
+        assert pdo_pending_count(again.3.clone()) == 2
+    }
+}
+
