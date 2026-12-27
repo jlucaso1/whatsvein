@@ -3,12 +3,12 @@
 - One sealed contract per parcel. `verifier/` decides pass or fail.
 - Acceptance is 100% of sealed checks. No check is removed to shrink code.
 - Dependencies are Blood std and official Blood packages only.
-- Blood 0.0.22 is pinned. The archive SHA-256 is in `tools/SHA256SUMS.txt`.
+- Blood 0.0.25 is pinned. The archive SHA-256 is in `tools/SHA256SUMS.txt`.
 - The Blood tarball has files at its root. Extract it without `--strip-components`.
 - CI runs one job per parcel. `tools/ci_parcels.py` runs check, test, and verifier per parcel.
 - A failure listed in `tools/known_failures.txt` still runs on CI. It does not fail CI. Remove the line when the parcel passes.
 - Source files over 800 lines are listed in `tools/size_baseline.txt`. The size guard fails on a new file over the limit or growth past the listed count.
-- Blood 0.0.22 has no coverage report. CI reports test counts and verifier metrics per parcel.
+- Blood 0.0.25 has no coverage report. CI reports test counts and verifier metrics per parcel.
 
 ## 2026-12-23 effects audit of parcels 1 to 7
 
@@ -5332,3 +5332,40 @@ with redelivery dedup, and the owner-gated example on
 the real Signal layer. Store persistence of queues and
 sessions, PDO response handling and real account proof
 stay out.
+
+## 2026-12-27 Blood 0.0.25 upgrade
+
+Blood moved from 0.0.22 to 0.0.25, the latest release.
+Release assets were verified against the official
+SHA256SUMS.txt and the release API digests; the pinned
+hashes are in `tools/SHA256SUMS.txt`. The parcel 10
+official packages (`bsqlite`, `tls`, `tls.io`) moved to
+the v0.0.25 tag with `blood pkg update`.
+
+Sealed contracts keep their historical Blood version
+strings: manifests, fixtures, specs, and seal scripts
+record the version each slice sealed against, and new
+slices record 0.0.25. Only functional references moved:
+sealed check runners now fall back to
+`tools/blood-0.0.25/blood`, with manifest hashes
+resealed for the changed runner files. Two harness
+generators also changed without changing any check:
+parcel 1 binds the opened node before cloning its tag
+(Blood 0.0.25 refuses the clone out of a `??` temporary
+as `view_escapes`), and parcel 11 slice 11at treats
+`IoKind.NotPermitted` as a blocked UDP bind like
+`IoKind.Denied` (EPERM maps to the new kind since
+0.0.24). The same NotPermitted classification applies
+to the parcel 11 candidate loopback tests, and parcel
+10 names the new kind in `http_io_kind_name`. No check
+was removed or weakened.
+
+Local `tools/ci_parcels.py` passes check, test, and
+verifier for parcels 0 to 10, `tools/check_sizes.py`
+passes, and `verifier/selftest.py` passes 7 of 7 cases.
+Parcel 11 passes check and all 178 candidate tests;
+its sealed slices pass locally except the three 11av
+OpenSSL client checks, which time out in this sandbox
+on Blood 0.0.22 exactly as on 0.0.25 (UDP is refused
+here, so those checks report blocked or time out
+locally). CI is the oracle for the 11av client path.
