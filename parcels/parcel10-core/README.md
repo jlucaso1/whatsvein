@@ -330,3 +330,12 @@ serialization in `sqlite_device.blood` and
 `sqlite_device_codec.blood`: fresh-row layout, provision,
 create, list, save, load, reset and remove with scoped
 purge. Wasa transitions and label views stay out.
+Slice 10ag adds the live host connection in
+`wa_noise.blood`, `wa_handshake.blood`, `wa_ws.blood`,
+`wa_ws_live.blood` and `wa_session.blood`: Noise XX, IK
+and XXfallback with cert chain verification, RFC 6455
+WebSocket client over plain or TLS sockets, endpoint
+dial with edge routing, encrypted session send/receive,
+keepalive pump over `HostHandler`, and bounded
+reconnect. Pair IQ, stanza handling and chain
+persistence stay with the caller.

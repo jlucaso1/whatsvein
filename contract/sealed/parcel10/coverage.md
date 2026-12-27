@@ -571,3 +571,15 @@ checks proto shape and mode presence, not nested fields.
 Slice 10af out, declared: wasa transitions and history JSON merge, chat
 label views, message, notification, call and ib handler
 bodies.
+## Slice 10ag covered
+| Oracle file | Status |
+|---|---|
+| transport endpoints, connection header, edge routing, Noise runner, cert chain, pattern selection, framing | P+C: XX/IK/XXfallback client and responder with strict cert verification, transport ciphers, coalescing framing, edge-routing pre-intro and ED parameter, pattern selection over the device, transient/timeout/crypto-fatal classification, RFC 6455 upgrade and decoder with fragmentation and refusals, live session over a real socket (XX, IK, fallback, endpoint fallback), keepalive pump and bounded reconnect, all against an in-process loopback responder. |
+Slice 10ag divergences: endpoints dial sequentially
+where the oracle races them; no TLS session resumption
+across dials; no PQ handshake patterns; the keepalive
+ping payload is caller-supplied plaintext because the
+binary stanza codec is parcel 1.
+Slice 10ag out, declared: pair IQ, stanza and message
+handler bodies, cert chain persistence by the caller,
+real account or endpoint proof.

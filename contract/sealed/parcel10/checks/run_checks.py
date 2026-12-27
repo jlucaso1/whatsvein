@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10af.
+"""Sealed-check runner for parcel 10 slices 10a through 10ag.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -48,6 +48,7 @@ from gen_10ac import gen_10ac  # noqa: E402
 from gen_10ad import gen_10ad  # noqa: E402
 from gen_10ae import gen_10ae  # noqa: E402
 from gen_10af import gen_10af  # noqa: E402
+from gen_10ag import gen_10ag  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -813,6 +814,476 @@ priv fn fx10ad_timeout_client(
     }}
 }}
 
+
+// Slice 10ag live host connection loopback helpers:
+// an in-process WebSocket + Noise responder (XX, IK,
+// XXfallback, keepalive) and session clients against it.
+
+priv fn fx_wa_fill64(byte: u8) -> [u8; 64] {{
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {{
+        out[i] = byte
+    }}
+    out
+}}
+
+priv fn fx_wa_kp(byte: u8) -> parcel10_core.CurveKeyPair {{
+    parcel10_core.wa_ephemeral_from_secret(fx_fill32(byte))
+}}
+
+priv fn fx_wa_device_kp(byte: u8) -> parcel10_core.DeviceKeyPair {{
+    let kp = fx_wa_kp(byte)
+    parcel10_core.DeviceKeyPair {{
+        public_key: kp.public,
+        private_key: kp.secret,
+    }}
+}}
+
+priv fn fx_wa_cert_chain() -> Vec<u8> {{
+    let root = fx_wa_kp(161)
+    let intermediate = fx_wa_kp(162)
+    let server = fx_wa_kp(163)
+    let inter_details = parcel10_core.wa_cert_details_encode(
+        Option.Some(1), Option.Some(0),
+        Option.Some(intermediate.public.to_vec()),
+        Option.Some(0), Option.Some(4102444800))
+    let leaf_details = parcel10_core.wa_cert_details_encode(
+        Option.Some(2), Option.Some(1),
+        Option.Some(server.public.to_vec()),
+        Option.Some(0), Option.Some(4102444800))
+    let inter_sig = parcel10_core.xeddsa_sign(
+        root.secret, inter_details, fx_wa_fill64(7))
+    let leaf_sig = parcel10_core.xeddsa_sign(
+        intermediate.secret, leaf_details,
+        fx_wa_fill64(8))
+    parcel10_core.wa_cert_chain_encode(
+        parcel10_core.wa_certificate_encode(
+            leaf_details, leaf_sig.to_vec()),
+        parcel10_core.wa_certificate_encode(
+            inter_details, inter_sig.to_vec()))
+}}
+
+priv fn fx_wa_device(registered: bool) -> parcel10_core.Device
+    fails {{ parcel10_core.JidError }} {{
+    let device = parcel10_core.device_new_at(
+        1000, 424242, fx_wa_device_kp(177),
+        fx_wa_device_kp(178), fx_wa_device_kp(179),
+        fx_wa_fill64(9), fx_fill32(180))
+    if registered {{
+        device.pn = Option.Some(parcel10_core.parse_jid(
+            "5511999999999:4@s.whatsapp.net")?)
+        device.server_cert_chain = Option.Some(
+            parcel10_core.CachedServerCertChain {{
+                intermediate: parcel10_core.CachedNoiseCert {{
+                    key: fx_wa_kp(162).public,
+                    not_before: 0,
+                    not_after: 4102444800,
+                }},
+                leaf: parcel10_core.CachedNoiseCert {{
+                    key: fx_wa_kp(163).public,
+                    not_before: 0,
+                    not_after: 4102444800,
+                }},
+                signature_verified: true,
+            }})
+    }}
+    device
+}}
+
+
+priv fn fx_wa_server_frame(
+    opcode: u64, payload: Vec<u8>, fin: bool) -> Vec<u8> {{
+    let out: Vec<u8> = []
+    out.push(((if fin {{ 128u64 }} else {{ 0u64 }}) | opcode).to_u8())
+    if payload.len() < 126 {{
+        out.push(payload.len().to_u8())
+    }} else {{
+        out.push(126)
+        out.push(((payload.len() >> 8) & 255).to_u8())
+        out.push((payload.len() & 255).to_u8())
+    }}
+    for byte in payload {{
+        out.push(byte)
+    }}
+    out
+}}
+
+priv fn fx_wa_read_more(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> bool needs {{ std.sys.Net }}
+    fails {{ std.sys.IoError }} {{
+    let incoming = std.bytes.Bytes.new()
+    let received = std.sys.Net.recv_upto(
+        conn, mut incoming, 65536)?
+    if received == 0 {{
+        return false
+    }}
+    for byte in incoming.view_of() {{
+        buffer.push(byte)
+    }}
+    true
+}}
+
+priv fn fx_wa_read_head(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> str needs {{ std.sys.Net }}
+    fails {{ std.sys.IoError }} {{
+    while true {{
+        let text = try {{
+            std.text.from_utf8_slice(buffer)?
+        }} catch {{
+            _ => ""
+        }}
+        let at = text.find("\r\n\r\n") ?? text.len() + 1
+        if at < text.len() {{
+            let head = text[0..at].clone()
+            buffer = buffer.slice(at + 4, buffer.len())
+            return head
+        }}
+        if !fx_wa_read_more(conn, mut buffer)? {{
+            return ""
+        }}
+    }}
+    ""
+}}
+
+// Read one masked client frame; opcode 0 with an empty
+// payload means EOF.
+priv fn fx_wa_read_ws_frame(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+) -> (u64, Vec<u8>) needs {{ std.sys.Net }}
+    fails {{ std.sys.IoError }} {{
+    while buffer.len() < 2 {{
+        if !fx_wa_read_more(conn, mut buffer)? {{
+            return (0, [])
+        }}
+    }}
+    let opcode = (buffer[0] & 15).to_u64()
+    let masked = (buffer[1] & 128) != 0
+    let len_code = (buffer[1] & 127).to_u64()
+    let header_len: u64 = if len_code < 126 {{
+        2
+    }} else if len_code == 126 {{
+        4
+    }} else {{
+        10
+    }}
+    let mask_len: u64 = if masked {{ 4 }} else {{ 0 }}
+    while buffer.len() < header_len + mask_len {{
+        if !fx_wa_read_more(conn, mut buffer)? {{
+            return (0, [])
+        }}
+    }}
+    let payload_len: u64 = if len_code < 126 {{
+        len_code
+    }} else if len_code == 126 {{
+        (buffer[2].to_u64() << 8) | buffer[3].to_u64()
+    }} else {{
+        let value: u64 = 0
+        for i in 0..8 {{
+            value = (value << 8)
+                | buffer[2 + i].to_u64()
+        }}
+        value
+    }}
+    while buffer.len()
+        < header_len + mask_len + payload_len {{
+        if !fx_wa_read_more(conn, mut buffer)? {{
+            return (0, [])
+        }}
+    }}
+    let payload: Vec<u8> = []
+    for i in 0..payload_len {{
+        let byte = buffer[header_len + mask_len + i]
+        if masked {{
+            payload.push(
+                byte ^ buffer[header_len + i % 4])
+        }} else {{
+            payload.push(byte)
+        }}
+    }}
+    buffer = buffer.slice(
+        header_len + mask_len + payload_len,
+        buffer.len())
+    (opcode, payload)
+}}
+
+priv fn fx_wa_send_ws(
+    conn: std.os.Fd, opcode: u64, payload: Vec<u8>,
+) needs {{ std.sys.Net }} fails {{ std.sys.IoError }} {{
+    std.sys.Net.send(
+        conn, fx_wa_server_frame(opcode, payload, true))?
+}}
+
+priv fn fx_wa_strip_header(
+    message: Vec<u8>) -> Vec<u8> {{
+    if message.len() >= 4 && message[0] == 69
+        && message[1] == 68 {{
+        let routing_len = (message[4].to_u64() << 16)
+            | (message[5].to_u64() << 8)
+            | message[6].to_u64()
+        return message.slice(
+            7 + routing_len + 4, message.len())
+    }}
+    message.slice(4, message.len())
+}}
+
+priv fn fx_wa_next_plain(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher,
+) -> str needs {{ std.sys.Net }}
+    fails {{ std.sys.IoError, parcel10_core.WaNoiseError }} {{
+    while true {{
+        match decoder.next_frame() {{
+            Option.Some(frame) => {{
+                return std.text.from_utf8_slice(
+                    read_cipher.open(frame)?)
+                    ?? "?"
+            }},
+            Option.None => {{}},
+        }}
+        let (opcode, payload) = fx_wa_read_ws_frame(
+            conn, mut buffer)?
+        if opcode == 0 {{
+            return "<eof>"
+        }}
+        if opcode == parcel10_core.WA_WS_OP_BINARY {{
+            decoder.feed(payload)
+        }}
+    }}
+    "?"
+}}
+
+priv fn fx_wa_server(
+    mode: str, channel: std.sync.Channel<str>,
+) -> str needs {{ std.sys.Net }}
+    fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError,
+    }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let buffer: Vec<u8> = []
+    let head = fx_wa_read_head(conn, mut buffer)?
+    let origin_seen = head.contains(
+        "origin: https://web.whatsapp.com")
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = parcel10_core.wa_ws_accept_key(key)
+    std.sys.Net.send(conn, parcel10_core.bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
+    let (hello_opcode, hello_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = parcel10_core.wa_frame_decoder_new()
+    hello_decoder.feed(
+        fx_wa_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let chain = fx_wa_cert_chain()
+    let done = if mode == "ik" {{
+        let responder = parcel10_core.wa_ik_responder_new(
+            fx_wa_device_kp(163), parcel10_core.bytes_of_str(""),
+            fx_fill32(210))
+        let server_hello = parcel10_core.wa_ik_responder_respond(
+            mut responder, hello)?
+        fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+            parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
+        parcel10_core.wa_ik_responder_finish(mut responder)?
+    }} else if mode == "fallback" {{
+        let responder = parcel10_core.wa_xxfallback_responder_new(
+            fx_wa_device_kp(163), chain.clone(),
+            fx_fill32(211))
+        let server_hello = parcel10_core.wa_xx_responder_respond(
+            mut responder, hello)?
+        fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+            parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
+        let (_op, finish_message) =
+            fx_wa_read_ws_frame(conn, mut buffer)?
+        let finish_decoder = parcel10_core.wa_frame_decoder_new()
+        finish_decoder.feed(finish_message)
+        parcel10_core.wa_xx_responder_finish(
+            mut responder,
+            finish_decoder.next_frame() ?? [])?
+    }} else {{
+        let responder = parcel10_core.wa_xx_responder_new(
+            fx_wa_device_kp(163), chain.clone(),
+            fx_fill32(212))
+        let server_hello = parcel10_core.wa_xx_responder_respond(
+            mut responder, hello)?
+        fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+            parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
+        let (_op, finish_message) =
+            fx_wa_read_ws_frame(conn, mut buffer)?
+        let finish_decoder = parcel10_core.wa_frame_decoder_new()
+        finish_decoder.feed(finish_message)
+        parcel10_core.wa_xx_responder_finish(
+            mut responder,
+            finish_decoder.next_frame() ?? [])?
+    }}
+    let decoder = parcel10_core.wa_frame_decoder_new()
+    let summary = "origin=${{origin_seen}};hello_op=${{hello_opcode}};peer_payload=${{done.peer_payload.len()}}"
+    if mode == "keepalive" {{
+        let sealed = done.write.seal(
+            parcel10_core.bytes_of_str("hello"))?
+        fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+            parcel10_core.wa_frame_encode(sealed, Option.None)?)?
+        let reply = fx_wa_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        let ping = fx_wa_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        let sealed2 = done.write.seal(
+            parcel10_core.bytes_of_str("alive"))?
+        fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+            parcel10_core.wa_frame_encode(sealed2, Option.None)?)?
+        let tail = fx_wa_next_plain(
+            conn, mut buffer, mut decoder, mut done.read)?
+        return "${{summary}};reply=${{reply}};ping=${{ping}};tail=${{tail}}"
+    }}
+    // Ping first: the live client must answer pong before
+    // its encrypted ping reaches the echo.
+    fx_wa_send_ws(
+        conn, parcel10_core.WA_WS_OP_PING, parcel10_core.bytes_of_str("hb"))?
+    let pong_opcode: u64 = 0
+    let pong_payload: Vec<u8> = []
+    while pong_opcode != parcel10_core.WA_WS_OP_PONG {{
+        let (frame_opcode, frame_payload) =
+            fx_wa_read_ws_frame(conn, mut buffer)?
+        if frame_opcode == parcel10_core.WA_WS_OP_BINARY {{
+            decoder.feed(frame_payload)
+        }} else if frame_opcode == parcel10_core.WA_WS_OP_PONG {{
+            pong_opcode = frame_opcode
+            pong_payload = frame_payload
+        }} else if frame_opcode == 0 {{
+            break
+        }}
+    }}
+    let plain = fx_wa_next_plain(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let sealed = done.write.seal(
+        parcel10_core.bytes_of_str("pong:${{plain}}"))?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(sealed, Option.None)?)?
+    let tail = fx_wa_next_plain(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "${{summary}};pong_op=${{pong_opcode}};pong=${{std.text.from_utf8_slice(pong_payload) ?? "?"}};plain=${{plain}};tail=${{tail}}"
+}}
+
+priv fn fx_wa_config(port: str) -> parcel10_core.WaSessionConfig {{
+    let config = parcel10_core.wa_session_config_default()
+    config.urls = ["ws://127.0.0.1:${{port}}/ws/chat"]
+    config.root_pub = fx_wa_kp(161).public
+    config.connect_budget_ms = 10000
+    config.handshake_timeout_ms = 10000
+    config
+}}
+
+priv fn fx_wa_client(
+    mode: str, channel: std.sync.Channel<str>,
+) -> str needs {{
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots,
+}} fails {{
+    parcel10_core.WaNoiseError, std.sync.ChannelClosed, parcel10_core.JidError,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let registered = mode == "ik" || mode == "fallback"
+    let device = fx_wa_device(registered)?
+    let config = fx_wa_config(port)
+    if mode == "endpoint" {{
+        config.urls = [
+            "ws://127.0.0.1:1/ws/chat",
+            config.urls[0].clone(),
+        ]
+    }}
+    let session = parcel10_core.wa_session_connect(config, device, 0)?
+    let summary = session.summary()
+    let outcome = try {{
+        session.send_plain(parcel10_core.bytes_of_str("ping"),
+            std.sys.Clock.now() / 1000000 + 15000)?
+        Option.Some(session.recv_plain(
+            std.sys.Clock.now() / 1000000 + 15000)?)
+    }} catch {{
+        error => {{
+            parcel10_core.wa_session_close(move session)
+            fail error
+        }}
+    }}
+    let reply_text = match outcome {{
+        Option.Some(reply) =>
+            std.text.from_utf8_slice(reply) ?? "?",
+        Option.None => "?",
+    }}
+    parcel10_core.wa_session_close(move session)
+    "${{summary}};reply=${{reply_text}}"
+}}
+
+priv fn fx_wa_live_exchange(mode: str) -> (str, str)
+    needs {{
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    }} fails {{
+        parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+    }} {{
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    let outcome = scope {{
+        all {{
+            fx_wa_server(mode.clone(), channel)?,
+            fx_wa_client(mode.clone(), channel)?,
+        }}
+    }}
+    (outcome.0, outcome.1)
+}}
+
+
+priv fn fx_wa_keepalive_client(
+    channel: std.sync.Channel<str>,
+) -> str needs {{
+    parcel10_core.HostHandler, std.sys.Net, std.sys.Dns, std.sys.Poll,
+    std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+}} fails {{
+    parcel10_core.WaNoiseError, std.sync.ChannelClosed, parcel10_core.JidError,
+}} {{
+    let port = std.sync.Channel.recv(channel)?
+    let device = fx_wa_device(false)?
+    let session = parcel10_core.wa_session_connect(
+        fx_wa_config(port), device, 0)?
+    let keepalive = parcel10_core.WaKeepaliveConfig {{
+        ping_payload: parcel10_core.bytes_of_str("ping-iq"),
+        interval_ms: 50,
+        response_deadline_ms: 2000,
+        terminal_failures: 3,
+    }}
+    let outcome = try {{
+        Option.Some(parcel10_core.wa_session_pump(
+            mut session, 2, 10000,
+            Option.Some(keepalive))?)
+    }} catch {{
+        error => {{
+            parcel10_core.wa_session_close(move session)
+            fail error
+        }}
+    }}
+    parcel10_core.wa_session_close(move session)
+    match outcome {{
+        Option.Some(report) => report.summary(),
+        Option.None => "none",
+    }}
+}}
+
 """
 
 
@@ -886,6 +1357,7 @@ class Fixtures:
         self.ib_handler = json.loads((contract / "fixtures/ib_handler.json").read_text())
         self.lease_retry = json.loads((contract / "fixtures/sqlite_lease_retry.json").read_text())
         self.device = json.loads((contract / "fixtures/sqlite_device.json").read_text())
+        self.wa_live = json.loads((contract / "fixtures/wa_live.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -967,6 +1439,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10ae(fx.lease_retry, check)
     if kind.startswith("10af."):
         return gen_10af(fx.device, check)
+    if kind.startswith("10ag."):
+        return gen_10ag(fx.wa_live, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)
