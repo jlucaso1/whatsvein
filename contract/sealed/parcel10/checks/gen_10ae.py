@@ -91,7 +91,7 @@ def retry(case: int, fx) -> list[str]:
             f"    let delay = {P}.sqlite_retry_delay("
             f"{q('op')}, {P}.RetryQueryError.Diesel("
             f"{P}.DieselErrorKind.Unknown, "
-            f"{q('database is busy')}, attempt)?",
+            f"{q('database is busy')}), attempt)?",
             f"    assert delay == {P}.sqlite_retry_delay_table()[attempt]",
             "}",
         ]
