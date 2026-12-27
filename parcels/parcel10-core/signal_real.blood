@@ -1,0 +1,729 @@
+namespace parcel10_core
+
+// Real SignalCipher layer over the parcel 10 session
+// and sender-key engines: local identity, registration,
+// signed prekey and one-time prekeys, per-address
+// sessions with first-use identity pinning (replacement
+// refused, the oracle default), and per-name sender-key
+// records. State is explicit and in memory; durable
+// store coupling stays with the sealed store slices.
+// Entropy is drawn live through std.sys.Random; the
+// state operations take explicit randomness so checks
+// stay deterministic.
+
+pub struct SignalRealState {
+    pub identity: CurveKeyPair,
+    pub registration_id: u64,
+    pub signed_pre_key_id: u64,
+    pub signed_pre_key: CurveKeyPair,
+    pub one_time_pre_keys: Vec<(u64, CurveKeyPair)>,
+    pub sessions: Vec<(str, SigSessionRecord)>,
+    pub identities: Vec<(str, Vec<u8>)>,
+    pub sender_keys: Vec<(str, SigSenderKeyRecord)>,
+    pub calls: Vec<str>,
+}
+
+pub fn signal_real_memory(
+    identity: CurveKeyPair, registration_id: u64,
+    signed_pre_key_id: u64, signed_pre_key: CurveKeyPair,
+    one_time_pre_keys: Vec<(u64, CurveKeyPair)>)
+    -> std.sync.Shared<std.sync.Mutex<SignalRealState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(
+        SignalRealState {
+            identity,
+            registration_id,
+            signed_pre_key_id,
+            signed_pre_key,
+            one_time_pre_keys: one_time_pre_keys.clone(),
+            sessions: [],
+            identities: [],
+            sender_keys: [],
+            calls: [],
+        }))
+}
+
+pub fn signal_real_calls(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> Vec<str> {
+    defer std.sync.Shared.release_mutex(move cell)
+    cell.with_mutex { mut state => state.calls.clone() }
+}
+
+pub fn signal_real_has_session(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    address: str) -> bool {
+    defer std.sync.Shared.release_mutex(move cell)
+    cell.with_mutex { mut state =>
+        let found = false
+        for i in 0..state.sessions.len() {
+            if state.sessions[i].0 == address {
+                found = true
+            }
+        }
+        found
+    }
+}
+
+pub fn signal_real_one_time_count(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> u64 {
+    defer std.sync.Shared.release_mutex(move cell)
+    cell.with_mutex { mut state =>
+        state.one_time_pre_keys.len()
+    }
+}
+
+// Own bundle for publication: first one-time prekey,
+// signed prekey signature over the tagged public key.
+pub fn signal_real_bundle(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    device_id: u64, sign_randomness: [u8; 64])
+    -> PreKeyBundleRecord fails { SignalProtocolError } {
+    defer std.sync.Shared.release_mutex(move cell)
+    let snapshot = cell.with_mutex { mut state =>
+        (state.identity.clone(),
+         state.registration_id,
+         state.signed_pre_key_id,
+         state.signed_pre_key.clone(),
+         state.one_time_pre_keys.clone())
+    }
+    let signature = xeddsa_sign(
+        snapshot.0.secret,
+        sig_tagged_key(snapshot.3.public),
+        sign_randomness)
+    let pre_key_id: Option<u64> = Option.None
+    let pre_key_public: Option<Vec<u8>> = Option.None
+    if !snapshot.4.is_empty() {
+        pre_key_id = Option.Some(snapshot.4[0].0)
+        pre_key_public = Option.Some(
+            snapshot.4[0].1.public.to_vec())
+    }
+    pre_key_bundle_new(
+        snapshot.1, device_id, pre_key_id, pre_key_public,
+        snapshot.2, snapshot.3.public.to_vec(),
+        signature.to_vec(),
+        snapshot.0.public.to_vec())?
+}
+
+// --- State operations (explicit randomness) ---
+
+priv fn sig_real_key32(bytes: Vec<u8>, what: str)
+    -> [u8; 32] fails { SignalProtocolError } {
+    if bytes.len() == 33 && bytes[0] == 5 {
+        return sig_slice32(bytes, 1)
+    }
+    if bytes.len() != 32 {
+        fail SignalProtocolError.InvalidArgument(what.clone())
+    }
+    sig_slice32(bytes, 0)
+}
+
+priv fn sig_real_session_pos(state: SignalRealState,
+                             address: str) -> Option<u64> {
+    for i in 0..state.sessions.len() {
+        if state.sessions[i].0 == address {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn sig_real_identity_pos(state: SignalRealState,
+                              address: str) -> Option<u64> {
+    for i in 0..state.identities.len() {
+        if state.identities[i].0 == address {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+// First-use pinning: an unknown identity pins, a known
+// one must match, replacement is refused.
+priv fn sig_real_pin_identity(mut state: SignalRealState,
+                              address: str,
+                              identity: [u8; 32])
+    -> IdentityChange fails { SignalProtocolError } {
+    match sig_real_identity_pos(state.clone(), address.clone()) {
+        Option.Some(pos) => {
+            if state.identities[pos].1 != identity.to_vec() {
+                fail SignalProtocolError.UntrustedIdentity(
+                    address.clone())
+            }
+            IdentityChange.NewOrUnchanged
+        },
+        Option.None => {
+            state.identities.push(
+                (address.clone(), identity.to_vec()))
+            IdentityChange.NewOrUnchanged
+        },
+    }
+}
+
+priv fn sig_real_ensure_reservation(
+    mut record: SigSessionRecord, incarnation: [u8; 16])
+    fails { SignalProtocolError } {
+    let session = match record.current.clone() {
+        Option.Some(sess) => sess.clone(),
+        Option.None => return,
+    }
+    let sender = match session.sender.clone() {
+        Option.Some(chain) => chain.clone(),
+        Option.None => return,
+    }
+    if sig_reservation_permits(
+        record.reservation, sender.index) {
+        return
+    }
+    try {
+        let _ceiling = sig_reservation_prepare(
+            mut record.reservation, sender.index, 64,
+            incarnation)?
+    } catch {
+        e => fail SignalProtocolError.Engine(e.clone()),
+    }
+    sig_reservation_mark_committed(mut record.reservation)
+}
+
+pub fn sig_real_process_bundle(
+    mut state: SignalRealState, address: str,
+    bundle: PreKeyBundleRecord, base_random32: [u8; 32],
+    ratchet_random32: [u8; 32]) -> IdentityChange
+    fails { SignalProtocolError } {
+    state.calls.push(
+        "process_prekey_bundle ${address} ${bundle.registration_id}")
+    if pre_key_bundle_has_kyber(bundle.clone()) {
+        fail SignalProtocolError.InvalidArgument(
+            "post-quantum ratchet unsupported")
+    }
+    if bundle.registration_id > 4294967295
+        || bundle.signed_pre_key_id > 4294967295 {
+        fail SignalProtocolError.InvalidArgument(
+            "registration or signed prekey id")
+    }
+    let remote_identity = sig_real_key32(
+        bundle.identity_key.clone(), "identity key")?
+    let remote_signed = sig_real_key32(
+        bundle.signed_pre_key_public.clone(),
+        "signed prekey")?
+    if bundle.signed_pre_key_signature.len() != 64 {
+        fail SignalProtocolError.SignatureValidationFailed
+    }
+    let signature: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        signature[i] = bundle.signed_pre_key_signature[i]
+    }
+    let one_time: Option<(u32, [u8; 32])> = Option.None
+    match bundle.pre_key_id {
+        Option.Some(id) => {
+            if id > 4294967295 {
+                fail SignalProtocolError.InvalidPreKeyId
+            }
+            match bundle.pre_key_public.clone() {
+                Option.Some(public) => {
+                    one_time = Option.Some((id.to_u32(),
+                        sig_real_key32(
+                            public.clone(), "prekey")?))
+                },
+                Option.None => {
+                    fail SignalProtocolError.InvalidPreKeyId
+                },
+            }
+        },
+        Option.None => {},
+    }
+    let change = sig_real_pin_identity(
+        mut state, address.clone(), remote_identity)?
+    let session = try {
+        sig_initialize_initiator(SigInitiatorParams {
+            local_identity: state.identity.clone(),
+            local_registration:
+                state.registration_id.to_u32(),
+            remote_identity,
+            remote_registration:
+                bundle.registration_id.to_u32(),
+            remote_signed_pre_key: remote_signed,
+            remote_signed_pre_key_id:
+                bundle.signed_pre_key_id.to_u32(),
+            remote_signed_pre_key_signature: signature,
+            remote_one_time_pre_key: one_time,
+            base_key: curve_key_pair_generate(
+                base_random32),
+        }, ratchet_random32)?
+    } catch {
+        e => match e {
+            EngineErrorKind.Authentication => fail SignalProtocolError.SignatureValidationFailed,
+            other => fail SignalProtocolError.Engine(
+                other.clone()),
+        },
+    }
+    let record = sig_session_record_new(session.clone())
+    match sig_real_session_pos(state.clone(), address.clone()) {
+        Option.Some(pos) => {
+            state.sessions[pos] =
+                (address.clone(), record.clone())
+        },
+        Option.None => {
+            state.sessions.push(
+                (address.clone(), record.clone()))
+        },
+    }
+    change
+}
+
+pub fn sig_real_encrypt_pairwise(
+    mut state: SignalRealState, address: str,
+    plaintext: Vec<u8>, incarnation: [u8; 16])
+    -> SerializedCiphertext fails { SignalProtocolError } {
+    state.calls.push(
+        "encrypt_pairwise ${address} ${plaintext.len()}")
+    let pos = match sig_real_session_pos(
+        state.clone(), address.clone()) {
+        Option.Some(found) => found,
+        Option.None => fail SignalProtocolError.SessionNotFound(
+                address.clone()),
+    }
+    let record = state.sessions[pos].1.clone()
+    let kind = match record.current.clone() {
+        Option.Some(sess) => {
+            if sess.pending_pre_key.is_some() {
+                CiphertextMessageType.PreKey
+            } else {
+                CiphertextMessageType.Whisper
+            }
+        },
+        Option.None => fail SignalProtocolError.SessionNotFound(
+                address.clone()),
+    }
+    sig_real_ensure_reservation(
+        mut record, incarnation)?
+    let bytes = try {
+        sig_session_encrypt(mut record, plaintext)?
+    } catch {
+        e => fail signal_message_error(
+            e.clone(), kind.clone(), 0, 0),
+    }
+    state.sessions[pos] = (address.clone(), record.clone())
+    SerializedCiphertext { kind, bytes }
+}
+
+pub fn sig_real_decrypt_pairwise(
+    mut state: SignalRealState, address: str,
+    kind: CiphertextMessageType, bytes: Vec<u8>,
+    ratchet_random32: [u8; 32]) -> DecryptionResult
+    fails { SignalProtocolError } {
+    state.calls.push(
+        "decrypt_pairwise ${address} ${CiphertextMessageType.code(kind)} ${bytes.len()}")
+    match kind {
+        CiphertextMessageType.Whisper => {
+            let pos = match sig_real_session_pos(
+                state.clone(), address.clone()) {
+                Option.Some(found) => found,
+                Option.None => fail SignalProtocolError.SessionNotFound(
+                        address.clone()),
+            }
+            let record = state.sessions[pos].1.clone()
+            let counter: u64 = try {
+                sig_signal_decode(bytes.clone())?.counter.to_u64()
+            } catch {
+                _ => 0,
+            }
+            let plaintext = try {
+                sig_session_decrypt(
+                    mut record, bytes.clone(),
+                    ratchet_random32)?
+            } catch {
+                e => fail signal_message_error(
+                    e.clone(), kind.clone(), 0, counter),
+            }
+            state.sessions[pos] =
+                (address.clone(), record.clone())
+            DecryptionResult {
+                plaintext,
+                consumed_prekey_id: Option.None,
+                used_kyber_prekey_id: Option.None,
+                identity_change:
+                    IdentityChange.NewOrUnchanged,
+            }
+        },
+        CiphertextMessageType.PreKey => {
+            let wrapper = try {
+                sig_prekey_decode(bytes.clone())?
+            } catch {
+                e => fail signal_message_error(
+                    e.clone(), kind.clone(), 0, 0),
+            }
+            if wrapper.kyber_pre_key_id.is_some()
+                || wrapper.kyber_ciphertext.is_some() {
+                fail SignalProtocolError.InvalidArgument(
+                    "post-quantum ratchet unsupported")
+            }
+            let change = sig_real_pin_identity(
+                mut state, address.clone(),
+                wrapper.identity)?
+            let pos = sig_real_session_pos(
+                state.clone(), address.clone())
+            let existing = false
+            match pos {
+                Option.Some(found) => {
+                    match state.sessions[found].1.current.clone() {
+                        Option.Some(sess) => {
+                            if sess.remote_identity
+                                == wrapper.identity {
+                                match sess.alice_base_key {
+                                    Option.Some(stored) => {
+                                        if sig_base_key_matches(
+                                            stored,
+                                            wrapper.base_key) {
+                                            existing = true
+                                        }
+                                    },
+                                    Option.None => {},
+                                }
+                            }
+                        },
+                        Option.None => {},
+                    }
+                },
+                Option.None => {},
+            }
+            let one_time: Option<CurveKeyPair> = Option.None
+            let consumed: Option<u64> = Option.None
+            if !existing {
+                if wrapper.signed_pre_key_id.to_u64()
+                    != state.signed_pre_key_id {
+                    fail SignalProtocolError.InvalidSignedPreKeyId
+                }
+                match wrapper.pre_key_id {
+                    Option.Some(id) => {
+                        let found = false
+                        for i in 0..state.one_time_pre_keys.len() {
+                            if state.one_time_pre_keys[i].0
+                                == id.to_u64() {
+                                one_time = Option.Some(
+                                    state.one_time_pre_keys[i] .1.clone())
+                                found = true
+                            }
+                        }
+                        if !found {
+                            fail SignalProtocolError.InvalidPreKeyId
+                        }
+                        consumed = Option.Some(id.to_u64())
+                    },
+                    Option.None => {},
+                }
+            }
+            let record = match pos {
+                Option.Some(found) =>
+                    state.sessions[found].1.clone(),
+                Option.None => SigSessionRecord {
+                    current: Option.None,
+                    reservation: sig_reservation_new(),
+                },
+            }
+            let plaintext = try {
+                sig_session_decrypt_prekey(
+                    mut record, bytes.clone(),
+                    SigResponderParams {
+                        local_identity:
+                            state.identity.clone(),
+                        local_registration: state.registration_id.to_u32(),
+                        local_signed_pre_key: state.signed_pre_key.clone(),
+                        local_one_time_pre_key: one_time,
+                        remote_identity: wrapper.identity,
+                        remote_base_key: wrapper.base_key,
+                        remote_registration:
+                            wrapper.registration,
+                    }, ratchet_random32)?
+            } catch {
+                e => fail signal_message_error(
+                    e.clone(), kind.clone(), 0, 0),
+            }
+            match pos {
+                Option.Some(found) => {
+                    state.sessions[found] =
+                        (address.clone(), record.clone())
+                },
+                Option.None => {
+                    state.sessions.push(
+                        (address.clone(), record.clone()))
+                },
+            }
+            match consumed {
+                Option.Some(id) => {
+                    let kept: Vec<(u64, CurveKeyPair)> = []
+                    for i in 0..state.one_time_pre_keys.len() {
+                        if state.one_time_pre_keys[i].0
+                            != id {
+                            kept.push(state.one_time_pre_keys[i].clone())
+                        }
+                    }
+                    state.one_time_pre_keys = kept
+                },
+                Option.None => {},
+            }
+            DecryptionResult {
+                plaintext,
+                consumed_prekey_id: consumed,
+                used_kyber_prekey_id: Option.None,
+                identity_change: change,
+            }
+        },
+        _ => fail SignalProtocolError.InvalidMessage(
+            kind.clone(), "not pairwise"),
+    }
+}
+
+priv fn sig_real_sender_pos(state: SignalRealState,
+                            name: str) -> Option<u64> {
+    for i in 0..state.sender_keys.len() {
+        if state.sender_keys[i].0 == name {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+pub fn sig_real_create_distribution(
+    mut state: SignalRealState, name: str,
+    signing_random32: [u8; 32], chain_random32: [u8; 32],
+    id_random4: [u8; 4]) -> Vec<u8> {
+    state.calls.push(
+        "create_sender_key_distribution ${name}")
+    let pos = match sig_real_sender_pos(
+        state.clone(), name.clone()) {
+        Option.Some(found) => found,
+        Option.None => {
+            state.sender_keys.push(
+                (name.clone(), sig_sender_record_new()))
+            state.sender_keys.len() - 1
+        },
+    }
+    let record = state.sender_keys[pos].1.clone()
+    let out = sig_create_sender_distribution(
+        mut record, signing_random32, chain_random32,
+        id_random4)
+    state.sender_keys[pos] = (name.clone(), record.clone())
+    out
+}
+
+pub fn sig_real_process_distribution(
+    mut state: SignalRealState, name: str,
+    bytes: Vec<u8>) -> bool
+    fails { SignalProtocolError } {
+    state.calls.push(
+        "process_sender_key_distribution ${name} ${bytes.len()}")
+    let pos = match sig_real_sender_pos(
+        state.clone(), name.clone()) {
+        Option.Some(found) => found,
+        Option.None => {
+            state.sender_keys.push(
+                (name.clone(), sig_sender_record_new()))
+            state.sender_keys.len() - 1
+        },
+    }
+    let record = state.sender_keys[pos].1.clone()
+    try {
+        sig_process_sender_distribution(
+            mut record, bytes.clone())?
+    } catch {
+        e => fail signal_message_error(
+            e.clone(), CiphertextMessageType.SenderKey,
+            0, 0),
+    }
+    state.sender_keys[pos] = (name.clone(), record.clone())
+    true
+}
+
+pub fn sig_real_group_encrypt(
+    mut state: SignalRealState, name: str,
+    plaintext: Vec<u8>, incarnation: [u8; 16],
+    sign_randomness: [u8; 64]) -> SerializedCiphertext
+    fails { SignalProtocolError } {
+    state.calls.push(
+        "group_encrypt ${name} ${plaintext.len()}")
+    let pos = match sig_real_sender_pos(
+        state.clone(), name.clone()) {
+        Option.Some(found) => found,
+        Option.None => fail SignalProtocolError.NoSenderKeyState(
+                name.clone()),
+    }
+    let record = state.sender_keys[pos].1.clone()
+    if record.states.is_empty()
+        || record.states[0].signing_private.is_none() {
+        fail SignalProtocolError.NoSenderKeyState(
+            name.clone())
+    }
+    if !sig_reservation_permits(
+        record.reservation, record.states[0].iteration) {
+        try {
+            let _ceiling = sig_reservation_prepare(
+                mut record.reservation,
+                record.states[0].iteration, 64,
+                incarnation)?
+        } catch {
+            e => fail SignalProtocolError.Engine(
+                e.clone()),
+        }
+        sig_reservation_mark_committed(
+            mut record.reservation)
+    }
+    let bytes = try {
+        sig_encrypt_sender_key(
+            mut record, plaintext, sign_randomness)?
+    } catch {
+        e => fail signal_message_error(
+            e.clone(), CiphertextMessageType.SenderKey,
+            0, 0),
+    }
+    state.sender_keys[pos] = (name.clone(), record.clone())
+    SerializedCiphertext {
+        kind: CiphertextMessageType.SenderKey,
+        bytes,
+    }
+}
+
+pub fn sig_real_group_decrypt(
+    mut state: SignalRealState, name: str,
+    bytes: Vec<u8>) -> Vec<u8>
+    fails { SignalProtocolError } {
+    state.calls.push(
+        "group_decrypt ${name} ${bytes.len()}")
+    let pos = match sig_real_sender_pos(
+        state.clone(), name.clone()) {
+        Option.Some(found) => found,
+        Option.None => fail SignalProtocolError.NoSenderKeyState(
+                name.clone()),
+    }
+    let record = state.sender_keys[pos].1.clone()
+    let iteration: u64 = try {
+        sig_sender_decode(bytes.clone())?.iteration.to_u64()
+    } catch {
+        _ => 0,
+    }
+    let plaintext = try {
+        sig_decrypt_sender_key(mut record, bytes.clone())?
+    } catch {
+        e => match e {
+            EngineErrorKind.MissingKey => fail SignalProtocolError.NoSenderKeyState(
+                    name.clone()),
+            other => fail signal_message_error(
+                other.clone(),
+                CiphertextMessageType.SenderKey, 0,
+                iteration),
+        },
+    }
+    state.sender_keys[pos] = (name.clone(), record.clone())
+    plaintext
+}
+
+// --- Live layer ---
+
+priv fn sig_real_draw(count: u64) -> Vec<u8>
+    needs { std.sys.Random }
+    fails { SignalProtocolError } {
+    try {
+        std.sys.Random.bytes(count)?
+    } catch {
+        _ => fail SignalProtocolError.Crypto(
+            "entropy unavailable"),
+    }
+}
+
+priv fn sig_real_slice64(data: Vec<u8>, start: u64)
+    -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        out[i] = data[start + i]
+    }
+    out
+}
+
+pub layer SignalCipher.Real(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+): SignalCipher needs { std.sys.Random } {
+    fn process_prekey_bundle(
+        address: str, bundle: PreKeyBundleRecord)
+        -> IdentityChange fails { SignalProtocolError } {
+        let entropy = sig_real_draw(64)?
+        cell.with_mutex { mut state =>
+            sig_real_process_bundle(
+                mut state, address.clone(), bundle.clone(),
+                sig_slice32(entropy.clone(), 0),
+                sig_slice32(entropy.clone(), 32))?
+        }
+    }
+
+    fn encrypt_pairwise(
+        address: str, plaintext: Vec<u8>)
+        -> SerializedCiphertext
+        fails { SignalProtocolError } {
+        let entropy = sig_real_draw(16)?
+        cell.with_mutex { mut state =>
+            sig_real_encrypt_pairwise(
+                mut state, address.clone(),
+                plaintext.clone(),
+                sig_slice16(entropy.clone(), 0))?
+        }
+    }
+
+    fn decrypt_pairwise(
+        address: str, kind: CiphertextMessageType,
+        bytes: Vec<u8>) -> DecryptionResult
+        fails { SignalProtocolError } {
+        let entropy = sig_real_draw(32)?
+        cell.with_mutex { mut state =>
+            sig_real_decrypt_pairwise(
+                mut state, address.clone(), kind.clone(),
+                bytes.clone(),
+                sig_slice32(entropy.clone(), 0))?
+        }
+    }
+
+    fn create_sender_key_distribution(name: str)
+        -> Vec<u8> fails { SignalProtocolError } {
+        let entropy = sig_real_draw(68)?
+        let id4: [u8; 4] = [0u8; 4]
+        for i in 0..4 {
+            id4[i] = entropy[64 + i]
+        }
+        cell.with_mutex { mut state =>
+            sig_real_create_distribution(
+                mut state, name.clone(),
+                sig_slice32(entropy.clone(), 0),
+                sig_slice32(entropy.clone(), 32), id4)
+        }
+    }
+
+    fn process_sender_key_distribution(
+        name: str, bytes: Vec<u8>) -> bool
+        fails { SignalProtocolError } {
+        cell.with_mutex { mut state =>
+            sig_real_process_distribution(
+                mut state, name.clone(), bytes.clone())?
+        }
+    }
+
+    fn group_encrypt(name: str, plaintext: Vec<u8>)
+        -> SerializedCiphertext
+        fails { SignalProtocolError } {
+        let entropy = sig_real_draw(80)?
+        cell.with_mutex { mut state =>
+            sig_real_group_encrypt(
+                mut state, name.clone(), plaintext.clone(),
+                sig_slice16(entropy.clone(), 0),
+                sig_real_slice64(entropy.clone(), 16))?
+        }
+    }
+
+    fn group_decrypt(name: str, bytes: Vec<u8>)
+        -> Vec<u8> fails { SignalProtocolError } {
+        cell.with_mutex { mut state =>
+            sig_real_group_decrypt(
+                mut state, name.clone(), bytes.clone())?
+        }
+    }
+}
