@@ -4610,3 +4610,56 @@ bytes and blank refusal, roster, assigned chats and
 describe variants. Live sockets, snapshot recovery
 transport, key-share encryption and preparation/
 publication orchestration stay out.
+
+## 2026-12-26 Parcel 10 slice 10ae declared: leases, retry and commit barrier
+
+Slice 10ae appends to parcel 10 after the 10ad seal (4805
+checks, P10-001..P10-4805), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the lease, retry and
+commit-barrier machinery earlier SQLite slices declared
+out (`PendingInboundLease` in `wacore/src/store/traits.rs`,
+`retry_delay`/`with_retry`/`with_read_retry`/
+`await_barrier_hook` and the barrier sites in
+`storages/sqlite-storage/src/sqlite_store.rs`, and
+`SharedSqlite` run/read in `shared.rs`):
+
+- Leases: opaque keepalive identity with its byte-budget
+  charge, clone without reacquiring or releasing, release
+  freeing the owner only at the last clone, leased payload
+  and record carrying bytes before the lease, and the
+  owned pending mutation (replace/delete) with its
+  operation name and lease extraction per retry attempt.
+- Retry: retriable only for the unknown diesel kind whose
+  message contains locked or busy (case-insensitive),
+  checkout failure as a connection error with no retry,
+  other failures as database errors, five retries after
+  the first attempt (six attempts, delays 10/20/40/80/160
+  ms, warn from the second failure), exhaustion carrying
+  the operation, the total attempt count and the last
+  cause, permit dropped before each backoff and reacquired
+  per attempt, and cancellation during backoff stopping
+  further attempts with the permit already released.
+- Commit barrier: awaited after a successful write commit
+  while the write permit is held (write retry, write
+  blocking, shared run, snapshot, and store build after
+  migrations), never on reads (read retry, shared read),
+  failure wrapped as the post-commit durability barrier
+  error inside a database error with the mutation already
+  committed, the config builder and sibling/shared
+  preservation, and the local-commit gates (insert batch
+  support, delete-batch decline) reading the same state.
+- Live proof over real SQLite: a barrier failure after a
+  real pending-row write leaves the row committed and
+  readable, a read never calls the barrier, and a real
+  locked database classifies retriable and then succeeds
+  after the lock clears. A peer that never answers is a
+  failure, never a skip.
+
+Declared out, honestly: the async runtime, semaphore and
+blocking-worker plumbing itself (permit and cancellation
+are explicit state), connection-init hooks, device row
+provisioning and serialization, message, notification
+and call handler bodies, and real server or account
+proof. This slice does not close parcel 10.
