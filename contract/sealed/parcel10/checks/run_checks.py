@@ -1621,33 +1621,6 @@ priv const FX_AK_KEY: str = "loopback-sealed-key-0123456789"
 priv const FX_AK_PEER: str = "5511999999999:2@s.whatsapp.net"
 priv const FX_AK_OWN: str = "5511000000000:4@s.whatsapp.net"
 
-priv fn fx_aj_next_node(
-    conn: std.os.Fd, mut buffer: Vec<u8>,
-    mut decoder: parcel10_core.WaFrameDecoder,
-    mut read_cipher: parcel10_core.WaTransportCipher,
-) -> parcel10_core.StanzaNode needs {{ std.sys.Net }} fails {{
-    std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
-}} {{
-    while true {{
-        match decoder.next_frame() {{
-            Option.Some(frame) => {{
-                return parcel10_core.wa_binary_unpack_node(
-                    read_cipher.open(frame)?)?
-            }},
-            Option.None => {{}},
-        }}
-        let (opcode, payload) = fx_wa_read_ws_frame(
-            conn, mut buffer)?
-        if opcode == 0 {{
-            fail parcel10_core.WaNoiseError.Disconnected
-        }}
-        if opcode == parcel10_core.WA_WS_OP_BINARY {{
-            decoder.feed(payload)
-        }}
-    }}
-    fail parcel10_core.WaNoiseError.Transport("ak recv loop ended")
-}}
-
 priv fn fx_fx_ak_server_send(
     conn: std.os.Fd, mut write_cipher: parcel10_core.WaTransportCipher,
     node: parcel10_core.StanzaNode) needs {{ std.sys.Net }} fails {{
@@ -1663,8 +1636,8 @@ priv fn fx_ak_server(channel: std.sync.Channel<str>)
     -> str needs {{ std.sys.Net }} fails {{
         std.sys.IoError, std.sync.ChannelClosed,
         parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
-        SignalProtocolError, PaddingError,
-        ProtoDecodeError, JidError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.JidError,
     }} {{
     let listener = std.sys.Net.listen(
         std.sys.SocketAddr.localhost(0),
@@ -1688,7 +1661,7 @@ priv fn fx_ak_server(channel: std.sync.Channel<str>)
         "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
     let (_hello_op, hello_message) =
         fx_wa_read_ws_frame(conn, mut buffer)?
-    let hello_decoder = wa_frame_decoder_new()
+    let hello_decoder = parcel10_core.wa_frame_decoder_new()
     hello_decoder.feed(
         fx_wa_strip_header(hello_message))
     let hello = hello_decoder.next_frame() ?? []
@@ -1701,12 +1674,12 @@ priv fn fx_ak_server(channel: std.sync.Channel<str>)
         parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
     let (_op, finish_message) =
         fx_wa_read_ws_frame(conn, mut buffer)?
-    let finish_decoder = wa_frame_decoder_new()
+    let finish_decoder = parcel10_core.wa_frame_decoder_new()
     finish_decoder.feed(finish_message)
     let done = parcel10_core.wa_xx_responder_finish(
         mut responder,
         finish_decoder.next_frame() ?? [])?
-    let decoder = wa_frame_decoder_new()
+    let decoder = parcel10_core.wa_frame_decoder_new()
     // pair-device, then read the ack.
     fx_fx_ak_server_send(conn, mut done.write,
         parcel10_core.stanza_node("iq", [
@@ -1778,7 +1751,7 @@ priv fn fx_ak_client(
         std.sys.Poll, std.sys.Clock, std.sys.Random,
         std.sys.TlsRoots, std.sys.Fs,
     }} fails {{
-        parcel10_core.WaNoiseError, std.sync.ChannelClosed, JidError,
+        parcel10_core.WaNoiseError, std.sync.ChannelClosed, parcel10_core.JidError,
         parcel10_core.StoreError,
     }} {{
     let port = std.sync.Channel.recv(channel)?
