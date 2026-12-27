@@ -5202,3 +5202,61 @@ SQLite, fake-peer pair to post-auth to DM ping, and
 the owner-gated pairing example. Real Signal, fanout,
 retry/PDO, initial sync execution and real account
 proof stay out.
+## 2026-12-27 Parcel 10 slice 10al declared: real Signal behind SignalCipher
+
+Slice 10al appends to parcel 10 after the 10ak seal (4918
+checks, P10-001..P10-4918), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.22, std and official packages only,
+every file under 800 lines. Scope is the real Signal
+session engine behind the existing `SignalCipher`
+service, so the DM ping-pong pipeline and host pump run
+on real X3DH and Double Ratchet sessions instead of the
+declared loopback fake. No real account and no VoIP; pairing
+needs the account owner present.
+
+- Engine restated standalone for parcel 10 from the
+  sealed parcel 3 surface (`wacore/libsignal`): HKDF and
+  HMAC chain/root/message/sender expansions, AES-256-CBC
+  over the sealed media block, the four engine wire
+  messages (Signal, prekey Signal, sender-key
+  distribution and message), classic X3DH initiator and
+  responder setup with signed-prekey signature
+  verification, Double Ratchet encrypt/decrypt with
+  skipped keys, receiver-chain cap, future limits,
+  duplicate and tamper refusal with state unchanged, the
+  counter reservation gate, prekey-message session
+  establishment, and Sender Keys distribution, encrypt
+  and decrypt. Parcel 10 curve, XEdDSA and AES block
+  primitives are reused, not restated.
+- `SignalCipher.Real` layer over explicit in-memory
+  state: local identity, registration, signed prekey and
+  one-time prekeys, per-address sessions and identity
+  trust, per-name sender-key records. Bundle processing
+  verifies the signed-prekey signature, refuses kyber
+  bundles and identity replacement, and builds the
+  initiator session; pairwise encrypt wraps in a prekey
+  message until the peer answers; pairwise decrypt
+  establishes the responder session from a prekey
+  message, consumes the one-time prekey, and reports
+  the consumed ids; group operations run Sender Keys.
+  Entropy is drawn live through `std.sys.Random`; the
+  engine functions take explicit randomness like
+  parcel 3.
+- Proof: two real parties exchange prekey and whisper
+  messages both ways with ratchet turns, out-of-order
+  and duplicate handling, tamper refusal, sender-key
+  group round trip, and a fake peer over a real socket
+  driving ping to pong through Noise, binary stanzas
+  and the DM pipeline with real Signal on both ends:
+  the peer initiates with a prekey message, the reply
+  decrypts as a whisper.
+
+Declared divergences, honestly: sessions and sender-key
+records live in the layer state, not yet in the sealed
+SQLite store; archived-session search on decrypt,
+PQXDH/kyber sessions, fanout, retry/PDO, device/chain
+persistence, real account proof stays out. Identity trust is first-use pinning with
+replacement refused, matching the oracle default the
+adapter models. This slice does not close parcel 10.
+
