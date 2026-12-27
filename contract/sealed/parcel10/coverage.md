@@ -601,3 +601,18 @@ behind SignalCipher, binary node encoding, host socket,
 pair IQ, VoIP, group/status/newsletter/peer processing,
 retry receipts, PDO, read receipts, dispatch rewiring,
 real account proof.
+
+## Slice 10ai covered
+| Oracle file | Status |
+|---|---|
+| `wacore/src/types/labels.rs`, `storages/sqlite-storage/src/sqlite_store.rs` label surface, `storages/sqlite-storage/src/wire.rs` HashStateWire | P+C: label model with custom predicate, ordering and view assembly with consistency gates, hash state proto wire with 128-byte hash refusal, label commit application (replace, zero baseline, matching projection, stale projection deletion, empty tableless projection, ordered ops), fused commit transaction (version row, label stamp flags, directory blob with missing-device error, patch and snapshot MAC batches, label-less regular snapshot projection deletion), regular version delete clearing entries, and custom/all view reads with stamp and blob gates, all live over real SQLite. |
+Slice 10ai divergences: hash state map entries encode
+in key order where the oracle iterates a hash map, same
+decoded state; the view read holds one deferred
+transaction snapshot where the oracle reads one compound
+select; membership ordering ranks servers by the parcel
+10 enum order.
+Slice 10ai out, declared: sync engine label extraction
+and write-back (parcel 9), guarded labels rebuild,
+alias cache resolution, directory preparation inside
+the recovery commit, pair IQ, VoIP, real account proof.

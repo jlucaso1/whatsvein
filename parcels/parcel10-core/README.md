@@ -348,3 +348,11 @@ SignalCipher service, exact ping answered with pong,
 delivery receipt and transport ack, bounded dedup.
 Real session wiring, binary encoding and the host socket
 stay out.
+Slice 10ai adds chat label views and app-state commit
+coupling in `chat_labels.blood` (label model, ordering,
+view assembly, hash state wire) and
+`sqlite_label_commit.blood` (label commit application
+inside the fused version, directory and mutation MAC
+transaction, custom and all-label view reads, regular
+version delete clearing labels). The sync engine
+producing label commits stays parcel 9.
