@@ -80,6 +80,31 @@ priv fn wa_ws_wait_ready(
     }
 }
 
+// A peer that closed mid-write or mid-read is the
+// stream ending, not a transport fault: callers treat
+// StreamEnded as a clean disconnect with state kept.
+priv fn wa_ws_io_error(
+    what: str, error: std.sys.IoError) -> WaWsError {
+    match error.kind {
+        std.sys.IoKind.BrokenPipe =>
+            WaWsError.StreamEnded,
+        std.sys.IoKind.UnexpectedEof =>
+            WaWsError.StreamEnded,
+        // ECONNRESET: the peer closed with unread
+        // bytes queued, so the close arrives as a
+        // reset instead of EOF.
+        std.sys.IoKind.Other { code } => {
+            if code == 104 {
+                WaWsError.StreamEnded
+            } else {
+                WaWsError.Transport(
+                    "${what}: ${error}")
+            }
+        },
+        _ => WaWsError.Transport("${what}: ${error}"),
+    }
+}
+
 // Write all bytes or fail; the connection is handed back
 // either way so the caller decides its fate.
 priv fn wa_ws_conn_write_all(
@@ -125,9 +150,8 @@ priv fn wa_ws_conn_write_all(
                             }
                         }
                         return (HttpLiveConn.Plain(move fd),
-                            Option.Some(
-                                WaWsError.Transport(
-                                    "write: ${error}")))
+                            Option.Some(wa_ws_io_error(
+                                "write", error)))
                     }
                 }
                 if moved == 0 {
@@ -238,8 +262,8 @@ priv fn wa_ws_conn_read_once(
                         }
                         return (HttpLiveConn.Plain(move fd),
                             [], Option.Some(
-                                WaWsError.Transport(
-                                    "read: ${error}")))
+                                wa_ws_io_error(
+                                    "read", error)))
                     }
                 }
                 let data = incoming.view_of().to_vec()
