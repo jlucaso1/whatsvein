@@ -47,6 +47,9 @@ pub struct WaClient {
     priv keepalive_due_ms: i64,
     priv keepalive_outstanding_since_ms: Option<i64>,
     priv keepalive_failures: u64,
+    priv queues_restored: bool,
+    priv queues_snapshot: Vec<u8>,
+    priv post_auth: PostAuthDriverState,
 }
 
 priv fn wa_client_from_signal(
@@ -73,6 +76,9 @@ priv fn wa_client_from_signal(
         keepalive_due_ms: 0,
         keepalive_outstanding_since_ms: Option.None,
         keepalive_failures: 0,
+        queues_restored: false,
+        queues_snapshot: [],
+        post_auth: post_auth_driver_new(),
     }
 }
 
@@ -109,6 +115,11 @@ pub fn wa_client_close(move client: WaClient) {
 pub fn wa_client_set_sqlite(
     mut client: WaClient, sqlite: SqliteConfig) {
     client.config.sqlite = sqlite.clone()
+    // The new store owns its own queue records; the
+    // next pump restores from it when the owner queues
+    // are empty, or persists the owner queues over it.
+    client.queues_restored = false
+    client.queues_snapshot = []
 }
 
 // New connection generation: latches and any
@@ -125,6 +136,7 @@ pub fn wa_client_begin_connection(
     client.keepalive_generation = Option.None
     client.keepalive_outstanding_since_ms = Option.None
     client.keepalive_failures = 0
+    client.post_auth = post_auth_driver_new()
     client.generation
 }
 
@@ -163,6 +175,16 @@ pub fn WaClient.retry_pending(client: WaClient) -> u64 {
 
 pub fn WaClient.pdo_pending(client: WaClient) -> u64 {
     pdo_pending_count(client.pdo.clone())
+}
+
+pub fn WaClient.post_auth_parked(
+    client: WaClient) -> str {
+    client.post_auth.parked_on.clone()
+}
+
+pub fn WaClient.offline_completed(
+    client: WaClient) -> bool {
+    client.post_auth.offline_completed
 }
 
 pub fn WaClient.dedup_seen(
@@ -231,6 +253,95 @@ priv fn wa_client_store_error(
     error: StoreError) -> WaClientError {
     wa_client_report_snapshot(client, mut report)
     WaClientError.Store(error.clone(), report.clone())
+}
+
+
+// Restore durable queues once per store. An owner
+// that already mutated its queues keeps them and
+// persists over the store; an empty owner adopts the
+// stored queues, which is the restart path. A store
+// that cannot be read records an outcome and stays
+// unrestored, so the device persist error remains
+// the loud failure and a repointed store recovers.
+priv fn wa_client_restore_queues(
+    mut client: WaClient, mut report: WaClientReport)
+    needs { std.sys.Fs } {
+    if client.queues_restored {
+        return
+    }
+    let loaded: Option<Option<(
+        DmRetryQueue, PdoQueue, Vec<str>)>> = try {
+        Option.Some(wa_queue_store_load(
+            client.config.sqlite.clone())?)
+    } catch {
+        error => {
+            report.outcomes.push(
+                "QueueRestoreFailed:${StoreError.code(error)}")
+            Option.None
+        },
+    }
+    let found = match loaded {
+        Option.Some(value) => value,
+        Option.None => return,
+    }
+    client.queues_restored = true
+    match found {
+        Option.Some(stored) => {
+            if client.retry.pending.is_empty()
+                && client.pdo.ops.is_empty() {
+                client.retry = stored.0
+                client.pdo = stored.1
+                client.pdo_sent_keys = stored.2
+                report.outcomes.push(
+                    "QueuesRestored:retry=${client.retry_pending()};pdo=${client.pdo_pending()}")
+            } else {
+                report.outcomes.push(
+                    "QueuesRestoreSkippedOwnerBusy")
+            }
+        },
+        Option.None => {},
+    }
+    client.queues_snapshot =
+        wa_client_queues_snapshot(client)
+}
+
+priv fn wa_client_queues_snapshot(
+    client: WaClient) -> Vec<u8> {
+    let out = wa_retry_queue_encode(
+        client.retry.clone())
+    for byte in wa_pdo_queue_encode(
+        client.pdo.clone(),
+        client.pdo_sent_keys.clone()) {
+        out.push(byte)
+    }
+    out
+}
+
+// Persist queues when they changed since the last
+// snapshot. A store failure fails with the partial
+// report and the owner keeps the mutated queues, so
+// the next pump retries the write.
+priv fn wa_client_persist_queues(
+    mut client: WaClient, mut report: WaClientReport)
+    -> Option<WaClientError> needs { std.sys.Fs } {
+    if !client.queues_restored {
+        return Option.None
+    }
+    let snapshot = wa_client_queues_snapshot(client)
+    if snapshot == client.queues_snapshot {
+        return Option.None
+    }
+    try {
+        wa_queue_store_save(
+            client.config.sqlite.clone(),
+            client.retry.clone(), client.pdo.clone(),
+            client.pdo_sent_keys.clone())?
+        client.queues_snapshot = snapshot
+        Option.None
+    } catch {
+        error => Option.Some(wa_client_store_error(
+            client, mut report, error)),
+    }
 }
 
 // Send one stanza; the caller wraps a failure into
@@ -510,7 +621,14 @@ priv fn wa_client_pump_inner(
     } else {
         wa_client_now_ms() + budget_ms
     }
+    wa_client_restore_queues(mut client, mut report)
     match wa_client_keepalive_entry(
+        mut client, mut session, mut report,
+        deadline_ms, now_ms) {
+        Option.Some(error) => fail error,
+        Option.None => {},
+    }
+    match wa_client_post_auth_deadline(
         mut client, mut session, mut report,
         deadline_ms, now_ms) {
         Option.Some(error) => fail error,
@@ -543,6 +661,20 @@ priv fn wa_client_pump_inner(
                 match wa_client_drain(
                     mut client, mut session,
                     mut report, deadline_ms, now_ms) {
+                    Option.Some(error) => {
+                        match wa_client_persist_queues(
+                            mut client, mut report) {
+                            Option.Some(store_error) =>
+                                report.outcomes.push(
+                                    "QueuePersistFailed:${store_error.code()}"),
+                            Option.None => {},
+                        }
+                        fail error
+                    },
+                    Option.None => {},
+                }
+                match wa_client_persist_queues(
+                    mut client, mut report) {
                     Option.Some(error) => fail error,
                     Option.None => {},
                 }
@@ -582,6 +714,11 @@ priv fn wa_client_pump_inner(
                     Option.Some(error) => fail error,
                     Option.None => {},
                 }
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(error) => fail error,
+                    Option.None => {},
+                }
                 if report.closed {
                     wa_client_report_snapshot(
                         client, mut report)
@@ -599,10 +736,15 @@ priv fn wa_client_pump_inner(
                 wa_client_handle_receipt(
                     mut client, stanza, mut report)
                 Option.None
-            } else if stanza.tag == "iq" {
+            } else if stanza.tag == "iq"
+                || stanza.tag == "list" {
                 wa_client_handle_iq(
                     mut client, mut session, stanza,
-                    mut report, deadline_ms)
+                    mut report, deadline_ms, now_ms)
+            } else if stanza.tag == "ib" {
+                wa_client_handle_ib(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_ms)
             } else if stanza.tag == "success" {
                 wa_client_handle_success(
                     mut client, mut session, stanza,
@@ -617,12 +759,35 @@ priv fn wa_client_pump_inner(
                 Option.None
             }
         match outcome {
-            Option.Some(error) => fail error,
+            Option.Some(error) => {
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(store_error) =>
+                        report.outcomes.push(
+                            "QueuePersistFailed:${store_error.code()}"),
+                    Option.None => {},
+                }
+                fail error
+            },
             Option.None => {},
         }
         match wa_client_drain(
             mut client, mut session, mut report,
             deadline_ms, now_ms) {
+            Option.Some(error) => {
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(store_error) =>
+                        report.outcomes.push(
+                            "QueuePersistFailed:${store_error.code()}"),
+                    Option.None => {},
+                }
+                fail error
+            },
+            Option.None => {},
+        }
+        match wa_client_persist_queues(
+            mut client, mut report) {
             Option.Some(error) => fail error,
             Option.None => {},
         }

@@ -1,0 +1,548 @@
+namespace parcel10_core
+
+// Post-auth step execution for the WaClient owner
+// (slice 10ao): every plan step runs or records why
+// it did not, in oracle order, parking on the
+// offline-delivery wait and the initial app-state
+// sync until their bulletin or answer lands, or the
+// oracle wait timeout passes on injected time. IQ
+// answers route back to the step or background query
+// that asked, and PDO prekey-fetch answers apply
+// their bundles to the owned queue.
+
+priv fn wa_client_post_auth_outcome(
+    mut report: WaClientReport, step: PostAuthStep,
+    result: str) {
+    report.outcomes.push(
+        "PostAuth:${step.code()}:${result}")
+}
+
+priv fn wa_client_post_auth_send(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, node: StanzaNode,
+    deadline_ms: u64) -> Option<WaClientError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.Fs,
+} {
+    match wa_client_send_node(
+        mut session, node, deadline_ms) {
+        Option.Some(error) => Option.Some(
+            wa_client_transport_error(
+                client, mut report, error)),
+        Option.None => {
+            report.sent += 1
+            Option.None
+        },
+    }
+}
+
+priv fn wa_client_post_auth_park(
+    mut client: WaClient, mut report: WaClientReport,
+    step: PostAuthStep, now_ms: i64) {
+    client.post_auth.parked_on = step.code()
+    client.post_auth.parked_since_ms = now_ms
+    wa_client_post_auth_outcome(
+        mut report, step, "Parked")
+}
+
+// Execute remaining plan steps until they finish or
+// park. The match is exhaustive: a new step cannot
+// land without an execution arm and an outcome.
+priv fn wa_client_post_auth_run_steps(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64) -> Option<WaClientError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.Fs,
+} {
+    while !client.post_auth.remaining.is_empty() {
+        let step = client.post_auth.remaining[0]
+        let rest: Vec<PostAuthStep> = []
+        for index in 1..client.post_auth.remaining.len() {
+            rest.push(client.post_auth.remaining[index])
+        }
+        client.post_auth.remaining = rest
+        let driver = client.config.post_auth_driver
+        match step {
+            PostAuthStep.PersistLid =>
+                wa_client_post_auth_outcome(
+                    mut report, step,
+                    if client.device.lid.is_some() {
+                        "Done"
+                    } else {
+                        "NoLid"
+                    }),
+            PostAuthStep.IncrementLoginCounter =>
+                wa_client_post_auth_outcome(
+                    mut report, step, "Done"),
+            PostAuthStep.SendUnifiedSession => {
+                let offset =
+                    client.post_auth.server_offset_ms
+                match wa_client_post_auth_send(
+                    mut client, mut session,
+                    mut report,
+                    post_auth_unified_session_node(
+                        offset, now_ms),
+                    deadline_ms) {
+                    Option.Some(error) =>
+                        return Option.Some(error),
+                    Option.None =>
+                        wa_client_post_auth_outcome(
+                            mut report, step, "Sent"),
+                }
+            },
+            PostAuthStep.UploadPreKeys => {
+                if !driver {
+                    wa_client_post_auth_outcome(
+                        mut report, step, "Deferred")
+                } else {
+                    match client.config
+                        .upload_prekeys.clone() {
+                        Option.Some(request) => {
+                            let request_id =
+                                "${client.config.reply_id_prefix}upload-prekeys"
+                            match wa_client_post_auth_send(
+                                mut client,
+                                mut session,
+                                mut report,
+                                upload_prekeys_node(
+                                    request_id.clone(),
+                                    request),
+                                deadline_ms) {
+                                Option.Some(error) =>
+                                    return Option.Some(
+                                        error),
+                                Option.None => {
+                                    client.post_auth
+                                        .pending_iq.push((
+                                            request_id,
+                                            "upload_prekeys"))
+                                    wa_client_post_auth_outcome(
+                                        mut report,
+                                        step, "Sent")
+                                },
+                            }
+                        },
+                        Option.None =>
+                            wa_client_post_auth_outcome(
+                                mut report, step,
+                                "NoContract"),
+                    }
+                }
+            },
+            PostAuthStep.SendActiveIq => {
+                match wa_client_post_auth_send(
+                    mut client, mut session,
+                    mut report,
+                    post_auth_passive_iq(false,
+                        "${client.config.reply_id_prefix}-active"),
+                    deadline_ms) {
+                    Option.Some(error) =>
+                        return Option.Some(error),
+                    Option.None =>
+                        wa_client_post_auth_outcome(
+                            mut report, step, "Sent"),
+                }
+            },
+            PostAuthStep.WaitOfflineDelivery => {
+                if !driver {
+                    wa_client_post_auth_outcome(
+                        mut report, step, "Deferred")
+                } else if client.post_auth
+                    .offline_completed {
+                    wa_client_post_auth_outcome(
+                        mut report, step,
+                        "Done:${client.post_auth.offline_count}")
+                } else {
+                    wa_client_post_auth_park(
+                        mut client, mut report, step,
+                        now_ms)
+                    return Option.None
+                }
+            },
+            PostAuthStep.BackgroundQueries => {
+                if !driver {
+                    wa_client_post_auth_outcome(
+                        mut report, step, "Deferred")
+                } else {
+                    for kind in
+                        post_auth_background_queries() {
+                        if kind == "tc_token_prune" {
+                            report.outcomes.push(
+                                "PostAuth:BackgroundQueries:tc_token_prune:DeferredLocalStore")
+                            continue
+                        }
+                        let request_id =
+                            "${client.config.reply_id_prefix}bg-${kind}"
+                        let node =
+                            post_auth_background_node(
+                                kind.clone(),
+                                request_id.clone(),
+                                client.device.pn.clone(),
+                                client.device.lid.clone(),
+                                client.device
+                                    .props_hash.clone())
+                        match node {
+                            Option.Some(found) => {
+                                match wa_client_post_auth_send(
+                                    mut client,
+                                    mut session,
+                                    mut report,
+                                    found,
+                                    deadline_ms) {
+                                    Option.Some(error) =>
+                                        return Option.Some(
+                                            error),
+                                    Option.None => {
+                                        client.post_auth
+                                            .pending_iq
+                                            .push((
+                                                request_id,
+                                                "background:${kind}"))
+                                        report.outcomes
+                                            .push(
+                                                "PostAuth:BackgroundQueries:${kind}:Sent")
+                                    },
+                                }
+                            },
+                            Option.None =>
+                                report.outcomes.push(
+                                    "PostAuth:BackgroundQueries:${kind}:DeferredNoOwnJid"),
+                        }
+                    }
+                }
+            },
+            PostAuthStep.InitialAppStateSync => {
+                if !driver {
+                    wa_client_post_auth_outcome(
+                        mut report, step, "Deferred")
+                    // The fresh-pairing plan ends at
+                    // the sync; presence and Connected
+                    // still owe the host an outcome.
+                    let presence_step = PostAuthStep.SendPresenceAvailable
+                    let connected_step = PostAuthStep.DispatchConnected
+                    client.post_auth.remaining.push(presence_step)
+                    client.post_auth.remaining.push(connected_step)
+                } else {
+                    let request_id =
+                        "${client.config.reply_id_prefix}initial-sync"
+                    match wa_client_post_auth_send(
+                        mut client, mut session,
+                        mut report,
+                        post_auth_initial_sync_node(
+                            request_id.clone(),
+                            post_auth_critical_collections()),
+                        deadline_ms) {
+                        Option.Some(error) =>
+                            return Option.Some(error),
+                        Option.None => {
+                            client.post_auth.pending_iq
+                                .push((request_id,
+                                    "initial_app_state_sync"))
+                            let presence_step = PostAuthStep.SendPresenceAvailable
+                            let connected_step = PostAuthStep.DispatchConnected
+                            client.post_auth.remaining.push(presence_step)
+                            client.post_auth.remaining.push(connected_step)
+                            wa_client_post_auth_park(
+                                mut client, mut report,
+                                step, now_ms)
+                            return Option.None
+                        },
+                    }
+                }
+            },
+            PostAuthStep.SendPresenceAvailable => {
+                match post_auth_presence_node(
+                    true,
+                    client.device.push_name.clone()) {
+                    Option.Some(node) => {
+                        match wa_client_post_auth_send(
+                            mut client, mut session,
+                            mut report, node,
+                            deadline_ms) {
+                            Option.Some(error) =>
+                                return Option.Some(
+                                    error),
+                            Option.None =>
+                                wa_client_post_auth_outcome(
+                                    mut report, step,
+                                    "Sent"),
+                        }
+                    },
+                    Option.None =>
+                        wa_client_post_auth_outcome(
+                            mut report, step,
+                            "SkippedEmptyPushName"),
+                }
+            },
+            PostAuthStep.DispatchConnected => {
+                client.connected = true
+                wa_client_post_auth_outcome(
+                    mut report, step, "Done")
+            },
+        }
+    }
+    Option.None
+}
+
+// Deadline advance at pump entry: an offline wait or
+// initial sync that outlives its oracle timeout
+// records the timeout and the remaining steps run,
+// so Connected is never parked forever.
+priv fn wa_client_post_auth_deadline(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64) -> Option<WaClientError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.Fs,
+} {
+    if !client.post_auth.parked() {
+        // A send failure mid-plan leaves the rest of
+        // the steps owed; the next pump resumes them
+        // instead of dropping post-auth on the floor.
+        if client.authenticated
+            && !client.post_auth.remaining.is_empty() {
+            report.outcomes.push("PostAuth:Resume")
+            return wa_client_post_auth_run_steps(
+                mut client, mut session, mut report,
+                deadline_ms, now_ms)
+        }
+        return Option.None
+    }
+    if !client.config.post_auth_driver {
+        return Option.None
+    }
+    let waited = now_ms
+        - client.post_auth.parked_since_ms
+    let limit = if client.post_auth.parked_on
+        == "WaitOfflineDelivery" {
+        client.config.offline_wait_timeout_ms.to_i64()
+    } else {
+        client.config.initial_sync_timeout_ms.to_i64()
+    }
+    if waited < limit {
+        return Option.None
+    }
+    report.outcomes.push(
+        "PostAuth:${client.post_auth.parked_on}:Timeout")
+    client.post_auth.parked_on = ""
+    wa_client_post_auth_run_steps(
+        mut client, mut session, mut report,
+        deadline_ms, now_ms)
+}
+
+// ib bulletins: offline completes the delivery wait
+// and advances the driver; offline_preview records
+// the backlog shape; anything else records its tag.
+priv fn wa_client_handle_ib(
+    mut client: WaClient, mut session: WaSession,
+    stanza: StanzaNode, mut report: WaClientReport,
+    deadline_ms: u64, now_ms: i64)
+    -> Option<WaClientError> needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.Fs,
+    } {
+    for child in stanza_children(stanza) {
+        if child.tag == "offline" {
+            let count_text =
+                stanza_attr(child.clone(), "count")
+                    ?? "0"
+            let count = wa_client_parse_count(count_text)
+            client.post_auth.offline_completed = true
+            client.post_auth.offline_count = count
+            report.outcomes.push(
+                "OfflineDelivered:${count}")
+            if client.post_auth.parked_on
+                == "WaitOfflineDelivery" {
+                client.post_auth.parked_on = ""
+                match wa_client_post_auth_run_steps(
+                    mut client, mut session,
+                    mut report, deadline_ms, now_ms) {
+                    Option.Some(error) =>
+                        return Option.Some(error),
+                    Option.None => {},
+                }
+            }
+        } else if child.tag == "offline_preview" {
+            let count_text =
+                stanza_attr(child.clone(), "count")
+                    ?? "0"
+            report.outcomes.push(
+                "OfflinePreview:${wa_client_parse_count(count_text)}")
+        } else {
+            report.outcomes.push("Ib:${child.tag}")
+        }
+    }
+    Option.None
+}
+
+priv fn wa_client_parse_count(text: str) -> u64 {
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < 48 || byte > 57 {
+            return value
+        }
+        value = value * 10 + (byte - 48).to_u64()
+    }
+    value
+}
+
+// IQ answers for driver requests and PDO fetches.
+// Returns true when the stanza was consumed here.
+priv fn wa_client_handle_iq_response(
+    mut client: WaClient, mut session: WaSession,
+    stanza: StanzaNode, mut report: WaClientReport,
+    deadline_ms: u64, now_ms: i64)
+    -> (bool, Option<WaClientError>) needs {
+        SignalCipher, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
+    } {
+    let request_id =
+        stanza_attr(stanza.clone(), "id") ?? ""
+    let kind: Option<str> = Option.None
+    let kept: Vec<(str, str)> = []
+    for pending in client.post_auth.pending_iq {
+        if pending.0 == request_id
+            && kind.is_none() {
+            kind = Option.Some(pending.1.clone())
+        } else {
+            kept.push(pending.clone())
+        }
+    }
+    match kind {
+        Option.Some(found) => {
+            client.post_auth.pending_iq = kept
+            let stanza_type =
+                stanza_attr(stanza.clone(), "type")
+                    ?? ""
+            if stanza_type == "error" {
+                let code = wa_client_iq_error_code(
+                    stanza.clone())
+                report.outcomes.push(
+                    "PostAuthQueryFailed:${found}:${code}")
+            } else {
+                report.outcomes.push(
+                    "PostAuthQueryDone:${found}")
+            }
+            if found == "initial_app_state_sync"
+                && client.post_auth.parked_on
+                    == "InitialAppStateSync" {
+                client.post_auth.parked_on = ""
+                let outcome =
+                    wa_client_post_auth_run_steps(
+                        mut client, mut session,
+                        mut report, deadline_ms,
+                        now_ms)
+                return (true, outcome)
+            }
+            return (true, Option.None)
+        },
+        Option.None => {},
+    }
+    if wa_client_is_pdo_response(stanza.clone()) {
+        wa_client_handle_pdo_response(
+            mut client, stanza, mut report)
+        return (true, Option.None)
+    }
+    (false, Option.None)
+}
+
+priv fn wa_client_iq_error_code(
+    stanza: StanzaNode) -> str {
+    for child in stanza_children(stanza) {
+        if child.tag == "error" {
+            return stanza_attr(child, "code")
+                ?? "unknown"
+        }
+    }
+    "unknown"
+}
+
+priv fn wa_client_is_pdo_response(
+    stanza: StanzaNode) -> bool {
+    let lists: Vec<StanzaNode> = []
+    if stanza.tag == "list" {
+        lists.push(stanza.clone())
+    }
+    for child in stanza_children(stanza) {
+        if child.tag == "list" {
+            lists.push(child.clone())
+        }
+    }
+    for list in lists {
+        for user in stanza_children(list) {
+            if user.tag == "user" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Apply fetched bundles: the pending fetch clears,
+// its sent mark clears, and the device joins the
+// applied-bundle set so fanout strips it later. A
+// refused or rejected bundle records its outcome and
+// the fetch stays pending for the next drain.
+priv fn wa_client_handle_pdo_response(
+    mut client: WaClient, stanza: StanzaNode,
+    mut report: WaClientReport)
+    needs { SignalCipher } {
+    let response = if stanza.tag == "list" {
+        stanza_node("iq", [], [stanza.clone()])
+    } else {
+        stanza.clone()
+    }
+    let parsed: Option<BundleFetchOutcome> = try {
+        Option.Some(parse_prekeys_response(
+            response,
+            prekey_fetch_inputs_empty())?)
+    } catch {
+        error => {
+            report.outcomes.push(
+                "PdoResponseInvalid:${PreKeyFetchError.code(error)}")
+            Option.None
+        },
+    }
+    let outcome = match parsed {
+        Option.Some(found) => found,
+        Option.None => return,
+    }
+    for bundle in outcome.bundles {
+        let (next_pdo, applied) = pdo_apply_bundle(
+            client.pdo.clone(), bundle.0.clone(),
+            bundle.1.clone())
+        client.pdo = next_pdo
+        if applied {
+            let kept_keys: Vec<str> = []
+            for key in client.pdo_sent_keys {
+                if !key.contains(bundle.0.render()) {
+                    kept_keys.push(key.clone())
+                }
+            }
+            client.pdo_sent_keys = kept_keys
+            if !client.bundle_applied.contains(
+                bundle.0.render()) {
+                client.bundle_applied.push(
+                    bundle.0.render())
+            }
+            report.outcomes.push(
+                "PdoBundleApplied:${bundle.0.render()}")
+        } else {
+            report.outcomes.push(
+                "PdoBundleRefused:${bundle.0.render()}")
+        }
+    }
+    for rejected in outcome.rejected {
+        let kept_keys: Vec<str> = []
+        for key in client.pdo_sent_keys {
+            if !key.contains(rejected.jid.render()) {
+                kept_keys.push(key.clone())
+            }
+        }
+        client.pdo_sent_keys = kept_keys
+        report.outcomes.push(
+            "PdoBundleRejected:${rejected.jid.render()}:${rejected.code}")
+    }
+}
