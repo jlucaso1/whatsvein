@@ -5542,7 +5542,7 @@ opt-in (`post_auth_driver`, on in the pairing
 example with an upload contract built from the
 device row) until the sealed 10an harness reseals
 onto it; with it off, unexecuted steps record
-`PostAuthDeferred` outcomes and the wire shape is
+`PostAuth:<step>:Deferred` outcomes and the wire shape is
 unchanged. Declared out: app-state patch application
 beyond the critical sync request and answer, props
 and privacy response application, digest validation
