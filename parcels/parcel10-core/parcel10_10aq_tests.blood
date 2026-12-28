@@ -1,0 +1,379 @@
+namespace parcel10_core
+
+// Slice 10aq prekey host, durable Signal state and
+// retry receipts: upload decisions, codec and store
+// restart without graceful close, consumed one-time
+// prekeys leaving only with a durable session, and
+// the retry/PDO gates. Live fake-peer coverage is in
+// parcel10_10aq_live_tests.blood. These checks fail
+// on the pre-10aq tree, where Signal state dies with
+// the owner and prekey ids regenerate per run.
+
+priv fn aq_has(report: WaClientReport, text: str)
+    -> bool {
+    for outcome in report.outcomes {
+        if outcome.contains(text) {
+            return true
+        }
+    }
+    false
+}
+
+test "prekey batch clamp and upload actions" {
+    assert prekey_batch_size(0) == 1
+    assert prekey_batch_size(20) == 20
+    assert prekey_batch_size(812) == 812
+    assert prekey_batch_size(5000) == 812
+    assert prekey_upload_action(
+        false, Option.None).code() == "Confirmed"
+    assert prekey_upload_action(
+        false, Option.Some("500")).code() == "Abandon"
+    assert prekey_upload_action(
+        true, Option.Some("406")).code()
+        == "RotationRefused"
+    assert prekey_upload_action(
+        true, Option.Some("409")).code()
+        == "RotationRefused"
+    assert prekey_upload_action(
+        true, Option.Some("503")).code()
+        == "RotationDeferred"
+    assert encrypt_count_forces_upload(0)
+    assert encrypt_count_forces_upload(811)
+    assert !encrypt_count_forces_upload(812)
+}
+
+test "signed rotation due and retention prune" {
+    let device = an_device(true)?
+    device.server_has_prekeys = true
+    device.last_signed_pre_key_rotation_ms = 1000
+    assert !signed_rotation_due(
+        device.clone(),
+        1000 + SIGNED_PREKEY_ROTATION_MS - 1)
+    assert signed_rotation_due(
+        device.clone(),
+        1000 + SIGNED_PREKEY_ROTATION_MS)
+    device.last_signed_pre_key_rotation_ms = 0
+    assert signed_rotation_due(device.clone(), 5000)
+    device.server_has_prekeys = false
+    assert !signed_rotation_due(device.clone(), 5000)
+    let retained: Vec<(u64, CurveKeyPair)> = []
+    for id in 1..6 {
+        retained.push((id, wa_test_kp(id.to_u8())))
+    }
+    let pruned = signed_retention_prune(retained)
+    assert pruned.0.len() == 3
+    assert pruned.0[0].0 == 1
+    assert pruned.1 == [4, 5]
+}
+
+test "encrypt notification and digest parsing" {
+    let note = stanza_node("notification", [
+        ak_attr("type", "encrypt"),
+        ak_attr("id", "n1"),
+    ], [stanza_bytes_node(
+        "count", [], bytes_of_str("7"))])
+    assert encrypt_notification_count(note)
+        == Option.Some(7)
+    let other = stanza_node("notification", [
+        ak_attr("type", "devices"),
+    ], [])
+    assert encrypt_notification_count(other).is_none()
+    let digest = stanza_node("iq", [
+        ak_attr("type", "result"),
+    ], [stanza_bytes_node(
+        "digest", [], [1, 2, 3, 4])])
+    assert digest_answer_hash_len(digest)
+        == Option.Some(4)
+}
+
+test "signal codec roundtrip and corruption" {
+    provide { std.sys.Host } {
+        let alice = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move alice)
+        let bob = am_party(17, 1111, 102, 119)
+        defer std.sync.Shared.release_mutex(move bob)
+        let bundle = al_bundle(bob.share(), 2)?
+        let _change = al_process_bundle(
+            alice.share(), AL_PEER, bundle)?
+        let sealed = al_encrypt(
+            alice.share(), AL_PEER, "ping")?
+        assert sealed.bytes.len() > 0
+        let record = alice.with_mutex { mut state =>
+            state.sessions[0].1.clone()
+        }
+        let decoded = wa_signal_session_decode(
+            wa_signal_session_encode(record.clone()))?
+        assert decoded == record
+        let corrupt = try {
+            let _bad = wa_signal_session_decode(
+                [1, 9, 9])?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert corrupt == "store-error"
+        let signed = WaSignedPreKeyRecord {
+            id: 9,
+            pair: wa_test_kp(77),
+            signature: al_fill64(3).to_vec(),
+            created_ms: 1234,
+            state: 1,
+        }
+        let signed_decoded = wa_signal_signed_decode(
+            wa_signal_signed_encode(signed.clone()))?
+        assert signed_decoded.id == 9
+        assert signed_decoded.state == 1
+        assert signed_decoded.pair.public
+            == signed.pair.public
+        let pair = wa_signal_prekey_decode(
+            wa_signal_prekey_encode(
+                wa_test_kp(78)))?
+        assert pair.public == wa_test_kp(78).public
+    }
+}
+
+test "signal store restart resumes ratchet sender keys" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10aq-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        let alice = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move alice)
+        let bob = am_party(17, 1111, 102, 119)
+        defer std.sync.Shared.release_mutex(move bob)
+        let bundle = al_bundle(bob.share(), 2)?
+        let _change = al_process_bundle(
+            alice.share(), AL_PEER, bundle)?
+        let first = al_encrypt(
+            alice.share(), AL_PEER, "one")?
+        assert al_text(al_decrypt(
+            bob.share(), AL_OWN, first)?)
+            == "one"
+        let distribution = provide {
+            SignalCipher.Real(alice.share())
+        } {
+            signal_cipher_create_distribution(
+                "group-1")?
+        }
+        let _processed = provide {
+            SignalCipher.Real(bob.share())
+        } {
+            signal_cipher_process_distribution(
+                "group-1", distribution.clone())?
+        }
+        wa_signal_flush(
+            config.clone(), alice.share(),
+            al_fill64(4).to_vec(), AN_MS)?
+        // Restart without graceful close: a fresh cell
+        // with the same identity restores everything.
+        let alice2 = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move alice2)
+        let restored = wa_signal_restore(
+            config.clone(), alice2.share())?
+        assert restored.0.is_some()
+        assert signal_real_has_session(
+            alice2.share(), AL_PEER)
+        let second = al_encrypt(
+            alice2.share(), AL_PEER, "two")?
+        assert al_text(al_decrypt(
+            bob.share(), AL_OWN, second)?)
+            == "two"
+        let group = provide {
+            SignalCipher.Real(alice2.share())
+        } {
+            signal_cipher_group_encrypt(
+                "group-1", am_padded("group-ping"))?
+        }
+        let opened = provide {
+            SignalCipher.Real(bob.share())
+        } {
+            signal_cipher_group_decrypt(
+                "group-1", group.bytes.clone())?
+        }
+        assert opened == am_padded("group-ping")
+        // Identity pin survives: a different identity
+        // for the same address is refused.
+        let mallory = am_party(99, 1111, 102, 119)
+        defer std.sync.Shared.release_mutex(
+            move mallory)
+        let bad_bundle = al_bundle(mallory.share(), 2)?
+        let refused = try {
+            let _change2 = al_process_bundle(
+                alice2.share(), AL_PEER,
+                bad_bundle)?
+            "ok"
+        } catch {
+            _ => "refused"
+        }
+        assert refused == "refused"
+    }
+}
+
+test "consumed one time prekey leaves with session" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10aq-consumed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        let bot = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move bot)
+        let peer = am_party(17, 1111, 102, 119)
+        defer std.sync.Shared.release_mutex(move peer)
+        wa_signal_flush(
+            config.clone(), bot.share(),
+            al_fill64(4).to_vec(), AN_MS)?
+        assert sqlite_load_all_prekeys(config.clone())?
+            .len() == 1
+        let bundle = al_bundle(bot.share(), 4)?
+        let _change = al_process_bundle(
+            peer.share(), AL_OWN, bundle)?
+        let sealed = al_encrypt(
+            peer.share(), AL_OWN, "ping")?
+        let opened = al_decrypt(
+            bot.share(), AL_PEER, sealed)?
+        assert al_text(opened) == "ping"
+        assert opened.consumed_prekey_id
+            == Option.Some(9)
+        assert signal_real_one_time_count(bot.share())
+            == 0
+        // A failed flush leaves the stored prekey and
+        // no session: the message can be redelivered.
+        let bad = sqlite_config_default(
+            "${dir.path()}/store.db/missing.db")
+        let failed = try {
+            wa_signal_flush(
+                bad, bot.share(),
+                al_fill64(4).to_vec(), AN_MS)?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert failed == "store-error"
+        assert sqlite_load_all_prekeys(config.clone())?
+            .len() == 1
+        assert sqlite_list_batch(
+            config.clone(), "sessions")?.is_empty()
+        // The good flush removes the prekey only with
+        // the session durable in the same store.
+        wa_signal_flush(
+            config.clone(), bot.share(),
+            al_fill64(4).to_vec(), AN_MS)?
+        assert sqlite_load_all_prekeys(config.clone())?
+            .is_empty()
+        assert sqlite_list_batch(
+            config.clone(), "sessions")?.len() == 1
+        let bot2 = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move bot2)
+        let _restored = wa_signal_restore(
+            config.clone(), bot2.share())?
+        assert signal_real_one_time_count(bot2.share())
+            == 0
+        assert signal_real_has_session(
+            bot2.share(), AL_PEER)
+    }
+}
+
+test "signal store migration from device only db" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10aq-migrate")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        let device = an_device(true)?
+        sqlite_save_device(
+            config.clone(), device.clone())?
+        wa_signal_store_migrate(config.clone())?
+        let loaded = wa_signal_store_load(
+            config.clone(),
+            device.identity_key.public_key,
+            device.registration_id.to_u64())?
+        assert loaded.is_none()
+        let bot = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move bot)
+        wa_signal_flush(
+            config.clone(), bot.share(),
+            al_fill64(4).to_vec(), AN_MS)?
+        let reloaded = wa_signal_store_load(
+            config.clone(),
+            curve_key_pair_from_secret(al_fill32(51)).public, 2222)?
+        assert reloaded.is_some()
+        // Another identity reads nothing.
+        let foreign = wa_signal_store_load(
+            config.clone(), curve_key_pair_from_secret(al_fill32(52)).public,
+            2222)?
+        assert foreign.is_none()
+    }
+}
+
+test "retry receipt parse sent store and pdo gate" {
+    let store = wa_sent_store_new()
+    wa_sent_store_put(mut store, WaSentRecord {
+        chat: am_jid(AM_CHAT),
+        id: "WV-1",
+        padded: [1, 2],
+        sent_ms: 1000,
+    }, 1000)
+    assert wa_sent_store_get(
+        mut store, am_jid(AM_CHAT), "WV-1",
+        1000 + SENT_STORE_TTL_MS).is_some()
+    assert wa_sent_store_get(
+        mut store, am_jid(AM_CHAT), "WV-1",
+        1001 + SENT_STORE_TTL_MS).is_none()
+    for pair in [("1", true), ("4", true),
+        ("5", false), ("x", false)] {
+        let node = stanza_node("receipt", [
+            ak_attr("from", AL_PEER),
+            ak_attr("id", "WV-1"),
+            ak_attr("type", "retry"),
+        ], [stanza_node("retry", [
+            ak_attr("count", pair.0.clone()),
+            ak_attr("id", "WV-1"),
+        ], [])])
+        let parsed = wa_retry_receipt_parse(node)
+        match parsed {
+            Option.Some(found) =>
+                assert found.admitted == pair.1,
+            Option.None => assert false,
+        }
+    }
+    let device = an_device(true)?
+    let first = stanza_render(wa_retry_receipt_node(
+        device.clone(), am_jid(AM_CHAT), "M1", 1,
+        AN_SECS))
+    assert first.contains("type=\"retry\"")
+    assert !first.contains("<identity>")
+    let second = stanza_render(wa_retry_receipt_node(
+        device.clone(), am_jid(AM_CHAT), "M1", 2,
+        AN_SECS))
+    assert second.contains("<identity>")
+    assert second.contains("<skey>")
+    let counts = wa_retry_counts_new()
+    assert wa_retry_counts_next(
+        mut counts, "chat:M1") == Option.Some(1)
+    assert wa_retry_counts_next(
+        mut counts, "chat:M1") == Option.Some(2)
+    assert wa_retry_counts_next(
+        mut counts, "chat:M1") == Option.Some(3)
+    assert wa_retry_counts_next(
+        mut counts, "chat:M1") == Option.Some(4)
+    assert wa_retry_counts_next(
+        mut counts, "chat:M1").is_none()
+    assert pdo_placeholder_gate(
+        Option.Some(AN_SECS - 14 * 24 * 60 * 60),
+        AN_SECS, false)
+    assert !pdo_placeholder_gate(
+        Option.Some(AN_SECS - 14 * 24 * 60 * 60 - 1),
+        AN_SECS, false)
+    assert pdo_placeholder_gate(
+        Option.Some(AN_SECS - 24 * 60 * 60),
+        AN_SECS, true)
+    assert !pdo_placeholder_gate(
+        Option.Some(AN_SECS - 24 * 60 * 60 - 1),
+        AN_SECS, true)
+    assert pdo_placeholder_gate(
+        Option.None, AN_SECS, true)
+}
