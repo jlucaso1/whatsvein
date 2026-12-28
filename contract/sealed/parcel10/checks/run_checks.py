@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10ao.
+"""Sealed-check runner for parcel 10 slices 10a through 10aq.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -57,6 +57,8 @@ from gen_10al import gen_10al  # noqa: E402
 from gen_10am import gen_10am  # noqa: E402
 from gen_10an import gen_10an  # noqa: E402
 from gen_10ao import gen_10ao  # noqa: E402
+from gen_10ap import gen_10ap  # noqa: E402
+from gen_10aq import gen_10aq  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -3165,6 +3167,9 @@ priv fn fx_an_server_paired(
             mut read_cipher)?
         fx_fx_ak_server_send(conn, mut write_cipher,
             fx_an_bad_node("BAD1"))?
+        let retry_receipt = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
         let fetch = fx_aj_next_node(
             conn, mut buffer, mut decoder,
             mut read_cipher)?
@@ -3186,7 +3191,7 @@ priv fn fx_an_server_paired(
             fx_an_bad_node("BAD1"))?
         let expected = parcel10_core.pdo_placeholder_proto(
             fx_am_jid(FX_AN_CHAT), "BAD1")
-        return "post=${{post}};fetch=${{parcel10_core.stanza_render(fetch)}};placeholder=${{parcel10_core.stanza_render(placeholder)}};proto_ok=${{plain == expected}}"
+        return "post=${{post}};retry=${{parcel10_core.stanza_render(retry_receipt)}};fetch=${{parcel10_core.stanza_render(fetch)}};placeholder=${{parcel10_core.stanza_render(placeholder)}};proto_ok=${{plain == expected}}"
     }}
     // store-success: post-auth nodes after the repeat.
     let post = fx_an_read3(
@@ -3513,8 +3518,9 @@ priv fn fx_an_client(
         let bad = client.pump(
             mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert bad.messages == 1
-        assert bad.outcomes.len() == 1
+        assert bad.outcomes.len() == 2
         assert bad.outcomes[0] == "DecryptFailed"
+        assert bad.outcomes[1] == "RetryReceiptSent:1"
         assert bad.pdo_sent == 2
         assert client.pdo_pending() == 1
         let again = client.pump(
@@ -4293,6 +4299,1020 @@ priv fn fx_ao_run(mode: str) -> (str, str)
 
 
 
+// Slices 10ap/10aq: persistent queues, post-auth
+// driver, prekey host, durable Signal restart and
+// retry receipts on the single-owner WaClient.
+// Checks fail on the pre-10ap tree.
+priv fn fx_ap_has(report: parcel10_core.WaClientReport, text: str)
+    -> bool {{
+    for outcome in report.outcomes {{
+        if outcome.contains(text) {{
+            return true
+        }}
+    }}
+    false
+}}
+
+priv fn fx_ap_upload_request() -> parcel10_core.UploadPreKeysRequest {{
+    parcel10_core.UploadPreKeysRequest {{
+        registration_id: 2222,
+        identity_key: fx_fill32(51).to_vec(),
+        signed_pre_key_id: 7,
+        signed_pre_key_public: fx_fill32(68).to_vec(),
+        signed_pre_key_signature: fx_al_fill64(0xA1)
+            .to_vec(),
+        pre_keys: [(9, fx_fill32(85).to_vec())],
+    }}
+}}
+
+priv fn fx_ap_config(
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    mode: str) -> parcel10_core.WaClientConfig
+    fails {{ parcel10_core.JidError, parcel10_core.WaBinaryError }} {{
+    let config = fx_an_config(
+        db_path, db_path, peer3_bundle.clone(), "ao")?
+    if mode == "post-auth" || mode == "initial-sync"
+        || mode == "offline-timeout" {{
+        config.post_auth_driver = true
+    }}
+    if mode == "post-auth" {{
+        config.upload_prekeys =
+            Option.Some(fx_ap_upload_request())
+    }}
+    if mode == "pdo-response" {{
+        config.pdo_bundle_inputs = parcel10_core.PreKeyFetchInputs {{
+            account_identities: [],
+            verified_primaries: [],
+            adv_outcomes: [(
+                fx_am_jid(FX_AN_PEER3),
+                parcel10_core.AdvValidation.Valid)],
+            adv_account_keys: [(
+                fx_am_jid(FX_AN_PEER3),
+                peer3_bundle.identity_key.clone())],
+        }}
+    }}
+    config
+}}
+
+priv fn fx_ap_bundle_node(
+    jid_text: str, bundle: parcel10_core.PreKeyBundleRecord)
+    -> parcel10_core.StanzaNode {{
+    let registration = bundle.registration_id
+    parcel10_core.stanza_node("user", [
+        fx_aj_attr("jid", jid_text.clone()),
+    ], [
+        parcel10_core.stanza_bytes_node("registration", [], [
+            ((registration >> 24) & 255).to_u8(),
+            ((registration >> 16) & 255).to_u8(),
+            ((registration >> 8) & 255).to_u8(),
+            (registration & 255).to_u8(),
+        ]),
+        parcel10_core.stanza_bytes_node("type", [], [5]),
+        parcel10_core.stanza_bytes_node("identity", [],
+            bundle.identity_key.clone()),
+        parcel10_core.stanza_node("key", [], [
+            parcel10_core.stanza_bytes_node("id", [],
+                parcel10_core.prekey_id_to_3bytes(
+                    bundle.pre_key_id ?? 9)),
+            parcel10_core.stanza_bytes_node("value", [],
+                bundle.pre_key_public.clone()
+                    ?? fx_fill32(85).to_vec()),
+        ]),
+        parcel10_core.stanza_node("skey", [], [
+            parcel10_core.stanza_bytes_node("id", [],
+                parcel10_core.prekey_id_to_3bytes(
+                    bundle.signed_pre_key_id)),
+            parcel10_core.stanza_bytes_node("value", [],
+                bundle.signed_pre_key_public.clone()),
+            parcel10_core.stanza_bytes_node("signature", [],
+                bundle.signed_pre_key_signature
+                    .clone()),
+        ]),
+        parcel10_core.stanza_bytes_node("device-identity", [],
+            [1, 2, 3]),
+    ])
+}}
+
+priv fn fx_ap_iq_result(
+    request_id: str, children: Vec<parcel10_core.StanzaNode>)
+    -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("iq", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+        fx_aj_attr("type", "result"),
+        fx_aj_attr("id", request_id.clone()),
+    ], children)
+}}
+
+priv fn fx_ap_ib_offline(count: str) -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("ib", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+    ], [parcel10_core.stanza_node("offline", [
+        fx_aj_attr("count", count.clone()),
+    ], [])])
+}}
+
+priv fn fx_ap_read_nodes(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher, count: u64)
+    -> str needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    let out = ""
+    for _i in 0..count {{
+        let node = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${{out}}|${{parcel10_core.stanza_render(node)}}"
+    }}
+    out
+}}
+
+priv fn fx_ap_client_new(
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    mode: str, push_name: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>)
+    -> parcel10_core.WaClient needs {{ std.sys.Fs }} fails {{
+        parcel10_core.JidError, parcel10_core.WaBinaryError, parcel10_core.StoreError,
+    }} {{
+    try {{
+        let device = fx_an_device(true)?
+        if push_name.is_empty() {{
+            device.push_name = ""
+        }}
+        parcel10_core.sqlite_save_device(
+            parcel10_core.sqlite_config_default(db_path.clone()),
+            device.clone())?
+        let config = fx_ap_config(
+            db_path, peer3_bundle, mode.clone())?
+        if mode == "initial-sync" {{
+            config.pairing_armed_sync = true
+        }}
+        parcel10_core.wa_client_new(config, device, move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }},
+    }}
+}}
+
+priv fn fx_ap_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    peer2_bundle: parcel10_core.PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move bot2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move bot3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move bot2)
+    defer std.sync.Shared.release_mutex(move bot3)
+    let push_name = if mode == "initial-sync" {{
+        ""
+    }} else {{
+        "Biz Name"
+    }}
+    let client = fx_ap_client_new(
+        db_path.clone(), peer3_bundle.clone(), mode,
+        push_name, move bot)?
+    defer parcel10_core.wa_client_close(move client)
+    assert parcel10_core.wa_client_begin_connection(mut client) == 1
+    let session = fx_an_connect(
+        channel, client.device())?
+    defer parcel10_core.wa_session_close(move session)
+    if mode == "restart" || mode == "pdo-response" {{
+        let success = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert success.connected
+        let ping = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert ping.outcomes[0] == "Replied"
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        if mode == "pdo-response" {{
+            let applied = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert fx_ap_has(applied, "PdoBundleApplied")
+            assert client.pdo_pending() == 1
+            let rejected = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert fx_ap_has(
+                rejected, "PdoBundleRejected")
+            assert fx_ap_has(rejected, ":404")
+            assert client.pdo_pending() == 1
+            // The rejected fetch lost its sent mark,
+            // so the drain after that frame resends it.
+            assert rejected.pdo_sent == 1
+            let closed = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert closed.closed
+            return "applied=${{applied.outcomes}};rejected=${{rejected.outcomes}};pdo=${{client.pdo_pending()}}"
+        }}
+        // Restart: a fresh owner on the same store
+        // restores both queues before it answers.
+        let _change2 = fx_al_process_bundle(
+            bot2.share(), fx_am_addr(FX_AN_PEER),
+            peer2_bundle.clone())?
+        let _change3 = fx_al_process_bundle(
+            bot2.share(), fx_am_addr(FX_AN_PEER3),
+            peer3_bundle.clone())?
+        let client2 = fx_ap_client_new(
+            db_path.clone(), peer3_bundle.clone(),
+            mode, "Biz Name", bot2.share())?
+        defer parcel10_core.wa_client_close(move client2)
+        assert client2.retry_pending() == 0
+        assert parcel10_core.wa_client_begin_connection(
+            mut client2) == 1
+        let session2 = fx_an_connect(
+            channel, client2.device())?
+        defer parcel10_core.wa_session_close(move session2)
+        let success2 = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_ap_has(success2, "QueuesRestored")
+        assert client2.retry_pending() == 1
+        assert client2.pdo_pending() == 2
+        let drain = client2.pump(
+            mut session2, 1, 300, FX_AN_SECS,
+            FX_AN_MS + 2000)?
+        assert drain.timed_out
+        assert drain.retry_sent == 1
+        assert drain.pdo_sent == 0
+        let receipt = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS,
+            FX_AN_MS + 2000)?
+        assert fx_ap_has(receipt, "ReceiptCleared")
+        assert client2.retry_pending() == 0
+        // Second restart: the cleared reply stays
+        // cleared and the PDO fetches stay pending.
+        let client3 = fx_ap_client_new(
+            db_path.clone(), peer3_bundle.clone(),
+            mode, "Biz Name", bot3.share())?
+        defer parcel10_core.wa_client_close(move client3)
+        assert parcel10_core.wa_client_begin_connection(
+            mut client3) == 1
+        let session3 = fx_an_connect(
+            channel, client3.device())?
+        defer parcel10_core.wa_session_close(move session3)
+        let success3 = client3.pump(
+            mut session3, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_ap_has(success3, "QueuesRestored")
+        assert client3.retry_pending() == 0
+        assert client3.pdo_pending() == 2
+        let closed3 = client3.pump(
+            mut session3, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed3.closed
+        return "restored=${{success2.outcomes}};retry=${{client3.retry_pending()}};pdo=${{client3.pdo_pending()}}"
+    }}
+    // Post-auth driver modes.
+    let success = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert !success.connected
+    assert client.post_auth_parked()
+        == "WaitOfflineDelivery"
+    assert fx_ap_has(success, "WaitOfflineDelivery:Parked")
+    if mode == "post-auth" {{
+        assert fx_ap_has(success, "UploadPreKeys:Sent")
+        assert success.sent == 3
+    }}
+    if mode == "initial-sync"
+        || mode == "offline-timeout" {{
+        assert fx_ap_has(success, "UploadPreKeys:NoContract")
+        assert success.sent == 2
+    }}
+    if mode == "offline-timeout" {{
+        let advanced = client.pump(
+            mut session, 1, 300, FX_AN_SECS,
+            FX_AN_MS + 61000)?
+        assert advanced.timed_out || advanced.closed
+        assert fx_ap_has(advanced, "WaitOfflineDelivery:Timeout")
+        assert fx_ap_has(
+            advanced, "BackgroundQueries:props:Sent")
+        assert client.connected()
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS,
+            FX_AN_MS + 61000)?
+        assert closed.closed
+        return "advanced=${{advanced.outcomes}};connected=${{client.connected()}}"
+    }}
+    let offline = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_ap_has(offline, "OfflineDelivered:2")
+    assert fx_ap_has(
+        offline, "BackgroundQueries:props:Sent")
+    assert fx_ap_has(
+        offline, "BackgroundQueries:digest:Sent")
+    assert fx_ap_has(
+        offline,
+        "BackgroundQueries:tc_token_prune:Done:0")
+    if mode == "post-auth" {{
+        assert client.connected()
+        for _i in 0..5 {{
+            let answer = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert fx_ap_has(answer, "PostAuthQueryDone")
+        }}
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        return "offline=${{offline.outcomes}};connected=${{client.connected()}}"
+    }}
+    // initial-sync: parked on the critical sync.
+    assert !client.connected()
+    assert client.post_auth_parked()
+        == "InitialAppStateSync"
+    assert fx_ap_has(
+        offline, "InitialAppStateSync:Parked")
+    let synced = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_ap_has(
+        synced, "PostAuthQueryDone:initial_app_state_sync")
+    assert fx_ap_has(
+        synced,
+        "SendPresenceAvailable:SkippedEmptyPushName")
+    assert fx_ap_has(synced, "DispatchConnected:Done")
+    assert client.connected()
+    let closed = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert closed.closed
+    "synced=${{synced.outcomes}};connected=${{client.connected()}}"
+}}
+
+priv fn fx_ap_server_conn(
+    channel: std.sync.Channel<str>)
+    -> (std.os.Fd, Vec<u8>, parcel10_core.WaFrameDecoder,
+        parcel10_core.WaTransportCipher, parcel10_core.WaTransportCipher)
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    fx_an_accept(channel)?
+}}
+
+priv fn fx_ap_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord,
+    peer3_bundle: parcel10_core.PreKeyBundleRecord) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_ap_server_conn(channel)?
+    defer std.sys.Net.close_quiet(move conn)
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    if mode == "restart" || mode == "pdo-response" {{
+        let sealed = fx_an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), true)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_ping_node(sealed, "PING1"))?
+        let post = fx_an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let pong = fx_an_read_pong(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer2.share(),
+            peer3.share())?
+        let fetches = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 2)?
+        let out = "post=${{post}};${{pong}};fetch=${{fetches}}"
+        if mode == "pdo-response" {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_ap_iq_result("pdo-answer", [
+                    parcel10_core.stanza_node("list", [], [
+                        fx_ap_bundle_node(
+                            FX_AN_PEER3,
+                            peer3_bundle.clone()),
+                    ]),
+                ]))?
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_ap_iq_result("pdo-reject", [
+                    parcel10_core.stanza_node("list", [], [
+                        parcel10_core.stanza_node("user", [
+                            fx_aj_attr("jid", FX_AN_PEER),
+                        ], [parcel10_core.stanza_node("error", [
+                            fx_aj_attr("code", "404"),
+                        ], [])]),
+                    ]),
+                ]))?
+            let resent = fx_ap_read_nodes(
+                conn, mut buffer, mut decoder,
+                mut read_cipher, 1)?
+            return "${{out}};resent=${{resent}}"
+        }}
+        // Restart connections two and three.
+        let (conn2, buffer2, decoder2,
+            write2, read2) = fx_ap_server_conn(channel)?
+        defer std.sys.Net.close_quiet(move conn2)
+        fx_fx_ak_server_send(conn2, mut write2,
+            fx_an_success_node())?
+        let post2 = fx_an_read3(
+            conn2, mut buffer2, mut decoder2,
+            mut read2)?
+        let retry = fx_ap_read_nodes(
+            conn2, mut buffer2, mut decoder2,
+            mut read2, 1)?
+        fx_fx_ak_server_send(conn2, mut write2,
+            fx_an_receipt_node("WV-1"))?
+        let (conn3, buffer3, decoder3,
+            write3, read3) = fx_ap_server_conn(channel)?
+        defer std.sys.Net.close_quiet(move conn3)
+        fx_fx_ak_server_send(conn3, mut write3,
+            fx_an_success_node())?
+        let post3 = fx_an_read3(
+            conn3, mut buffer3, mut decoder3,
+            mut read3)?
+        return "${{out}};post2=${{post2}};retry=${{retry}};post3=${{post3}}"
+    }}
+    if mode == "post-auth" {{
+        let first = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 3)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_ap_ib_offline("2"))?
+        let rest = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        for kind in ["props", "blocklist", "privacy",
+            "digest", "own_device_list"] {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_ap_iq_result("WV-bg-${{kind}}", []))?
+        }}
+        return "first=${{first}};rest=${{rest}}"
+    }}
+    if mode == "initial-sync" {{
+        let first = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 2)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_ap_ib_offline("2"))?
+        let rest = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_ap_iq_result("WV-initial-sync", [
+                parcel10_core.stanza_node("sync", [], [
+                    parcel10_core.stanza_node("collection", [
+                        fx_aj_attr("name",
+                            "critical_block"),
+                        fx_aj_attr("version", "1"),
+                    ], []),
+                    parcel10_core.stanza_node("collection", [
+                        fx_aj_attr("name",
+                            "critical_unblock_low"),
+                        fx_aj_attr("version", "1"),
+                    ], []),
+                ]),
+            ]))?
+        return "first=${{first}};rest=${{rest}}"
+    }}
+    // offline-timeout
+    let first = fx_ap_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 2)?
+    let rest = fx_ap_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 6)?
+    "first=${{first}};rest=${{rest}}"
+}}
+
+priv fn fx_ap_run(mode: str) -> (str, str) needs {{
+    std.sys.Host, std.tasks.Tasks, std.sys.Net,
+    std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+}} fails {{
+    parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+    std.sync.ChannelClosed, parcel10_core.JidError,
+    parcel10_core.WaBinaryError, parcel10_core.StoreError, parcel10_core.SignalProtocolError,
+    parcel10_core.PaddingError, parcel10_core.ProtoDecodeError,
+}} {{
+    let dir = std.r#test.TempDir.with_prefix("p10ap")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let bot2 = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot2)
+    let bot3 = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot3)
+    let peer2 = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = fx_al_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let bot_bundle = fx_al_bundle(bot.share(), 4)?
+    let peer2_bundle = fx_al_bundle(peer2.share(), 2)?
+    let peer3_bundle = fx_al_bundle(peer3.share(), 3)?
+    let db_path = "${{dir.path()}}/store.db"
+    let channel = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move channel)
+    scope {{
+        all {{
+            fx_ap_server(
+                mode.clone(), channel, peer2.share(),
+                peer3.share(), bot_bundle.clone(),
+                peer3_bundle.clone())?,
+            fx_ap_client(
+                mode.clone(), channel,
+                db_path.clone(),
+                peer3_bundle.clone(),
+                peer2_bundle.clone(), bot.share(),
+                bot2.share(), bot3.share())?,
+        }}
+    }}
+}}
+
+
+priv fn fx_aq_has(report: parcel10_core.WaClientReport, text: str)
+    -> bool {{
+    for outcome in report.outcomes {{
+        if outcome.contains(text) {{
+            return true
+        }}
+    }}
+    false
+}}
+
+
+priv fn fx_aq_config(
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    mode: str) -> parcel10_core.WaClientConfig
+    fails {{ parcel10_core.JidError, parcel10_core.WaBinaryError }} {{
+    let config = fx_an_config(
+        db_path, db_path, peer3_bundle.clone(), "aq")?
+    if mode != "restart" && mode != "retry" {{
+        config.post_auth_driver = true
+        config.prekey_host = true
+        config.prekey_batch = 3
+    }}
+    config
+}}
+
+priv fn fx_aq_client_new(
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    mode: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>)
+    -> parcel10_core.WaClient needs {{ std.sys.Fs }} fails {{
+        parcel10_core.JidError, parcel10_core.WaBinaryError, parcel10_core.StoreError,
+    }} {{
+    try {{
+        let device = fx_an_device(true)?
+        if mode == "rotation" {{
+            device.server_has_prekeys = true
+            device.last_signed_pre_key_rotation_ms =
+                FX_AN_MS - 28 * 24 * 60 * 60 * 1000
+        }}
+        parcel10_core.sqlite_save_device(
+            parcel10_core.sqlite_config_default(db_path.clone()),
+            device.clone())?
+        let config = fx_aq_config(
+            db_path, peer3_bundle, mode.clone())?
+        parcel10_core.wa_client_new(config, device, move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }},
+    }}
+}}
+
+priv fn fx_aq_iq_result(
+    request_id: str, children: Vec<parcel10_core.StanzaNode>)
+    -> parcel10_core.StanzaNode {{
+    fx_ap_iq_result(request_id, children)
+}}
+
+priv fn fx_aq_iq_error(
+    request_id: str, code: str) -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("iq", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+        fx_aj_attr("type", "error"),
+        fx_aj_attr("id", request_id.clone()),
+    ], [parcel10_core.stanza_node("error", [
+        fx_aj_attr("code", code.clone()),
+    ], [])])
+}}
+
+priv fn fx_aq_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str, peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move bot2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move bot2)
+    let client = fx_aq_client_new(
+        db_path.clone(), peer3_bundle.clone(), mode,
+        move bot)?
+    defer parcel10_core.wa_client_close(move client)
+    assert parcel10_core.wa_client_begin_connection(mut client) == 1
+    let session = fx_an_connect(
+        channel, client.device())?
+    defer parcel10_core.wa_session_close(move session)
+    if mode == "restart" || mode == "retry" {{
+        let success = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert success.connected
+        let ping = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert ping.outcomes[0] == "Replied"
+        assert client.sent_store_len() == 1
+        if mode == "retry" {{
+            let resent = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert fx_aq_has(resent, "RetryResent:1")
+            let refused = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert fx_aq_has(refused, "RetryRefused:5")
+            let closed = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert closed.closed
+            return "resent=${{resent.outcomes}};refused=${{refused.outcomes}}"
+        }}
+        // Restart: fresh owner and Signal cell on the
+        // same store, no bundle reprocessing.
+        let client2 = fx_aq_client_new(
+            db_path.clone(), peer3_bundle.clone(),
+            mode, bot2.share())?
+        defer parcel10_core.wa_client_close(move client2)
+        assert parcel10_core.wa_client_begin_connection(
+            mut client2) == 1
+        let session2 = fx_an_connect(
+            channel, client2.device())?
+        defer parcel10_core.wa_session_close(move session2)
+        let success2 = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(success2, "SignalRestored")
+        assert fx_aq_has(success2, "QueuesRestored")
+        let ping2 = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert ping2.outcomes[0] == "Replied"
+        let closed2 = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed2.closed
+        return "restored=${{success2.outcomes}};reply=${{ping2.outcomes}}"
+    }}
+    // Post-auth prekey modes park on offline delivery.
+    let success = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_aq_has(success, "PreKeysUploadSent:1-4")
+    assert client.prekey_upload_pending()
+    assert client.device().next_pre_key_id == 4
+    assert client.device().first_unupload_pre_key_id
+        == 1
+    if mode == "upload" {{
+        let confirmed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(confirmed, "PreKeysConfirmed:1-4")
+        assert client.device().server_has_prekeys
+        assert client.device()
+            .first_unupload_pre_key_id == 4
+        let offline = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(
+            offline,
+            "BackgroundQueries:tc_token_prune:Done:0")
+        assert client.connected()
+        let outcomes = ""
+        for _i in 0..5 {{
+            let answer = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            outcomes = "${{outcomes}};${{answer.outcomes}}"
+        }}
+        assert outcomes.contains("PropsHashUpdated")
+        assert outcomes.contains("PrivacyApplied:1")
+        assert outcomes.contains("DigestOk:4")
+        assert outcomes.contains("OwnDevicesCached:2")
+        assert outcomes.contains("BlocklistCount:1")
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        return "confirmed=${{confirmed.outcomes}};answers=${{outcomes}}"
+    }}
+    if mode == "abandon" {{
+        let failed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(
+            failed, "PreKeysAbandoned:1-4:500")
+        assert !client.device().server_has_prekeys
+        assert client.device()
+            .first_unupload_pre_key_id == 4
+        let offline = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert client.connected()
+        let digest = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(digest, "Digest404Reupload")
+        assert fx_aq_has(
+            digest, "PreKeysUploadSent:4-7")
+        let confirmed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(confirmed, "PreKeysConfirmed:4-7")
+        assert client.device().next_pre_key_id == 7
+        assert client.device()
+            .first_unupload_pre_key_id == 7
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        return "failed=${{failed.outcomes}};digest=${{digest.outcomes}};confirmed=${{confirmed.outcomes}}"
+    }}
+    // rotation: 409 prunes the staged key, the next
+    // forced upload stages a fresh id and promotes.
+    let refused = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_aq_has(
+        refused, "SignedRotationRefused:2:409")
+    assert client.device().signed_pre_key_id == 1
+    let forced = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_aq_has(forced, "EncryptCount:1")
+    assert fx_aq_has(forced, "SignedRotationStaged:3")
+    assert fx_aq_has(forced, "PreKeysUploadSent:4-7")
+    let promoted = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert fx_aq_has(
+        promoted, "SignedRotationPromoted:3")
+    assert client.device().signed_pre_key_id == 3
+    let offline = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert client.connected()
+    let closed = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert closed.closed
+    "refused=${{refused.outcomes}};forced=${{forced.outcomes}};promoted=${{promoted.outcomes}}"
+}}
+
+priv fn fx_aq_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer std.sys.Net.close_quiet(move conn)
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    if mode == "restart" || mode == "retry" {{
+        let post = fx_an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let sealed = fx_an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), true)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_ping_node(sealed, "PING1"))?
+        let pong = fx_an_read_pong(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer2.share(),
+            peer3.share())?
+        let fetches = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 2)?
+        if mode == "retry" {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                parcel10_core.stanza_node("receipt", [
+                    fx_aj_attr("from", FX_AN_CHAT),
+                    fx_aj_attr("participant", FX_AN_PEER),
+                    fx_aj_attr("id", "WV-1"),
+                    fx_aj_attr("type", "retry"),
+                ], [parcel10_core.stanza_node("retry", [
+                    fx_aj_attr("count", "1"),
+                    fx_aj_attr("id", "WV-1"),
+                ], [])]))?
+            let resent = fx_aj_next_node(
+                conn, mut buffer, mut decoder,
+                mut read_cipher)?
+            let encs = fx_am_encs(
+                resent.clone())
+            let entry = fx_am_enc_for(encs, FX_AN_PEER)
+            let text = fx_am_decrypt_text(
+                peer2.share(), fx_am_addr(FX_AK_OWN),
+                entry.0.clone(), entry.1.clone())?
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                parcel10_core.stanza_node("receipt", [
+                    fx_aj_attr("from", FX_AN_CHAT),
+                    fx_aj_attr("participant", FX_AN_PEER),
+                    fx_aj_attr("id", "WV-1"),
+                    fx_aj_attr("type", "retry"),
+                ], [parcel10_core.stanza_node("retry", [
+                    fx_aj_attr("count", "5"),
+                    fx_aj_attr("id", "WV-1"),
+                ], [])]))?
+            return "post=${{post}};${{pong}};fetch=${{fetches}};resent=${{parcel10_core.stanza_render(resent)}};text=${{text}}"
+        }}
+        let (conn2, buffer2, decoder2,
+            write2, read2) = fx_an_accept(channel)?
+        defer std.sys.Net.close_quiet(move conn2)
+        fx_fx_ak_server_send(conn2, mut write2,
+            fx_an_success_node())?
+        let post2 = fx_an_read3(
+            conn2, mut buffer2, mut decoder2,
+            mut read2)?
+        let sealed2 = fx_an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), false)?
+        fx_fx_ak_server_send(conn2, mut write2,
+            fx_an_ping_node(sealed2, "PING2"))?
+        let pong2 = fx_an_read_pong(
+            conn2, mut buffer2, mut decoder2,
+            mut read2, peer2.share(), peer3.share())?
+        return "post=${{post}};${{pong}};fetch=${{fetches}};post2=${{post2}};second=${{pong2}}"
+    }}
+    let first = fx_ap_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 3)?
+    if mode == "upload" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-upload-prekeys-1", []))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_ap_ib_offline("2"))?
+        let rest = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-bg-props", [
+                parcel10_core.stanza_node("props", [
+                    fx_aj_attr("hash", "abc123"),
+                ], []),
+            ]))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-bg-blocklist", [
+                parcel10_core.stanza_node("list", [], [
+                    parcel10_core.stanza_node("item", [
+                        fx_aj_attr("jid", FX_AN_CHAT),
+                    ], []),
+                ]),
+            ]))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-bg-privacy", [
+                parcel10_core.stanza_node("privacy", [], [
+                    parcel10_core.stanza_node("category", [
+                        fx_aj_attr("name", "status"),
+                        fx_aj_attr("value", "contacts"),
+                    ], []),
+                ]),
+            ]))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-bg-digest", [
+                parcel10_core.stanza_bytes_node(
+                    "digest", [], [1, 2, 3, 4]),
+            ]))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-bg-own_device_list", [
+                parcel10_core.stanza_node("usync", [], [
+                    parcel10_core.stanza_node("list", [], [
+                        parcel10_core.stanza_node("user", [
+                            fx_aj_attr("jid", FX_AN_PRIMARY),
+                        ], [parcel10_core.stanza_node("devices", [], [
+                            parcel10_core.stanza_node("device-list", [
+                                fx_aj_attr("hash", "2:ownhash"),
+                            ], [
+                                parcel10_core.stanza_empty_node("device", [
+                                    fx_aj_attr("id", "0"),
+                                    fx_aj_attr("key-index", "1"),
+                                ]),
+                                parcel10_core.stanza_empty_node("device", [
+                                    fx_aj_attr("id", "4"),
+                                    fx_aj_attr("key-index", "1"),
+                                ]),
+                            ]),
+                            parcel10_core.stanza_bytes_node(
+                                "key-index-list", [],
+                                [4, 5, 6]),
+                        ])]),
+                    ]),
+                ]),
+            ]))?
+        return "first=${{first}};rest=${{rest}}"
+    }}
+    if mode == "abandon" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_error("WV-upload-prekeys-1", "500"))?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_ap_ib_offline("0"))?
+        let rest = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_error("WV-bg-digest", "404"))?
+        let reupload = fx_ap_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 1)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_aq_iq_result("WV-upload-prekeys-4", []))?
+        return "first=${{first}};rest=${{rest}};reupload=${{reupload}}"
+    }}
+    // rotation
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_aq_iq_error("WV-upload-prekeys-1", "409"))?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        parcel10_core.stanza_node("notification", [
+            fx_aj_attr("from", "s.whatsapp.net"),
+            fx_aj_attr("id", "enc-1"),
+            fx_aj_attr("type", "encrypt"),
+        ], [parcel10_core.stanza_bytes_node(
+            "count", [], parcel10_core.bytes_of_str("1"))]))?
+    let second = fx_ap_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 1)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_aq_iq_result("WV-upload-prekeys-4", []))?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_ap_ib_offline("0"))?
+    let rest = fx_ap_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 6)?
+    "first=${{first}};second=${{second}};rest=${{rest}}"
+}}
+
+priv fn fx_aq_run(mode: str) -> (str, str) needs {{
+    std.sys.Host, std.tasks.Tasks, std.sys.Net,
+    std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+}} fails {{
+    parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+    std.sync.ChannelClosed, parcel10_core.JidError,
+    parcel10_core.WaBinaryError, parcel10_core.StoreError, parcel10_core.SignalProtocolError,
+    parcel10_core.PaddingError, parcel10_core.ProtoDecodeError,
+}} {{
+    let dir = std.r#test.TempDir.with_prefix("p10aq")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let bot2 = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot2)
+    let peer2 = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = fx_al_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let bot_bundle = fx_al_bundle(bot.share(), 4)?
+    let peer3_bundle = fx_al_bundle(peer3.share(), 3)?
+    let db_path = "${{dir.path()}}/store.db"
+    let channel = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move channel)
+    scope {{
+        all {{
+            fx_aq_server(
+                mode.clone(), channel, peer2.share(),
+                peer3.share(), bot_bundle.clone())?,
+            fx_aq_client(
+                mode.clone(), channel,
+                db_path.clone(),
+                peer3_bundle.clone(), bot.share(),
+                bot2.share())?,
+        }}
+    }}
+}}
+
+
+
 """
 
 
@@ -4375,6 +5395,8 @@ class Fixtures:
         self.dm_fanout = json.loads((contract / "fixtures/dm_fanout.json").read_text())
         self.client_owner = json.loads((contract / "fixtures/client_owner.json").read_text())
         self.device_resolution = json.loads((contract / "fixtures/device_resolution.json").read_text())
+        self.queue_post_auth = json.loads((contract / "fixtures/queue_post_auth.json").read_text())
+        self.prekey_signal_retry = json.loads((contract / "fixtures/prekey_signal_retry.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -4474,6 +5496,10 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10an(fx.client_owner, check)
     if kind.startswith("10ao."):
         return gen_10ao(fx.device_resolution, check)
+    if kind.startswith("10ap."):
+        return gen_10ap(fx.queue_post_auth, check)
+    if kind.startswith("10aq."):
+        return gen_10aq(fx.prekey_signal_retry, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

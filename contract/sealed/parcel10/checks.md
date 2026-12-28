@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an+10ao sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an+10ao+10ap+10aq sealed checks
 
-4975 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4996 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4977,3 +4977,24 @@
 - P10-4973 10ao.body 6: resolve cache hit then invalidate reresolve
 - P10-4974 10ao.body 7: resolve omitted user fallback sender
 - P10-4975 10ao.body 8: resolve query error fallback sender
+- P10-4976 10ap.body 0: queue records roundtrip refuse corruption
+- P10-4977 10ap.body 1: queue store persists receipt clear load
+- P10-4978 10ap.body 2: post auth driver nodes oracle shapes
+- P10-4979 10ap.body 3: queues survive restart receipt clears
+- P10-4980 10ap.body 4: pdo bundle answer applies rejects resends
+- P10-4981 10ap.body 5: post auth driver oracle order answers
+- P10-4982 10ap.body 6: initial app state sync gates connected
+- P10-4983 10ap.body 7: offline wait timeout advances driver
+- P10-4984 10aq.body 0: prekey batch clamp upload actions
+- P10-4985 10aq.body 1: signed rotation due retention prune
+- P10-4986 10aq.body 2: encrypt notification digest parsing
+- P10-4987 10aq.body 3: signal codec roundtrip corruption
+- P10-4988 10aq.body 4: signal store restart ratchet sender keys
+- P10-4989 10aq.body 5: consumed one time prekey leaves with session
+- P10-4990 10aq.body 6: signal store migration device only db
+- P10-4991 10aq.body 7: retry receipt sent store pdo gate
+- P10-4992 10aq.body 8: prekey upload confirms post auth answers
+- P10-4993 10aq.body 9: upload abandon digest 404 reuploads fresh
+- P10-4994 10aq.body 10: signed rotation 409 then promotes fresh
+- P10-4995 10aq.body 11: signal restart resumes ping pong
+- P10-4996 10aq.body 12: retry receipt resends cap refuses
