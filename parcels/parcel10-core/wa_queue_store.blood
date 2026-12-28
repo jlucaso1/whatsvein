@@ -405,6 +405,15 @@ priv fn wa_client_restore_queues(
     if client.queues_restored {
         return
     }
+    if client.config.sqlite.path == ":memory:" {
+        // An in-memory store cannot outlive one open,
+        // so there is nothing durable to restore or
+        // persist; queues stay owner-local.
+        client.queues_restored = true
+        client.queues_snapshot =
+            wa_client_queues_snapshot(client)
+        return
+    }
     let loaded: Option<Option<(
         DmRetryQueue, PdoQueue, Vec<str>)>> = try {
         Option.Some(wa_queue_store_load(
@@ -433,6 +442,10 @@ priv fn wa_client_restore_queues(
             } else {
                 report.outcomes.push(
                     "QueuesRestoreSkippedOwnerBusy")
+                // Force the next persist to write the
+                // owner queues over the stored record.
+                client.queues_snapshot = []
+                return
             }
         },
         Option.None => {},
@@ -460,7 +473,8 @@ priv fn wa_client_queues_snapshot(
 priv fn wa_client_persist_queues(
     mut client: WaClient, mut report: WaClientReport)
     -> Option<WaClientError> needs { std.sys.Fs } {
-    if !client.queues_restored {
+    if !client.queues_restored
+        || client.config.sqlite.path == ":memory:" {
         return Option.None
     }
     let snapshot = wa_client_queues_snapshot(client)
