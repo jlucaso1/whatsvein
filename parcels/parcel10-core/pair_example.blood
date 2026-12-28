@@ -1,39 +1,42 @@
 namespace parcel10_core
 
-// Runnable pairing example, prepared for the account
-// owner. Without --present it only provisions or loads
-// the local device row and prints the plan; it never
-// touches a real endpoint. With --present (owner at the
-// phone) it connects, prints the pair code to type (QR
-// payloads stay hidden unless --show-qr-payload is given:
-// they are pairing secrets, never share them), waits
-// for pair-success, then
-// reconnects and runs post-auth. The DM cipher is the
-// declared loopback fake until the Signal engine lands.
+// Runnable pairing and ping-pong example, prepared for
+// the account owner. Without --present it only
+// provisions or loads the local device row and prints
+// the plan; it never touches a real endpoint. With
+// --present (owner at the phone) one WaClient owner
+// drives WaClient.run with no frame or round cap:
+// pair by code (--phone) or QR refs (payloads hidden
+// unless --show-qr-payload: they are pairing secrets,
+// never share them), then begin a new connection on
+// the same owner after pairing and run again into
+// post-auth, answering ping with pong. Idle time is
+// not fatal: keepalive and queue drain run inside the
+// owner. Reconnects use bounded fibonacci backoff and
+// bounded consecutive failures; the run ends at
+// --timeout-secs (0 runs until Ctrl-C; Blood std has
+// no signal handler, so Ctrl-C terminates the
+// process). Exit 0 means the client authenticated and
+// ran; 1 means pairing or post-auth never completed
+// or failures exhausted; 2 is a usage error. Signal
+// sessions and one-time prekeys are in memory only;
+// prekey upload, background queries and initial
+// app-state sync stay declared out, and fanout targets
+// are the sender device until device resolution lands.
 //
 // Build and run from this directory (verified
 // without --present: provisions or loads the device
 // row, touches no endpoint):
 //   blood build parcel10_core.main -o pair-example
 //   ./pair-example --db whatsvein.db
-//   ./pair-example --db whatsvein.db --present
-//   ./pair-example --db whatsvein.db --present --phone 5511999999999
+//   ./pair-example --db whatsvein.db --present --timeout-secs 600
+//   ./pair-example --db whatsvein.db --present --phone 5511999999999 --timeout-secs 600
 
 priv fn pair_example_random32() -> [u8; 32]
     needs { std.sys.Random } fails { std.os.Errno } {
     let data = std.sys.Random.bytes(32)?
     let out: [u8; 32] = [0u8; 32]
     for i in 0..32 {
-        out[i] = data[i]
-    }
-    out
-}
-
-priv fn pair_example_random64() -> [u8; 64]
-    needs { std.sys.Random } fails { std.os.Errno } {
-    let data = std.sys.Random.bytes(64)?
-    let out: [u8; 64] = [0u8; 64]
-    for i in 0..64 {
         out[i] = data[i]
     }
     out
@@ -88,6 +91,301 @@ priv fn pair_example_load_or_provision(
     }
 }
 
+priv fn pair_example_now_ms() -> u64
+    needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn pair_example_print(text: str)
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${text}\n")?
+}
+
+priv fn pair_example_backoff(
+    failures: u64, deadline_ms: u64) needs {
+    std.sys.Poll, std.sys.Clock,
+} {
+    let base = fibonacci_base_millis(failures)
+    let delay = backoff_delay_ms(
+        base, backoff_sample_max(base) / 2) ?? base
+    let capped = delay
+    if deadline_ms != 0 {
+        let now = pair_example_now_ms()
+        if now >= deadline_ms {
+            return
+        }
+        if capped > deadline_ms - now {
+            capped = deadline_ms - now
+        }
+    }
+    wa_sleep_ms(capped)
+}
+
+// Fresh pair code on this connection: generate, wrap,
+// arm the owner, send the companion hello. Returns an
+// error code string, empty on success. The code itself
+// is printed only after the hello lands.
+
+priv fn pair_example_parse_u64(text: str)
+    -> Option<u64> {
+    if text.is_empty() {
+        return Option.None
+    }
+    let value: u64 = 0
+    for byte in std.bytes.of_str(text.clone()) {
+        if byte < 48 || byte > 57 {
+            return Option.None
+        }
+        value = value * 10 + (byte - 48).to_u64()
+    }
+    Option.Some(value)
+}
+
+priv fn pair_example_random_bytes(count: u64)
+    -> Vec<u8> needs { std.sys.Random }
+    fails { std.os.Errno } {
+    std.sys.Random.bytes(count)?
+}
+
+priv fn pair_example_random64() -> [u8; 64]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = pair_example_random_bytes(64)?
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn pair_example_random16() -> [u8; 16]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = pair_example_random_bytes(16)?
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16 {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn pair_example_random12() -> [u8; 12]
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let data = pair_example_random_bytes(12)?
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..12 {
+        out[i] = data[i]
+    }
+    out
+}
+
+priv fn pair_example_wall_secs() -> i64
+    needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000
+}
+
+priv fn pair_example_wall_ms() -> i64
+    needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000
+}
+
+priv fn pair_example_drive(
+    mut client: WaClient, phone: str,
+    show_qr_payload: bool, timeout_secs: u64) -> u8
+    needs {
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio,
+    } fails {
+        std.sys.IoError, std.os.Errno, CurveKeyError,
+    } {
+    let deadline_ms = if timeout_secs == 0 {
+        0
+    } else {
+        pair_example_now_ms() + timeout_secs * 1000
+    }
+    let ever_authenticated = false
+    let failures: u64 = 0
+    let unpaired_connections: u64 = 0
+    while true {
+        if deadline_ms != 0
+            && pair_example_now_ms() >= deadline_ms {
+            if ever_authenticated {
+                pair_example_print(
+                    "timeout reached after authenticated run; stopping")?
+                return 0
+            }
+            if client.paired() {
+                pair_example_print(
+                    "timeout reached: paired and persisted, but post-auth never completed")?
+                return 1
+            }
+            pair_example_print(
+                "timeout reached before pairing completed; re-run to retry with a fresh code")?
+            return 1
+        }
+        let connected_session: Option<WaSession> = try {
+            Option.Some(wa_session_connect(
+                wa_session_config_default(),
+                client.device(), 0)?)
+        } catch {
+            error => {
+                failures += 1
+                pair_example_print(
+                    "connect failed (${WaNoiseError.code(error)}), failure ${failures} of 10")?
+                Option.None
+            }
+        }
+        let session = match connected_session {
+            Option.Some(found) => found,
+            Option.None => {
+                if failures >= 10 {
+                    pair_example_print(
+                        "reconnect failures exhausted; stopping")?
+                    return 1
+                }
+                pair_example_backoff(
+                    failures, deadline_ms)
+                continue
+            },
+        }
+        defer wa_session_close(move session)
+        let generation = wa_client_begin_connection(
+            mut client)
+        pair_example_print(
+            "connected transport generation=${generation} paired=${client.paired()}")?
+        if !phone.is_empty() && !client.paired() {
+            let code_bytes =
+                pair_example_random_bytes(5)?
+            let code_seed: [u8; 5] = [0u8; 5]
+            for i in 0..5 {
+                code_seed[i] = code_bytes[i]
+            }
+            let code = pair_code_encode(code_seed)
+            let now_secs = pair_example_wall_secs()
+            let issued = if now_secs < 0 {
+                0
+            } else {
+                now_secs.to_u64()
+            }
+            let started: Option<WaClientReport> = try {
+                Option.Some(client.start_pair_code(
+                    mut session, code.clone(),
+                    issued)?)
+            } catch {
+                error => {
+                    failures += 1
+                    pair_example_print(
+                        "pair-code hello failed (${error.code()}), failure ${failures} of 10")?
+                    Option.None
+                }
+            }
+            match started {
+                Option.Some(report) => {
+                    if report.sent == 1 {
+                        pair_example_print(
+                            "pair code: ${code} (type it on the phone; do not share it)")?
+                    } else {
+                        pair_example_print(
+                            "pair-code hello not sent; check --phone")?
+                        return 1
+                    }
+                },
+                Option.None => {
+                    if failures >= 10 {
+                        return 1
+                    }
+                    pair_example_backoff(
+                        failures, deadline_ms)
+                    continue
+                },
+            }
+        }
+        let outcome: Option<WaClientReport> = try {
+            Option.Some(client.run(
+                mut session,
+                pair_example_wall_secs(),
+                pair_example_wall_ms())?)
+        } catch {
+            error => {
+                pair_example_print(
+                    "run failed (${error.code()}): ${error.report().summary()}")?
+                match error {
+                    WaClientError.Store(_, _) => {
+                        pair_example_print(
+                            "local store failed; stopping instead of running against a broken device row")?
+                        return 1
+                    },
+                    WaClientError.Transport(_, _) => {
+                        failures += 1
+                        Option.None
+                    },
+                }
+            }
+        }
+        let report = match outcome {
+            Option.Some(found) => found.clone(),
+            Option.None => {
+                if failures >= 10 {
+                    pair_example_print(
+                        "reconnect failures exhausted; stopping")?
+                    return 1
+                }
+                pair_example_backoff(
+                    failures, deadline_ms)
+                continue
+            },
+        }
+        if show_qr_payload {
+            for qr in report.qr_codes {
+                pair_example_print(
+                    "scan this QR payload (do not share it): ${qr}")?
+            }
+        } else if report.qr_refs > 0 {
+            pair_example_print(
+                "QR pairing refs received: ${report.qr_refs} (payload hidden; use --phone, or --show-qr-payload at the phone)")?
+        }
+        pair_example_print(
+            "${report.summary()} post_auth=${report.post_auth}")?
+        if report.connected
+            || !report.post_auth.is_empty() {
+            ever_authenticated = true
+            failures = 0
+        }
+        if deadline_ms != 0
+            && pair_example_now_ms() >= deadline_ms {
+            continue
+        }
+        if !client.paired() {
+            unpaired_connections += 1
+            if unpaired_connections >= 5 {
+                pair_example_print(
+                    "connection closed before pairing on 5 connections; stopping. Re-run to retry with a fresh code.")?
+                return 1
+            }
+            pair_example_print(
+                "connection closed before pairing; retrying with a fresh code (${unpaired_connections} of 5)")?
+            pair_example_backoff(1, deadline_ms)
+            continue
+        }
+        if client.expect_disconnect()
+            || !client.connected() {
+            pair_example_print(
+                "paired; beginning a new connection for post-auth")?
+            continue
+        }
+        failures += 1
+        if failures >= 10 {
+            pair_example_print(
+                "reconnect failures exhausted; stopping")?
+            return 1
+        }
+        pair_example_print(
+            "connection closed; reconnecting with backoff (failure ${failures} of 10)")?
+        pair_example_backoff(failures, deadline_ms)
+    }
+    1
+}
+
 pub fn main() -> u8 fails {
     std.sys.IoError, StoreError, CurveKeyError,
     std.os.Errno, WaNoiseError, JidError, WaBinaryError,
@@ -98,6 +396,7 @@ pub fn main() -> u8 fails {
         let phone = ""
         let present = false
         let show_qr_payload = false
+        let timeout_secs: u64 = 0
         let index: u64 = 0
         while index < args.len() {
             if args[index] == "--db"
@@ -113,57 +412,93 @@ pub fn main() -> u8 fails {
             } else if args[index]
                 == "--show-qr-payload" {
                 show_qr_payload = true
+            } else if args[index] == "--timeout-secs"
+                && index + 1 < args.len() {
+                match pair_example_parse_u64(
+                    args[index + 1].clone()) {
+                    Option.Some(found) =>
+                        timeout_secs = found,
+                    Option.None => {
+                        pair_example_print(
+                            "usage: pair-example --db PATH [--present] [--phone DIGITS] [--show-qr-payload] [--timeout-secs N]")?
+                        return 2
+                    },
+                }
+                index += 1
+            } else {
+                pair_example_print(
+                    "usage: pair-example --db PATH [--present] [--phone DIGITS] [--show-qr-payload] [--timeout-secs N]")?
+                return 2
             }
             index += 1
         }
         let sqlite = sqlite_config_default(db_path.clone())
         let device = pair_example_load_or_provision(
             sqlite.clone())?
-        std.sys.Stdio.write_out(
-            "device row: ${device_summary(device.clone())}\n")?
+        pair_example_print(
+            "device row: ${device_summary(device.clone())}")?
         if !present {
-            std.sys.Stdio.write_out(
-                "prepared only: re-run with --present at the phone to pair; no endpoint was touched\n")?
+            if device.pn.is_some() {
+                pair_example_print(
+                    "prepared only: device is paired; re-run with --present to connect, run post-auth and answer ping. No endpoint was touched.")?
+            } else {
+                pair_example_print(
+                    "prepared only: re-run with --present at the phone to pair; no endpoint was touched")?
+            }
             return 0
         }
-        let own_pn = match device.pn {
+        let own_pn = match device.pn.clone() {
             Option.Some(jid) => jid.clone(),
             Option.None => parse_jid(
                 "5511000000000:4@s.whatsapp.net")?,
         }
-        let now_secs = std.sys.Clock.wall().ns
-            / 1000000000
-        let host = WaPairHostConfig {
-            sqlite: sqlite.clone(),
-            dm: DmPipelineConfig {
-                own_pn,
+        let host = wa_client_config_default(
+            sqlite.clone(),
+            DmPipelineConfig {
+                own_pn: own_pn.clone(),
                 active: true,
                 pad: 7,
             },
-            reply_id_prefix: "EXAMPLE-",
-            client_type: "1",
-            generation: 1,
-            pairing_armed_sync: true,
-            now_secs,
-            now_ms: now_secs * 1000,
-            sign_randomness: pair_example_random64()?,
-            pair_code: pair_code_state_new(),
-            pair_code_phone: phone.clone(),
-            pair_code_ephemeral: Option.None,
-            pair_code_random_material:
-                pair_example_random32()?,
-            pair_code_salt: pair_example_random32()?,
-            pair_code_nonce: [0u8; 12],
+            DmFanoutContext {
+                chat: own_pn.to_user_jid(),
+                recipient_targets: [],
+                own_targets: [],
+                own_lid: Option.None,
+                now_ms: 0,
+            },
+            pair_example_random64()?)
+        host.reply_id_prefix = "EXAMPLE-"
+        host.pairing_armed_sync = device.pn.is_none()
+        host.pair_code_phone = phone.clone()
+        host.show_qr_payload = show_qr_payload
+        if !phone.is_empty() {
+            host.pair_code_ephemeral = Option.Some(
+                curve_key_pair_generate_live()?)
+            host.pair_code_random_material =
+                pair_example_random32()?
+            host.pair_code_salt =
+                pair_example_random32()?
+            host.pair_code_nonce =
+                pair_example_random12()?
+            host.pair_code_wrap_salt =
+                pair_example_random32()?
+            host.pair_code_wrap_iv =
+                pair_example_random16()?
         }
-        let nonce_bytes = std.sys.Random.bytes(12)?
-        for i in 0..12 {
-            host.pair_code_nonce[i] = nonce_bytes[i]
+        let draw_bytes = pair_example_random_bytes(8)?
+        let draw: u64 = 0
+        for i in 0..8 {
+            draw = (draw << 8) | draw_bytes[i].to_u64()
         }
+        host.keepalive = Option.Some(wa_keepalive_config(
+            wa_binary_ping_payload(
+                "EXAMPLE-keepalive")?,
+            draw))
         let one_time: Vec<(u64, CurveKeyPair)> = []
-        for index in 0..20 {
+        for key_index in 0..20 {
             one_time.push((
                 device.next_pre_key_id.to_u64()
-                    + index,
+                    + key_index,
                 curve_key_pair_generate_live()?))
         }
         let cipher = signal_real_memory(
@@ -180,91 +515,13 @@ pub fn main() -> u8 fails {
                     device.signed_pre_key.public_key,
             },
             one_time)
-        defer std.sync.Shared.release_mutex(move cipher)
-        provide {
-            SignalCipher.Real(cipher.share())
-        } {
-            let session = wa_session_connect(
-                wa_session_config_default(),
-                device.clone(), 0)?
-            defer wa_session_close(move session)
-            if !phone.is_empty()
-                && device.pn.is_none() {
-                let code_bytes =
-                    std.sys.Random.bytes(5)?
-                let code_seed: [u8; 5] = [0u8; 5]
-                for i in 0..5 {
-                    code_seed[i] = code_bytes[i]
-                }
-                let code = pair_code_encode(code_seed)
-                let ephemeral =
-                    curve_key_pair_generate_live()?
-                host.pair_code_ephemeral =
-                    Option.Some(ephemeral)
-                host.pair_code =
-                    pair_code_state_hello_sent(
-                        code.clone(),
-                        now_secs.to_u64())
-                let iv_bytes = std.sys.Random.bytes(16)?
-                let iv: [u8; 16] = [0u8; 16]
-                for i in 0..16 {
-                    iv[i] = iv_bytes[i]
-                }
-                let wrapped = pair_code_wrap_ephemeral_pub(
-                    ephemeral.public, code.clone(),
-                    pair_example_random32()?, iv)
-                let hello = pair_code_companion_hello_iq(
-                    phone.clone(),
-                    device.noise_key.public_key,
-                    wrapped, "1", "Chrome (Linux)",
-                    true, "EXAMPLE-hello")
-                session.send_plain(
-                    wa_binary_pack_node(hello)?, 0)?
-                std.sys.Stdio.write_out(
-                    "pair code: ${code} (type it on the phone; do not share it)\n")?
-            }
-            let window = dedup_window_new(64)
-            let paired = false
-            let rounds: u64 = 0
-            while !paired && rounds < 64 {
-                let (next_device, next_window, report) =
-                    wa_pair_host_pump(
-                        mut session, device.clone(),
-                        window.clone(), host.clone(),
-                        1, 30000)?
-                device = next_device
-                window = next_window
-                host.pair_code =
-                    report.pair_code_state.clone()
-                if show_qr_payload {
-                    for qr in report.qr_codes {
-                        std.sys.Stdio.write_out(
-                            "scan this QR payload (do not share it): ${qr}\n")?
-                    }
-                } else if !report.qr_codes.is_empty() {
-                    std.sys.Stdio.write_out(
-                        "QR pairing refs received: ${report.qr_codes.len()} (payload hidden; use --phone, or --show-qr-payload at the phone)\n")?
-                }
-                std.sys.Stdio.write_out(
-                    "${report.summary()}\n")?
-                paired = report.paired
-                rounds += 1
-                if report.closed && !paired {
-                    std.sys.Stdio.write_out(
-                        "connection closed before pairing completed; stopping instead of pumping a dead session. Re-run to retry with a fresh code.\n")?
-                    return 1
-                }
-                if report.timed_out && !paired {
-                    std.sys.Stdio.write_out(
-                        "timed out waiting for pairing; stopping. Re-run to retry with a fresh code.\n")?
-                    return 1
-                }
-            }
-            if paired {
-                std.sys.Stdio.write_out(
-                    "paired and persisted; reconnect to run post-auth\n")?
-            }
-        }
-        0
+        let client = wa_client_new(
+            host, device, move cipher)
+        errdefer wa_client_close(move client)
+        let code = pair_example_drive(
+            mut client, phone.clone(),
+            show_qr_payload, timeout_secs)?
+        wa_client_close(move client)
+        code
     }
 }
