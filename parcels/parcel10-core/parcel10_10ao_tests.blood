@@ -1,0 +1,732 @@
+namespace parcel10_core
+
+// Slice 10ao persistent retry/PDO queues and the
+// post-auth driver: queues survive a client restart
+// through SQLite, a receipt clears the persisted
+// reply, PDO bundle answers apply and clear fetches,
+// and post-auth runs upload, offline wait, background
+// queries and initial app-state sync in oracle order
+// with a typed outcome per step. Fake peer over
+// loopback; no real account or endpoint. These checks
+// fail on the pre-10ao tree, where queues die with
+// the owner and post-auth steps are declared out.
+
+priv fn ao_has(report: WaClientReport, text: str)
+    -> bool {
+    for outcome in report.outcomes {
+        if outcome.contains(text) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ao_upload_request() -> UploadPreKeysRequest {
+    UploadPreKeysRequest {
+        registration_id: 2222,
+        identity_key: al_fill32(51).to_vec(),
+        signed_pre_key_id: 7,
+        signed_pre_key_public: al_fill32(68).to_vec(),
+        signed_pre_key_signature: al_fill64(0xA1)
+            .to_vec(),
+        pre_keys: [(9, al_fill32(85).to_vec())],
+    }
+}
+
+priv fn ao_config(
+    db_path: str, peer3_bundle: PreKeyBundleRecord,
+    mode: str) -> WaClientConfig
+    fails { JidError, WaBinaryError } {
+    let config = an_config(
+        db_path, db_path, peer3_bundle.clone(), "ao")?
+    if mode == "post-auth" || mode == "initial-sync"
+        || mode == "offline-timeout" {
+        config.post_auth_driver = true
+    }
+    if mode == "post-auth" {
+        config.upload_prekeys =
+            Option.Some(ao_upload_request())
+    }
+    if mode == "pdo-response" {
+        config.pdo_bundle_inputs = PreKeyFetchInputs {
+            account_identities: [],
+            verified_primaries: [],
+            adv_outcomes: [(
+                am_jid(AM_PEER3),
+                AdvValidation.Valid)],
+            adv_account_keys: [(
+                am_jid(AM_PEER3),
+                peer3_bundle.identity_key.clone())],
+        }
+    }
+    config
+}
+
+priv fn ao_bundle_node(
+    jid_text: str, bundle: PreKeyBundleRecord)
+    -> StanzaNode {
+    let registration = bundle.registration_id
+    stanza_node("user", [
+        ak_attr("jid", jid_text.clone()),
+    ], [
+        stanza_bytes_node("registration", [], [
+            ((registration >> 24) & 255).to_u8(),
+            ((registration >> 16) & 255).to_u8(),
+            ((registration >> 8) & 255).to_u8(),
+            (registration & 255).to_u8(),
+        ]),
+        stanza_bytes_node("type", [], [5]),
+        stanza_bytes_node("identity", [],
+            bundle.identity_key.clone()),
+        stanza_node("key", [], [
+            stanza_bytes_node("id", [],
+                prekey_id_to_3bytes(
+                    bundle.pre_key_id ?? 9)),
+            stanza_bytes_node("value", [],
+                bundle.pre_key_public.clone()
+                    ?? al_fill32(85).to_vec()),
+        ]),
+        stanza_node("skey", [], [
+            stanza_bytes_node("id", [],
+                prekey_id_to_3bytes(
+                    bundle.signed_pre_key_id)),
+            stanza_bytes_node("value", [],
+                bundle.signed_pre_key_public.clone()),
+            stanza_bytes_node("signature", [],
+                bundle.signed_pre_key_signature
+                    .clone()),
+        ]),
+        stanza_bytes_node("device-identity", [],
+            [1, 2, 3]),
+    ])
+}
+
+priv fn ao_iq_result(
+    request_id: str, children: Vec<StanzaNode>)
+    -> StanzaNode {
+    stanza_node("iq", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("type", "result"),
+        ak_attr("id", request_id.clone()),
+    ], children)
+}
+
+priv fn ao_ib_offline(count: str) -> StanzaNode {
+    stanza_node("ib", [
+        ak_attr("from", "s.whatsapp.net"),
+    ], [stanza_node("offline", [
+        ak_attr("count", count.clone()),
+    ], [])])
+}
+
+priv fn ao_read_nodes(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher, count: u64)
+    -> str needs { std.sys.Net } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+    } {
+    let out = ""
+    for _i in 0..count {
+        let node = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${out}|${stanza_render(node)}"
+    }
+    out
+}
+
+priv fn ao_client_new(
+    db_path: str, peer3_bundle: PreKeyBundleRecord,
+    mode: str, push_name: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>)
+    -> WaClient needs { std.sys.Fs } fails {
+        JidError, WaBinaryError, StoreError,
+    } {
+    try {
+        let device = an_device(true)?
+        if push_name.is_empty() {
+            device.push_name = ""
+        }
+        sqlite_save_device(
+            sqlite_config_default(db_path.clone()),
+            device.clone())?
+        let config = ao_config(
+            db_path, peer3_bundle, mode.clone())?
+        if mode == "initial-sync" {
+            config.pairing_armed_sync = true
+        }
+        wa_client_new(config, device, move bot)
+    } catch {
+        error => {
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        },
+    }
+}
+
+priv fn ao_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str, peer3_bundle: PreKeyBundleRecord,
+    peer2_bundle: PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move bot2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move bot3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> str
+    needs {
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+        SignalProtocolError,
+    } {
+    defer std.sync.Shared.release_mutex(move bot2)
+    defer std.sync.Shared.release_mutex(move bot3)
+    let push_name = if mode == "initial-sync" {
+        ""
+    } else {
+        "Biz Name"
+    }
+    let client = ao_client_new(
+        db_path.clone(), peer3_bundle.clone(), mode,
+        push_name, move bot)?
+    defer wa_client_close(move client)
+    assert wa_client_begin_connection(mut client) == 1
+    let session = an_connect(
+        channel, client.device())?
+    defer wa_session_close(move session)
+    if mode == "restart" || mode == "pdo-response" {
+        let success = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert success.connected
+        let ping = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert ping.outcomes[0] == "Replied"
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        if mode == "pdo-response" {
+            let applied = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            assert ao_has(applied, "PdoBundleApplied")
+            assert client.pdo_pending() == 1
+            let rejected = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            assert ao_has(
+                rejected, "PdoBundleRejected")
+            assert ao_has(rejected, ":404")
+            assert client.pdo_pending() == 1
+            // The rejected fetch lost its sent mark,
+            // so the drain after that frame resends it.
+            assert rejected.pdo_sent == 1
+            let closed = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            assert closed.closed
+            return "applied=${applied.outcomes};rejected=${rejected.outcomes};pdo=${client.pdo_pending()}"
+        }
+        // Restart: a fresh owner on the same store
+        // restores both queues before it answers.
+        let _change2 = al_process_bundle(
+            bot2.share(), am_addr(AL_PEER),
+            peer2_bundle.clone())?
+        let _change3 = al_process_bundle(
+            bot2.share(), am_addr(AM_PEER3),
+            peer3_bundle.clone())?
+        let client2 = ao_client_new(
+            db_path.clone(), peer3_bundle.clone(),
+            mode, "Biz Name", bot2.share())?
+        defer wa_client_close(move client2)
+        assert client2.retry_pending() == 0
+        assert wa_client_begin_connection(
+            mut client2) == 1
+        let session2 = an_connect(
+            channel, client2.device())?
+        defer wa_session_close(move session2)
+        let success2 = client2.pump(
+            mut session2, 1, 15000, AN_SECS, AN_MS)?
+        assert ao_has(success2, "QueuesRestored")
+        assert client2.retry_pending() == 1
+        assert client2.pdo_pending() == 2
+        let drain = client2.pump(
+            mut session2, 1, 300, AN_SECS,
+            AN_MS + 2000)?
+        assert drain.timed_out
+        assert drain.retry_sent == 1
+        assert drain.pdo_sent == 0
+        let receipt = client2.pump(
+            mut session2, 1, 15000, AN_SECS,
+            AN_MS + 2000)?
+        assert ao_has(receipt, "ReceiptCleared")
+        assert client2.retry_pending() == 0
+        // Second restart: the cleared reply stays
+        // cleared and the PDO fetches stay pending.
+        let client3 = ao_client_new(
+            db_path.clone(), peer3_bundle.clone(),
+            mode, "Biz Name", bot3.share())?
+        defer wa_client_close(move client3)
+        assert wa_client_begin_connection(
+            mut client3) == 1
+        let session3 = an_connect(
+            channel, client3.device())?
+        defer wa_session_close(move session3)
+        let success3 = client3.pump(
+            mut session3, 1, 15000, AN_SECS, AN_MS)?
+        assert ao_has(success3, "QueuesRestored")
+        assert client3.retry_pending() == 0
+        assert client3.pdo_pending() == 2
+        let closed3 = client3.pump(
+            mut session3, 1, 15000, AN_SECS, AN_MS)?
+        assert closed3.closed
+        return "restored=${success2.outcomes};retry=${client3.retry_pending()};pdo=${client3.pdo_pending()}"
+    }
+    // Post-auth driver modes.
+    let success = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert !success.connected
+    assert client.post_auth_parked()
+        == "WaitOfflineDelivery"
+    assert ao_has(success, "WaitOfflineDelivery:Parked")
+    if mode == "post-auth" {
+        assert ao_has(success, "UploadPreKeys:Sent")
+        assert success.sent == 3
+    }
+    if mode == "initial-sync"
+        || mode == "offline-timeout" {
+        assert ao_has(success, "UploadPreKeys:NoContract")
+        assert success.sent == 2
+    }
+    if mode == "offline-timeout" {
+        let advanced = client.pump(
+            mut session, 1, 300, AN_SECS,
+            AN_MS + 61000)?
+        assert advanced.timed_out || advanced.closed
+        assert ao_has(advanced, "WaitOfflineDelivery:Timeout")
+        assert ao_has(
+            advanced, "BackgroundQueries:props:Sent")
+        assert client.connected()
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS,
+            AN_MS + 61000)?
+        assert closed.closed
+        return "advanced=${advanced.outcomes};connected=${client.connected()}"
+    }
+    let offline = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert ao_has(offline, "OfflineDelivered:2")
+    assert ao_has(
+        offline, "BackgroundQueries:props:Sent")
+    assert ao_has(
+        offline, "BackgroundQueries:digest:Sent")
+    assert ao_has(
+        offline,
+        "BackgroundQueries:tc_token_prune:DeferredLocalStore")
+    if mode == "post-auth" {
+        assert client.connected()
+        for _i in 0..5 {
+            let answer = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            assert ao_has(answer, "PostAuthQueryDone")
+        }
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        return "offline=${offline.outcomes};connected=${client.connected()}"
+    }
+    // initial-sync: parked on the critical sync.
+    assert !client.connected()
+    assert client.post_auth_parked()
+        == "InitialAppStateSync"
+    assert ao_has(
+        offline, "InitialAppStateSync:Parked")
+    let synced = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert ao_has(
+        synced, "PostAuthQueryDone:initial_app_state_sync")
+    assert ao_has(
+        synced,
+        "SendPresenceAvailable:SkippedEmptyPushName")
+    assert ao_has(synced, "DispatchConnected:Done")
+    assert client.connected()
+    let closed = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert closed.closed
+    "synced=${synced.outcomes};connected=${client.connected()}"
+}
+
+priv fn ao_server_conn(
+    channel: std.sync.Channel<str>)
+    -> (std.os.Fd, Vec<u8>, WaFrameDecoder,
+        WaTransportCipher, WaTransportCipher)
+    needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+    } {
+    an_accept(channel)?
+}
+
+priv fn ao_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord,
+    peer3_bundle: PreKeyBundleRecord) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = ao_server_conn(channel)?
+    defer std.sys.Net.close_quiet(move conn)
+    ak_server_send(conn, mut write_cipher,
+        an_success_node())?
+    if mode == "restart" || mode == "pdo-response" {
+        let sealed = an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), true)?
+        ak_server_send(conn, mut write_cipher,
+            an_ping_node(sealed, "PING1"))?
+        let post = an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let pong = an_read_pong(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer2.share(),
+            peer3.share())?
+        let fetches = ao_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 2)?
+        let out = "post=${post};${pong};fetch=${fetches}"
+        if mode == "pdo-response" {
+            ak_server_send(conn, mut write_cipher,
+                ao_iq_result("pdo-answer", [
+                    stanza_node("list", [], [
+                        ao_bundle_node(
+                            AM_PEER3,
+                            peer3_bundle.clone()),
+                    ]),
+                ]))?
+            ak_server_send(conn, mut write_cipher,
+                ao_iq_result("pdo-reject", [
+                    stanza_node("list", [], [
+                        stanza_node("user", [
+                            ak_attr("jid", AL_PEER),
+                        ], [stanza_node("error", [
+                            ak_attr("code", "404"),
+                        ], [])]),
+                    ]),
+                ]))?
+            let resent = ao_read_nodes(
+                conn, mut buffer, mut decoder,
+                mut read_cipher, 1)?
+            return "${out};resent=${resent}"
+        }
+        // Restart connections two and three.
+        let (conn2, buffer2, decoder2,
+            write2, read2) = ao_server_conn(channel)?
+        defer std.sys.Net.close_quiet(move conn2)
+        ak_server_send(conn2, mut write2,
+            an_success_node())?
+        let post2 = an_read3(
+            conn2, mut buffer2, mut decoder2,
+            mut read2)?
+        let retry = ao_read_nodes(
+            conn2, mut buffer2, mut decoder2,
+            mut read2, 1)?
+        ak_server_send(conn2, mut write2,
+            an_receipt_node("WV-1"))?
+        let (conn3, buffer3, decoder3,
+            write3, read3) = ao_server_conn(channel)?
+        defer std.sys.Net.close_quiet(move conn3)
+        ak_server_send(conn3, mut write3,
+            an_success_node())?
+        let post3 = an_read3(
+            conn3, mut buffer3, mut decoder3,
+            mut read3)?
+        return "${out};post2=${post2};retry=${retry};post3=${post3}"
+    }
+    if mode == "post-auth" {
+        let first = ao_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 3)?
+        ak_server_send(conn, mut write_cipher,
+            ao_ib_offline("2"))?
+        let rest = ao_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        for kind in ["props", "blocklist", "privacy",
+            "digest", "own_device_list"] {
+            ak_server_send(conn, mut write_cipher,
+                ao_iq_result("WV-bg-${kind}", []))?
+        }
+        return "first=${first};rest=${rest}"
+    }
+    if mode == "initial-sync" {
+        let first = ao_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 2)?
+        ak_server_send(conn, mut write_cipher,
+            ao_ib_offline("2"))?
+        let rest = ao_read_nodes(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, 6)?
+        ak_server_send(conn, mut write_cipher,
+            ao_iq_result("WV-initial-sync", [
+                stanza_node("sync", [], [
+                    stanza_node("collection", [
+                        ak_attr("name",
+                            "critical_block"),
+                        ak_attr("version", "1"),
+                    ], []),
+                    stanza_node("collection", [
+                        ak_attr("name",
+                            "critical_unblock_low"),
+                        ak_attr("version", "1"),
+                    ], []),
+                ]),
+            ]))?
+        return "first=${first};rest=${rest}"
+    }
+    // offline-timeout
+    let first = ao_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 2)?
+    let rest = ao_read_nodes(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, 6)?
+    "first=${first};rest=${rest}"
+}
+
+priv fn ao_run(mode: str) -> (str, str) needs {
+    std.sys.Host, std.tasks.Tasks, std.sys.Net,
+    std.sys.Dns, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+} fails {
+    WaClientError, WaNoiseError, std.sys.IoError,
+    std.sync.ChannelClosed, JidError,
+    WaBinaryError, StoreError, SignalProtocolError,
+    PaddingError, ProtoDecodeError,
+} {
+    let dir = std.r#test.TempDir.with_prefix("p10ao")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bot = am_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let bot2 = am_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot2)
+    let bot3 = am_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot3)
+    let peer2 = am_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = am_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let bot_bundle = al_bundle(bot.share(), 4)?
+    let peer2_bundle = al_bundle(peer2.share(), 2)?
+    let peer3_bundle = al_bundle(peer3.share(), 3)?
+    let db_path = "${dir.path()}/store.db"
+    let channel = std.sync.Channel.new<str>(4)
+    defer std.sync.Channel.release(move channel)
+    scope {
+        all {
+            ao_server(
+                mode.clone(), channel, peer2.share(),
+                peer3.share(), bot_bundle.clone(),
+                peer3_bundle.clone())?,
+            ao_client(
+                mode.clone(), channel,
+                db_path.clone(),
+                peer3_bundle.clone(),
+                peer2_bundle.clone(), bot.share(),
+                bot2.share(), bot3.share())?,
+        }
+    }
+}
+
+test "queue records roundtrip and refuse corruption" {
+    let retry = dm_retry_enqueue(
+        dm_retry_queue_new(), DmPendingReply {
+            chat: am_jid(AM_CHAT),
+            reply_id: "WV-9",
+            padded: [1, 2, 3],
+            recipient_devices: [am_jid(AL_PEER)],
+            own_devices: [am_jid(AM_OWN5)],
+            attempts: 2,
+            last_sent_ms: 12345,
+        })
+    let decoded_retry = wa_retry_queue_decode(
+        wa_retry_queue_encode(retry))?
+    assert decoded_retry.pending.len() == 1
+    assert decoded_retry.pending[0].reply_id == "WV-9"
+    assert decoded_retry.pending[0].attempts == 2
+    assert decoded_retry.pending[0].padded == [1, 2, 3]
+    let (pdo, queued) = pdo_request_placeholder(
+        pdo_queue_new(), am_jid(AN_PRIMARY),
+        am_jid(AM_CHAT), "BAD1")
+    assert queued
+    let (decoded_pdo, sent_keys) = wa_pdo_queue_decode(
+        wa_pdo_queue_encode(pdo, ["fetch-key"]))?
+    assert decoded_pdo.ops.len() == 1
+    assert decoded_pdo.requested.len() == 1
+    assert sent_keys == ["fetch-key"]
+    let corrupt = try {
+        let _bad = wa_retry_queue_decode([9, 1, 2])?
+        "ok"
+    } catch {
+        _ => "store-error"
+    }
+    assert corrupt == "store-error"
+    let truncated = try {
+        let _bad = wa_pdo_queue_decode([1, 5])?
+        "ok"
+    } catch {
+        _ => "store-error"
+    }
+    assert truncated == "store-error"
+}
+
+test "queue store persists receipt clear across load" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10ao-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        let absent = wa_queue_store_load(
+            config.clone())?
+        assert absent.is_none()
+        let retry = dm_retry_enqueue(
+            dm_retry_queue_new(), DmPendingReply {
+                chat: am_jid(AM_CHAT),
+                reply_id: "WV-1",
+                padded: [7],
+                recipient_devices: [am_jid(AL_PEER)],
+                own_devices: [],
+                attempts: 1,
+                last_sent_ms: 1000,
+            })
+        wa_queue_store_save(
+            config.clone(), retry, pdo_queue_new(),
+            [])?
+        let loaded = wa_queue_store_load(
+            config.clone())?
+        match loaded {
+            Option.Some(found) =>
+                assert found.0.pending.len() == 1,
+            Option.None => assert false,
+        }
+        let (cleared, was_cleared) = dm_retry_receipt(
+            retry, "WV-1")
+        assert was_cleared
+        wa_queue_store_save(
+            config.clone(), cleared, pdo_queue_new(),
+            [])?
+        let reloaded = wa_queue_store_load(config)?
+        match reloaded {
+            Option.Some(found) =>
+                assert found.0.pending.is_empty(),
+            Option.None => assert false,
+        }
+    }
+}
+
+test "post auth driver nodes carry oracle shapes" {
+    let upload = upload_prekeys_node(
+        "WV-upload", ao_upload_request())
+    let rendered = stanza_render(upload)
+    assert rendered.contains("xmlns=\"encrypt\"")
+    assert rendered.contains("type=\"set\"")
+    assert rendered.contains("<registration>")
+    assert rendered.contains("<skey>")
+    let kinds = post_auth_background_queries()
+    assert kinds == ["props", "blocklist", "privacy",
+        "digest", "own_device_list", "tc_token_prune"]
+    let props = post_auth_background_node(
+        "props", "WV-bg-props", Option.None,
+        Option.None, Option.None)
+    match props {
+        Option.Some(node) =>
+            assert stanza_render(node)
+                .contains("xmlns=\"abt\""),
+        Option.None => assert false,
+    }
+    let sync = post_auth_initial_sync_node(
+        "WV-initial-sync",
+        post_auth_critical_collections())
+    let sync_rendered = stanza_render(sync)
+    assert sync_rendered
+        .contains("xmlns=\"w:sync:app:state\"")
+    assert sync_rendered.contains("critical_block")
+    assert sync_rendered
+        .contains("critical_unblock_low")
+    assert sync_rendered
+        .contains("return_snapshot=\"true\"")
+}
+
+test "wa client queues survive restart receipt clears" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("restart")?
+        assert outcome.0.contains("retry=|<message")
+        assert outcome.0.contains("id=\"WV-1\"")
+        assert outcome.1.contains("QueuesRestored")
+        assert outcome.1.contains("retry=0")
+        assert outcome.1.contains("pdo=2")
+    }
+}
+
+test "wa client pdo bundle answer applies and rejects" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("pdo-response")?
+        assert outcome.1.contains("PdoBundleApplied")
+        assert outcome.1.contains("PdoBundleRejected")
+        assert outcome.1.contains("pdo=1")
+        assert outcome.0.contains("resent=")
+    }
+}
+
+test "wa client post auth driver oracle order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("post-auth")?
+        assert outcome.0.contains("unified_session")
+        assert outcome.0.contains("xmlns=\"encrypt\"")
+        assert outcome.0.contains("xmlns=\"abt\"")
+        assert outcome.0.contains("xmlns=\"blocklist\"")
+        assert outcome.0.contains("xmlns=\"privacy\"")
+        assert outcome.0.contains("<digest")
+        assert outcome.0.contains("xmlns=\"usync\"")
+        assert outcome.0.contains("presence")
+        assert outcome.1.contains("connected=true")
+    }
+}
+
+test "wa client initial app state sync gates connected" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("initial-sync")?
+        assert outcome.0.contains("w:sync:app:state")
+        assert outcome.0.contains("critical_block")
+        assert outcome.1.contains(
+            "PostAuthQueryDone:initial_app_state_sync")
+        assert outcome.1.contains("connected=true")
+    }
+}
+
+test "wa client offline wait timeout advances driver" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("offline-timeout")?
+        assert outcome.1.contains(
+            "WaitOfflineDelivery:Timeout")
+        assert outcome.1.contains("connected=true")
+        assert outcome.0.contains("xmlns=\"abt\"")
+    }
+}

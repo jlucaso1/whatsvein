@@ -410,3 +410,13 @@ and `start_pair_code`; the tuple-threaded host pumps
 are deleted and the pairing example drives `run`.
 Store persistence of queues and sessions, PDO
 response handling and real account proof stay out.
+Slice 10ao persists the retry and PDO queues in
+SQLite (`wa_queue_store.blood`, restored on the
+owner's first pump and written after every mutating
+frame), processes PDO bundle answers, and executes
+post-auth in oracle order through the opt-in driver
+in `wa_post_auth_driver.blood` and
+`wa_post_auth_exec.blood`: prekey upload contract,
+offline-delivery wait, background queries and
+initial app-state sync, each step recording a typed
+outcome. The pairing example enables the driver.
