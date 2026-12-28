@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an+10ao sealed checks
 
-4966 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4975 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4926,7 +4926,7 @@
 - P10-4922 10al.body 3: tamper bad mac state unchanged
 - P10-4923 10al.body 4: identity replacement refused session kept
 - P10-4924 10al.body 5: no session and bad signed signature refusals
-- P10-4925 10al.body 6: kyber bundle refused
+- P10-4925 10al.body 6: kyber bundle strips to classic
 - P10-4926 10al.body 7: sender key group round trip redelivery no rewind
 - P10-4927 10al.body 8: sender key tamper and unknown name refusals
 - P10-4928 10al.body 9: fake peer ping pong over noise real signal
@@ -4968,3 +4968,12 @@
 - P10-4964 10an.body 13: undecryptable placeholder pdo once drain
 - P10-4965 10an.body 14: counter dedup login across connections
 - P10-4966 10an.body 15: report summary never leaks qr or code
+- P10-4967 10ao.body 0: device cache ttl stale hint refresh
+- P10-4968 10ao.body 1: device cache lru eviction invalidation
+- P10-4969 10ao.body 2: usync bundle iq shapes no pqsupport
+- P10-4970 10ao.body 3: kyber bundle strips to classic session
+- P10-4971 10ao.body 4: bundle adv companion valid invalid
+- P10-4972 10ao.body 5: resolve usync bundles fanout five devices
+- P10-4973 10ao.body 6: resolve cache hit then invalidate reresolve
+- P10-4974 10ao.body 7: resolve omitted user fallback sender
+- P10-4975 10ao.body 8: resolve query error fallback sender

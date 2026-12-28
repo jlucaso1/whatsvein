@@ -39,7 +39,7 @@ CASES = [
     "tamper bad mac state unchanged",
     "identity replacement refused session kept",
     "no session and bad signed signature refusals",
-    "kyber bundle refused",
+    "kyber bundle strips to classic",
     "sender key group round trip redelivery no rewind",
     "sender key tamper and unknown name refusals",
     "fake peer ping pong over noise real signal",

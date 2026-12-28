@@ -5503,49 +5503,58 @@ This slice does not close parcel 10. Parcel 10 slice
 10an sealed at 16 appended checks
 (P10-4951..P10-4966; parcel 10 total 4966).
 
-## 2026-12-28 Parcel 10 slice 10ap: persistent queues, post-auth driver
+## 2026-12-28 Parcel 10 slice 10ao declared: device resolution, bundle fetch, Kyber verdict
 
-Retry and PDO queues persist in SQLite (`retry_queue`
-and `pdo_queue` records next to the device row,
-versioned codec, corrupt records fail loud) and the
-`WaClient` owner restores them on its first pump
-against a store and persists after every frame,
-timeout drain and error path that mutated them. A
-restart resumes pending replies under their original
-stanza ids, PDO fetches with their sent marks, known
-devices and placeholder once-per-message slots; a
-receipt clears the persisted reply. The oracle keeps
-these queues in memory, so durability is a declared
-port divergence for restart safety. PDO prekey-fetch
-answers now process: bundles apply through the real
-Signal layer and clear their fetch, rejected devices
-record their code and lose the sent mark so the drain
-resends, and malformed answers record a typed
-outcome. ADV validation inputs stay with the
-device-resolution host through `pdo_bundle_inputs`.
+Slice 10ao appends to parcel 10 after the 10an seal
+(4966 checks, P10-001..P10-4966), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.25, std and official packages only,
+every file under 800 lines. No real account is paired
+and no real endpoint is touched.
 
-Post-auth executes the plan in oracle order with a
-typed outcome per step and no silent skip: unified
-session, prekey upload through the minimal
-`UploadPreKeysRequest` contract the key-owning host
-supplies, active IQ, the offline-delivery wait
-parked until the ib offline bulletin or the 60 s
-oracle timeout on injected time, background queries
-(props, blocklist, privacy, digest, own device list;
-tc-token prune recorded deferred until its store
-couples in), then initial app-state sync of the
-critical collections gating presence and Connected
-on the fresh-pairing path, or presence and Connected
-directly on the reconnect path. IQ answers route
-back to the asking step or query. The driver is
-opt-in (`post_auth_driver`, on in the pairing
-example with an upload contract built from the
-device row) until the sealed 10an harness reseals
-onto it; with it off, unexecuted steps record
-`PostAuth:<step>:Deferred` outcomes and the wire shape is
-unchanged. Declared out: app-state patch application
-beyond the critical sync request and answer, props
-and privacy response application, digest validation
-and repair, tc-token pruning, Signal session
-persistence, kyber bundles, VoIP and real account
+With `device_resolution` on (the pairing example sets
+it), a DM reply resolves its fanout targets instead of
+using configured or sender-only targets: the device
+cache answers fresh entries (one-hour TTL, bounded LRU,
+oracle device registry cache), a miss or stale entry
+sends one usync devices-v2 IQ for the chat and own
+users with device_hash/ts hints and holds the reply
+whole in the owner, the result fills the cache, an
+omitted hinted user keeps its stale list refreshed, an
+omitted unhinted user or a query error falls back to
+the sender device, sessionless resolved devices get one
+encrypt bundle-fetch IQ, fetched bundles establish
+their sessions (companion ADV validated from the
+response, PDO fetch ops cleared), and only then does
+the held reply fan out to every resolved recipient and
+own-other device. A devices notification invalidates
+the sender's cached list. In-flight queries die with
+their connection; the cache and held reply survive.
+
+Kyber verdict, from the oracle: `PqSignalPolicy`
+defaults to Disabled and PQXDH sessions are opt-in
+FollowServer plus AB props (`src/pq_signal.rs`), bundle
+fetch requests no `pqsupport` by default
+(`PreKeyFetchSpec`), and the classic fanout strips a
+Kyber key the server sent anyway and processes a
+classic bundle (`wacore/src/send/encrypt.rs`,
+`install_classic_prekey_bundle`). So this slice refuses
+PQ compatibly: no pqsupport requested, a fetched Kyber
+key is stripped and the classic session establishes,
+where the pre-10ao tree refused the whole session.
+Incoming PQ prekey messages still refuse, since no
+Kyber keys are uploaded or stored. PQXDH itself (parcel
+6 has the KEM) is not wired into sessions.
+
+Declared out, honestly: signed key-index verification
+of usync lists, durable device-list persistence,
+LID/PN alias resolution beyond the chat user, group
+fanout resolution, prekey upload, PQXDH sessions,
+app-state initial sync execution, PDO response
+handling beyond bundle apply, store persistence of
+Signal sessions and queues, VoIP, and real account
 proof. This slice does not close parcel 10.
+Parcel 10 slice 10ao sealed at 9 appended checks
+(P10-4967..P10-4975; parcel 10 total 4975). The 10al
+Kyber-refusal check is superseded in place by the
+strip-to-classic verdict.

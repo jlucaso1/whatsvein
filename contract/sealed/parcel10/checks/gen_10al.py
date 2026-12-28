@@ -170,9 +170,12 @@ def body(case, fx):
             "let kyber_sig: Vec<u8> = []",
             "for _i in 0..64 { kyber_sig.push(7) }",
             f"let kyber_bundle = {P}.pre_key_bundle_with_kyber(bundle.clone(), 3, kyber_public, kyber_sig)?",
-        ] + refusal([
+        ] + [
+            # 10ao verdict: Kyber strips to classic,
+            # the session establishes.
             f"let _ = fx_al_process_bundle(alice.share(), {q(PEER)}, kyber_bundle.clone())?",
-        ], "InvalidArgument"))
+            f"assert {P}.signal_real_has_session(alice.share(), {q(PEER)})",
+        ])
     if case == 7:
         name = "120363000000000000@g.us:" + OWN
         return host(parties() + [

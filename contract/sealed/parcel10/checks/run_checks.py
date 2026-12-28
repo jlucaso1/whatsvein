@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10an.
+"""Sealed-check runner for parcel 10 slices 10a through 10ao.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -56,6 +56,7 @@ from gen_10ak import gen_10ak  # noqa: E402
 from gen_10al import gen_10al  # noqa: E402
 from gen_10am import gen_10am  # noqa: E402
 from gen_10an import gen_10an  # noqa: E402
+from gen_10ao import gen_10ao  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -3681,6 +3682,617 @@ priv fn fx_an_run(mode: str) -> (str, str)
         mode, "${{dir.path()}}/store.db",
         "${{dir.path()}}/store.db/missing.db")?
 }}
+
+// Slice 10ao device resolution and bundle fetch:
+// cache-first usync, bundle fetch establishing
+// sessions, resolved fanout, Kyber stripped to
+// classic. Checks fail on the pre-10ao tree.
+
+
+
+priv const FX_AO_PEER0: str =
+    "5511999999999@s.whatsapp.net"
+priv const FX_AO_OWN0: str =
+    "5511000000000@s.whatsapp.net"
+priv const FX_AO_OWN5: str =
+    "5511000000000:5@s.whatsapp.net"
+
+priv fn fx_ao_list(
+    user: str, devices: Vec<u16>,
+    phash: Option<str>) -> parcel10_core.UserDeviceList {{
+    let parsed: Vec<parcel10_core.UsyncDevice> = []
+    for device in devices {{
+        parsed.push(parcel10_core.usync_device_new(
+            device, Option.Some(1)))
+    }}
+    parcel10_core.UserDeviceList {{
+        user: fx_am_jid(user),
+        devices: parsed,
+        phash: phash.clone(),
+        key_index_bytes: Option.Some([1, 2, 3]),
+    }}
+}}
+
+
+
+
+
+
+
+
+
+priv fn fx_ao_device_identity(
+    primary_fill: u8, companion_fill: u8)
+    -> Vec<u8> {{
+    let primary = parcel10_core.curve_key_pair_from_secret(
+        fx_fill32(primary_fill))
+    let companion = parcel10_core.curve_key_pair_from_secret(
+        fx_fill32(companion_fill))
+    let details = parcel10_core.adv_device_identity_encode(
+        parcel10_core.AdvDeviceIdentity {{
+            raw_id: Option.Some(1),
+            timestamp: Option.Some(1700000000),
+            key_index: Option.Some(1),
+            account_type: Option.Some(
+                parcel10_core.AdvEncryptionType.E2ee),
+            device_type: Option.Some(
+                parcel10_core.AdvEncryptionType.E2ee),
+        }})
+    let account_sig = parcel10_core.xeddsa_sign(
+        primary.secret,
+        parcel10_core.adv_account_signature_message(
+            details.clone(), companion.public,
+            Option.Some(parcel10_core.AdvEncryptionType.E2ee)),
+        fx_al_fill64(0xB1))
+    let device_sig = parcel10_core.xeddsa_sign(
+        companion.secret,
+        parcel10_core.adv_device_signature_message(
+            details.clone(), companion.public,
+            Option.Some(parcel10_core.AdvEncryptionType.E2ee),
+            primary.public, false),
+        fx_al_fill64(0xB2))
+    parcel10_core.adv_signed_device_identity_encode(
+        parcel10_core.AdvSignedDeviceIdentity {{
+            details: Option.Some(details),
+            account_signature_key: Option.Some(
+                primary.public.to_vec()),
+            account_signature: Option.Some(
+                account_sig.to_vec()),
+            device_signature: Option.Some(
+                device_sig.to_vec()),
+        }})
+}}
+
+priv fn fx_ao_bundle_node(
+    jid: str, bundle: parcel10_core.PreKeyBundleRecord,
+    device_identity: Option<Vec<u8>>,
+    with_kyber: bool) -> parcel10_core.StanzaNode {{
+    let registration = bundle.registration_id
+    let children: Vec<parcel10_core.StanzaNode> = [
+        parcel10_core.stanza_bytes_node("registration", [], [
+            ((registration >> 24) & 255).to_u8(),
+            ((registration >> 16) & 255).to_u8(),
+            ((registration >> 8) & 255).to_u8(),
+            (registration & 255).to_u8(),
+        ]),
+        parcel10_core.stanza_bytes_node("type", [], [5]),
+        parcel10_core.stanza_bytes_node("identity", [],
+            bundle.identity_key.clone()),
+    ]
+    match bundle.pre_key_id {{
+        Option.Some(id) => children.push(
+            parcel10_core.stanza_node("key", [], [
+                parcel10_core.stanza_bytes_node("id", [],
+                    parcel10_core.prekey_id_to_3bytes(id)),
+                parcel10_core.stanza_bytes_node("value", [],
+                    bundle.pre_key_public.clone()
+                        ?? []),
+            ])),
+        Option.None => {{}},
+    }}
+    children.push(parcel10_core.stanza_node("skey", [], [
+        parcel10_core.stanza_bytes_node("id", [],
+            parcel10_core.prekey_id_to_3bytes(
+                bundle.signed_pre_key_id)),
+        parcel10_core.stanza_bytes_node("value", [],
+            bundle.signed_pre_key_public.clone()),
+        parcel10_core.stanza_bytes_node("signature", [],
+            bundle.signed_pre_key_signature
+                .clone()),
+    ]))
+    if with_kyber {{
+        let kyber_public: Vec<u8> = []
+        for _i in 0..1568 {{
+            kyber_public.push(9)
+        }}
+        let kyber_sig: Vec<u8> = []
+        for _i in 0..64 {{
+            kyber_sig.push(8)
+        }}
+        children.push(parcel10_core.stanza_node("pqkey", [], [
+            parcel10_core.stanza_bytes_node("id", [],
+                parcel10_core.prekey_id_to_3bytes(7)),
+            parcel10_core.stanza_bytes_node("value", [],
+                kyber_public),
+            parcel10_core.stanza_bytes_node("signature", [],
+                kyber_sig),
+        ]))
+    }}
+    match device_identity {{
+        Option.Some(blob) => children.push(
+            parcel10_core.stanza_bytes_node("device-identity", [],
+                blob.clone())),
+        Option.None => {{}},
+    }}
+    parcel10_core.stanza_node("user", [
+        parcel10_core.StanzaAttr {{
+            key: "jid", value: jid.clone() }},
+    ], children)
+}}
+
+
+
+
+
+
+
+priv fn fx_ao_usync_result(
+    id: str, peer_devices: Vec<u16>) -> parcel10_core.StanzaNode {{
+    let peer_nodes: Vec<parcel10_core.StanzaNode> = []
+    for device in peer_devices {{
+        peer_nodes.push(parcel10_core.stanza_empty_node("device", [
+            fx_am_attr("id", "${{device}}"),
+            fx_am_attr("key-index", "1"),
+        ]))
+    }}
+    let own_nodes: Vec<parcel10_core.StanzaNode> = []
+    for device in [0u16, 4u16, 5u16] {{
+        own_nodes.push(parcel10_core.stanza_empty_node("device", [
+            fx_am_attr("id", "${{device}}"),
+            fx_am_attr("key-index", "1"),
+        ]))
+    }}
+    parcel10_core.stanza_node("iq", [
+        fx_am_attr("from", "s.whatsapp.net"),
+        fx_am_attr("type", "result"),
+        fx_am_attr("id", id.clone()),
+    ], [parcel10_core.stanza_node("usync", [
+        fx_am_attr("sid", id.clone()),
+    ], [parcel10_core.stanza_node("list", [], [
+        parcel10_core.stanza_node("user", [
+            fx_am_attr("jid", FX_AN_CHAT),
+        ], [parcel10_core.stanza_node("devices", [], [
+            parcel10_core.stanza_node("device-list", [
+                fx_am_attr("hash", "2:peerhash"),
+            ], peer_nodes),
+            parcel10_core.stanza_bytes_node("key-index-list", [],
+                [1, 2, 3]),
+        ])]),
+        parcel10_core.stanza_node("user", [
+            fx_am_attr("jid", FX_AO_OWN0),
+        ], [parcel10_core.stanza_node("devices", [], [
+            parcel10_core.stanza_node("device-list", [
+                fx_am_attr("hash", "2:ownhash"),
+            ], own_nodes),
+            parcel10_core.stanza_bytes_node("key-index-list", [],
+                [4, 5, 6]),
+        ])]),
+    ])])])
+}}
+
+priv fn fx_ao_read_reply(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher,
+    move peer0: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move own0: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move own5: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer0)
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move own0)
+    defer std.sync.Shared.release_mutex(move own5)
+    let reply = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let receipt = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let encs = fx_am_encs(reply.clone())
+    let pong0 = fx_ao_decrypt_for(
+        peer0.share(), encs.clone(), FX_AO_PEER0)?
+    let pong2 = fx_ao_decrypt_for(
+        peer2.share(), encs.clone(), FX_AN_PEER)?
+    let pong3 = fx_ao_decrypt_for(
+        peer3.share(), encs.clone(), FX_AN_PEER3)?
+    let pong_own0 = fx_ao_decrypt_for(
+        own0.share(), encs.clone(), FX_AO_OWN0)?
+    let pong_own5 = fx_ao_decrypt_for(
+        own5.share(), encs.clone(), FX_AO_OWN5)?
+    "reply=${{parcel10_core.stanza_render(reply)}};encs=${{encs.len()}};pong0=${{pong0}};pong2=${{pong2}};pong3=${{pong3}};own0=${{pong_own0}};own5=${{pong_own5}};receipt=${{parcel10_core.stanza_render(receipt)}};ack=${{parcel10_core.stanza_render(ack)}}"
+}}
+
+priv fn fx_ao_decrypt_for(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    encs: Vec<(str, str, Vec<u8>)>, jid: str) -> str
+    needs {{ std.sys.Random }} fails {{
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move cell)
+    let entry = fx_am_enc_for(encs, jid.clone())
+    if entry.0.is_empty() {{
+        return "-"
+    }}
+    fx_am_decrypt_text(cell.share(), fx_am_addr(FX_AK_OWN),
+                    entry.0.clone(), entry.1.clone())?
+}}
+
+priv fn fx_ao_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer0: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move own0: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move own5: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord,
+    bundles: Vec<parcel10_core.StanzaNode>) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.JidError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer0)
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move own0)
+    defer std.sync.Shared.release_mutex(move own5)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    let sealed = fx_an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), true)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_ping_node(sealed, "PING1"))?
+    let post = fx_an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let usync = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let out = "post=${{post}};usync=${{parcel10_core.stanza_render(usync)}}"
+    if mode == "resolve-error" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            parcel10_core.stanza_node("iq", [
+                fx_am_attr("from", "s.whatsapp.net"),
+                fx_am_attr("type", "error"),
+                fx_am_attr("id", "WV-usync-1"),
+            ], [parcel10_core.stanza_empty_node("error", [
+                fx_am_attr("code", "500"),
+            ])]))?
+        let reply = fx_ao_read_reply(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer0.share(),
+            peer2.share(), peer3.share(),
+            own0.share(), own5.share())?
+        return "${{out}};${{reply}}"
+    }}
+    if mode == "resolve-omit" {{
+        // Only the own user answers; the chat user is
+        // omitted with no hint on file.
+        let result = fx_ao_usync_result(
+            "WV-usync-1", [0u16, 2u16, 3u16])
+        let trimmed = parcel10_core.stanza_node("iq", [
+            fx_am_attr("from", "s.whatsapp.net"),
+            fx_am_attr("type", "result"),
+            fx_am_attr("id", "WV-usync-1"),
+        ], [parcel10_core.stanza_node("usync", [], [
+            parcel10_core.stanza_node("list", [], [
+                parcel10_core.stanza_node("user", [
+                    fx_am_attr("jid", FX_AO_OWN0),
+                ], [parcel10_core.stanza_node("devices", [], [
+                    parcel10_core.stanza_node("device-list", [
+                        fx_am_attr("hash", "2:ownhash"),
+                    ], [
+                        parcel10_core.stanza_empty_node("device", [
+                            fx_am_attr("id", "0"),
+                            fx_am_attr("key-index", "1"),
+                        ]),
+                        parcel10_core.stanza_empty_node("device", [
+                            fx_am_attr("id", "4"),
+                            fx_am_attr("key-index", "1"),
+                        ]),
+                    ]),
+                    parcel10_core.stanza_bytes_node(
+                        "key-index-list", [], [4, 5]),
+                ])]),
+            ]),
+        ])])
+        let _ = result
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            trimmed)?
+        let reply = fx_ao_read_reply(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer0.share(),
+            peer2.share(), peer3.share(),
+            own0.share(), own5.share())?
+        return "${{out}};${{reply}}"
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_ao_usync_result("WV-usync-1",
+                        [0u16, 2u16, 3u16]))?
+    let fetch = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${{out}};fetch=${{parcel10_core.stanza_render(fetch)}}"
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        parcel10_core.stanza_node("iq", [
+            fx_am_attr("from", "s.whatsapp.net"),
+            fx_am_attr("type", "result"),
+            fx_am_attr("id", "WV-bundles-2"),
+        ], [parcel10_core.stanza_node("list", [], bundles.clone())]))?
+    let reply = fx_ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    out = "${{out}};${{reply}}"
+    // PDO fetches for the newly observed recipient
+    // devices drain after the reply.
+    for _i in 0..3 {{
+        let pdo = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${{out}};pdo=${{parcel10_core.stanza_render(pdo)}}"
+    }}
+    // Second ping: cache hit, no query before reply.
+    let sealed2 = fx_an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), false)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_ping_node(sealed2, "PING2"))?
+    let reply2 = fx_ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    out = "${{out}};second=${{reply2}}"
+    // Devices notification invalidates the chat list;
+    // the third ping re-resolves to a smaller set and
+    // needs no bundle fetch (sessions are known).
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        parcel10_core.stanza_node("notification", [
+            fx_am_attr("from", FX_AN_CHAT),
+            fx_am_attr("type", "devices"),
+            fx_am_attr("id", "dev-note-1"),
+        ], []))?
+    let sealed3 = fx_an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), false)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_ping_node(sealed3, "PING3"))?
+    let usync2 = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${{out}};usync2=${{parcel10_core.stanza_render(usync2)}}"
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_ao_usync_result("WV-usync-3",
+                        [0u16, 2u16]))?
+    let reply3 = fx_ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    "${{out}};third=${{reply3}}"
+}}
+
+priv fn fx_ao_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+    }} {{
+    let client = try {{
+        let device = fx_an_device(true)?
+        parcel10_core.sqlite_provision_device(
+            parcel10_core.sqlite_config_default(db_path.clone()),
+            device.clone())?
+        let config = parcel10_core.wa_client_config_default(
+            parcel10_core.sqlite_config_default(db_path.clone()),
+            parcel10_core.DmPipelineConfig {{
+                own_pn: parcel10_core.parse_jid(FX_AK_OWN)?,
+                active: true, pad: 7,
+            }},
+            parcel10_core.DmFanoutContext {{
+                chat: parcel10_core.parse_jid(FX_AN_CHAT)?,
+                recipient_targets: [],
+                own_targets: [],
+                own_lid: Option.None, now_ms: 0,
+            }}, fx_wa_fill64(22))
+        config.pairing_armed_sync = false
+        config.device_resolution = true
+        config.retry_timeout_ms = 1000
+        parcel10_core.wa_client_new(config, device.clone(),
+                      move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }}
+    }}
+    assert parcel10_core.wa_client_begin_connection(mut client) == 1
+    defer parcel10_core.wa_client_close(move client)
+    let session = fx_an_connect(
+        channel, client.device())?
+    defer parcel10_core.wa_session_close(move session)
+    let success = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert success.connected
+    let ping = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert ping.outcomes[0] == "Resolving"
+    assert client.pending_queries() == 1
+    assert client.pending_dm() == 1
+    let out = "ping=${{ping.summary()}}"
+    if mode != "resolve" {{
+        let answered = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert answered.outcomes.contains(
+            "ResolutionFallback")
+        assert client.pending_dm() == 0
+        assert client.reply_counter() == 1
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        return "${{out}};answered=${{answered.summary()}};outcomes=${{answered.outcomes}};closed=${{closed.summary()}};cache=${{client.device_cache_len()}}"
+    }}
+    let usync = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert usync.outcomes[0] == "Usync:6"
+    assert usync.outcomes[1] == "FetchingBundles"
+    assert client.device_cache_len() == 2
+    assert client.cached_devices(
+        fx_am_jid(FX_AN_CHAT), FX_AN_SECS).len() == 3
+    let bundles = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert bundles.outcomes[0]
+        == "BundlesApplied:4:rejected:0"
+    assert bundles.outcomes[1] == "Resolved:3+2"
+    assert bundles.outcomes[2] == "Replied"
+    assert client.pending_dm() == 0
+    assert client.reply_counter() == 1
+    out = "${{out}};usync=${{usync.summary()}};bundles=${{bundles.summary()}};outcomes=${{bundles.outcomes}}"
+    let second = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert second.outcomes[0] == "Resolved:3+2"
+    assert second.outcomes[1] == "Replied"
+    assert client.pending_queries() == 0
+    assert client.reply_counter() == 2
+    let note = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert note.outcomes[0]
+        == "DevicesInvalidated:true"
+    assert client.device_cache_len() == 1
+    let third = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert third.outcomes[0] == "Resolving"
+    let resolved = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert resolved.outcomes[0] == "Usync:5"
+    assert resolved.outcomes[1] == "Resolved:2+2"
+    assert resolved.outcomes[2] == "Replied"
+    assert client.reply_counter() == 3
+    let closed = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert closed.closed
+    "${{out}};second=${{second.summary()}};note=${{note.summary()}};third=${{resolved.summary()}};closed=${{closed.summary()}};cache=${{client.device_cache_len()}};counter=${{client.reply_counter()}}"
+}}
+
+priv fn fx_ao_exchange(
+    mode: str, db_path: str) -> (str, str) needs {{
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer0 = fx_al_party(0x44, 4444, 0x45, 0x46)
+    defer std.sync.Shared.release_mutex(move peer0)
+    let peer2 = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = fx_al_party(0x22, 3333, 0x88, 0x99)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let own0 = fx_al_party(0x66, 6666, 0x67, 0x68)
+    defer std.sync.Shared.release_mutex(move own0)
+    let own5 = fx_al_party(0x77, 7777, 0x78, 0x79)
+    defer std.sync.Shared.release_mutex(move own5)
+    let bot_bundle = fx_al_bundle(bot.share(), 4)?
+    let bundles: Vec<parcel10_core.StanzaNode> = [
+        fx_ao_bundle_node(FX_AO_PEER0,
+            fx_al_bundle(peer0.share(), 0)?,
+            Option.None, false),
+        fx_ao_bundle_node(FX_AN_PEER3,
+            fx_al_bundle(peer3.share(), 3)?,
+            Option.Some(fx_ao_device_identity(
+                0x44, 0x22)), true),
+        fx_ao_bundle_node(FX_AO_OWN0,
+            fx_al_bundle(own0.share(), 0)?,
+            Option.None, false),
+        fx_ao_bundle_node(FX_AO_OWN5,
+            fx_al_bundle(own5.share(), 5)?,
+            Option.Some(fx_ao_device_identity(
+                0x66, 0x77)), false),
+    ]
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    scope {{
+        all {{
+            fx_ao_server(
+                mode.clone(), channel, peer0.share(),
+                peer2.share(), peer3.share(),
+                own0.share(), own5.share(),
+                bot_bundle.clone(), bundles)?,
+            fx_ao_client(
+                mode.clone(), channel,
+                db_path.clone(), bot.share())?,
+        }}
+    }}
+}}
+
+priv fn fx_ao_run(mode: str) -> (str, str)
+    needs {{
+        std.sys.Host, std.tasks.Tasks, std.sys.Net,
+        std.sys.Dns, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    let dir = std.r#test.TempDir.with_prefix("p10ao")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    fx_ao_exchange(mode, "${{dir.path()}}/store.db")?
+}}
+
+
+
+
+
+
 """
 
 
@@ -3762,6 +4374,7 @@ class Fixtures:
         self.signal_real = json.loads((contract / "fixtures/signal_real.json").read_text())
         self.dm_fanout = json.loads((contract / "fixtures/dm_fanout.json").read_text())
         self.client_owner = json.loads((contract / "fixtures/client_owner.json").read_text())
+        self.device_resolution = json.loads((contract / "fixtures/device_resolution.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -3859,6 +4472,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10am(fx.dm_fanout, check)
     if kind.startswith("10an."):
         return gen_10an(fx.client_owner, check)
+    if kind.startswith("10ao."):
+        return gen_10ao(fx.device_resolution, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)
