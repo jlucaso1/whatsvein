@@ -1,0 +1,219 @@
+namespace parcel10_core
+
+// WaClient coupling for durable Signal state and
+// prekey watermarks (slice 10aq): restore once per
+// store on the first pump, flush before any send
+// that depends on the ratchet, and normalize the
+// FIRST/NEXT watermarks so allocated ids are never
+// regenerated or re-offered after an unknown
+// outcome.
+
+pub fn WaClient.signal_restored(
+    client: WaClient) -> bool {
+    client.signal_restored
+}
+
+pub fn WaClient.prekey_upload_pending(
+    client: WaClient) -> bool {
+    client.prekeys.pending.is_some()
+}
+
+pub fn WaClient.sent_store_len(
+    client: WaClient) -> u64 {
+    client.sent_store.records.len()
+}
+
+priv fn wa_client_signal_cell(
+    client: WaClient)
+    -> Option<std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>> {
+    match client.signal {
+        WaClientSignal.Real(cell) =>
+            Option.Some(cell.share()),
+        WaClientSignal.Loopback(_) => Option.None,
+    }
+}
+
+priv fn wa_client_signal_durable(
+    client: WaClient) -> bool {
+    if !client.config.signal_persistence
+        || client.config.sqlite.path == ":memory:" {
+        return false
+    }
+    match client.signal {
+        WaClientSignal.Real(_) => true,
+        WaClientSignal.Loopback(_) => false,
+    }
+}
+
+// Normalize FIRST/NEXT once the store is known:
+// confirmed ids collapse FIRST to NEXT, an
+// unconfirmed range with no pending upload is an
+// unknown outcome and is abandoned, and the fresh
+// 0/1 device starts allocating at NEXT.
+priv fn wa_client_normalize_watermarks(
+    mut client: WaClient, mut report: WaClientReport)
+    needs { std.sys.Fs } {
+    if !client.config.prekey_host {
+        return
+    }
+    let first = client.device.first_unupload_pre_key_id
+    let next = client.device.next_pre_key_id
+    if first == 0 {
+        client.device.first_unupload_pre_key_id = next
+        return
+    }
+    if first >= next {
+        return
+    }
+    if client.device.server_has_prekeys {
+        client.device.first_unupload_pre_key_id = next
+        return
+    }
+    if client.prekeys.pending.is_some() {
+        return
+    }
+    let abandoned: Vec<u32> = []
+    let id = first
+    while id < next {
+        abandoned.push(id)
+        id += 1
+    }
+    client.device.first_unupload_pre_key_id = next
+    client.prekeys.abandoned_unknown = true
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            cell.with_mutex { mut state =>
+                let kept: Vec<(u64, CurveKeyPair)> = []
+                for entry in state.one_time_pre_keys {
+                    if entry.0 < first.to_u64()
+                        || entry.0 >= next.to_u64() {
+                        kept.push(entry.clone())
+                    }
+                }
+                state.one_time_pre_keys = kept
+            }
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+    report.outcomes.push(
+        "PreKeysAbandonedUnknown:${first}-${next}")
+    let outcome: Option<StoreError> = try {
+        sqlite_remove_prekeys_batch(
+            client.config.sqlite.clone(), abandoned)?
+        sqlite_save_device(
+            client.config.sqlite.clone(),
+            client.device.clone())?
+        Option.None
+    } catch {
+        error => Option.Some(error.clone()),
+    }
+    match outcome {
+        Option.Some(error) => report.outcomes.push(
+            "PreKeysAbandonFailed:${StoreError.code(error)}"),
+        Option.None => {},
+    }
+}
+
+priv fn wa_client_restore_signal(
+    mut client: WaClient, mut report: WaClientReport)
+    needs { std.sys.Fs } {
+    if client.signal_restored {
+        return
+    }
+    if !wa_client_signal_durable(client) {
+        client.signal_restored = true
+        wa_client_normalize_watermarks(
+            mut client, mut report)
+        return
+    }
+    let cell = match wa_client_signal_cell(client) {
+        Option.Some(found) => move found,
+        Option.None => return,
+    }
+    let loaded: Option<(Option<str>,
+        Option<WaSignedPreKeyRecord>)> = try {
+        Option.Some(wa_signal_restore(
+            client.config.sqlite.clone(), cell.share())?)
+    } catch {
+        error => {
+            report.outcomes.push(
+                "SignalRestoreFailed:${StoreError.code(error)}")
+            Option.None
+        },
+    }
+    std.sync.Shared.release_mutex(move cell)
+    let found = match loaded {
+        Option.Some(value) => value.clone(),
+        Option.None => return,
+    }
+    client.signal_restored = true
+    match found.0.clone() {
+        Option.Some(summary) => report.outcomes.push(
+            "SignalRestored:${summary}"),
+        Option.None => {},
+    }
+    match found.1.clone() {
+        Option.Some(staged) => {
+            client.prekeys.staged =
+                Option.Some(staged.clone())
+            report.outcomes.push(
+                "SignedRotationStaged:${staged.id}")
+        },
+        Option.None => {},
+    }
+    wa_client_normalize_watermarks(
+        mut client, mut report)
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            client.signal_digest =
+                wa_signal_snapshot_digest(cell.share())
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+}
+
+// Flush durable Signal state when it moved. The
+// caller aborts its send on error: no ciphertext
+// leaves whose ratchet step, consumed prekey or
+// session is not yet durable.
+priv fn wa_client_flush_signal(
+    mut client: WaClient, mut report: WaClientReport,
+    now_ms: i64) -> Option<WaClientError>
+    needs { std.sys.Fs } {
+    if !client.signal_restored
+        || !wa_client_signal_durable(client) {
+        return Option.None
+    }
+    let cell = match wa_client_signal_cell(client) {
+        Option.Some(found) => move found,
+        Option.None => return Option.None,
+    }
+    let digest = wa_signal_snapshot_digest(cell.share())
+    if digest == client.signal_digest {
+        std.sync.Shared.release_mutex(move cell)
+        return Option.None
+    }
+    let outcome: Option<StoreError> = try {
+        wa_signal_flush(
+            client.config.sqlite.clone(), cell.share(),
+            client.device.signed_pre_key_signature
+                .to_vec(),
+            now_ms)?
+        Option.None
+    } catch {
+        error => Option.Some(error.clone()),
+    }
+    std.sync.Shared.release_mutex(move cell)
+    match outcome {
+        Option.Some(error) => Option.Some(
+            wa_client_store_error(
+                client, mut report, error)),
+        Option.None => {
+            client.signal_digest = digest
+            Option.None
+        },
+    }
+}

@@ -95,6 +95,23 @@ priv fn wa_client_post_auth_run_steps(
                 if !driver {
                     wa_client_post_auth_outcome(
                         mut report, step, "Deferred")
+                } else if client.config.prekey_host {
+                    match wa_client_prekey_upload(
+                        mut client, mut session,
+                        mut report, deadline_ms,
+                        now_ms, false, "post-auth") {
+                        Option.Some(error) =>
+                            return Option.Some(error),
+                        Option.None =>
+                            wa_client_post_auth_outcome(
+                                mut report, step,
+                                if client.prekeys
+                                    .pending.is_some() {
+                                    "Sent"
+                                } else {
+                                    "UpToDate"
+                                }),
+                    }
                 } else {
                     match client.config
                         .upload_prekeys.clone() {
@@ -168,8 +185,9 @@ priv fn wa_client_post_auth_run_steps(
                     for kind in
                         post_auth_background_queries() {
                         if kind == "tc_token_prune" {
-                            report.outcomes.push(
-                                "PostAuth:BackgroundQueries:tc_token_prune:DeferredLocalStore")
+                            wa_client_tc_token_prune(
+                                mut client, mut report,
+                                now_ms)
                             continue
                         }
                         let request_id =
@@ -421,9 +439,54 @@ priv fn wa_client_handle_iq_response(
                     stanza.clone())
                 report.outcomes.push(
                     "PostAuthQueryFailed:${found}:${code}")
+                if found == "upload_prekeys"
+                    && client.config.prekey_host {
+                    match wa_client_prekey_result(
+                        mut client, mut report,
+                        Option.Some(code.clone()),
+                        now_ms) {
+                        Option.Some(error) =>
+                            return (true,
+                                Option.Some(error)),
+                        Option.None => {},
+                    }
+                }
+                if found == "background:digest"
+                    && code == "404"
+                    && client.config.prekey_host {
+                    report.outcomes.push(
+                        "Digest404Reupload")
+                    match wa_client_prekey_upload(
+                        mut client, mut session,
+                        mut report, deadline_ms,
+                        now_ms, true, "digest-404") {
+                        Option.Some(error) =>
+                            return (true,
+                                Option.Some(error)),
+                        Option.None => {},
+                    }
+                }
             } else {
                 report.outcomes.push(
                     "PostAuthQueryDone:${found}")
+                if found == "upload_prekeys"
+                    && client.config.prekey_host {
+                    match wa_client_prekey_result(
+                        mut client, mut report,
+                        Option.None, now_ms) {
+                        Option.Some(error) =>
+                            return (true,
+                                Option.Some(error)),
+                        Option.None => {},
+                    }
+                }
+                wa_client_apply_background(
+                    mut client, found.clone(),
+                    stanza.clone(), mut report, now_ms)
+                if found == "initial_app_state_sync" {
+                    wa_client_apply_initial_sync(
+                        stanza.clone(), mut report)
+                }
             }
             if found == "initial_app_state_sync"
                 && client.post_auth.parked_on

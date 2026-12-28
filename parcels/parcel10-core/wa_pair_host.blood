@@ -321,11 +321,43 @@ priv fn wa_client_handle_success(
 priv fn wa_client_handle_notification(
     mut client: WaClient, mut session: WaSession,
     stanza: StanzaNode, mut report: WaClientReport,
-    deadline_ms: u64, now_secs: i64)
+    deadline_ms: u64, now_secs: i64, now_ms: i64)
     -> Option<WaClientError> needs {
         std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Random, std.sys.Fs,
     } {
+    match encrypt_notification_count(stanza.clone()) {
+        Option.Some(count) => {
+            let note_id = stanza_attr(
+                stanza.clone(), "id") ?? ""
+            let key = "${note_id}:${count}"
+            if client.prekeys.seen_notifications
+                .contains(key.clone()) {
+                report.outcomes.push(
+                    "EncryptCountDuplicate:${count}")
+                return Option.None
+            }
+            client.prekeys.seen_notifications.push(key)
+            while client.prekeys.seen_notifications
+                .len() > 64 {
+                client.prekeys.seen_notifications =
+                    client.prekeys.seen_notifications
+                        .slice(1, client.prekeys
+                            .seen_notifications.len())
+            }
+            report.outcomes.push(
+                "EncryptCount:${count}")
+            if client.config.prekey_host
+                && encrypt_count_forces_upload(count) {
+                return wa_client_prekey_upload(
+                    mut client, mut session,
+                    mut report, deadline_ms, now_ms,
+                    true, "encrypt-count")
+            }
+            return Option.None
+        },
+        Option.None => {},
+    }
     match wa_devices_notification_user(
         stanza.clone()) {
         Option.Some(user) => {

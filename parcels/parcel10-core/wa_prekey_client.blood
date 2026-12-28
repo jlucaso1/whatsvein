@@ -1,0 +1,560 @@
+namespace parcel10_core
+
+// WaClient prekey upload execution (slice 10aq):
+// allocate fresh ids from NEXT, generate the batch,
+// persist private keys and watermarks before the IQ
+// leaves, and settle the answer by confirming,
+// abandoning or rotating. A staged signed rotation
+// persists before its IQ too, promotes on success
+// with retention pruning, prunes on 406/409 and
+// stays staged on 5xx. Secrets never enter outcomes.
+
+priv fn wa_client_prekey_entropy(
+    count: u64) -> Vec<u8> needs { std.sys.Random } {
+    try {
+        std.sys.Random.bytes(count)?
+    } catch {
+        _ => [],
+    }
+}
+
+priv fn wa_client_prekey_state_add(
+    mut client: WaClient,
+    pairs: Vec<(u64, CurveKeyPair)>) {
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            cell.with_mutex { mut state =>
+                for pair in pairs {
+                    state.one_time_pre_keys.push(
+                        pair.clone())
+                }
+            }
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+}
+
+priv fn wa_client_prekey_state_remove(
+    mut client: WaClient, first: u64, end: u64) {
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            cell.with_mutex { mut state =>
+                let kept: Vec<(u64, CurveKeyPair)> = []
+                for entry in state.one_time_pre_keys {
+                    if entry.0 < first
+                        || entry.0 >= end {
+                        kept.push(entry.clone())
+                    }
+                }
+                state.one_time_pre_keys = kept
+            }
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+}
+
+priv fn wa_client_prekey_refresh_digest(
+    mut client: WaClient) {
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            client.signal_digest =
+                wa_signal_snapshot_digest(cell.share())
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+}
+
+priv fn wa_client_prekey_persist_device(
+    mut client: WaClient, mut report: WaClientReport)
+    -> Option<WaClientError> needs { std.sys.Fs } {
+    if client.config.sqlite.path == ":memory:" {
+        return Option.None
+    }
+    try {
+        sqlite_save_device(
+            client.config.sqlite.clone(),
+            client.device.clone())?
+        Option.None
+    } catch {
+        error => Option.Some(wa_client_store_error(
+            client, mut report, error)),
+    }
+}
+
+// Abandon one offered range: FIRST advances past it,
+// private rows and state pairs leave, and the ids
+// are never offered again.
+priv fn wa_client_prekey_abandon(
+    mut client: WaClient, mut report: WaClientReport,
+    first: u64, end: u64, reason: str)
+    -> Option<WaClientError> needs { std.sys.Fs } {
+    client.device.first_unupload_pre_key_id =
+        end.to_u32()
+    client.device.server_has_prekeys = false
+    wa_client_prekey_state_remove(mut client, first, end)
+    let ids: Vec<u32> = []
+    let id = first
+    while id < end {
+        ids.push(id.to_u32())
+        id += 1
+    }
+    if client.config.sqlite.path != ":memory:" {
+        let outcome: Option<StoreError> = try {
+            sqlite_remove_prekeys_batch(
+                client.config.sqlite.clone(), ids)?
+            Option.None
+        } catch {
+            error => Option.Some(error.clone()),
+        }
+        match outcome {
+            Option.Some(error) => return Option.Some(
+                wa_client_store_error(
+                    client, mut report, error)),
+            Option.None => {},
+        }
+    }
+    report.outcomes.push(
+        "PreKeysAbandoned:${first}-${end}:${reason}")
+    let persisted = wa_client_prekey_persist_device(
+        mut client, mut report)
+    wa_client_prekey_refresh_digest(mut client)
+    persisted
+}
+
+// Stage a signed rotation when due, reusing an
+// already staged record exactly. Persists the staged
+// row before any IQ carries its public key.
+priv fn wa_client_prekey_stage_rotation(
+    mut client: WaClient, mut report: WaClientReport,
+    now_ms: i64) -> Option<WaClientError>
+    needs { std.sys.Random, std.sys.Fs } {
+    if client.prekeys.staged.is_some() {
+        return Option.None
+    }
+    let entropy = wa_client_prekey_entropy(96)
+    if entropy.len() < 96 {
+        return Option.Some(wa_client_transport_error(
+            client, mut report,
+            WaNoiseError.Transport(
+                "entropy unavailable")))
+    }
+    let pair = curve_key_pair_generate(
+        sig_slice32(entropy.clone(), 0))
+    let randomness: [u8; 64] = [0u8; 64]
+    for i in 0..64 {
+        randomness[i] = entropy[32 + i]
+    }
+    let signature = xeddsa_sign(
+        client.device.identity_key.private_key,
+        sig_tagged_key(pair.public), randomness)
+    let next_signed_id =
+        client.device.signed_pre_key_id.to_u64() + 1
+    match wa_client_signal_cell(client) {
+        Option.Some(cell) => {
+            cell.with_mutex { mut state =>
+                for retained in
+                    state.retained_signed_pre_keys {
+                    if retained.0 >= next_signed_id {
+                        next_signed_id = retained.0 + 1
+                    }
+                }
+            }
+            std.sync.Shared.release_mutex(move cell)
+        },
+        Option.None => {},
+    }
+    let staged = WaSignedPreKeyRecord {
+        id: next_signed_id,
+        pair,
+        signature: signature.to_vec(),
+        created_ms: now_ms,
+        state: 1,
+    }
+    if client.config.sqlite.path != ":memory:" {
+        let outcome: Option<StoreError> = try {
+            sqlite_store_signed_prekey(
+                client.config.sqlite.clone(),
+                staged.id.to_u32(),
+                wa_signal_signed_encode(
+                    staged.clone()))?
+            Option.None
+        } catch {
+            error => Option.Some(error.clone()),
+        }
+        match outcome {
+            Option.Some(error) => return Option.Some(
+                wa_client_store_error(
+                    client, mut report, error)),
+            Option.None => {},
+        }
+    }
+    report.outcomes.push(
+        "SignedRotationStaged:${staged.id}")
+    client.prekeys.staged = Option.Some(staged)
+    Option.None
+}
+
+// Send one upload when owed or forced. Returns an
+// error only for transport/store failure; an
+// up-to-date or already pending upload records its
+// outcome and sends nothing.
+priv fn wa_client_prekey_upload(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64, force: bool, reason: str)
+    -> Option<WaClientError> needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.Fs,
+    } {
+    if client.prekeys.pending.is_some() {
+        report.outcomes.push("PreKeysUploadPending")
+        return Option.None
+    }
+    let rotation = client.prekeys.staged.is_some()
+        || signed_rotation_due(client.device, now_ms)
+    if !force && !rotation
+        && !prekey_upload_owed(client.device) {
+        report.outcomes.push("PreKeysUpToDate")
+        return Option.None
+    }
+    if rotation {
+        match wa_client_prekey_stage_rotation(
+            mut client, mut report, now_ms) {
+            Option.Some(error) =>
+                return Option.Some(error),
+            Option.None => {},
+        }
+    }
+    let size = prekey_batch_size(
+        client.config.prekey_batch)
+    let first = client.device.next_pre_key_id.to_u64()
+    let end = first + size
+    let entropy = wa_client_prekey_entropy(size * 32)
+    if entropy.len() < size * 32 {
+        return Option.Some(wa_client_transport_error(
+            client, mut report,
+            WaNoiseError.Transport(
+                "entropy unavailable")))
+    }
+    let pairs: Vec<(u64, CurveKeyPair)> = []
+    for index in 0..size {
+        pairs.push((
+            first + index,
+            curve_key_pair_generate(sig_slice32(
+                entropy.clone(), index * 32))))
+    }
+    // Private keys and watermarks persist before the
+    // IQ: a crash after this point abandons the range
+    // on restart instead of regenerating its ids.
+    if client.config.sqlite.path != ":memory:" {
+        let rows: Vec<(u32, Vec<u8>)> = []
+        for pair in pairs {
+            rows.push((
+                pair.0.to_u32(),
+                wa_signal_prekey_encode(
+                    pair.1.clone())))
+        }
+        let outcome: Option<StoreError> = try {
+            sqlite_store_prekeys_batch(
+                client.config.sqlite.clone(), rows,
+                false)?
+            Option.None
+        } catch {
+            error => Option.Some(error.clone()),
+        }
+        match outcome {
+            Option.Some(error) => return Option.Some(
+                wa_client_store_error(
+                    client, mut report, error)),
+            Option.None => {},
+        }
+    }
+    client.device.next_pre_key_id = end.to_u32()
+    client.device.first_unupload_pre_key_id =
+        first.to_u32()
+    match wa_client_prekey_persist_device(
+        mut client, mut report) {
+        Option.Some(error) =>
+            return Option.Some(error),
+        Option.None => {},
+    }
+    wa_client_prekey_state_add(mut client, pairs.clone())
+    let signed = match client.prekeys.staged.clone() {
+        Option.Some(staged) => (
+            staged.id,
+            staged.pair.public.to_vec(),
+            staged.signature.clone()),
+        Option.None => (
+            client.device.signed_pre_key_id.to_u64(),
+            client.device.signed_pre_key.public_key
+                .to_vec(),
+            client.device.signed_pre_key_signature
+                .to_vec()),
+    }
+    let publics: Vec<(u64, Vec<u8>)> = []
+    for pair in pairs {
+        publics.push(
+            (pair.0, pair.1.public.to_vec()))
+    }
+    let request_id =
+        "${client.config.reply_id_prefix}upload-prekeys-${first}"
+    let node = upload_prekeys_node(request_id.clone(),
+        UploadPreKeysRequest {
+            registration_id: client.device
+                .registration_id.to_u64(),
+            identity_key: client.device.identity_key
+                .public_key.to_vec(),
+            signed_pre_key_id: signed.0,
+            signed_pre_key_public: signed.1,
+            signed_pre_key_signature: signed.2,
+            pre_keys: publics,
+        })
+    match wa_client_send_node(
+        mut session, node, deadline_ms) {
+        Option.Some(error) => {
+            let _abandoned = wa_client_prekey_abandon(
+                mut client, mut report, first, end,
+                "transport")
+            return Option.Some(
+                wa_client_transport_error(
+                    client, mut report, error))
+        },
+        Option.None => {
+            report.sent += 1
+            client.prekeys.pending = Option.Some(
+                PendingPreKeyUpload {
+                    request_id: request_id.clone(),
+                    first_id: first,
+                    end_id: end,
+                    signed_id: signed.0,
+                    rotation,
+                })
+            client.post_auth.pending_iq.push((
+                request_id, "upload_prekeys"))
+            report.outcomes.push(
+                "PreKeysUploadSent:${first}-${end}:${reason}")
+            wa_client_prekey_refresh_digest(mut client)
+            Option.None
+        },
+    }
+}
+
+// Settle one upload answer. Success confirms and
+// promotes; error abandons the one-time ids and
+// prunes or defers the staged rotation by code.
+priv fn wa_client_prekey_result(
+    mut client: WaClient, mut report: WaClientReport,
+    error_code: Option<str>, now_ms: i64)
+    -> Option<WaClientError> needs { std.sys.Fs } {
+    let pending = match client.prekeys.pending.clone() {
+        Option.Some(found) => found.clone(),
+        Option.None => {
+            report.outcomes.push(
+                "PreKeysResultUnknown")
+            return Option.None
+        },
+    }
+    client.prekeys.pending = Option.None
+    let action = prekey_upload_action(
+        pending.rotation, error_code.clone())
+    match action {
+        PreKeyUploadAction.Confirmed => {
+            let ids: Vec<u32> = []
+            let id = pending.first_id
+            while id < pending.end_id {
+                ids.push(id.to_u32())
+                id += 1
+            }
+            if client.config.sqlite.path
+                != ":memory:" {
+                let outcome: Option<StoreError> = try {
+                    sqlite_mark_prekeys_uploaded(
+                        client.config.sqlite.clone(),
+                        ids)?
+                    Option.None
+                } catch {
+                    error => Option.Some(error.clone()),
+                }
+                match outcome {
+                    Option.Some(error) =>
+                        return Option.Some(
+                            wa_client_store_error(
+                                client, mut report,
+                                error)),
+                    Option.None => {},
+                }
+            }
+            client.device.first_unupload_pre_key_id =
+                pending.end_id.to_u32()
+            client.device.server_has_prekeys = true
+            report.outcomes.push(
+                "PreKeysConfirmed:${pending.first_id}-${pending.end_id}")
+            if pending.rotation {
+                match client.prekeys.staged.clone() {
+                    Option.Some(staged) => {
+                        let old = (
+                            client.device
+                                .signed_pre_key_id
+                                .to_u64(),
+                            CurveKeyPair {
+                                secret: client.device
+                                    .signed_pre_key
+                                    .private_key,
+                                public: client.device
+                                    .signed_pre_key
+                                    .public_key,
+                            })
+                        match wa_client_signal_cell(
+                            client) {
+                            Option.Some(cell) => {
+                                cell.with_mutex {
+                                    mut state =>
+                                    let retained: Vec<(
+                                        u64,
+                                        CurveKeyPair)> =
+                                        [old.clone()]
+                                    for prior in state
+                                        .retained_signed_pre_keys {
+                                        retained.push(
+                                            prior.clone())
+                                    }
+                                    let pruned =
+                                        signed_retention_prune(
+                                            retained)
+                                    state.retained_signed_pre_keys =
+                                        pruned.0
+                                    state.signed_pre_key_id =
+                                        staged.id
+                                    state.signed_pre_key =
+                                        staged.pair.clone()
+                                    if !pruned.1
+                                        .is_empty() {
+                                        report.outcomes.push(
+                                            "SignedRetentionPruned:${pruned.1.len()}")
+                                    }
+                                }
+                                std.sync.Shared
+                                    .release_mutex(
+                                        move cell)
+                            },
+                            Option.None => {},
+                        }
+                        client.device.signed_pre_key =
+                            DeviceKeyPair {
+                                public_key: staged.pair
+                                    .public,
+                                private_key: staged.pair
+                                    .secret,
+                            }
+                        client.device.signed_pre_key_id =
+                            staged.id.to_u32()
+                        let signature: [u8; 64] =
+                            [0u8; 64]
+                        for i in 0..64 {
+                            signature[i] =
+                                staged.signature[i]
+                        }
+                        client.device
+                            .signed_pre_key_signature =
+                            signature
+                        client.device
+                            .last_signed_pre_key_rotation_ms =
+                            now_ms
+                        client.prekeys.staged =
+                            Option.None
+                        report.outcomes.push(
+                            "SignedRotationPromoted:${staged.id}")
+                    },
+                    Option.None => {},
+                }
+            }
+            let persisted =
+                wa_client_prekey_persist_device(
+                    mut client, mut report)
+            if persisted.is_some() {
+                return persisted
+            }
+            client.signal_digest = []
+            wa_client_flush_signal(
+                mut client, mut report, now_ms)
+        },
+        PreKeyUploadAction.Abandon => {
+            let code = error_code.clone() ?? "error"
+            wa_client_prekey_abandon(
+                mut client, mut report,
+                pending.first_id, pending.end_id, code)
+        },
+        PreKeyUploadAction.RotationRefused => {
+            let code = error_code.clone() ?? "error"
+            match client.prekeys.staged.clone() {
+                Option.Some(staged) => {
+                    if client.config.sqlite.path
+                        != ":memory:" {
+                        // Tombstone: the refused id
+                        // is retained, never reused
+                        // for a later rotation.
+                        let tombstone =
+                            WaSignedPreKeyRecord {
+                                id: staged.id,
+                                pair: staged.pair
+                                    .clone(),
+                                signature: staged
+                                    .signature.clone(),
+                                created_ms: staged
+                                    .created_ms,
+                                state: 2,
+                            }
+                        let _outcome: Option<
+                            StoreError> = try {
+                            sqlite_store_signed_prekey(
+                                client.config.sqlite
+                                    .clone(),
+                                staged.id.to_u32(),
+                                wa_signal_signed_encode(
+                                    tombstone))?
+                            Option.None
+                        } catch {
+                            error => Option.Some(
+                                error.clone()),
+                        }
+                        match wa_client_signal_cell(
+                            client) {
+                            Option.Some(cell) => {
+                                cell.with_mutex {
+                                    mut state =>
+                                    state.retained_signed_pre_keys
+                                        .push((
+                                            staged.id,
+                                            staged.pair
+                                                .clone()))
+                                }
+                                std.sync.Shared
+                                    .release_mutex(
+                                        move cell)
+                            },
+                            Option.None => {},
+                        }
+                    }
+                    client.prekeys.staged = Option.None
+                    report.outcomes.push(
+                        "SignedRotationRefused:${staged.id}:${code}")
+                },
+                Option.None => {},
+            }
+            wa_client_prekey_abandon(
+                mut client, mut report,
+                pending.first_id, pending.end_id, code)
+        },
+        PreKeyUploadAction.RotationDeferred => {
+            let code = error_code.clone() ?? "error"
+            report.outcomes.push(
+                "SignedRotationDeferred:${code}")
+            wa_client_prekey_abandon(
+                mut client, mut report,
+                pending.first_id, pending.end_id, code)
+        },
+    }
+}

@@ -1,0 +1,252 @@
+namespace parcel10_core
+
+// Retry receipts and the PDO placeholder gate
+// (slice 10aq). Inbound: a peer retry receipt with
+// count 1..4 re-encrypts the stored sent message to
+// the asking device under its original id; count 5
+// or more, or a malformed count, is refused. The
+// sent store keeps padded plaintext for two hours.
+// Outbound: an undecryptable message answers one
+// retry receipt per count up to the same cap, with
+// key material from count 2. PDO placeholder resend
+// is gated to messages at most 14 days old, and to
+// 24 hours when the participant is a LID.
+
+pub const SENT_STORE_TTL_MS: u64 = 2 * 60 * 60 * 1000
+pub const SENT_STORE_CAPACITY: u64 = 256
+pub const PDO_PLACEHOLDER_MAX_AGE_SECS: i64 =
+    14 * 24 * 60 * 60
+pub const PDO_PLACEHOLDER_LID_MAX_AGE_SECS: i64 =
+    24 * 60 * 60
+
+pub struct WaSentRecord {
+    pub chat: Jid,
+    pub id: str,
+    pub padded: Vec<u8>,
+    pub sent_ms: u64,
+}
+
+pub struct WaSentStore {
+    pub records: Vec<WaSentRecord>,
+}
+
+pub fn wa_sent_store_new() -> WaSentStore {
+    WaSentStore { records: [] }
+}
+
+priv fn wa_sent_prune(
+    mut store: WaSentStore, now_ms: u64) {
+    let kept: Vec<WaSentRecord> = []
+    for record in store.records {
+        if now_ms < record.sent_ms
+            || now_ms - record.sent_ms
+                <= SENT_STORE_TTL_MS {
+            kept.push(record.clone())
+        }
+    }
+    while kept.len() > SENT_STORE_CAPACITY {
+        kept = kept.slice(1, kept.len())
+    }
+    store.records = kept
+}
+
+pub fn wa_sent_store_put(
+    mut store: WaSentStore, record: WaSentRecord,
+    now_ms: u64) {
+    let kept: Vec<WaSentRecord> = []
+    for prior in store.records {
+        if prior.id != record.id
+            || !jid_eq(
+                prior.chat.clone(),
+                record.chat.clone()) {
+            kept.push(prior.clone())
+        }
+    }
+    kept.push(record.clone())
+    store.records = kept
+    wa_sent_prune(mut store, now_ms)
+}
+
+pub fn wa_sent_store_get(
+    mut store: WaSentStore, chat: Jid, id: str,
+    now_ms: u64) -> Option<WaSentRecord> {
+    wa_sent_prune(mut store, now_ms)
+    for record in store.records {
+        if record.id == id
+            && jid_eq(record.chat.clone(), chat.clone()) {
+            return Option.Some(record.clone())
+        }
+    }
+    Option.None
+}
+
+pub struct WaRetryReceipt {
+    pub id: str,
+    pub from: Jid,
+    pub participant: Option<Jid>,
+    pub count: u8,
+    pub admitted: bool,
+}
+
+// Parse an inbound retry receipt. Counts follow the
+// sealed retry-count rules: absent is 0, 1..4 are
+// admitted, 5 and above or malformed are refused.
+pub fn wa_retry_receipt_parse(
+    stanza: StanzaNode) -> Option<WaRetryReceipt> {
+    if stanza.tag != "receipt" {
+        return Option.None
+    }
+    let kind = stanza_attr(stanza.clone(), "type")
+        ?? ""
+    if kind != "retry" {
+        return Option.None
+    }
+    let from = match stanza_jid_attr(
+        stanza.clone(), "from") {
+        Option.Some(found) => found.clone(),
+        Option.None => return Option.None,
+    }
+    let id = stanza_attr(stanza.clone(), "id") ?? ""
+    if id.is_empty() {
+        return Option.None
+    }
+    let count_text: Option<str> = Option.None
+    for child in stanza_children(stanza.clone()) {
+        if child.tag == "retry" {
+            count_text = stanza_attr(
+                child.clone(), "count")
+            let child_id = stanza_attr(
+                child.clone(), "id")
+            match child_id {
+                Option.Some(found) => {
+                    if !found.is_empty() {
+                        id = found.clone()
+                    }
+                },
+                Option.None => {},
+            }
+        }
+    }
+    if count_text.is_none() {
+        count_text = stanza_attr(stanza.clone(), "count")
+    }
+    let parsed = parse_retry_count(count_text.clone())
+    let (count, admitted) = match parsed {
+        RetryCount.Admitted(found) =>
+            (found, found >= 1 && found < MAX_RETRY_COUNT),
+        RetryCount.Refused => (MAX_RETRY_COUNT, false),
+    }
+    Option.Some(WaRetryReceipt {
+        id,
+        from,
+        participant: stanza_jid_attr(
+            stanza, "participant"),
+        count,
+        admitted,
+    })
+}
+
+// Outbound retry receipt for an undecryptable
+// message. Key material rides from count 2, like
+// the oracle, so the sender can rebuild the session.
+pub fn wa_retry_receipt_node(
+    device: Device, chat: Jid, message_id: str,
+    count: u8, now_secs: i64) -> StanzaNode {
+    let children: Vec<StanzaNode> = [
+        stanza_node("retry", [
+            post_auth_attr("count", "${count}"),
+            post_auth_attr("id", message_id.clone()),
+            post_auth_attr("t", "${now_secs}"),
+            post_auth_attr("v", "2"),
+        ], []),
+    ]
+    if count >= MIN_RETRY_COUNT_FOR_KEYS {
+        let registration =
+            device.registration_id.to_u64()
+        children.push(stanza_bytes_node(
+            "registration", [], [
+                ((registration >> 24) & 255).to_u8(),
+                ((registration >> 16) & 255).to_u8(),
+                ((registration >> 8) & 255).to_u8(),
+                (registration & 255).to_u8(),
+            ]))
+        children.push(
+            stanza_bytes_node("type", [], [5]))
+        children.push(stanza_bytes_node(
+            "identity", [],
+            device.identity_key.public_key.to_vec()))
+        children.push(stanza_node("skey", [], [
+            stanza_bytes_node("id", [],
+                prekey_id_to_3bytes(
+                    device.signed_pre_key_id.to_u64())),
+            stanza_bytes_node("value", [],
+                device.signed_pre_key.public_key
+                    .to_vec()),
+            stanza_bytes_node("signature", [],
+                device.signed_pre_key_signature
+                    .to_vec()),
+        ]))
+    }
+    stanza_node("receipt", [
+        post_auth_attr("to", chat.render()),
+        post_auth_attr("id", message_id),
+        post_auth_attr("type", "retry"),
+    ], children)
+}
+
+// Per-message outbound retry counts, capped: counts
+// 1..4 send, the next attempt is refused.
+pub struct WaRetryCounts {
+    pub entries: Vec<(str, u8)>,
+}
+
+pub fn wa_retry_counts_new() -> WaRetryCounts {
+    WaRetryCounts { entries: [] }
+}
+
+pub fn wa_retry_counts_next(
+    mut counts: WaRetryCounts, key: str)
+    -> Option<u8> {
+    let current: u8 = 0
+    let kept: Vec<(str, u8)> = []
+    for entry in counts.entries {
+        if entry.0 == key {
+            current = entry.1
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    if current >= MAX_RETRY_COUNT - 1 {
+        counts.entries = kept
+        counts.entries.push((key.clone(), current))
+        return Option.None
+    }
+    let next = current + 1
+    kept.push((key.clone(), next))
+    while kept.len() > 256 {
+        kept = kept.slice(1, kept.len())
+    }
+    counts.entries = kept
+    Option.Some(next)
+}
+
+// PDO placeholder gate. An absent stanza timestamp
+// cannot prove age and is admitted; a present one
+// must be inside the bound for its participant kind.
+pub fn pdo_placeholder_gate(
+    message_ts_secs: Option<i64>, now_secs: i64,
+    participant_is_lid: bool) -> bool {
+    let ts = match message_ts_secs {
+        Option.Some(found) => found,
+        Option.None => return true,
+    }
+    if ts > now_secs {
+        return true
+    }
+    let age = now_secs - ts
+    if participant_is_lid {
+        age <= PDO_PLACEHOLDER_LID_MAX_AGE_SECS
+    } else {
+        age <= PDO_PLACEHOLDER_MAX_AGE_SECS
+    }
+}

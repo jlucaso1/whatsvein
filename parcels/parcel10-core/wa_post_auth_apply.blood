@@ -1,0 +1,198 @@
+namespace parcel10_core
+
+// Post-auth answer application (slice 10aq): props
+// hash, privacy status, own device list and the
+// initial app-state sync answer land in owner state;
+// blocklist storage, digest repair and app-state
+// patch application record typed deferred outcomes
+// instead of pretending. Tc-token pruning executes
+// against the local store with a seven-day bound.
+
+pub const TC_TOKEN_PRUNE_AGE_SECS: i64 =
+    7 * 24 * 60 * 60
+
+priv fn wa_client_apply_props(
+    mut client: WaClient, stanza: StanzaNode,
+    mut report: WaClientReport) needs { std.sys.Fs } {
+    for child in stanza_children(stanza) {
+        if child.tag == "props" {
+            match stanza_attr(child.clone(), "hash") {
+                Option.Some(hash) => {
+                    client.device.props_hash =
+                        Option.Some(hash.clone())
+                    let _persisted =
+                        wa_client_prekey_persist_device(
+                            mut client, mut report)
+                    report.outcomes.push(
+                        "PropsHashUpdated:${hash.len()}")
+                },
+                Option.None => report.outcomes.push(
+                    "PropsApplied:${stanza_children(child).len()}"),
+            }
+            return
+        }
+    }
+    report.outcomes.push("PropsAnswerEmpty")
+}
+
+priv fn wa_client_apply_privacy(
+    mut client: WaClient, stanza: StanzaNode,
+    mut report: WaClientReport) needs { std.sys.Fs } {
+    let categories: u64 = 0
+    for child in stanza_children(stanza) {
+        if child.tag == "privacy" {
+            for category in stanza_children(child) {
+                if category.tag == "category" {
+                    categories += 1
+                    let name = stanza_attr(
+                        category.clone(), "name") ?? ""
+                    if name == "status" {
+                        let value = stanza_attr(
+                            category.clone(), "value")
+                            ?? ""
+                        client.device.status_privacy =
+                            Option.Some(
+                                std.bytes.of_str(
+                                    value.clone()))
+                    }
+                }
+            }
+        }
+    }
+    if categories > 0 {
+        let _persisted =
+            wa_client_prekey_persist_device(
+                mut client, mut report)
+    }
+    report.outcomes.push(
+        "PrivacyApplied:${categories}")
+}
+
+priv fn wa_client_apply_background(
+    mut client: WaClient, kind: str,
+    stanza: StanzaNode, mut report: WaClientReport,
+    now_ms: i64) needs { std.sys.Fs } {
+    match kind {
+        "background:props" =>
+            wa_client_apply_props(
+                mut client, stanza, mut report),
+        "background:privacy" =>
+            wa_client_apply_privacy(
+                mut client, stanza, mut report),
+        "background:blocklist" => {
+            let items: u64 = 0
+            for child in stanza_children(stanza) {
+                if child.tag == "list" {
+                    for item in stanza_children(child) {
+                        if item.tag == "item" {
+                            items += 1
+                        }
+                    }
+                }
+            }
+            report.outcomes.push(
+                "BlocklistCount:${items}:DeferredStore")
+        },
+        "background:digest" => {
+            match digest_answer_hash_len(stanza) {
+                Option.Some(length) => {
+                    if length == 0 {
+                        report.outcomes.push(
+                            "DigestEmpty:RepairDeferred")
+                    } else {
+                        report.outcomes.push(
+                            "DigestOk:${length}")
+                    }
+                },
+                Option.None => report.outcomes.push(
+                    "DigestAnswerEmpty:RepairDeferred"),
+            }
+        },
+        "background:own_device_list" => {
+            let lists: Vec<UserDeviceList> = try {
+                parse_user_devices_response(
+                    stanza.clone(), false)?
+            } catch {
+                _ => [],
+            }
+            let total: u64 = 0
+            for list in lists {
+                total += list.devices.len()
+                device_cache_put(
+                    mut client.device_cache,
+                    list.clone(), now_ms / 1000)
+            }
+            report.outcomes.push(
+                "OwnDevicesCached:${total}")
+        },
+        _ => {},
+    }
+}
+
+// Initial sync answer: collection versions record,
+// patch payloads defer as a typed outcome with
+// their count. Presence and Connected still gate on
+// this answer through the driver park.
+priv fn wa_client_apply_initial_sync(
+    stanza: StanzaNode, mut report: WaClientReport) {
+    let collections: Vec<str> = []
+    let patches: u64 = 0
+    for child in stanza_children(stanza) {
+        if child.tag == "sync" {
+            for collection in stanza_children(child) {
+                if collection.tag == "collection" {
+                    let name = stanza_attr(
+                        collection.clone(), "name")
+                        ?? "?"
+                    let version = stanza_attr(
+                        collection.clone(), "version")
+                        ?? "?"
+                    collections.push(
+                        "${name}=${version}")
+                    for node in stanza_children(
+                        collection) {
+                        if node.tag == "patches"
+                            || node.tag == "patch"
+                            || node.tag == "snapshot" {
+                            patches += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report.outcomes.push(
+        "AppStateSync:${collections}")
+    if patches > 0 {
+        report.outcomes.push(
+            "AppStatePatchApplyDeferred:${patches}")
+    }
+}
+
+priv fn wa_client_tc_token_prune(
+    mut client: WaClient, mut report: WaClientReport,
+    now_ms: i64) needs { std.sys.Fs } {
+    if client.config.sqlite.path == ":memory:" {
+        report.outcomes.push(
+            "PostAuth:BackgroundQueries:tc_token_prune:DeferredNoStore")
+        return
+    }
+    let cutoff = now_ms / 1000
+        - TC_TOKEN_PRUNE_AGE_SECS
+    let outcome: Option<u32> = try {
+        Option.Some(sqlite_delete_expired_tc_tokens(
+            client.config.sqlite.clone(), cutoff,
+            cutoff)?)
+    } catch {
+        error => {
+            report.outcomes.push(
+                "TcTokenPruneFailed:${StoreError.code(error)}")
+            Option.None
+        },
+    }
+    match outcome {
+        Option.Some(deleted) => report.outcomes.push(
+            "PostAuth:BackgroundQueries:tc_token_prune:Done:${deleted}"),
+        Option.None => {},
+    }
+}

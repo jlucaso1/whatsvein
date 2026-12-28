@@ -478,3 +478,56 @@ pub fn wa_signal_restore(
         Option.None => (Option.None, Option.None),
     }
 }
+
+// Change digest over the durable encoding, so the
+// owner flushes only when Signal state actually
+// moved. Counts and ids only enter the hash input
+// through the same records that would be written.
+pub fn wa_signal_snapshot_digest(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> Vec<u8> {
+    defer std.sync.Shared.release_mutex(move cell)
+    let snapshot = cell.with_mutex { mut state =>
+        wa_signal_snapshot_of(state.clone())
+    }
+    let bytes: Vec<u8> = []
+    for entry in snapshot.sessions {
+        for byte in std.bytes.of_str(entry.0.clone()) {
+            bytes.push(byte)
+        }
+        for byte in wa_signal_session_encode(
+            entry.1.clone()) {
+            bytes.push(byte)
+        }
+    }
+    for entry in snapshot.identities {
+        for byte in std.bytes.of_str(entry.0.clone()) {
+            bytes.push(byte)
+        }
+        for byte in entry.1 {
+            bytes.push(byte)
+        }
+    }
+    for entry in snapshot.sender_keys {
+        for byte in std.bytes.of_str(entry.0.clone()) {
+            bytes.push(byte)
+        }
+        for byte in wa_signal_sender_encode(
+            entry.1.clone()) {
+            bytes.push(byte)
+        }
+    }
+    for entry in snapshot.one_time_pre_keys {
+        wa_sig_put_varint(mut bytes, entry.0)
+        for byte in wa_signal_prekey_encode(
+            entry.1.clone()) {
+            bytes.push(byte)
+        }
+    }
+    wa_sig_put_varint(
+        mut bytes, snapshot.signed_pre_key_id)
+    for retained in snapshot.retained_signed_pre_keys {
+        wa_sig_put_varint(mut bytes, retained.0)
+    }
+    std.crypto.sha256(bytes).to_vec()
+}

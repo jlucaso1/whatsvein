@@ -1,0 +1,201 @@
+namespace parcel10_core
+
+// Prekey upload host decisions (slice 10aq): batch
+// sizing, allocation watermarks, upload result and
+// signed-rotation lifecycle, encrypt-count
+// notification and digest parsing. The WaClient
+// coupling that generates, persists and sends lives
+// in wa_prekey_client.blood. Ids are allocated once
+// from the NEXT watermark and never regenerated: a
+// failed or unknown-outcome upload abandons its ids
+// by advancing FIRST past them, and the next upload
+// allocates fresh ids.
+
+pub const PREKEY_UPLOAD_BATCH: u64 = 812
+pub const SIGNED_PREKEY_ROTATION_MS: i64 =
+    27 * 24 * 60 * 60 * 1000
+pub const SIGNED_PREKEY_RETENTION: u64 = 3
+
+pub struct PendingPreKeyUpload {
+    pub request_id: str,
+    pub first_id: u64,
+    pub end_id: u64,
+    pub signed_id: u64,
+    pub rotation: bool,
+}
+
+pub struct PreKeyHostState {
+    pub pending: Option<PendingPreKeyUpload>,
+    pub staged: Option<WaSignedPreKeyRecord>,
+    pub seen_notifications: Vec<str>,
+    pub abandoned_unknown: bool,
+}
+
+pub fn prekey_host_new() -> PreKeyHostState {
+    PreKeyHostState {
+        pending: Option.None,
+        staged: Option.None,
+        seen_notifications: [],
+        abandoned_unknown: false,
+    }
+}
+
+// One upload batch, clamped to the oracle batch: a
+// request for more never offers more, a request for
+// none still offers one so the server count recovers.
+pub fn prekey_batch_size(requested: u64) -> u64 {
+    if requested == 0 {
+        1
+    } else if requested > PREKEY_UPLOAD_BATCH {
+        PREKEY_UPLOAD_BATCH
+    } else {
+        requested
+    }
+}
+
+// Whether an upload is owed without a force: the
+// server has none, or allocated ids were never
+// confirmed uploaded (FIRST behind NEXT).
+pub fn prekey_upload_owed(device: Device) -> bool {
+    !device.server_has_prekeys
+        || device.first_unupload_pre_key_id
+            < device.next_pre_key_id
+}
+
+pub enum PreKeyUploadAction {
+    Confirmed,
+    Abandon,
+    RotationRefused,
+    RotationDeferred,
+}
+
+pub fn PreKeyUploadAction.code(
+    action: PreKeyUploadAction) -> str {
+    match action {
+        PreKeyUploadAction.Confirmed => "Confirmed",
+        PreKeyUploadAction.Abandon => "Abandon",
+        PreKeyUploadAction.RotationRefused =>
+            "RotationRefused",
+        PreKeyUploadAction.RotationDeferred =>
+            "RotationDeferred",
+    }
+}
+
+// Result decision for one upload IQ. Success
+// confirms the batch and promotes a staged rotation.
+// An error abandons the offered one-time ids always;
+// a staged rotation is pruned on 406/409 (the server
+// refuses this signed key) and kept for the next
+// attempt on 5xx or any other code, same id and key.
+pub fn prekey_upload_action(
+    rotation: bool, error_code: Option<str>)
+    -> PreKeyUploadAction {
+    match error_code {
+        Option.None => PreKeyUploadAction.Confirmed,
+        Option.Some(code) => {
+            if !rotation {
+                PreKeyUploadAction.Abandon
+            } else if code == "406" || code == "409" {
+                PreKeyUploadAction.RotationRefused
+            } else {
+                PreKeyUploadAction.RotationDeferred
+            }
+        },
+    }
+}
+
+// Rotation is due 27 days after the last promotion.
+// A zero stamp means the signed key predates
+// tracking; it rotates on the first upload that
+// confirms, not before the server has any keys.
+pub fn signed_rotation_due(
+    device: Device, now_ms: i64) -> bool {
+    if device.last_signed_pre_key_rotation_ms <= 0 {
+        return device.server_has_prekeys
+    }
+    now_ms - device.last_signed_pre_key_rotation_ms
+        >= SIGNED_PREKEY_ROTATION_MS
+}
+
+// Retained signed keys after a promotion, newest
+// first, capped at the retention bound; the pruned
+// tail is returned for deletion.
+pub fn signed_retention_prune(
+    retained: Vec<(u64, CurveKeyPair)>)
+    -> (Vec<(u64, CurveKeyPair)>, Vec<u64>) {
+    let kept: Vec<(u64, CurveKeyPair)> = []
+    let pruned: Vec<u64> = []
+    for entry in retained {
+        if kept.len() < SIGNED_PREKEY_RETENTION {
+            kept.push(entry.clone())
+        } else {
+            pruned.push(entry.0)
+        }
+    }
+    (kept, pruned)
+}
+
+priv fn prekey_child_text(
+    node: StanzaNode, tag: str) -> Option<str> {
+    for child in stanza_children(node) {
+        if child.tag == tag {
+            match child.content.clone() {
+                StanzaContent.Bytes(bytes) =>
+                    return Option.Some(
+                        std.text.from_utf8_slice(
+                            bytes.clone()) ?? ""),
+                _ => {},
+            }
+            return stanza_attr(child.clone(), "count")
+        }
+    }
+    Option.None
+}
+
+// Encrypt-count notification: the server reports how
+// many one-time prekeys remain. Returns the count
+// when this stanza is that notification.
+pub fn encrypt_notification_count(
+    stanza: StanzaNode) -> Option<u64> {
+    if stanza.tag != "notification" {
+        return Option.None
+    }
+    let kind = stanza_attr(stanza.clone(), "type")
+        ?? ""
+    if kind != "encrypt" {
+        return Option.None
+    }
+    let text = match prekey_child_text(
+        stanza.clone(), "count") {
+        Option.Some(found) => found.clone(),
+        Option.None => match stanza_attr(
+            stanza.clone(), "count") {
+            Option.Some(found) => found.clone(),
+            Option.None => return Option.None,
+        },
+    }
+    Option.Some(wa_client_parse_count(text))
+}
+
+// A low count forces an upload; a count already at
+// or above one full batch does not.
+pub fn encrypt_count_forces_upload(count: u64) -> bool {
+    count < PREKEY_UPLOAD_BATCH
+}
+
+// Digest answer shape: the hash length only, never
+// the hash itself in outcomes. A 404 error answer
+// is handled by the caller as re-upload.
+pub fn digest_answer_hash_len(
+    stanza: StanzaNode) -> Option<u64> {
+    for child in stanza_children(stanza) {
+        if child.tag == "digest" {
+            match child.content.clone() {
+                StanzaContent.Bytes(bytes) =>
+                    return Option.Some(bytes.len()),
+                _ => return Option.Some(0),
+            }
+        }
+    }
+    Option.None
+}

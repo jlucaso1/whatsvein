@@ -55,6 +55,11 @@ pub struct WaClient {
     priv queues_restored: bool,
     priv queues_snapshot: Vec<u8>,
     priv post_auth: PostAuthDriverState,
+    priv prekeys: PreKeyHostState,
+    priv sent_store: WaSentStore,
+    priv retry_counts: WaRetryCounts,
+    priv signal_restored: bool,
+    priv signal_digest: Vec<u8>,
 }
 
 priv fn wa_client_from_signal(
@@ -89,6 +94,11 @@ priv fn wa_client_from_signal(
         queues_restored: false,
         queues_snapshot: [],
         post_auth: post_auth_driver_new(),
+        prekeys: prekey_host_new(),
+        sent_store: wa_sent_store_new(),
+        retry_counts: wa_retry_counts_new(),
+        signal_restored: false,
+        signal_digest: [],
     }
 }
 
@@ -130,6 +140,8 @@ pub fn wa_client_set_sqlite(
     // are empty, or persists the owner queues over it.
     client.queues_restored = false
     client.queues_snapshot = []
+    client.signal_restored = false
+    client.signal_digest = []
 }
 
 // New connection generation: latches and any
@@ -147,6 +159,12 @@ pub fn wa_client_begin_connection(
     client.keepalive_outstanding_since_ms = Option.None
     client.keepalive_failures = 0
     client.post_auth = post_auth_driver_new()
+    if client.prekeys.pending.is_some() {
+        // The upload answer died with the connection:
+        // its ids are abandoned, never re-offered.
+        client.prekeys.pending = Option.None
+        client.prekeys.abandoned_unknown = true
+    }
     // In-flight queries belong to the dead
     // connection; a held reply re-resolves on the
     // next message instead of waiting forever. The
@@ -447,72 +465,6 @@ priv fn wa_client_drain(
     Option.None
 }
 
-// Keepalive probe due at pump entry, bound to the
-// generation that admitted success.
-priv fn wa_client_keepalive_entry(
-    mut client: WaClient, mut session: WaSession,
-    mut report: WaClientReport, deadline_ms: u64,
-    now_ms: i64) -> Option<WaClientError> needs {
-    std.sys.Net, std.sys.Poll, std.sys.Clock,
-    std.sys.Random,
-} {
-    let config = match client.config.keepalive.clone() {
-        Option.Some(found) => found.clone(),
-        Option.None => return Option.None,
-    }
-    match client.keepalive_generation {
-        Option.Some(generation) => {
-            if generation != client.generation {
-                return Option.None
-            }
-        },
-        Option.None => return Option.None,
-    }
-    if now_ms < client.keepalive_due_ms {
-        return Option.None
-    }
-    match client.keepalive_outstanding_since_ms {
-        Option.Some(since) => {
-            if now_ms - since
-                >= config.response_deadline_ms
-                    .to_i64() {
-                client.keepalive_failures += 1
-                if client.keepalive_failures
-                    >= config.terminal_failures {
-                    return Option.Some(
-                        wa_client_transport_error(
-                            client, mut report,
-                            WaNoiseError.Transport(
-                                "keepalive dead socket after ${client.keepalive_failures} probe failures")))
-                }
-            }
-        },
-        Option.None => {},
-    }
-    let outcome: Option<WaNoiseError> = try {
-        session.send_plain(
-            config.ping_payload.clone(),
-            deadline_ms)?
-        Option.None
-    } catch {
-        error => Option.Some(error.clone()),
-    }
-    match outcome {
-        Option.Some(error) => Option.Some(
-            wa_client_transport_error(
-                client, mut report, error)),
-        Option.None => {
-            report.sent += 1
-            report.pings += 1
-            client.keepalive_outstanding_since_ms =
-                Option.Some(now_ms)
-            client.keepalive_due_ms = now_ms
-                + config.interval_ms.to_i64()
-            Option.None
-        },
-    }
-}
-
 pub fn WaClient.pump(
     mut client: WaClient, mut session: WaSession,
     max_frames: u64, budget_ms: u64, now_secs: i64,
@@ -552,6 +504,7 @@ priv fn wa_client_pump_inner(
         wa_client_now_ms() + budget_ms
     }
     wa_client_restore_queues(mut client, mut report)
+    wa_client_restore_signal(mut client, mut report)
     match wa_client_keepalive_entry(
         mut client, mut session, mut report,
         deadline_ms, now_ms) {
@@ -588,6 +541,11 @@ priv fn wa_client_pump_inner(
             Option.Some(found) => found,
             Option.None => {
                 report.timed_out = true
+                match wa_client_flush_signal(
+                    mut client, mut report, now_ms) {
+                    Option.Some(error) => fail error,
+                    Option.None => {},
+                }
                 match wa_client_drain(
                     mut client, mut session,
                     mut report, deadline_ms, now_ms) {
@@ -665,8 +623,8 @@ priv fn wa_client_pump_inner(
                     now_ms)
             } else if stanza.tag == "receipt" {
                 wa_client_handle_receipt(
-                    mut client, stanza, mut report)
-                Option.None
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_ms)
             } else if stanza.tag == "iq"
                 || stanza.tag == "list" {
                 wa_client_handle_iq(
@@ -685,7 +643,8 @@ priv fn wa_client_pump_inner(
             } else if stanza.tag == "notification" {
                 wa_client_handle_notification(
                     mut client, mut session, stanza,
-                    mut report, deadline_ms, now_secs)
+                    mut report, deadline_ms, now_secs,
+                    now_ms)
             } else {
                 report.other += 1
                 Option.None
@@ -701,6 +660,11 @@ priv fn wa_client_pump_inner(
                 }
                 fail error
             },
+            Option.None => {},
+        }
+        match wa_client_flush_signal(
+            mut client, mut report, now_ms) {
+            Option.Some(error) => fail error,
             Option.None => {},
         }
         match wa_client_drain(

@@ -80,7 +80,7 @@ priv fn wa_client_reply_message(
     own_targets: Vec<DmFanoutTarget>, chat: Jid)
     -> Option<WaClientError> needs {
         SignalCipher, std.sys.Net, std.sys.Poll,
-        std.sys.Clock, std.sys.Random,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
     } {
     let reply_id =
         "${client.config.reply_id_prefix}${client.reply_counter + 1}"
@@ -155,6 +155,26 @@ priv fn wa_client_reply_message(
     let nodes = dm_outbound_nodes(outbound)
     std.sync.Shared.release_mutex(move outbound)
     report.outcomes.push(outcome.kind.code())
+    if outcome.reply_id.is_some() {
+        wa_sent_store_put(
+            mut client.sent_store,
+            WaSentRecord {
+                chat: chat.clone(),
+                id: reply_id.clone(),
+                padded: pad_message_v2_with_pad(
+                    conversation_proto("pong"),
+                    client.config.dm.pad),
+                sent_ms: context.now_ms,
+            }, context.now_ms)
+    }
+    // No ciphertext leaves before its ratchet step
+    // and any consumed prekey are durable.
+    match wa_client_flush_signal(
+        mut client, mut report, now_ms) {
+        Option.Some(error) =>
+            return Option.Some(error),
+        Option.None => {},
+    }
     for node in nodes {
         match wa_client_send_node(
             mut session, node, deadline_ms) {
@@ -164,6 +184,34 @@ priv fn wa_client_reply_message(
                         client, mut report, error))
             },
             Option.None => report.sent += 1,
+        }
+    }
+    if outcome.kind == DmOutcomeKind.Undecryptable
+        || outcome.kind == DmOutcomeKind.DecryptFailed {
+        let key = "${chat.render()}:${outcome.id}"
+        match wa_retry_counts_next(
+            mut client.retry_counts, key) {
+            Option.Some(count) => {
+                let node = wa_retry_receipt_node(
+                    client.device.clone(), chat.clone(),
+                    outcome.id.clone(), count,
+                    now_ms / 1000)
+                match wa_client_send_node(
+                    mut session, node, deadline_ms) {
+                    Option.Some(error) =>
+                        return Option.Some(
+                            wa_client_transport_error(
+                                client, mut report,
+                                error)),
+                    Option.None => {
+                        report.sent += 1
+                        report.outcomes.push(
+                            "RetryReceiptSent:${count}")
+                    },
+                }
+            },
+            Option.None => report.outcomes.push(
+                "RetryReceiptRefused"),
         }
     }
     Option.None
@@ -177,7 +225,7 @@ priv fn wa_client_advance_pending(
     now_secs: i64, now_ms: i64)
     -> Option<WaClientError> needs {
         SignalCipher, std.sys.Net, std.sys.Poll,
-        std.sys.Clock, std.sys.Random,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
     } {
     if client.pending_dm.is_empty() {
         return Option.None
@@ -319,7 +367,7 @@ priv fn wa_client_handle_message(
     deadline_ms: u64, now_secs: i64, now_ms: i64)
     -> Option<WaClientError> needs {
         SignalCipher, std.sys.Net, std.sys.Poll,
-        std.sys.Clock, std.sys.Random,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
     } {
     report.messages += 1
     if client.config.device_resolution {
@@ -373,7 +421,7 @@ pub fn wa_client_handle_query_result(
     deadline_ms: u64, now_secs: i64, now_ms: i64)
     -> Option<Option<WaClientError>> needs {
         SignalCipher, std.sys.Net, std.sys.Poll,
-        std.sys.Clock, std.sys.Random,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
     } {
     let id = stanza_attr(stanza.clone(), "id") ?? ""
     let query: Option<WaPendingQuery> = Option.None
@@ -496,8 +544,83 @@ pub fn wa_client_handle_query_result(
 }
 
 priv fn wa_client_handle_receipt(
-    mut client: WaClient, stanza: StanzaNode,
-    mut report: WaClientReport) {
+    mut client: WaClient, mut session: WaSession,
+    stanza: StanzaNode, mut report: WaClientReport,
+    deadline_ms: u64, now_ms: i64)
+    -> Option<WaClientError> needs {
+        SignalCipher, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random, std.sys.Fs,
+    } {
+    match wa_retry_receipt_parse(stanza.clone()) {
+        Option.Some(retry) => {
+            if !retry.admitted {
+                report.outcomes.push(
+                    "RetryRefused:${retry.count}")
+                return Option.None
+            }
+            let chat = retry.from.to_user_jid()
+            let now_u64 = if now_ms < 0 {
+                0
+            } else {
+                now_ms.to_u64()
+            }
+            let record = wa_sent_store_get(
+                mut client.sent_store, chat.clone(),
+                retry.id.clone(), now_u64)
+            let found = match record {
+                Option.Some(value) => value.clone(),
+                Option.None => {
+                    report.outcomes.push(
+                        "RetryUnknownMessage:${retry.count}")
+                    return Option.None
+                },
+            }
+            let device = match retry.participant.clone() {
+                Option.Some(participant) =>
+                    participant.clone(),
+                Option.None => retry.from.clone(),
+            }
+            let outbound = dm_outbound_memory(0)
+            let resent = provide {
+                DmOutbound.Memory(outbound.share())
+            } {
+                dm_fanout_send(
+                    chat.clone(), retry.id.clone(),
+                    found.padded.clone(),
+                    [dm_fanout_target(device.clone())],
+                    [], wa_client_own_device(client),
+                    client.device.lid.clone())
+            }
+            let nodes = dm_outbound_nodes(outbound)
+            std.sync.Shared.release_mutex(move outbound)
+            match wa_client_flush_signal(
+                mut client, mut report, now_ms) {
+                Option.Some(error) =>
+                    return Option.Some(error),
+                Option.None => {},
+            }
+            if nodes.is_empty() {
+                report.outcomes.push(
+                    "RetryResendFailed:${resent.kind.code()}")
+                return Option.None
+            }
+            for node in nodes {
+                match wa_client_send_node(
+                    mut session, node, deadline_ms) {
+                    Option.Some(error) =>
+                        return Option.Some(
+                            wa_client_transport_error(
+                                client, mut report,
+                                error)),
+                    Option.None => report.sent += 1,
+                }
+            }
+            report.outcomes.push(
+                "RetryResent:${retry.count}")
+            return Option.None
+        },
+        Option.None => {},
+    }
     let receipt_id = stanza_attr(stanza, "id") ?? ""
     let (next_retry, cleared) = dm_retry_receipt(
         client.retry.clone(), receipt_id)
@@ -507,4 +630,5 @@ priv fn wa_client_handle_receipt(
     } else {
         report.outcomes.push("ReceiptUnknown")
     }
+    Option.None
 }

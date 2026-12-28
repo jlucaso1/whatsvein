@@ -95,3 +95,69 @@ pub fn WaClient.run(
     aggregate
 }
 
+// Keepalive probe due at pump entry, bound to the
+// generation that admitted success.
+priv fn wa_client_keepalive_entry(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64) -> Option<WaClientError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} {
+    let config = match client.config.keepalive.clone() {
+        Option.Some(found) => found.clone(),
+        Option.None => return Option.None,
+    }
+    match client.keepalive_generation {
+        Option.Some(generation) => {
+            if generation != client.generation {
+                return Option.None
+            }
+        },
+        Option.None => return Option.None,
+    }
+    if now_ms < client.keepalive_due_ms {
+        return Option.None
+    }
+    match client.keepalive_outstanding_since_ms {
+        Option.Some(since) => {
+            if now_ms - since
+                >= config.response_deadline_ms
+                    .to_i64() {
+                client.keepalive_failures += 1
+                if client.keepalive_failures
+                    >= config.terminal_failures {
+                    return Option.Some(
+                        wa_client_transport_error(
+                            client, mut report,
+                            WaNoiseError.Transport(
+                                "keepalive dead socket after ${client.keepalive_failures} probe failures")))
+                }
+            }
+        },
+        Option.None => {},
+    }
+    let outcome: Option<WaNoiseError> = try {
+        session.send_plain(
+            config.ping_payload.clone(),
+            deadline_ms)?
+        Option.None
+    } catch {
+        error => Option.Some(error.clone()),
+    }
+    match outcome {
+        Option.Some(error) => Option.Some(
+            wa_client_transport_error(
+                client, mut report, error)),
+        Option.None => {
+            report.sent += 1
+            report.pings += 1
+            client.keepalive_outstanding_since_ms =
+                Option.Some(now_ms)
+            client.keepalive_due_ms = now_ms
+                + config.interval_ms.to_i64()
+            Option.None
+        },
+    }
+}
+
