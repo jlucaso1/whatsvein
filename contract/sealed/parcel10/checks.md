@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an+10ao+10ap+10aq sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an+10ao+10ap+10aq+10ar sealed checks
 
-4996 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+5002 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4998,3 +4998,9 @@
 - P10-4994 10aq.body 10: signed rotation 409 then promotes fresh
 - P10-4995 10aq.body 11: signal restart resumes ping pong
 - P10-4996 10aq.body 12: retry receipt resends cap refuses
+- P10-4997 10ar.body 0: sent store codec roundtrip corruption
+- P10-4998 10ar.body 1: sent store blocklist survive restart
+- P10-4999 10ar.body 2: atomic statements roll back every table
+- P10-5000 10ar.body 3: restart retry receipt answered from durable sent store
+- P10-5001 10ar.body 4: digest empty reuploads fresh prekeys
+- P10-5002 10ar.body 5: post auth answers store blocklist

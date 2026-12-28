@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10aq.
+"""Sealed-check runner for parcel 10 slices 10a through 10ar.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -59,6 +59,7 @@ from gen_10an import gen_10an  # noqa: E402
 from gen_10ao import gen_10ao  # noqa: E402
 from gen_10ap import gen_10ap  # noqa: E402
 from gen_10aq import gen_10aq  # noqa: E402
+from gen_10ar import gen_10ar  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -4982,13 +4983,17 @@ priv fn fx_aq_client(
             mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert fx_aq_has(success2, "SignalRestored")
         assert fx_aq_has(success2, "QueuesRestored")
+        assert fx_aq_has(success2, "SentStoreRestored:1")
+        let resent2 = client2.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert fx_aq_has(resent2, "RetryResent:1")
         let ping2 = client2.pump(
             mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert ping2.outcomes[0] == "Replied"
         let closed2 = client2.pump(
             mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert closed2.closed
-        return "restored=${{success2.outcomes}};reply=${{ping2.outcomes}}"
+        return "restored=${{success2.outcomes}};resent=${{resent2.outcomes}};reply=${{ping2.outcomes}}"
     }}
     // Post-auth prekey modes park on offline delivery.
     let success = client.pump(
@@ -5022,13 +5027,13 @@ priv fn fx_aq_client(
         assert outcomes.contains("PrivacyApplied:1")
         assert outcomes.contains("DigestOk:4")
         assert outcomes.contains("OwnDevicesCached:2")
-        assert outcomes.contains("BlocklistCount:1")
+        assert outcomes.contains("BlocklistStored:1")
         let closed = client.pump(
             mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert closed.closed
         return "confirmed=${{confirmed.outcomes}};answers=${{outcomes}}"
     }}
-    if mode == "abandon" {{
+    if mode == "abandon" || mode == "digest-empty" {{
         let failed = client.pump(
             mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
         assert fx_aq_has(
@@ -5041,7 +5046,11 @@ priv fn fx_aq_client(
         assert client.connected()
         let digest = client.pump(
             mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
-        assert fx_aq_has(digest, "Digest404Reupload")
+        if mode == "digest-empty" {{
+            assert fx_aq_has(digest, "DigestEmpty:Reupload")
+        }} else {{
+            assert fx_aq_has(digest, "Digest404Reupload")
+        }}
         assert fx_aq_has(
             digest, "PreKeysUploadSent:4-7")
         let confirmed = client.pump(
@@ -5156,6 +5165,26 @@ priv fn fx_aq_server(
         let post2 = fx_an_read3(
             conn2, mut buffer2, mut decoder2,
             mut read2)?
+        fx_fx_ak_server_send(conn2, mut write2,
+            parcel10_core.stanza_node("receipt", [
+                fx_aj_attr("from", FX_AN_CHAT),
+                fx_aj_attr("participant", FX_AN_PEER),
+                fx_aj_attr("id", "WV-1"),
+                fx_aj_attr("type", "retry"),
+            ], [parcel10_core.stanza_node("retry", [
+                fx_aj_attr("count", "1"),
+                fx_aj_attr("id", "WV-1"),
+            ], [])]))?
+        let resent2 = fx_aj_next_node(
+            conn2, mut buffer2, mut decoder2,
+            mut read2)?
+        let encs2 = fx_am_encs(
+            resent2.clone())
+        let entry2 = fx_am_enc_for(encs2, FX_AN_PEER)
+        let text2 = fx_am_decrypt_text(
+            peer2.share(), fx_am_addr(FX_AK_OWN),
+            entry2.0.clone(), entry2.1.clone())?
+        assert text2 == "pong"
         let sealed2 = fx_an_ping_sealed(
             peer2.share(), bot_bundle.clone(), false)?
         fx_fx_ak_server_send(conn2, mut write2,
@@ -5232,7 +5261,7 @@ priv fn fx_aq_server(
             ]))?
         return "first=${{first}};rest=${{rest}}"
     }}
-    if mode == "abandon" {{
+    if mode == "abandon" || mode == "digest-empty" {{
         fx_fx_ak_server_send(conn, mut write_cipher,
             fx_aq_iq_error("WV-upload-prekeys-1", "500"))?
         fx_fx_ak_server_send(conn, mut write_cipher,
@@ -5240,8 +5269,16 @@ priv fn fx_aq_server(
         let rest = fx_ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 6)?
-        fx_fx_ak_server_send(conn, mut write_cipher,
-            fx_aq_iq_error("WV-bg-digest", "404"))?
+        if mode == "digest-empty" {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_aq_iq_result("WV-bg-digest", [
+                    parcel10_core.stanza_bytes_node(
+                        "digest", [], []),
+                ]))?
+        }} else {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_aq_iq_error("WV-bg-digest", "404"))?
+        }}
         let reupload = fx_ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 1)?
@@ -5397,6 +5434,7 @@ class Fixtures:
         self.device_resolution = json.loads((contract / "fixtures/device_resolution.json").read_text())
         self.queue_post_auth = json.loads((contract / "fixtures/queue_post_auth.json").read_text())
         self.prekey_signal_retry = json.loads((contract / "fixtures/prekey_signal_retry.json").read_text())
+        self.durable_owner = json.loads((contract / "fixtures/durable_owner.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -5500,6 +5538,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10ap(fx.queue_post_auth, check)
     if kind.startswith("10aq."):
         return gen_10aq(fx.prekey_signal_retry, check)
+    if kind.startswith("10ar."):
+        return gen_10ar(fx.durable_owner, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

@@ -447,3 +447,14 @@ pairing example enables the prekey host; the
 post-auth driver and device resolution stay opt-in
 in `WaClient` defaults so the sealed wire shape
 holds, and are on in the example.
+Slice 10ar is the independent sealing pass:
+`sqlite_atomic.blood` (one-transaction multi-table
+writes), durable sent store and blocklist in
+`wa_queue_store.blood` restored and persisted with
+the queues, atomic Signal flush in
+`wa_signal_store.blood`, digest-empty repair by
+forced prekey re-upload, and audit fixes (exact PDO
+sent-key clearing, rotation tombstone retention,
+complete Signal change digest). App-state patch
+application stays typed deferred: it needs the
+app-state key share and the parcel 9 sync engine.

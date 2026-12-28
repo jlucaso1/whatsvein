@@ -5677,3 +5677,71 @@ This slice does not close parcel 10. Parcel 10 slice
 10ap sealed at 8 appended checks
 (P10-4976..P10-4983) and slice 10aq at 13 appended
 checks (P10-4984..P10-4996; parcel 10 total 4996).
+
+## 2026-12-28 Parcel 10 slice 10ar: independent sealing, durable owner residues
+
+Independent sealer pass over the 10ao-10aq
+integration (base 5432379, 4996 checks, 313 tests),
+against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.25, std and official packages
+only, every file under 800 lines. No real account
+is paired and no real endpoint is touched.
+
+Declared 10aq residues closed for real:
+
+- Sent store persists in SQLite (`sent_store`
+  table, versioned codec, corrupt fails loud),
+  restored on the owner's first pump and written
+  with the retry/PDO queues in one transaction, so
+  a process restart inside the two-hour window
+  still answers a peer retry receipt. Proven live:
+  a fresh owner answers a retry receipt for a
+  pre-restart reply (`SentStoreRestored:1`,
+  `RetryResent:1`); that check fails on the base.
+- Signal flush is one `BEGIN IMMEDIATE`
+  transaction across every table
+  (`sqlite_write_statements`, pkg/bsqlite supports
+  it): sessions, identities, sender keys, signed
+  and one-time prekeys commit or roll back
+  together. Queue/sent persistence uses the same
+  primitive. A failing second statement rolls the
+  first table back, proven in tests and checks.
+- Blocklist persists replace-all in one
+  transaction (`blocklist` table), lands in the
+  owner (`WaClient.blocklist`), restores on first
+  pump, and records `BlocklistStored:N` instead of
+  the deferred count.
+- Digest repair executes: an empty or missing
+  digest answer forces a prekey re-upload exactly
+  like a digest 404 (`DigestEmpty:Reupload` /
+  `DigestAnswerEmpty:Reupload`, reason
+  `digest-empty`); without the prekey host it
+  records `DigestRepairDeferredNoPrekeyHost`.
+
+Defects found in audit and fixed: PDO sent keys
+cleared by substring (a device-render prefix could
+clear another device's fetch; now exact
+`PreKeyFetch:<device>:` prefix), a 406/409-refused
+signed rotation tombstone only retained when the
+store was file-backed (an in-memory owner could
+re-offer the refused id; now retained in owner
+state always), the Signal change digest omitted
+the signed pair, retained pair keys, identity and
+registration (a same-id pair change never flushed;
+now included), and duplicate current signed rows
+in the store loaded silently last-wins (now fail
+loud as corrupt).
+
+Still genuinely outside the ping-pong owner:
+app-state patch application. Patches are encrypted
+mutations needing the app-state key share and the
+parcel 9 sync engine coupled into the owner; the
+outcome stays typed and names the missing piece
+(`AppStatePatchApplyDeferred:<n>:NeedsAppStateKeys`)
+instead of pretending. PQXDH sessions, VoIP and
+real account or endpoint proof also remain out.
+This slice does not close parcel 10.
+Parcel 10 slice 10ar sealed at 6 appended checks
+(P10-4997..P10-5002; parcel 10 total 5002), with
+318 parcel10 tests.
