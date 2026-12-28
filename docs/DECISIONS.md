@@ -5443,10 +5443,9 @@ Slice 10an appends to parcel 10 after the 10am seal
 executed. Blood 0.0.25, std and official packages only,
 every file under 800 lines. This entry is the sealer
 contract written before the owner implementation
-lands: the checks fail on the pre-10an tree by the
-missing `WaClient` names, and the candidate tests were
-typechecked against the target API signatures with a
-scratch stub, not against a shipped implementation.
+landed; the integrated owner now passes these checks
+in the verifier overlay, with the pre-10an fake-peer
+harness resealed onto the same `WaClient` owner.
 No real account is paired and no real endpoint is
 touched; pairing still needs the account owner present.
 
@@ -5500,6 +5499,6 @@ execution, background query execution beyond the plan,
 device resolution and bundle fetch transport, PDO
 response handling, store persistence of sessions and
 queues, kyber bundles, VoIP, and real account proof.
-This slice does not close parcel 10, and it is not
-sealed as passing until the owner implementation
-passes these checks in the verifier overlay.
+This slice does not close parcel 10. Parcel 10 slice
+10an sealed at 16 appended checks
+(P10-4951..P10-4966; parcel 10 total 4966).
