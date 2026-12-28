@@ -1,0 +1,59 @@
+namespace parcel10_core
+
+// Several statements, each with its parameter rows,
+// in ONE immediate transaction on one connection:
+// all or nothing across tables. This is the atomic
+// multi-table flush pkg/bsqlite supports through
+// BEGIN IMMEDIATE; a failure anywhere rolls every
+// table back to the pre-flush state.
+pub fn sqlite_write_statements(
+    config: SqliteConfig,
+    statements: Vec<(str, Vec<Vec<bsqlite.OwnedVal>>)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    if statements.is_empty() {
+        return
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("BEGIN IMMEDIATE")?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let failure: Option<StoreError> = Option.None
+    for statement in statements {
+        for row in statement.1 {
+            if failure.is_none() {
+                failure = try {
+                    let _ = db.exec_params(
+                        statement.0.clone(),
+                        row.clone())?
+                    Option.None
+                } catch {
+                    e => Option.Some(
+                        sqlite_store_error(e))
+                }
+            }
+        }
+        // A statement with no parameter rows is a
+        // no-op (e.g. replace-all with an empty set).
+    }
+    match failure {
+        Option.Some(error) => {
+            try {
+                let _ = db.exec("ROLLBACK")?
+            } catch {
+                _ => {}
+            }
+            fail error
+        },
+        Option.None => {
+            try {
+                let _ = db.exec("COMMIT")?
+            } catch {
+                e => fail sqlite_store_error(e)
+            }
+        },
+    }
+}
+

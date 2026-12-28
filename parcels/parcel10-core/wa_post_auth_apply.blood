@@ -1,12 +1,17 @@
 namespace parcel10_core
 
-// Post-auth answer application (slice 10aq): props
-// hash, privacy status, own device list and the
-// initial app-state sync answer land in owner state;
-// blocklist storage, digest repair and app-state
-// patch application record typed deferred outcomes
-// instead of pretending. Tc-token pruning executes
-// against the local store with a seven-day bound.
+// Post-auth answer application (slices 10aq/10ar):
+// props hash, privacy status, own device list, the
+// blocklist (persisted replace-all) and the initial
+// app-state sync answer land in owner state. An
+// empty or missing digest is repaired by forcing a
+// prekey re-upload (the caller sends it), exactly
+// like a digest 404. App-state patch application
+// stays a typed deferred outcome: patches are
+// encrypted mutations needing the app-state key
+// share and the parcel 9 sync engine, which is
+// outside the ping-pong owner. Tc-token pruning
+// executes against the local store, seven-day bound.
 
 pub const TC_TOKEN_PRUNE_AGE_SECS: i64 =
     7 * 24 * 60 * 60
@@ -68,10 +73,13 @@ priv fn wa_client_apply_privacy(
         "PrivacyApplied:${categories}")
 }
 
+// Returns true when the digest answer needs repair
+// by forced prekey re-upload; the caller owns the
+// session and sends it.
 priv fn wa_client_apply_background(
     mut client: WaClient, kind: str,
     stanza: StanzaNode, mut report: WaClientReport,
-    now_ms: i64) needs { std.sys.Fs } {
+    now_ms: i64) -> bool needs { std.sys.Fs } {
     match kind {
         "background:props" =>
             wa_client_apply_props(
@@ -80,32 +88,62 @@ priv fn wa_client_apply_background(
             wa_client_apply_privacy(
                 mut client, stanza, mut report),
         "background:blocklist" => {
-            let items: u64 = 0
+            let jids: Vec<str> = []
             for child in stanza_children(stanza) {
                 if child.tag == "list" {
                     for item in stanza_children(child) {
                         if item.tag == "item" {
-                            items += 1
+                            let jid = stanza_attr(
+                                item.clone(), "jid")
+                                ?? stanza_attr(
+                                    item.clone(),
+                                    "user") ?? ""
+                            if !jid.is_empty()
+                                && !jids.contains(
+                                    jid.clone()) {
+                                jids.push(jid.clone())
+                            }
                         }
                     }
                 }
             }
+            client.blocklist = jids.clone()
+            if client.config.sqlite.path
+                != ":memory:" {
+                let outcome: Option<StoreError> = try {
+                    wa_blocklist_save(
+                        client.config.sqlite.clone(),
+                        jids.clone())?
+                    Option.None
+                } catch {
+                    error => Option.Some(error.clone()),
+                }
+                match outcome {
+                    Option.Some(error) =>
+                        report.outcomes.push(
+                            "BlocklistStoreFailed:${StoreError.code(error)}"),
+                    Option.None => {},
+                }
+            }
             report.outcomes.push(
-                "BlocklistCount:${items}:DeferredStore")
+                "BlocklistStored:${jids.len()}")
         },
         "background:digest" => {
             match digest_answer_hash_len(stanza) {
                 Option.Some(length) => {
                     if length == 0 {
                         report.outcomes.push(
-                            "DigestEmpty:RepairDeferred")
-                    } else {
-                        report.outcomes.push(
-                            "DigestOk:${length}")
+                            "DigestEmpty:Reupload")
+                        return true
                     }
+                    report.outcomes.push(
+                        "DigestOk:${length}")
                 },
-                Option.None => report.outcomes.push(
-                    "DigestAnswerEmpty:RepairDeferred"),
+                Option.None => {
+                    report.outcomes.push(
+                        "DigestAnswerEmpty:Reupload")
+                    return true
+                },
             }
         },
         "background:own_device_list" => {
@@ -127,6 +165,7 @@ priv fn wa_client_apply_background(
         },
         _ => {},
     }
+    false
 }
 
 // Initial sync answer: collection versions record,
@@ -165,7 +204,7 @@ priv fn wa_client_apply_initial_sync(
         "AppStateSync:${collections}")
     if patches > 0 {
         report.outcomes.push(
-            "AppStatePatchApplyDeferred:${patches}")
+            "AppStatePatchApplyDeferred:${patches}:NeedsAppStateKeys")
     }
 }
 

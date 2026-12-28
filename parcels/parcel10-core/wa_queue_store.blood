@@ -332,27 +332,158 @@ pub fn wa_pdo_queue_decode(
         sent_keys)
 }
 
+// --- Sent store record (retry-resend source) ---
+
+// Padded plaintext for retry resends, durable so a
+// process restart inside the two-hour window still
+// answers a peer retry receipt. Same versioned codec
+// and corrupt-fails-loud rule as the queues.
+pub fn wa_sent_store_encode(
+    store: WaSentStore) -> Vec<u8> {
+    let out: Vec<u8> = [WA_QUEUE_RECORD_VERSION]
+    wa_queue_put_varint(mut out, store.records.len())
+    for record in store.records {
+        wa_queue_put_jid(mut out, record.chat.clone())
+        wa_queue_put_str(mut out, record.id.clone())
+        wa_queue_put_bytes(mut out, record.padded.clone())
+        wa_queue_put_varint(mut out, record.sent_ms)
+    }
+    out
+}
+
+pub fn wa_sent_store_decode(
+    data: Vec<u8>) -> WaSentStore
+    fails { StoreError } {
+    let reader = wa_queue_reader(data)?
+    let count = reader.varint()?
+    if count > SENT_STORE_CAPACITY {
+        fail wa_queue_corrupt("sent list too long")
+    }
+    let records: Vec<WaSentRecord> = []
+    for _i in 0..count {
+        let chat = reader.jid()?
+        let id = reader.text()?
+        let padded = reader.bytes()?
+        let sent_ms = reader.varint()?
+        records.push(WaSentRecord {
+            chat, id, padded, sent_ms })
+    }
+    reader.finish()?
+    WaSentStore { records }
+}
+
+pub fn wa_sent_store_load(
+    config: SqliteConfig) -> Option<WaSentStore>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.get_batch("sent_store",
+            [WA_QUEUE_RECORD_KEY.clone()])?
+    }
+    if rows.is_empty() {
+        Option.None
+    } else {
+        Option.Some(wa_sent_store_decode(
+            rows[0].1.clone())?)
+    }
+}
+
+// --- Blocklist record ---
+
+// One row per blocked jid; replace-all in one
+// transaction so a partial answer never leaves a
+// half-applied list. Record byte is the codec
+// version; the jid column is the payload.
+pub fn wa_blocklist_save(
+    config: SqliteConfig, jids: Vec<str>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for jid in jids {
+        rows.push([
+            bsqlite.OwnedVal.text(jid.clone()),
+            bsqlite.OwnedVal.blob(
+                [WA_QUEUE_RECORD_VERSION]),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    sqlite_write_statements(config.clone(), [
+        ("DELETE FROM blocklist WHERE device_id = ?",
+            [[bsqlite.OwnedVal.Int(
+                config.device_id)]]),
+        ("INSERT INTO blocklist (jid, record, device_id) VALUES (?, ?, ?)",
+            rows),
+    ])?
+}
+
+pub fn wa_blocklist_load(
+    config: SqliteConfig) -> Vec<str>
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = sqlite_list_batch(config, "blocklist")?
+    let out: Vec<str> = []
+    for row in rows {
+        if row.1 != [WA_QUEUE_RECORD_VERSION] {
+            fail wa_queue_corrupt(
+                "blocklist record version")
+        }
+        out.push(row.0.clone())
+    }
+    out
+}
+
 // --- SQLite coupling over the batch backend ---
 
-// Both records write in one call; each table write is
-// its own transaction, so a failure between them
-// leaves the retry record newer than the PDO record
-// and the next persist rewrites both.
+// Retry, PDO and sent-store records write in ONE
+// immediate transaction: a failure anywhere leaves
+// every table at its pre-persist state.
+priv fn wa_owner_upsert_sql(table: str) -> str {
+    match sqlite_put_sql(table) {
+        Option.Some(sql) => sql.clone(),
+        Option.None => "",
+    }
+}
+
+priv fn wa_owner_row(
+    config: SqliteConfig,
+    record: Vec<u8>) -> Vec<bsqlite.OwnedVal> {
+    [bsqlite.OwnedVal.text(
+        WA_QUEUE_RECORD_KEY.clone()),
+     bsqlite.OwnedVal.blob(record),
+     bsqlite.OwnedVal.Int(config.device_id)]
+}
+
+pub fn wa_owner_store_save(
+    config: SqliteConfig, retry: DmRetryQueue,
+    pdo: PdoQueue, sent_keys: Vec<str>,
+    sent: WaSentStore)
+    needs { std.sys.Fs } fails { StoreError } {
+    sqlite_write_statements(config.clone(), [
+        (wa_owner_upsert_sql(
+            WA_RETRY_QUEUE_TABLE.clone()),
+            [wa_owner_row(config.clone(),
+                wa_retry_queue_encode(retry.clone()))]),
+        (wa_owner_upsert_sql(
+            WA_PDO_QUEUE_TABLE.clone()),
+            [wa_owner_row(config.clone(),
+                wa_pdo_queue_encode(
+                    pdo.clone(), sent_keys.clone()))]),
+        (wa_owner_upsert_sql("sent_store"),
+            [wa_owner_row(config.clone(),
+                wa_sent_store_encode(sent.clone()))]),
+    ])?
+}
+
 pub fn wa_queue_store_save(
     config: SqliteConfig, retry: DmRetryQueue,
     pdo: PdoQueue, sent_keys: Vec<str>)
     needs { std.sys.Fs } fails { StoreError } {
-    provide {
-        BackendIo.Sqlite(move config.clone())
-    } {
-        BackendIo.put_batch(WA_RETRY_QUEUE_TABLE, [(
-            WA_QUEUE_RECORD_KEY.clone(),
-            wa_retry_queue_encode(retry.clone()))])?
-        BackendIo.put_batch(WA_PDO_QUEUE_TABLE, [(
-            WA_QUEUE_RECORD_KEY.clone(),
-            wa_pdo_queue_encode(
-                pdo.clone(), sent_keys.clone()))])?
+    let sent = match wa_sent_store_load(
+        config.clone())? {
+        Option.Some(found) => found.clone(),
+        Option.None => wa_sent_store_new(),
     }
+    wa_owner_store_save(
+        config, retry, pdo, sent_keys, sent)?
 }
 
 // Absent records read as absent, not empty queues, so
@@ -430,6 +561,48 @@ priv fn wa_client_restore_queues(
         Option.None => return,
     }
     client.queues_restored = true
+    let sent_loaded: Option<Option<WaSentStore>> =
+        try {
+            Option.Some(wa_sent_store_load(
+                client.config.sqlite.clone())?)
+        } catch {
+            error => {
+                report.outcomes.push(
+                    "SentStoreRestoreFailed:${StoreError.code(error)}")
+                Option.None
+            },
+        }
+    match sent_loaded {
+        Option.Some(Option.Some(stored_sent)) => {
+            if client.sent_store.records.is_empty() {
+                client.sent_store = stored_sent
+                report.outcomes.push(
+                    "SentStoreRestored:${client.sent_store.records.len()}")
+            }
+        },
+        _ => {},
+    }
+    let blocklist_loaded: Option<Vec<str>> = try {
+        Option.Some(wa_blocklist_load(
+            client.config.sqlite.clone())?)
+    } catch {
+        error => {
+            report.outcomes.push(
+                "BlocklistRestoreFailed:${StoreError.code(error)}")
+            Option.None
+        },
+    }
+    match blocklist_loaded {
+        Option.Some(stored_blocklist) => {
+            if client.blocklist.is_empty()
+                && !stored_blocklist.is_empty() {
+                client.blocklist = stored_blocklist
+                report.outcomes.push(
+                    "BlocklistRestored:${client.blocklist.len()}")
+            }
+        },
+        Option.None => {},
+    }
     match found {
         Option.Some(stored) => {
             if client.retry.pending.is_empty()
@@ -463,6 +636,10 @@ priv fn wa_client_queues_snapshot(
         client.pdo_sent_keys.clone()) {
         out.push(byte)
     }
+    for byte in wa_sent_store_encode(
+        client.sent_store.clone()) {
+        out.push(byte)
+    }
     out
 }
 
@@ -482,10 +659,11 @@ priv fn wa_client_persist_queues(
         return Option.None
     }
     try {
-        wa_queue_store_save(
+        wa_owner_store_save(
             client.config.sqlite.clone(),
             client.retry.clone(), client.pdo.clone(),
-            client.pdo_sent_keys.clone())?
+            client.pdo_sent_keys.clone(),
+            client.sent_store.clone())?
         client.queues_snapshot = snapshot
         Option.None
     } catch {

@@ -6,14 +6,13 @@ namespace parcel10_core
 // in the prekey tables, all scoped by device_id and
 // guarded by an identity marker so a store belonging
 // to another identity never injects its sessions.
-// Flush order is the safety contract: sessions land
-// first and consumed one-time prekeys leave last, so
-// a crash or failed flush can only resurrect a
-// prekey whose session is already durable (the
-// existing-session path then refuses reuse), never
-// lose a prekey whose session was not saved. A
-// restart with no graceful close resumes from the
-// last successful flush exactly.
+// One flush is one immediate transaction across
+// every table (slice 10ar): sessions, identities,
+// sender keys, signed and one-time prekeys commit
+// or roll back together, so a crash or failed flush
+// leaves exactly the previous snapshot. A restart
+// with no graceful close resumes from the last
+// successful flush exactly.
 
 priv const WA_SIGNAL_META_KEY: str = "signal-meta-v1"
 
@@ -75,19 +74,51 @@ pub fn wa_signal_store_migrate(
     let _prekeys = sqlite_load_all_prekeys(config)?
 }
 
-priv fn wa_signal_put_rows(
+// Statement builders for the atomic flush: every
+// table write of one snapshot lands in a single
+// BEGIN IMMEDIATE transaction (sqlite_atomic), so a
+// crash or failure mid-flush leaves the whole store
+// at the previous snapshot, never half of each.
+priv fn wa_signal_stmt_put(
     config: SqliteConfig, table: str,
     rows: Vec<(str, Vec<u8>)>)
-    needs { std.sys.Fs } fails { StoreError } {
-    let existing = sqlite_list_batch(
-        config.clone(), table.clone())?
-    if !rows.is_empty() {
-        provide {
-            BackendIo.Sqlite(move config.clone())
-        } {
-            BackendIo.put_batch(table.clone(), rows.clone())?
-        }
+    -> (str, Vec<Vec<bsqlite.OwnedVal>>) {
+    let sql = match sqlite_put_sql(table) {
+        Option.Some(found) => found.clone(),
+        Option.None => "",
     }
+    let params: Vec<Vec<bsqlite.OwnedVal>> = []
+    for row in rows {
+        params.push([
+            bsqlite.OwnedVal.text(row.0.clone()),
+            bsqlite.OwnedVal.blob(row.1.clone()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    (sql, params)
+}
+
+priv fn wa_signal_stmt_delete(
+    config: SqliteConfig, table: str,
+    keys: Vec<str>)
+    -> (str, Vec<Vec<bsqlite.OwnedVal>>) {
+    let sql = match sqlite_delete_sql(table) {
+        Option.Some(found) => found.clone(),
+        Option.None => "",
+    }
+    let params: Vec<Vec<bsqlite.OwnedVal>> = []
+    for key in keys {
+        params.push([
+            bsqlite.OwnedVal.text(key.clone()),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    (sql, params)
+}
+
+priv fn wa_signal_stale_keys(
+    existing: Vec<(str, Vec<u8>)>,
+    rows: Vec<(str, Vec<u8>)>) -> Vec<str> {
     let stale: Vec<str> = []
     for prior in existing {
         let kept = false
@@ -101,20 +132,13 @@ priv fn wa_signal_put_rows(
             stale.push(prior.0.clone())
         }
     }
-    if !stale.is_empty() {
-        provide {
-            BackendIo.Sqlite(move config.clone())
-        } {
-            BackendIo.delete_batch(
-                table.clone(), stale.clone())?
-        }
-    }
+    stale
 }
 
-// Persist one snapshot. Signed records keep their
-// stored signature/creation/state when the pair is
-// unchanged; a staged rotation row the snapshot does
-// not know survives the flush.
+// Persist one snapshot atomically. Signed records
+// keep their stored signature/creation/state when
+// the pair is unchanged; a staged rotation row the
+// snapshot does not know survives the flush.
 pub fn wa_signal_store_save(
     config: SqliteConfig, snapshot: WaSignalSnapshot,
     signed_signature: Vec<u8>, now_ms: i64)
@@ -128,38 +152,52 @@ pub fn wa_signal_store_save(
         fail StoreError.Validation(
             "signal store identity mismatch")
     }
-    provide {
-        BackendIo.Sqlite(move config.clone())
-    } {
-        BackendIo.put_batch("retry_queue", [(
+    let statements: Vec<(
+        str, Vec<Vec<bsqlite.OwnedVal>>)> = []
+    statements.push(wa_signal_stmt_put(
+        config.clone(), "retry_queue", [(
             WA_SIGNAL_META_KEY.clone(),
             wa_signal_meta_encode(
                 snapshot.identity_public,
-                snapshot.registration_id))])?
-    }
+                snapshot.registration_id))]))
     let session_rows: Vec<(str, Vec<u8>)> = []
     for entry in snapshot.sessions {
         session_rows.push((
             entry.0.clone(),
             wa_signal_session_encode(entry.1.clone())))
     }
-    wa_signal_put_rows(
-        config.clone(), "sessions", session_rows)?
     let identity_rows: Vec<(str, Vec<u8>)> = []
     for entry in snapshot.identities {
         identity_rows.push(
             (entry.0.clone(), entry.1.clone()))
     }
-    wa_signal_put_rows(
-        config.clone(), "identities", identity_rows)?
     let sender_rows: Vec<(str, Vec<u8>)> = []
     for entry in snapshot.sender_keys {
         sender_rows.push((
             entry.0.clone(),
             wa_signal_sender_encode(entry.1.clone())))
     }
-    wa_signal_put_rows(
-        config.clone(), "sender_keys", sender_rows)?
+    for table_rows in [
+        ("sessions", session_rows.clone()),
+        ("identities", identity_rows.clone()),
+        ("sender_keys", sender_rows.clone()),
+    ] {
+        if !table_rows.1.is_empty() {
+            statements.push(wa_signal_stmt_put(
+                config.clone(), table_rows.0.clone(),
+                table_rows.1.clone()))
+        }
+        let stale = wa_signal_stale_keys(
+            sqlite_list_batch(
+                config.clone(),
+                table_rows.0.clone())?,
+            table_rows.1.clone())
+        if !stale.is_empty() {
+            statements.push(wa_signal_stmt_delete(
+                config.clone(), table_rows.0.clone(),
+                stale))
+        }
+    }
     // Signed prekeys: current plus retained, staged
     // rows preserved, pruned rows deleted.
     let existing_signed =
@@ -169,79 +207,72 @@ pub fn wa_signal_store_save(
     for retained in snapshot.retained_signed_pre_keys {
         signed_ids.push(retained.0)
     }
-    let current_existing: Option<WaSignedPreKeyRecord> =
-        Option.None
-    for prior in existing_signed {
-        if prior.0.to_u64()
-            == snapshot.signed_pre_key_id {
-            current_existing = Option.Some(
-                wa_signal_signed_decode(
-                    prior.1.clone())?)
-        }
-    }
-    let current_record = match current_existing {
-        Option.Some(found) => {
-            if found.pair.public
-                == snapshot.signed_pre_key.public {
-                WaSignedPreKeyRecord {
-                    id: found.id,
-                    pair: found.pair.clone(),
-                    signature: found.signature.clone(),
-                    created_ms: found.created_ms,
-                    state: 0,
-                }
-            } else {
-                WaSignedPreKeyRecord {
-                    id: snapshot.signed_pre_key_id,
-                    pair: snapshot.signed_pre_key.clone(),
-                    signature: signed_signature.clone(),
-                    created_ms: now_ms,
-                    state: 0,
-                }
-            }
-        },
-        Option.None => WaSignedPreKeyRecord {
-            id: snapshot.signed_pre_key_id,
-            pair: snapshot.signed_pre_key.clone(),
-            signature: signed_signature.clone(),
-            created_ms: now_ms,
-            state: 0,
-        },
-    }
-    sqlite_store_signed_prekey(
-        config.clone(),
-        snapshot.signed_pre_key_id.to_u32(),
-        wa_signal_signed_encode(current_record))?
+    let signed_writes: Vec<(u64, WaSignedPreKeyRecord)> =
+        []
+    let wanted: Vec<(u64, CurveKeyPair, u64)> = [(
+        snapshot.signed_pre_key_id,
+        snapshot.signed_pre_key.clone(), 0)]
     for retained in snapshot.retained_signed_pre_keys {
+        wanted.push((retained.0, retained.1.clone(), 2))
+    }
+    for want in wanted {
         let prior_record: Option<WaSignedPreKeyRecord> =
             Option.None
         for prior in existing_signed {
-            if prior.0.to_u64() == retained.0 {
+            if prior.0.to_u64() == want.0 {
                 prior_record = Option.Some(
                     wa_signal_signed_decode(
                         prior.1.clone())?)
             }
         }
         let record = match prior_record {
-            Option.Some(found) => WaSignedPreKeyRecord {
-                id: found.id,
-                pair: found.pair.clone(),
-                signature: found.signature.clone(),
-                created_ms: found.created_ms,
-                state: 2,
+            Option.Some(found) => {
+                if found.pair.public
+                    == want.1.public {
+                    WaSignedPreKeyRecord {
+                        id: found.id,
+                        pair: found.pair.clone(),
+                        signature:
+                            found.signature.clone(),
+                        created_ms: found.created_ms,
+                        state: want.2,
+                    }
+                } else {
+                    WaSignedPreKeyRecord {
+                        id: want.0,
+                        pair: want.1.clone(),
+                        signature:
+                            signed_signature.clone(),
+                        created_ms: now_ms,
+                        state: want.2,
+                    }
+                }
             },
             Option.None => WaSignedPreKeyRecord {
-                id: retained.0,
-                pair: retained.1.clone(),
+                id: want.0,
+                pair: want.1.clone(),
                 signature: signed_signature.clone(),
                 created_ms: now_ms,
-                state: 2,
+                state: want.2,
             },
         }
-        sqlite_store_signed_prekey(
-            config.clone(), retained.0.to_u32(),
-            wa_signal_signed_encode(record))?
+        signed_writes.push((want.0, record))
     }
+    let signed_params: Vec<Vec<bsqlite.OwnedVal>> = []
+    for write in signed_writes {
+        signed_params.push([
+            bsqlite.OwnedVal.Int(
+                sqlite_prekey_sql_id(write.0.to_u32())),
+            bsqlite.OwnedVal.blob(
+                wa_signal_signed_encode(write.1.clone())),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
+    }
+    statements.push((
+        "INSERT INTO signed_prekeys (id, record, device_id) VALUES (?, ?, ?) ON CONFLICT(id, device_id) DO UPDATE SET record = excluded.record",
+        signed_params))
+    let signed_delete_params:
+        Vec<Vec<bsqlite.OwnedVal>> = []
     for prior in existing_signed {
         if signed_ids.contains(prior.0.to_u64()) {
             continue
@@ -251,16 +282,24 @@ pub fn wa_signal_store_save(
         if decoded.state == 1 {
             continue
         }
-        sqlite_remove_signed_prekey(
-            config.clone(), prior.0)?
+        signed_delete_params.push([
+            bsqlite.OwnedVal.Int(
+                sqlite_prekey_sql_id(prior.0)),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
     }
-    // One-time prekeys last: upsert survivors with
-    // their uploaded flag, then delete consumed or
-    // abandoned rows only now that sessions are in.
+    if !signed_delete_params.is_empty() {
+        statements.push((
+            "DELETE FROM signed_prekeys WHERE id = ? AND device_id = ?",
+            signed_delete_params))
+    }
+    // One-time prekeys: upsert survivors with their
+    // uploaded flag, delete consumed or abandoned.
+    // Same transaction as the sessions, so a consumed
+    // key and its session commit or roll back together.
     let existing_prekeys =
         sqlite_load_all_prekeys(config.clone())?
-    let uploaded_rows: Vec<(u32, Vec<u8>)> = []
-    let fresh_rows: Vec<(u32, Vec<u8>)> = []
+    let prekey_params: Vec<Vec<bsqlite.OwnedVal>> = []
     for entry in snapshot.one_time_pre_keys {
         let was_uploaded = false
         for prior in existing_prekeys {
@@ -268,23 +307,23 @@ pub fn wa_signal_store_save(
                 was_uploaded = true
             }
         }
-        if was_uploaded {
-            uploaded_rows.push((
-                entry.0.to_u32(),
+        prekey_params.push([
+            bsqlite.OwnedVal.Int(
+                sqlite_prekey_sql_id(entry.0.to_u32())),
+            bsqlite.OwnedVal.blob(
                 wa_signal_prekey_encode(
-                    entry.1.clone())))
-        } else {
-            fresh_rows.push((
-                entry.0.to_u32(),
-                wa_signal_prekey_encode(
-                    entry.1.clone())))
-        }
+                    entry.1.clone())),
+            bsqlite.OwnedVal.Int(
+                if was_uploaded { 1 } else { 0 }),
+            bsqlite.OwnedVal.Int(config.device_id),
+        ])
     }
-    sqlite_store_prekeys_batch(
-        config.clone(), uploaded_rows, true)?
-    sqlite_store_prekeys_batch(
-        config.clone(), fresh_rows, false)?
-    let consumed: Vec<u32> = []
+    if !prekey_params.is_empty() {
+        statements.push((
+            "INSERT INTO prekeys (id, key, uploaded, device_id) VALUES (?, ?, ?, ?) ON CONFLICT(id, device_id) DO UPDATE SET key = excluded.key, uploaded = excluded.uploaded",
+            prekey_params))
+    }
+    let consumed_params: Vec<Vec<bsqlite.OwnedVal>> = []
     for prior in existing_prekeys {
         let kept = false
         for entry in snapshot.one_time_pre_keys {
@@ -293,10 +332,19 @@ pub fn wa_signal_store_save(
             }
         }
         if !kept {
-            consumed.push(prior.0)
+            consumed_params.push([
+                bsqlite.OwnedVal.Int(
+                    sqlite_prekey_sql_id(prior.0)),
+                bsqlite.OwnedVal.Int(config.device_id),
+            ])
         }
     }
-    sqlite_remove_prekeys_batch(config, consumed)?
+    if !consumed_params.is_empty() {
+        statements.push((
+            "DELETE FROM prekeys WHERE id = ? AND device_id = ?",
+            consumed_params))
+    }
+    sqlite_write_statements(config, statements)?
 }
 
 // Load the durable snapshot, or none when the store
@@ -370,6 +418,10 @@ pub fn wa_signal_store_load(
             wa_signal_signed_decode(row.1.clone())?
         match record.state {
             0 => {
+                if signed_pair.is_some() {
+                    fail wa_sig_corrupt(
+                        "duplicate current signed prekey")
+                }
                 signed_id = record.id
                 signed_pair =
                     Option.Some(record.pair.clone())
@@ -524,10 +576,22 @@ pub fn wa_signal_snapshot_digest(
             bytes.push(byte)
         }
     }
+    for byte in snapshot.identity_public {
+        bytes.push(byte)
+    }
+    wa_sig_put_varint(mut bytes, snapshot.registration_id)
     wa_sig_put_varint(
         mut bytes, snapshot.signed_pre_key_id)
+    for byte in wa_signal_prekey_encode(
+        snapshot.signed_pre_key.clone()) {
+        bytes.push(byte)
+    }
     for retained in snapshot.retained_signed_pre_keys {
         wa_sig_put_varint(mut bytes, retained.0)
+        for byte in wa_signal_prekey_encode(
+            retained.1.clone()) {
+            bytes.push(byte)
+        }
     }
     std.crypto.sha256(bytes).to_vec()
 }

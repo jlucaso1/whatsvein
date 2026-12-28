@@ -480,9 +480,26 @@ priv fn wa_client_handle_iq_response(
                         Option.None => {},
                     }
                 }
-                wa_client_apply_background(
-                    mut client, found.clone(),
-                    stanza.clone(), mut report, now_ms)
+                let digest_repair =
+                    wa_client_apply_background(
+                        mut client, found.clone(),
+                        stanza.clone(), mut report,
+                        now_ms)
+                if digest_repair
+                    && client.config.prekey_host {
+                    match wa_client_prekey_upload(
+                        mut client, mut session,
+                        mut report, deadline_ms,
+                        now_ms, true, "digest-empty") {
+                        Option.Some(error) =>
+                            return (true,
+                                Option.Some(error)),
+                        Option.None => {},
+                    }
+                } else if digest_repair {
+                    report.outcomes.push(
+                        "DigestRepairDeferredNoPrekeyHost")
+                }
                 if found == "initial_app_state_sync" {
                     wa_client_apply_initial_sync(
                         stanza.clone(), mut report)
@@ -579,8 +596,10 @@ priv fn wa_client_handle_pdo_response(
         client.pdo = next_pdo
         if applied {
             let kept_keys: Vec<str> = []
+            let prefix =
+                "PreKeyFetch:${bundle.0.render()}:"
             for key in client.pdo_sent_keys {
-                if !key.contains(bundle.0.render()) {
+                if !key.starts_with(prefix.clone()) {
                     kept_keys.push(key.clone())
                 }
             }
@@ -599,8 +618,10 @@ priv fn wa_client_handle_pdo_response(
     }
     for rejected in outcome.rejected {
         let kept_keys: Vec<str> = []
+        let prefix =
+            "PreKeyFetch:${rejected.jid.render()}:"
         for key in client.pdo_sent_keys {
-            if !key.contains(rejected.jid.render()) {
+            if !key.starts_with(prefix.clone()) {
                 kept_keys.push(key.clone())
             }
         }
