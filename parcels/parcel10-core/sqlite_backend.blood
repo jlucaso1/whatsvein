@@ -716,3 +716,82 @@ pub fn sqlite_remove_signed_prekey(
         [[bsqlite.OwnedVal.Int(sqlite_prekey_sql_id(id)),
           bsqlite.OwnedVal.Int(config.device_id)]])?
 }
+
+// Every row of a batch table for this device, key
+// ordered, so a durable-state restore reads the whole
+// table instead of guessing keys.
+pub fn sqlite_list_batch(
+    config: SqliteConfig, table: str)
+    -> Vec<(str, Vec<u8>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let shape = match sqlite_table_shape(table.clone()) {
+        Option.Some(found) => found.clone(),
+        Option.None => fail StoreError.Validation(
+            "unknown backend table: ${table}"),
+    }
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT ${shape.1}, ${shape.2} FROM ${shape.0} WHERE device_id = ? ORDER BY ${shape.1}",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<(str, Vec<u8>)> = []
+    for i in 0..rows.rows.len() {
+        let key = match rows.cell(i, 0) {
+            Option.Some(cell) => match cell.clone() {
+                bsqlite.OwnedVal.Text(bytes) =>
+                    std.text.from_utf8_slice(bytes) ?? "",
+                _ => "",
+            },
+            Option.None => "",
+        }
+        match sqlite_blob_cell(rows.cell(i, 1)) {
+            Option.Some(bytes) =>
+                out.push((key.clone(), bytes.clone())),
+            Option.None => {},
+        }
+    }
+    out.clone()
+}
+
+// Every one-time prekey row with its uploaded flag,
+// id ordered over the wrapped column.
+pub fn sqlite_load_all_prekeys(
+    config: SqliteConfig)
+    -> Vec<(u32, Vec<u8>, bool)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let db = sqlite_open(config.clone())?
+    defer bsqlite.Database.close(move db)
+    let rows = try {
+        db.query_params(
+            "SELECT id, key, uploaded FROM prekeys WHERE device_id = ? ORDER BY id",
+            [bsqlite.OwnedVal.Int(config.device_id)])?
+    } catch {
+        e => fail sqlite_store_error(e)
+    }
+    let out: Vec<(u32, Vec<u8>, bool)> = []
+    for i in 0..rows.rows.len() {
+        let id = match rows.cell(i, 0) {
+            Option.Some(cell) => match cell.as_i64() {
+                Option.Some(value) =>
+                    sqlite_prekey_id_from_sql(value),
+                Option.None => 0,
+            },
+            Option.None => 0,
+        }
+        let uploaded = match rows.cell(i, 2) {
+            Option.Some(cell) =>
+                cell.as_bool() ?? false,
+            Option.None => false,
+        }
+        match sqlite_blob_cell(rows.cell(i, 1)) {
+            Option.Some(bytes) => out.push(
+                (id, bytes.clone(), uploaded)),
+            Option.None => {},
+        }
+    }
+    out.clone()
+}

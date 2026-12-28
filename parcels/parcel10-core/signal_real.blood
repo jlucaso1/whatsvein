@@ -16,6 +16,11 @@ pub struct SignalRealState {
     pub registration_id: u64,
     pub signed_pre_key_id: u64,
     pub signed_pre_key: CurveKeyPair,
+    // Previous signed prekeys kept for decrypt after
+    // rotation (slice 10aq retention); the current
+    // pair above is the only one offered in bundles.
+    pub retained_signed_pre_keys:
+        Vec<(u64, CurveKeyPair)>,
     pub one_time_pre_keys: Vec<(u64, CurveKeyPair)>,
     pub sessions: Vec<(str, SigSessionRecord)>,
     pub identities: Vec<(str, Vec<u8>)>,
@@ -34,6 +39,7 @@ pub fn signal_real_memory(
             registration_id,
             signed_pre_key_id,
             signed_pre_key,
+            retained_signed_pre_keys: [],
             one_time_pre_keys: one_time_pre_keys.clone(),
             sessions: [],
             identities: [],
@@ -392,10 +398,24 @@ pub fn sig_real_decrypt_pairwise(
             }
             let one_time: Option<CurveKeyPair> = Option.None
             let consumed: Option<u64> = Option.None
+            let local_signed = state.signed_pre_key.clone()
             if !existing {
                 if wrapper.signed_pre_key_id.to_u64()
                     != state.signed_pre_key_id {
-                    fail SignalProtocolError.InvalidSignedPreKeyId
+                    let retained_found = false
+                    for retained in
+                        state.retained_signed_pre_keys {
+                        if retained.0
+                            == wrapper.signed_pre_key_id
+                                .to_u64() {
+                            local_signed =
+                                retained.1.clone()
+                            retained_found = true
+                        }
+                    }
+                    if !retained_found {
+                        fail SignalProtocolError.InvalidSignedPreKeyId
+                    }
                 }
                 match wrapper.pre_key_id {
                     Option.Some(id) => {
@@ -431,7 +451,7 @@ pub fn sig_real_decrypt_pairwise(
                         local_identity:
                             state.identity.clone(),
                         local_registration: state.registration_id.to_u32(),
-                        local_signed_pre_key: state.signed_pre_key.clone(),
+                        local_signed_pre_key: local_signed,
                         local_one_time_pre_key: one_time,
                         remote_identity: wrapper.identity,
                         remote_base_key: wrapper.base_key,

@@ -1,0 +1,480 @@
+namespace parcel10_core
+
+// Durable Signal state in SQLite (slice 10aq):
+// sessions, identity pins and sender keys in their
+// batch tables, one-time prekeys and signed prekeys
+// in the prekey tables, all scoped by device_id and
+// guarded by an identity marker so a store belonging
+// to another identity never injects its sessions.
+// Flush order is the safety contract: sessions land
+// first and consumed one-time prekeys leave last, so
+// a crash or failed flush can only resurrect a
+// prekey whose session is already durable (the
+// existing-session path then refuses reuse), never
+// lose a prekey whose session was not saved. A
+// restart with no graceful close resumes from the
+// last successful flush exactly.
+
+priv const WA_SIGNAL_META_KEY: str = "signal-meta-v1"
+
+pub struct WaSignalSnapshot {
+    pub identity_public: [u8; 32],
+    pub registration_id: u64,
+    pub signed_pre_key_id: u64,
+    pub signed_pre_key: CurveKeyPair,
+    pub retained_signed_pre_keys:
+        Vec<(u64, CurveKeyPair)>,
+    pub one_time_pre_keys: Vec<(u64, CurveKeyPair)>,
+    pub sessions: Vec<(str, SigSessionRecord)>,
+    pub identities: Vec<(str, Vec<u8>)>,
+    pub sender_keys: Vec<(str, SigSenderKeyRecord)>,
+}
+
+pub fn WaSignalSnapshot.summary(
+    snapshot: WaSignalSnapshot) -> str {
+    "sessions=${snapshot.sessions.len()};identities=${snapshot.identities.len()};sender_keys=${snapshot.sender_keys.len()};one_time=${snapshot.one_time_pre_keys.len()};retained_signed=${snapshot.retained_signed_pre_keys.len()}"
+}
+
+priv fn wa_signal_meta_encode(
+    identity_public: [u8; 32],
+    registration_id: u64) -> Vec<u8> {
+    let out: Vec<u8> = [1]
+    for i in 0..32 {
+        out.push(identity_public[i])
+    }
+    wa_sig_put_varint(mut out, registration_id)
+    out
+}
+
+priv fn wa_signal_meta_matches(
+    config: SqliteConfig,
+    identity_public: [u8; 32],
+    registration_id: u64) -> bool
+    needs { std.sys.Fs } fails { StoreError } {
+    let rows = provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.get_batch("retry_queue",
+            [WA_SIGNAL_META_KEY.clone()])?
+    }
+    if rows.is_empty() {
+        return true
+    }
+    rows[0].1 == wa_signal_meta_encode(
+        identity_public, registration_id)
+}
+
+// Open the store so pending migrations and the batch
+// DDL run: a pre-10aq database gains the Signal
+// tables in place, device and queue rows untouched.
+pub fn wa_signal_store_migrate(
+    config: SqliteConfig)
+    needs { std.sys.Fs } fails { StoreError } {
+    let _rows = sqlite_list_batch(
+        config.clone(), "sessions")?
+    let _prekeys = sqlite_load_all_prekeys(config)?
+}
+
+priv fn wa_signal_put_rows(
+    config: SqliteConfig, table: str,
+    rows: Vec<(str, Vec<u8>)>)
+    needs { std.sys.Fs } fails { StoreError } {
+    let existing = sqlite_list_batch(
+        config.clone(), table.clone())?
+    if !rows.is_empty() {
+        provide {
+            BackendIo.Sqlite(move config.clone())
+        } {
+            BackendIo.put_batch(table.clone(), rows.clone())?
+        }
+    }
+    let stale: Vec<str> = []
+    for prior in existing {
+        let kept = false
+        for row in rows {
+            if row.0 == prior.0 {
+                kept = true
+            }
+        }
+        if !kept && prior.0 != WA_QUEUE_RECORD_KEY
+            && prior.0 != WA_SIGNAL_META_KEY {
+            stale.push(prior.0.clone())
+        }
+    }
+    if !stale.is_empty() {
+        provide {
+            BackendIo.Sqlite(move config.clone())
+        } {
+            BackendIo.delete_batch(
+                table.clone(), stale.clone())?
+        }
+    }
+}
+
+// Persist one snapshot. Signed records keep their
+// stored signature/creation/state when the pair is
+// unchanged; a staged rotation row the snapshot does
+// not know survives the flush.
+pub fn wa_signal_store_save(
+    config: SqliteConfig, snapshot: WaSignalSnapshot,
+    signed_signature: Vec<u8>, now_ms: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    if config.path == ":memory:" {
+        return
+    }
+    if !wa_signal_meta_matches(
+        config.clone(), snapshot.identity_public,
+        snapshot.registration_id)? {
+        fail StoreError.Validation(
+            "signal store identity mismatch")
+    }
+    provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.put_batch("retry_queue", [(
+            WA_SIGNAL_META_KEY.clone(),
+            wa_signal_meta_encode(
+                snapshot.identity_public,
+                snapshot.registration_id))])?
+    }
+    let session_rows: Vec<(str, Vec<u8>)> = []
+    for entry in snapshot.sessions {
+        session_rows.push((
+            entry.0.clone(),
+            wa_signal_session_encode(entry.1.clone())))
+    }
+    wa_signal_put_rows(
+        config.clone(), "sessions", session_rows)?
+    let identity_rows: Vec<(str, Vec<u8>)> = []
+    for entry in snapshot.identities {
+        identity_rows.push(
+            (entry.0.clone(), entry.1.clone()))
+    }
+    wa_signal_put_rows(
+        config.clone(), "identities", identity_rows)?
+    let sender_rows: Vec<(str, Vec<u8>)> = []
+    for entry in snapshot.sender_keys {
+        sender_rows.push((
+            entry.0.clone(),
+            wa_signal_sender_encode(entry.1.clone())))
+    }
+    wa_signal_put_rows(
+        config.clone(), "sender_keys", sender_rows)?
+    // Signed prekeys: current plus retained, staged
+    // rows preserved, pruned rows deleted.
+    let existing_signed =
+        sqlite_load_all_signed_prekeys(config.clone())?
+    let signed_ids: Vec<u64> = [
+        snapshot.signed_pre_key_id]
+    for retained in snapshot.retained_signed_pre_keys {
+        signed_ids.push(retained.0)
+    }
+    let current_existing: Option<WaSignedPreKeyRecord> =
+        Option.None
+    for prior in existing_signed {
+        if prior.0.to_u64()
+            == snapshot.signed_pre_key_id {
+            current_existing = Option.Some(
+                wa_signal_signed_decode(
+                    prior.1.clone())?)
+        }
+    }
+    let current_record = match current_existing {
+        Option.Some(found) => {
+            if found.pair.public
+                == snapshot.signed_pre_key.public {
+                WaSignedPreKeyRecord {
+                    id: found.id,
+                    pair: found.pair.clone(),
+                    signature: found.signature.clone(),
+                    created_ms: found.created_ms,
+                    state: 0,
+                }
+            } else {
+                WaSignedPreKeyRecord {
+                    id: snapshot.signed_pre_key_id,
+                    pair: snapshot.signed_pre_key.clone(),
+                    signature: signed_signature.clone(),
+                    created_ms: now_ms,
+                    state: 0,
+                }
+            }
+        },
+        Option.None => WaSignedPreKeyRecord {
+            id: snapshot.signed_pre_key_id,
+            pair: snapshot.signed_pre_key.clone(),
+            signature: signed_signature.clone(),
+            created_ms: now_ms,
+            state: 0,
+        },
+    }
+    sqlite_store_signed_prekey(
+        config.clone(),
+        snapshot.signed_pre_key_id.to_u32(),
+        wa_signal_signed_encode(current_record))?
+    for retained in snapshot.retained_signed_pre_keys {
+        let prior_record: Option<WaSignedPreKeyRecord> =
+            Option.None
+        for prior in existing_signed {
+            if prior.0.to_u64() == retained.0 {
+                prior_record = Option.Some(
+                    wa_signal_signed_decode(
+                        prior.1.clone())?)
+            }
+        }
+        let record = match prior_record {
+            Option.Some(found) => WaSignedPreKeyRecord {
+                id: found.id,
+                pair: found.pair.clone(),
+                signature: found.signature.clone(),
+                created_ms: found.created_ms,
+                state: 2,
+            },
+            Option.None => WaSignedPreKeyRecord {
+                id: retained.0,
+                pair: retained.1.clone(),
+                signature: signed_signature.clone(),
+                created_ms: now_ms,
+                state: 2,
+            },
+        }
+        sqlite_store_signed_prekey(
+            config.clone(), retained.0.to_u32(),
+            wa_signal_signed_encode(record))?
+    }
+    for prior in existing_signed {
+        if signed_ids.contains(prior.0.to_u64()) {
+            continue
+        }
+        let decoded =
+            wa_signal_signed_decode(prior.1.clone())?
+        if decoded.state == 1 {
+            continue
+        }
+        sqlite_remove_signed_prekey(
+            config.clone(), prior.0)?
+    }
+    // One-time prekeys last: upsert survivors with
+    // their uploaded flag, then delete consumed or
+    // abandoned rows only now that sessions are in.
+    let existing_prekeys =
+        sqlite_load_all_prekeys(config.clone())?
+    let uploaded_rows: Vec<(u32, Vec<u8>)> = []
+    let fresh_rows: Vec<(u32, Vec<u8>)> = []
+    for entry in snapshot.one_time_pre_keys {
+        let was_uploaded = false
+        for prior in existing_prekeys {
+            if prior.0.to_u64() == entry.0 && prior.2 {
+                was_uploaded = true
+            }
+        }
+        if was_uploaded {
+            uploaded_rows.push((
+                entry.0.to_u32(),
+                wa_signal_prekey_encode(
+                    entry.1.clone())))
+        } else {
+            fresh_rows.push((
+                entry.0.to_u32(),
+                wa_signal_prekey_encode(
+                    entry.1.clone())))
+        }
+    }
+    sqlite_store_prekeys_batch(
+        config.clone(), uploaded_rows, true)?
+    sqlite_store_prekeys_batch(
+        config.clone(), fresh_rows, false)?
+    let consumed: Vec<u32> = []
+    for prior in existing_prekeys {
+        let kept = false
+        for entry in snapshot.one_time_pre_keys {
+            if entry.0 == prior.0.to_u64() {
+                kept = true
+            }
+        }
+        if !kept {
+            consumed.push(prior.0)
+        }
+    }
+    sqlite_remove_prekeys_batch(config, consumed)?
+}
+
+// Load the durable snapshot, or none when the store
+// has no Signal state for this identity yet. A
+// staged signed rotation rides back separately so
+// the prekey host can promote or prune it.
+pub fn wa_signal_store_load(
+    config: SqliteConfig,
+    identity_public: [u8; 32],
+    registration_id: u64)
+    -> Option<(WaSignalSnapshot,
+        Option<WaSignedPreKeyRecord>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    if config.path == ":memory:" {
+        return Option.None
+    }
+    if !wa_signal_meta_matches(
+        config.clone(), identity_public,
+        registration_id)? {
+        return Option.None
+    }
+    let session_rows = sqlite_list_batch(
+        config.clone(), "sessions")?
+    let identity_rows = sqlite_list_batch(
+        config.clone(), "identities")?
+    let sender_rows = sqlite_list_batch(
+        config.clone(), "sender_keys")?
+    let prekey_rows =
+        sqlite_load_all_prekeys(config.clone())?
+    let signed_rows =
+        sqlite_load_all_signed_prekeys(config.clone())?
+    if session_rows.is_empty()
+        && identity_rows.is_empty()
+        && sender_rows.is_empty()
+        && prekey_rows.is_empty()
+        && signed_rows.is_empty() {
+        return Option.None
+    }
+    let sessions: Vec<(str, SigSessionRecord)> = []
+    for row in session_rows {
+        sessions.push((
+            row.0.clone(),
+            wa_signal_session_decode(row.1.clone())?))
+    }
+    let identities: Vec<(str, Vec<u8>)> = []
+    for row in identity_rows {
+        if row.1.len() != 32 {
+            fail wa_sig_corrupt("identity length")
+        }
+        identities.push((row.0.clone(), row.1.clone()))
+    }
+    let sender_keys: Vec<(str, SigSenderKeyRecord)> = []
+    for row in sender_rows {
+        sender_keys.push((
+            row.0.clone(),
+            wa_signal_sender_decode(row.1.clone())?))
+    }
+    let one_time: Vec<(u64, CurveKeyPair)> = []
+    for row in prekey_rows {
+        one_time.push((
+            row.0.to_u64(),
+            wa_signal_prekey_decode(row.1.clone())?))
+    }
+    let signed_id: u64 = 0
+    let signed_pair: Option<CurveKeyPair> = Option.None
+    let retained: Vec<(u64, CurveKeyPair)> = []
+    let staged: Option<WaSignedPreKeyRecord> =
+        Option.None
+    for row in signed_rows {
+        let record =
+            wa_signal_signed_decode(row.1.clone())?
+        match record.state {
+            0 => {
+                signed_id = record.id
+                signed_pair =
+                    Option.Some(record.pair.clone())
+            },
+            1 => staged = Option.Some(record.clone()),
+            _ => retained.push(
+                (record.id, record.pair.clone())),
+        }
+    }
+    let current_pair = match signed_pair {
+        Option.Some(found) => found.clone(),
+        Option.None => CurveKeyPair {
+            secret: [0u8; 32], public: [0u8; 32],
+        },
+    }
+    Option.Some((WaSignalSnapshot {
+        identity_public,
+        registration_id,
+        signed_pre_key_id: signed_id,
+        signed_pre_key: current_pair,
+        retained_signed_pre_keys: retained,
+        one_time_pre_keys: one_time,
+        sessions,
+        identities,
+        sender_keys,
+    }, staged))
+}
+
+priv fn wa_signal_snapshot_of(
+    state: SignalRealState) -> WaSignalSnapshot {
+    WaSignalSnapshot {
+        identity_public: state.identity.public,
+        registration_id: state.registration_id,
+        signed_pre_key_id: state.signed_pre_key_id,
+        signed_pre_key: state.signed_pre_key.clone(),
+        retained_signed_pre_keys:
+            state.retained_signed_pre_keys.clone(),
+        one_time_pre_keys:
+            state.one_time_pre_keys.clone(),
+        sessions: state.sessions.clone(),
+        identities: state.identities.clone(),
+        sender_keys: state.sender_keys.clone(),
+    }
+}
+
+// Flush the live state; the caller aborts its send
+// when this fails, so no ciphertext leaves whose
+// ratchet step is not durable.
+pub fn wa_signal_flush(
+    config: SqliteConfig,
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    signed_signature: Vec<u8>, now_ms: i64)
+    needs { std.sys.Fs } fails { StoreError } {
+    defer std.sync.Shared.release_mutex(move cell)
+    let snapshot = cell.with_mutex { mut state =>
+        wa_signal_snapshot_of(state.clone())
+    }
+    wa_signal_store_save(
+        config, snapshot, signed_signature, now_ms)?
+}
+
+// Restore durable state into the live cell. Returns
+// a counts-only summary, or none when the store is
+// empty or belongs to another identity. The staged
+// rotation record, when present, is returned for
+// the prekey host.
+pub fn wa_signal_restore(
+    config: SqliteConfig,
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>)
+    -> (Option<str>, Option<WaSignedPreKeyRecord>)
+    needs { std.sys.Fs } fails { StoreError } {
+    defer std.sync.Shared.release_mutex(move cell)
+    let identity = cell.with_mutex { mut state =>
+        (state.identity.public,
+         state.registration_id)
+    }
+    let loaded = wa_signal_store_load(
+        config, identity.0, identity.1)?
+    match loaded {
+        Option.Some(found) => {
+            let snapshot = found.0.clone()
+            let summary = snapshot.summary()
+            cell.with_mutex { mut state =>
+                state.sessions =
+                    snapshot.sessions.clone()
+                state.identities =
+                    snapshot.identities.clone()
+                state.sender_keys =
+                    snapshot.sender_keys.clone()
+                state.one_time_pre_keys =
+                    snapshot.one_time_pre_keys.clone()
+                state.retained_signed_pre_keys =
+                    snapshot.retained_signed_pre_keys
+                        .clone()
+                if snapshot.signed_pre_key_id != 0 {
+                    state.signed_pre_key_id =
+                        snapshot.signed_pre_key_id
+                    state.signed_pre_key =
+                        snapshot.signed_pre_key.clone()
+                }
+            }
+            (Option.Some(summary), found.1.clone())
+        },
+        Option.None => (Option.None, Option.None),
+    }
+}

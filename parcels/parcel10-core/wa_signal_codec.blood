@@ -1,0 +1,550 @@
+namespace parcel10_core
+
+// Durable Signal record codec (slice 10aq): session
+// records with ratchet chains and skipped keys,
+// sender-key records, identity pins, one-time prekey
+// pairs and signed prekey records, each one versioned
+// blob for its SQLite table. Corrupt or foreign
+// records fail loud as store errors and are never
+// read as empty state. No secret bytes are rendered
+// in errors or summaries.
+
+priv const WA_SIGNAL_RECORD_VERSION: u8 = 1
+
+priv fn wa_sig_put_varint(mut out: Vec<u8>, value: u64) {
+    let rest = value
+    while true {
+        let byte = (rest & 127).to_u8()
+        rest >>= 7
+        if rest == 0 {
+            out.push(byte)
+            break
+        }
+        out.push(byte | 128)
+    }
+}
+
+priv fn wa_sig_put_bytes(
+    mut out: Vec<u8>, data: Vec<u8>) {
+    wa_sig_put_varint(mut out, data.len())
+    for byte in data {
+        out.push(byte)
+    }
+}
+
+priv fn wa_sig_put_fixed32(
+    mut out: Vec<u8>, data: [u8; 32]) {
+    for i in 0..32 {
+        out.push(data[i])
+    }
+}
+
+priv fn wa_sig_put_opt32(
+    mut out: Vec<u8>, data: Option<[u8; 32]>) {
+    match data {
+        Option.Some(found) => {
+            out.push(1)
+            wa_sig_put_fixed32(mut out, found)
+        },
+        Option.None => out.push(0),
+    }
+}
+
+priv fn wa_sig_put_opt_u32(
+    mut out: Vec<u8>, data: Option<u32>) {
+    match data {
+        Option.Some(found) => {
+            out.push(1)
+            wa_sig_put_varint(mut out, found.to_u64())
+        },
+        Option.None => out.push(0),
+    }
+}
+
+priv struct WaSigReader {
+    priv data: Vec<u8>,
+    priv pos: u64,
+}
+
+priv fn wa_sig_corrupt(detail: str) -> StoreError {
+    StoreError.Validation(
+        "signal record corrupt: ${detail}")
+}
+
+priv fn wa_sig_reader(data: Vec<u8>) -> WaSigReader
+    fails { StoreError } {
+    if data.is_empty()
+        || data[0] != WA_SIGNAL_RECORD_VERSION {
+        fail wa_sig_corrupt("bad version")
+    }
+    WaSigReader { data: data.clone(), pos: 1 }
+}
+
+priv fn WaSigReader.varint(
+    mut reader: WaSigReader) -> u64
+    fails { StoreError } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while true {
+        if reader.pos >= reader.data.len() {
+            fail wa_sig_corrupt("truncated varint")
+        }
+        let byte = reader.data[reader.pos]
+        reader.pos += 1
+        if shift == 63 && (byte & 127) > 1 {
+            fail wa_sig_corrupt("varint overflow")
+        }
+        value |= (byte & 127).to_u64() << shift
+        if byte & 128 == 0 {
+            return value
+        }
+        shift += 7
+        if shift > 63 {
+            fail wa_sig_corrupt("varint too long")
+        }
+    }
+    value
+}
+
+priv fn WaSigReader.u32(
+    mut reader: WaSigReader) -> u32
+    fails { StoreError } {
+    let value = reader.varint()?
+    if value > 4294967295 {
+        fail wa_sig_corrupt("u32 overflow")
+    }
+    value.to_u32()
+}
+
+priv fn WaSigReader.byte(
+    mut reader: WaSigReader) -> u8
+    fails { StoreError } {
+    if reader.pos >= reader.data.len() {
+        fail wa_sig_corrupt("truncated byte")
+    }
+    let value = reader.data[reader.pos]
+    reader.pos += 1
+    value
+}
+
+priv fn WaSigReader.flag(
+    mut reader: WaSigReader) -> bool
+    fails { StoreError } {
+    match reader.byte()? {
+        0 => false,
+        1 => true,
+        _ => fail wa_sig_corrupt("bad flag"),
+    }
+}
+
+priv fn WaSigReader.fixed32(
+    mut reader: WaSigReader) -> [u8; 32]
+    fails { StoreError } {
+    if reader.data.len() - reader.pos < 32 {
+        fail wa_sig_corrupt("truncated key")
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        out[i] = reader.data[reader.pos + i]
+    }
+    reader.pos += 32
+    out
+}
+
+priv fn WaSigReader.opt32(
+    mut reader: WaSigReader) -> Option<[u8; 32]>
+    fails { StoreError } {
+    if reader.flag()? {
+        Option.Some(reader.fixed32()?)
+    } else {
+        Option.None
+    }
+}
+
+priv fn WaSigReader.opt_u32(
+    mut reader: WaSigReader) -> Option<u32>
+    fails { StoreError } {
+    if reader.flag()? {
+        Option.Some(reader.u32()?)
+    } else {
+        Option.None
+    }
+}
+
+priv fn WaSigReader.bytes(
+    mut reader: WaSigReader) -> Vec<u8>
+    fails { StoreError } {
+    let length = reader.varint()?
+    if length > reader.data.len() - reader.pos {
+        fail wa_sig_corrupt("truncated field")
+    }
+    let out: Vec<u8> = []
+    for _i in 0..length {
+        out.push(reader.data[reader.pos])
+        reader.pos += 1
+    }
+    out
+}
+
+priv fn WaSigReader.finish(
+    reader: WaSigReader) fails { StoreError } {
+    if reader.pos != reader.data.len() {
+        fail wa_sig_corrupt("trailing bytes")
+    }
+}
+
+priv fn wa_sig_put_reservation(
+    mut out: Vec<u8>, reservation: SigReservation) {
+    wa_sig_put_opt_u32(mut out, reservation.ceiling)
+    match reservation.incarnation {
+        Option.Some(found) => {
+            out.push(1)
+            for i in 0..16 {
+                out.push(found[i])
+            }
+        },
+        Option.None => out.push(0),
+    }
+    out.push(if reservation.committed { 1 } else { 0 })
+    out.push(if reservation.waived { 1 } else { 0 })
+}
+
+priv fn WaSigReader.reservation(
+    mut reader: WaSigReader) -> SigReservation
+    fails { StoreError } {
+    let ceiling = reader.opt_u32()?
+    let incarnation: Option<[u8; 16]> = Option.None
+    if reader.flag()? {
+        if reader.data.len() - reader.pos < 16 {
+            fail wa_sig_corrupt("truncated incarnation")
+        }
+        let found: [u8; 16] = [0u8; 16]
+        for i in 0..16 {
+            found[i] = reader.data[reader.pos + i]
+        }
+        reader.pos += 16
+        incarnation = Option.Some(found)
+    }
+    SigReservation {
+        ceiling,
+        incarnation,
+        committed: reader.flag()?,
+        waived: reader.flag()?,
+    }
+}
+
+priv fn wa_sig_put_chain(
+    mut out: Vec<u8>, chain: SigChain) {
+    wa_sig_put_fixed32(mut out, chain.ratchet)
+    wa_sig_put_opt32(mut out, chain.private)
+    wa_sig_put_varint(mut out, chain.index.to_u64())
+    wa_sig_put_fixed32(mut out, chain.key)
+    out.push(if chain.exhausted { 1 } else { 0 })
+    wa_sig_put_varint(mut out, chain.skipped.len())
+    for skipped in chain.skipped {
+        wa_sig_put_varint(
+            mut out, skipped.index.to_u64())
+        wa_sig_put_fixed32(mut out, skipped.seed)
+    }
+}
+
+priv fn WaSigReader.chain(
+    mut reader: WaSigReader) -> SigChain
+    fails { StoreError } {
+    let ratchet = reader.fixed32()?
+    let private = reader.opt32()?
+    let index = reader.u32()?
+    let key = reader.fixed32()?
+    let exhausted = reader.flag()?
+    let count = reader.varint()?
+    if count > SIG_MAX_SKIPPED {
+        fail wa_sig_corrupt("skipped list too long")
+    }
+    let skipped: Vec<SigSkippedKey> = []
+    for _i in 0..count {
+        skipped.push(SigSkippedKey {
+            index: reader.u32()?,
+            seed: reader.fixed32()?,
+        })
+    }
+    SigChain {
+        ratchet, private, index, key, exhausted, skipped,
+    }
+}
+
+// One session record: current session (identities,
+// root, sender and receiver chains with skipped keys,
+// pending prekey) plus the counter reservation, so a
+// restart resumes the ratchet exactly and never
+// reuses a counter the reservation already spent.
+pub fn wa_signal_session_encode(
+    record: SigSessionRecord) -> Vec<u8> {
+    let out: Vec<u8> = [WA_SIGNAL_RECORD_VERSION]
+    match record.current.clone() {
+        Option.Some(session) => {
+            out.push(1)
+            wa_sig_put_varint(
+                mut out, session.version.to_u64())
+            wa_sig_put_fixed32(
+                mut out, session.local_identity)
+            wa_sig_put_fixed32(
+                mut out, session.remote_identity)
+            wa_sig_put_fixed32(mut out, session.root)
+            wa_sig_put_varint(
+                mut out,
+                session.previous_counter.to_u64())
+            wa_sig_put_varint(
+                mut out,
+                session.local_registration.to_u64())
+            wa_sig_put_varint(
+                mut out,
+                session.remote_registration.to_u64())
+            wa_sig_put_opt32(
+                mut out, session.alice_base_key)
+            match session.sender.clone() {
+                Option.Some(chain) => {
+                    out.push(1)
+                    wa_sig_put_chain(mut out, chain)
+                },
+                Option.None => out.push(0),
+            }
+            wa_sig_put_varint(
+                mut out, session.receivers.len())
+            for chain in session.receivers {
+                wa_sig_put_chain(mut out, chain.clone())
+            }
+            match session.pending_pre_key {
+                Option.Some(pending) => {
+                    out.push(1)
+                    wa_sig_put_opt_u32(
+                        mut out, pending.pre_key_id)
+                    wa_sig_put_opt_u32(
+                        mut out,
+                        pending.signed_pre_key_id)
+                    wa_sig_put_fixed32(
+                        mut out, pending.base_key)
+                    wa_sig_put_opt_u32(
+                        mut out, pending.kyber_pre_key_id)
+                    out.push(if pending
+                        .kyber_ciphertext_present {
+                        1
+                    } else {
+                        0
+                    })
+                },
+                Option.None => out.push(0),
+            }
+        },
+        Option.None => out.push(0),
+    }
+    wa_sig_put_reservation(mut out, record.reservation)
+    out
+}
+
+pub fn wa_signal_session_decode(
+    data: Vec<u8>) -> SigSessionRecord
+    fails { StoreError } {
+    let reader = wa_sig_reader(data)?
+    let current: Option<SigSession> = Option.None
+    if reader.flag()? {
+        let version = reader.u32()?
+        let local_identity = reader.fixed32()?
+        let remote_identity = reader.fixed32()?
+        let root = reader.fixed32()?
+        let previous_counter = reader.u32()?
+        let local_registration = reader.u32()?
+        let remote_registration = reader.u32()?
+        let alice_base_key = reader.opt32()?
+        let sender: Option<SigChain> = Option.None
+        if reader.flag()? {
+            sender = Option.Some(reader.chain()?)
+        }
+        let count = reader.varint()?
+        if count > SIG_MAX_RECEIVER_CHAINS {
+            fail wa_sig_corrupt("receiver list too long")
+        }
+        let receivers: Vec<SigChain> = []
+        for _i in 0..count {
+            receivers.push(reader.chain()?)
+        }
+        let pending_pre_key: Option<SigPendingPreKey> =
+            Option.None
+        if reader.flag()? {
+            pending_pre_key = Option.Some(
+                SigPendingPreKey {
+                    pre_key_id: reader.opt_u32()?,
+                    signed_pre_key_id:
+                        reader.opt_u32()?,
+                    base_key: reader.fixed32()?,
+                    kyber_pre_key_id:
+                        reader.opt_u32()?,
+                    kyber_ciphertext_present:
+                        reader.flag()?,
+                })
+        }
+        current = Option.Some(SigSession {
+            version,
+            local_identity,
+            remote_identity,
+            root,
+            previous_counter,
+            local_registration,
+            remote_registration,
+            alice_base_key,
+            sender,
+            receivers,
+            pending_pre_key,
+        })
+    }
+    let reservation = reader.reservation()?
+    reader.finish()?
+    SigSessionRecord { current, reservation }
+}
+
+pub fn wa_signal_sender_encode(
+    record: SigSenderKeyRecord) -> Vec<u8> {
+    let out: Vec<u8> = [WA_SIGNAL_RECORD_VERSION]
+    wa_sig_put_varint(mut out, record.states.len())
+    for state in record.states {
+        wa_sig_put_varint(mut out, state.id.to_u64())
+        wa_sig_put_varint(
+            mut out, state.iteration.to_u64())
+        wa_sig_put_fixed32(mut out, state.chain_key)
+        wa_sig_put_fixed32(
+            mut out, state.signing_public)
+        wa_sig_put_opt32(mut out, state.signing_private)
+        wa_sig_put_varint(mut out, state.skipped.len())
+        for skipped in state.skipped {
+            wa_sig_put_varint(
+                mut out, skipped.iteration.to_u64())
+            wa_sig_put_fixed32(mut out, skipped.seed)
+        }
+    }
+    wa_sig_put_reservation(mut out, record.reservation)
+    out
+}
+
+pub fn wa_signal_sender_decode(
+    data: Vec<u8>) -> SigSenderKeyRecord
+    fails { StoreError } {
+    let reader = wa_sig_reader(data)?
+    let count = reader.varint()?
+    if count > SIG_MAX_SENDER_STATES {
+        fail wa_sig_corrupt("sender list too long")
+    }
+    let states: Vec<SigSenderKeyState> = []
+    for _i in 0..count {
+        let id = reader.u32()?
+        let iteration = reader.u32()?
+        let chain_key = reader.fixed32()?
+        let signing_public = reader.fixed32()?
+        let signing_private = reader.opt32()?
+        let skipped_count = reader.varint()?
+        if skipped_count > 2000 {
+            fail wa_sig_corrupt("sender skipped too long")
+        }
+        let skipped: Vec<SigSenderSkipped> = []
+        for _j in 0..skipped_count {
+            skipped.push(SigSenderSkipped {
+                iteration: reader.u32()?,
+                seed: reader.fixed32()?,
+            })
+        }
+        states.push(SigSenderKeyState {
+            id,
+            iteration,
+            chain_key,
+            signing_public,
+            signing_private,
+            skipped,
+        })
+    }
+    let reservation = reader.reservation()?
+    reader.finish()?
+    SigSenderKeyRecord { states, reservation }
+}
+
+// One-time prekey pair at rest: secret then public,
+// versioned like every other record.
+pub fn wa_signal_prekey_encode(
+    pair: CurveKeyPair) -> Vec<u8> {
+    let out: Vec<u8> = [WA_SIGNAL_RECORD_VERSION]
+    wa_sig_put_fixed32(mut out, pair.secret)
+    wa_sig_put_fixed32(mut out, pair.public)
+    out
+}
+
+pub fn wa_signal_prekey_decode(
+    data: Vec<u8>) -> CurveKeyPair
+    fails { StoreError } {
+    let reader = wa_sig_reader(data)?
+    let secret = reader.fixed32()?
+    let public = reader.fixed32()?
+    reader.finish()?
+    if !curve_key_pair_matches(CurveKeyPair {
+        secret, public,
+    }) {
+        fail wa_sig_corrupt("prekey pair mismatch")
+    }
+    CurveKeyPair { secret, public }
+}
+
+// Signed prekey record at rest: pair, signature over
+// the tagged public key, creation time and lifecycle
+// state (0 current, 1 staged, 2 retained).
+pub struct WaSignedPreKeyRecord {
+    pub id: u64,
+    pub pair: CurveKeyPair,
+    pub signature: Vec<u8>,
+    pub created_ms: i64,
+    pub state: u64,
+}
+
+pub fn wa_signal_signed_encode(
+    record: WaSignedPreKeyRecord) -> Vec<u8> {
+    let out: Vec<u8> = [WA_SIGNAL_RECORD_VERSION]
+    wa_sig_put_varint(mut out, record.id)
+    wa_sig_put_fixed32(mut out, record.pair.secret)
+    wa_sig_put_fixed32(mut out, record.pair.public)
+    wa_sig_put_bytes(mut out, record.signature.clone())
+    wa_sig_put_varint(
+        mut out,
+        if record.created_ms < 0 {
+            0
+        } else {
+            record.created_ms.to_u64()
+        })
+    wa_sig_put_varint(mut out, record.state)
+    out
+}
+
+pub fn wa_signal_signed_decode(
+    data: Vec<u8>) -> WaSignedPreKeyRecord
+    fails { StoreError } {
+    let reader = wa_sig_reader(data)?
+    let id = reader.varint()?
+    let secret = reader.fixed32()?
+    let public = reader.fixed32()?
+    let signature = reader.bytes()?
+    if signature.len() != 64 {
+        fail wa_sig_corrupt("signed signature length")
+    }
+    let created = reader.varint()?
+    let state = reader.varint()?
+    if state > 2 {
+        fail wa_sig_corrupt("signed state")
+    }
+    reader.finish()?
+    if !curve_key_pair_matches(CurveKeyPair {
+        secret, public,
+    }) {
+        fail wa_sig_corrupt("signed pair mismatch")
+    }
+    WaSignedPreKeyRecord {
+        id,
+        pair: CurveKeyPair { secret, public },
+        signature,
+        created_ms: created.to_i64(),
+        state,
+    }
+}
