@@ -5369,3 +5369,65 @@ OpenSSL client checks, which time out in this sandbox
 on Blood 0.0.22 exactly as on 0.0.25 (UDP is refused
 here, so those checks report blocked or time out
 locally). CI is the oracle for the 11av client path.
+
+## 2026-12-27 Parcel 10 slice 10an: single-owner WaClient
+
+One `WaClient` owns the device record, pair-code flow,
+connection generation, expect-disconnect, authenticated
+and login-counted latches, dedup window, fanout retry
+and PDO queues, real Signal state, keepalive state,
+applied-bundle devices and the reply counter, in the
+oracle `Client` shape. `pump` mutates the owner in
+place over a caller session; repeated one-frame pumps,
+closed and timeout returns preserve everything already
+processed, and send or store failures fail as
+`WaClientError.Transport` or `.Store` carrying the
+partial report while the owner keeps the mutated state.
+The old tuple-threaded DM and pair host pumps are
+deleted; candidate fake-peer callers drive the owner.
+
+Success is idempotent per generation: under the
+expect-disconnect latch, or as a second success in one
+generation, it is counted ignored and sends nothing;
+an admitted success applies lid and the login bump
+once, persists, then sends unified session, active and
+presence. Pair-success persists before pair-device-sign
+and sets the latch, so post-auth runs on the next
+connection; a store error before the sign recovers on
+redelivery after `wa_client_set_sqlite`, and a store
+error during success preserves lid and login without
+claiming authentication. PDO drains before retry after
+each frame and on budget expiry; a PDO op sends once
+until its bundle is applied, marked sent only after
+every drain node lands, and a peer closing during
+drain returns a closed report with queues preserved
+for the next connection. A configured fanout bundle
+establishes its session once; later replies strip it,
+because reprocessing the same bundle resets the Signal
+session. Reply ids are prefix plus the owned counter,
+consumed only by a reply attempt. QR payloads are
+hidden unless `show_qr_payload` is set; summaries
+render counts and flags only.
+
+`WaClient.run` is the continuous driver with no frame
+or round cap until the peer closes; the pairing
+example drives it, begins a new connection on the same
+owner after pairing, reconnects with bounded backoff
+and bounded consecutive failures, and exits honestly.
+The example timeout bounds the reconnect and pairing
+phase between connections, not a healthy connected
+run, which Ctrl-C ends; pair-code material is drawn
+once per process and the code is reissued per
+unpaired connection. An empty configured fanout
+targets the sender device until device resolution
+lands. Injected time drives admission, post-auth,
+fanout, retry and keepalive due checks; the socket
+budget is real time, and `run` advances injected time
+with real elapsed time across slices.
+
+Declared out: app-state initial sync execution,
+background query execution beyond the plan, prekey
+upload, device resolution and bundle fetch transport,
+PDO response handling, store persistence of Signal
+sessions and queues, kyber bundles, VoIP and real
+account proof. This slice does not close parcel 10.

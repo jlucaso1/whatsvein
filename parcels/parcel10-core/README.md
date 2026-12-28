@@ -401,3 +401,12 @@ placeholder resend per undecryptable message. The
 pairing example now runs the real Signal layer.
 Store persistence of queues and sessions, PDO
 response handling and real account proof stay out.
+Slice 10an adds the single-owner `WaClient` in
+`wa_client.blood` and `wa_client_types.blood`: device,
+pair-code flow, generation and latches, dedup, retry
+and PDO queues, Signal state, keepalive and the reply
+counter in one owner, with `pump`, continuous `run`
+and `start_pair_code`; the tuple-threaded host pumps
+are deleted and the pairing example drives `run`.
+Store persistence of queues and sessions, PDO
+response handling and real account proof stay out.
