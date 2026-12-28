@@ -5166,19 +5166,22 @@ endpoint unless the account owner runs it present.
   session nodes built exactly.
 - Host pump and persistence: decrypted session frames
   route iq pair-device/pair-success, success and
-  message stanzas in one bounded pump; pair-success
-  persists the device row before the sign response is
-  sent, success persists lid and login counter, and
-  identity/session chain records round-trip through
-  the SQLite backend tables scoped to the device.
-  Loopback proof: an in-process fake peer completes
-  Noise XX, sends pair-device and a signed
-  pair-success, reads ack and pair-device-sign, then
-  on a second connection sends success and a DM ping
-  and reads active, presence and pong, with the
-  persisted device row reloaded from SQLite between
-  connections. The DM cipher stays the declared
-  loopback fake, not Signal.
+  message stanzas in one bounded pump per call, with
+  device, dedup and pair-code state threaded back by
+  the caller between pumps; pair-success persists the
+  device row before the sign response is sent, success
+  persists lid and login counter, and identity/session
+  chain records round-trip through the SQLite backend
+  tables scoped to the device. Loopback proof: an
+  in-process fake peer completes Noise XX and, on that
+  single connection in one four-frame pump, sends
+  pair-device, a signed pair-success, success and a DM
+  ping, reading ack, pair-device-sign, active,
+  presence and pong; the persisted device row is
+  loaded back from SQLite after the pump. It does not
+  prove a second connection, repeated one-frame pumps
+  or re-running paired. The DM cipher stays the
+  declared loopback fake, not Signal.
 - Example: a runnable pairing example that provisions
   or loads the device row, connects, prints the QR
   payload or pair code, and waits for pair-success;
@@ -5311,7 +5314,8 @@ pairing needs the account owner present.
   `SignalCipher` layer over the device identity and
   signed prekey with fresh one-time prekeys; without
   `--present` it touches no endpoint, with `--present`
-  it prints the QR payload or pair code.
+  it prints the pair code, and QR payloads stay hidden
+  unless `--show-qr-payload` is given at the phone.
 
 Declared divergences, honestly: fanout targets, retry
 and PDO queues are explicit in-memory state, not yet in
@@ -5431,3 +5435,71 @@ upload, device resolution and bundle fetch transport,
 PDO response handling, store persistence of Signal
 sessions and queues, kyber bundles, VoIP and real
 account proof. This slice does not close parcel 10.
+## 2026-12-27 Parcel 10 slice 10an declared: single-owner client, sealer first
+
+Slice 10an appends to parcel 10 after the 10am seal
+(4950 checks, P10-001..P10-4950), against oracle pin
+`162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`, read not
+executed. Blood 0.0.25, std and official packages only,
+every file under 800 lines. This entry is the sealer
+contract written before the owner implementation
+lands: the checks fail on the pre-10an tree by the
+missing `WaClient` names, and the candidate tests were
+typechecked against the target API signatures with a
+scratch stub, not against a shipped implementation.
+No real account is paired and no real endpoint is
+touched; pairing still needs the account owner present.
+
+Scope is the production regime the bounded host pumps
+missed. One `WaClient` owns the device, pair-code
+flow, connection generation, expect-disconnect and
+authenticated latches, dedup window, fanout retry/PDO
+queues, real Signal state, keepalive and reply
+counter, mirroring the oracle `Client` object.
+`handle_success` admission is pinned as the oracle
+has it: a success under the expect-disconnect latch
+(the post-pairing 515 state) or a second success in
+one generation is ignored with no post-auth nodes and
+no login bump; the login counter bumps once per
+generation and only for already-paired logins.
+
+- Repeated one-frame pumps pair by code (hello,
+  hello response, primary hello, finish, pair-success)
+  and by QR (pair-device, pair-success) into the
+  latch, with a wrong-ref primary hello not admitted.
+  QR payloads are hidden by default in config, report
+  and summary; only the ref count surfaces.
+- Closed and timed-out pumps preserve retry, PDO,
+  dedup, counter, flow and latches exactly as
+  processed. The pre-10an fanout pump returned the
+  original queues on closed/timeout; that class is
+  pinned shut.
+- Send/store errors after a mutation fail as
+  `WaClientError` carrying the partial report, with
+  the mutated owner state preserved. A store error on
+  pair-success recovers on redelivery after repointing
+  SQLite; a store error on success preserves the
+  lid/login mutation and the repeated success completes
+  post-auth without a second login bump.
+- Retry and PDO drain after each frame and on budget
+  expiry, PDO before retry, fetch ops once until
+  bundle apply, placeholder once per message, due
+  retry resent under its original id, receipts
+  clearing the pending reply. Keepalive spawns bound
+  to the admitting generation and pings when due.
+- The continuous driver `WaClient.run` has no frame
+  cap (proven past 64 frames to closed) and the same
+  owner re-runs paired on a second connection to
+  connected ping-pong, with reply counter, dedup and
+  login counting carried across generations. The
+  pairing example is to drive `run` with no 64-round
+  cap and QR payload only under its explicit flag.
+
+Declared out, honestly: app-state initial sync
+execution, background query execution beyond the plan,
+device resolution and bundle fetch transport, PDO
+response handling, store persistence of sessions and
+queues, kyber bundles, VoIP, and real account proof.
+This slice does not close parcel 10, and it is not
+sealed as passing until the owner implementation
+passes these checks in the verifier overlay.
