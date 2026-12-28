@@ -1543,9 +1543,8 @@ priv fn fx_aj_client(
         std.sync.ChannelClosed,
         parcel10_core.JidError,
     }} {{
-    let port = std.sync.Channel.recv(channel)?
-    let device = fx_wa_device(false)?
-    let client = try {{
+    let (client, device) = try {{
+        let device = fx_wa_device(false)?
         let config = fx_client_config(
             ":memory:",
             "5511000000000:4@s.whatsapp.net",
@@ -1553,8 +1552,8 @@ priv fn fx_aj_client(
             [fx_peer_target(
                 "5511999999999:2@s.whatsapp.net")?],
             "R")?
-        parcel10_core.wa_client_new(
-            config, device.clone(), move bot)
+        (parcel10_core.wa_client_new(
+            config, device.clone(), move bot), device)
     }} catch {{
         error => {{
             std.sync.Shared.release_mutex(move bot)
@@ -1562,6 +1561,7 @@ priv fn fx_aj_client(
         }}
     }}
     defer parcel10_core.wa_client_close(move client)
+    let port = std.sync.Channel.recv(channel)?
     let session = parcel10_core.wa_session_connect(
         fx_wa_config(port), device.clone(), 0)?
     defer parcel10_core.wa_session_close(move session)
@@ -1884,11 +1884,10 @@ priv fn fx_ak_client(
         std.sync.ChannelClosed, parcel10_core.JidError,
         parcel10_core.StoreError,
     }} {{
-    let port = std.sync.Channel.recv(channel)?
-    let device = fx_wa_device(false)?
     let sqlite = parcel10_core.sqlite_config_default(
         db_path.clone())
-    let client = try {{
+    let (client, device) = try {{
+        let device = fx_wa_device(false)?
         parcel10_core.sqlite_provision_device(
             sqlite.clone(), device.clone())?
         let config = fx_client_config(
@@ -1896,8 +1895,8 @@ priv fn fx_ak_client(
             "5511999999999@s.whatsapp.net",
             [fx_peer_target(FX_AK_PEER)?], "AK-")?
         config.show_qr_payload = true
-        parcel10_core.wa_client_new(
-            config, device.clone(), move bot)
+        (parcel10_core.wa_client_new(
+            config, device.clone(), move bot), device)
     }} catch {{
         error => {{
             std.sync.Shared.release_mutex(move bot)
@@ -1905,6 +1904,7 @@ priv fn fx_ak_client(
         }}
     }}
     defer parcel10_core.wa_client_close(move client)
+    let port = std.sync.Channel.recv(channel)?
     let _gen1 =
         parcel10_core.wa_client_begin_connection(
             mut client)
@@ -2496,9 +2496,8 @@ priv fn fx_am_client(
     parcel10_core.WaNoiseError,
     std.sync.ChannelClosed, parcel10_core.JidError,
 }} {{
-    let port = std.sync.Channel.recv(channel)?
-    let device = fx_wa_device(false)?
-    let client = try {{
+    let (client, device) = try {{
+        let device = fx_wa_device(false)?
         let config = fx_client_config(
             ":memory:",
             "5511000000000:4@s.whatsapp.net",
@@ -2510,8 +2509,8 @@ priv fn fx_am_client(
                     "5511999999999:3@s.whatsapp.net")?,
                 peer3_bundle.clone())],
             "R")?
-        parcel10_core.wa_client_new(
-            config, device.clone(), move bot)
+        (parcel10_core.wa_client_new(
+            config, device.clone(), move bot), device)
     }} catch {{
         error => {{
             std.sync.Shared.release_mutex(move bot)
@@ -2519,6 +2518,7 @@ priv fn fx_am_client(
         }}
     }}
     defer parcel10_core.wa_client_close(move client)
+    let port = std.sync.Channel.recv(channel)?
     let session = parcel10_core.wa_session_connect(
         fx_wa_config(port), device.clone(), 0)?
     defer parcel10_core.wa_session_close(move session)
