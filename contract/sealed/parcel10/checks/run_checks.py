@@ -1545,18 +1545,26 @@ priv fn fx_aj_client(
     }} {{
     let port = std.sync.Channel.recv(channel)?
     let device = fx_wa_device(false)?
+    let client = try {{
+        let config = fx_client_config(
+            ":memory:",
+            "5511000000000:4@s.whatsapp.net",
+            "5511999999999@s.whatsapp.net",
+            [fx_peer_target(
+                "5511999999999:2@s.whatsapp.net")?],
+            "R")?
+        parcel10_core.wa_client_new(
+            config, device.clone(), move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }}
+    }}
+    defer parcel10_core.wa_client_close(move client)
     let session = parcel10_core.wa_session_connect(
         fx_wa_config(port), device.clone(), 0)?
     defer parcel10_core.wa_session_close(move session)
-    let config = fx_client_config(
-        ":memory:", "5511000000000:4@s.whatsapp.net",
-        "5511999999999@s.whatsapp.net",
-        [fx_peer_target(
-            "5511999999999:2@s.whatsapp.net")?],
-        "R")?
-    let client = parcel10_core.wa_client_new(
-        config, device.clone(), move bot)
-    defer parcel10_core.wa_client_close(move client)
     let _generation =
         parcel10_core.wa_client_begin_connection(
             mut client)
@@ -1686,6 +1694,35 @@ priv fn fx_ak_accept(
     }} {{
     let conn = std.sys.Net.accept(listener)?
     let buffer: Vec<u8> = []
+    let parts = try {{
+        Option.Some(fx_ak_handshake(
+            conn, mut buffer)?)
+    }} catch {{
+        error => {{
+            std.sys.Net.close_quiet(move conn)
+            fail error
+        }}
+    }}
+    match parts {{
+        Option.Some(found) => (move conn, buffer,
+            found.0, found.1, found.2),
+        Option.None => {{
+            std.sys.Net.close_quiet(move conn)
+            fail parcel10_core.WaNoiseError.Transport(
+                "accept ended without a session")
+        }},
+    }}
+}}
+
+priv fn fx_ak_handshake(
+    conn: std.os.Fd, mut buffer: Vec<u8>)
+    -> (parcel10_core.WaFrameDecoder,
+        parcel10_core.WaTransportCipher,
+        parcel10_core.WaTransportCipher)
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError,
+        parcel10_core.WaNoiseError,
+    }} {{
     let head = fx_wa_read_head(conn, mut buffer)?
     let key_at = (head.find("sec-websocket-key: ")
         ?? 0) + 19
@@ -1717,8 +1754,7 @@ priv fn fx_ak_accept(
     let done = parcel10_core.wa_xx_responder_finish(
         mut responder,
         finish_decoder.next_frame() ?? [])?
-    (conn, buffer,
-        parcel10_core.wa_frame_decoder_new(),
+    (parcel10_core.wa_frame_decoder_new(),
         done.write, done.read)
 }}
 
@@ -1852,24 +1888,38 @@ priv fn fx_ak_client(
     let device = fx_wa_device(false)?
     let sqlite = parcel10_core.sqlite_config_default(
         db_path.clone())
-    parcel10_core.sqlite_provision_device(sqlite.clone(),
-        device.clone())?
-    let config = fx_client_config(
-        db_path.clone(), FX_AK_OWN,
-        "5511999999999@s.whatsapp.net",
-        [fx_peer_target(FX_AK_PEER)?], "AK-")?
-    config.show_qr_payload = true
-    let client = parcel10_core.wa_client_new(
-        config, device.clone(), move bot)
+    let client = try {{
+        parcel10_core.sqlite_provision_device(
+            sqlite.clone(), device.clone())?
+        let config = fx_client_config(
+            db_path.clone(), FX_AK_OWN,
+            "5511999999999@s.whatsapp.net",
+            [fx_peer_target(FX_AK_PEER)?], "AK-")?
+        config.show_qr_payload = true
+        parcel10_core.wa_client_new(
+            config, device.clone(), move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }}
+    }}
     defer parcel10_core.wa_client_close(move client)
     let _gen1 =
         parcel10_core.wa_client_begin_connection(
             mut client)
     let session = parcel10_core.wa_session_connect(
         fx_wa_config(port), device.clone(), 0)?
-    let paired = client.pump(
-        mut session, 2, 20000, 1700000000,
-        1700000000000)?
+    let paired = try {{
+        client.pump(
+            mut session, 2, 20000, 1700000000,
+            1700000000000)?
+    }} catch {{
+        error => {{
+            parcel10_core.wa_session_close(move session)
+            fail error
+        }}
+    }}
     parcel10_core.wa_session_close(move session)
     // Pair-success set the expect-disconnect latch, so
     // post-auth runs on the next connection, same owner.
@@ -2448,22 +2498,30 @@ priv fn fx_am_client(
 }} {{
     let port = std.sync.Channel.recv(channel)?
     let device = fx_wa_device(false)?
+    let client = try {{
+        let config = fx_client_config(
+            ":memory:",
+            "5511000000000:4@s.whatsapp.net",
+            "5511999999999@s.whatsapp.net",
+            [fx_peer_target(
+                "5511999999999:2@s.whatsapp.net")?,
+             parcel10_core.dm_fanout_target_with_bundle(
+                parcel10_core.parse_jid(
+                    "5511999999999:3@s.whatsapp.net")?,
+                peer3_bundle.clone())],
+            "R")?
+        parcel10_core.wa_client_new(
+            config, device.clone(), move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }}
+    }}
+    defer parcel10_core.wa_client_close(move client)
     let session = parcel10_core.wa_session_connect(
         fx_wa_config(port), device.clone(), 0)?
     defer parcel10_core.wa_session_close(move session)
-    let config = fx_client_config(
-        ":memory:", "5511000000000:4@s.whatsapp.net",
-        "5511999999999@s.whatsapp.net",
-        [fx_peer_target(
-            "5511999999999:2@s.whatsapp.net")?,
-         parcel10_core.dm_fanout_target_with_bundle(
-            parcel10_core.parse_jid(
-                "5511999999999:3@s.whatsapp.net")?,
-            peer3_bundle.clone())],
-        "R")?
-    let client = parcel10_core.wa_client_new(
-        config, device.clone(), move bot)
-    defer parcel10_core.wa_client_close(move client)
     let _generation =
         parcel10_core.wa_client_begin_connection(
             mut client)
