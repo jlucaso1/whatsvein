@@ -236,7 +236,7 @@ def body(case, fx):
                      fx["ack_render"]]:
             lines.append(
                 f"    assert server.contains({q(want)})")
-        for want in ["frames=1", "messages=1", "sent=3",
+        for want in ["frames=1", "messages=1", "sent=4",
                      "outcomes=Replied", "opk_left=0"]:
             lines.append(
                 f"    assert client.contains({q(want)})")

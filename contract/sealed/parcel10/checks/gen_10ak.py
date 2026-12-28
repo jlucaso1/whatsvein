@@ -6,7 +6,7 @@ Fixture data is fixtures/pair_host.json. The fx_ak_*
 fake-peer helpers come from the run_checks prelude: an
 in-process WebSocket + Noise responder driving
 pair-device, a signed pair-success, success and a DM
-ping with the declared loopback fake cipher. No real
+ping from a real Signal fake peer. No real
 account or endpoint is touched.
 """
 

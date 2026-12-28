@@ -462,7 +462,7 @@ def body(case, fx):
             "    assert outcome.0.contains("
             "\"dup=<ack class=\\\"message\\\" id=\\\"PING1\\\"\")",
             "    assert outcome.1.contains(\"frames=2\")",
-            "    assert outcome.1.contains(\"sent=4\")",
+            "    assert outcome.1.contains(\"sent=6\")",
             "    assert outcome.1.contains("
             "\"outcomes=2:Replied:Duplicate\")",
             "    assert outcome.1.contains(\"retry=1\")",

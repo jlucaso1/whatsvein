@@ -5,7 +5,7 @@ Imported by run_checks.py; kinds are prefixed `10aj.`.
 Fixture data is fixtures/binary_host.json. The fx_aj_*
 fake-peer helpers come from the run_checks prelude: an
 in-process WebSocket + Noise responder sending binary
-DM stanzas with the declared loopback fake cipher. No
+DM stanzas with a real Signal fake peer. No
 real account or endpoint is touched.
 """
 
@@ -193,8 +193,8 @@ def body(case, fx):
             fx["ack_render"],
             'id="R1"',
         ], [
-            "frames=2", "messages=1", "non_message=1",
-            "decode_failures=0", "sent=3",
+            "frames=2", "messages=1", "other=1",
+            "decode_failures=0", "sent=4",
             "outcomes=Replied",
         ])
     if case == 9:
@@ -204,7 +204,7 @@ def body(case, fx):
             fx["ack_render"],
             "dup_ack=" + fx["ack_render"],
         ], [
-            "frames=2", "messages=2", "sent=4",
+            "frames=2", "messages=2", "sent=5",
             "outcomes=Replied,Duplicate",
         ])
     if case == 10:
@@ -214,7 +214,7 @@ def body(case, fx):
             fx["ack_render"],
         ], [
             "frames=2", "messages=1",
-            "decode_failures=1", "sent=3",
+            "decode_failures=1", "sent=4",
             "outcomes=Replied",
         ])
     if case == 11:
