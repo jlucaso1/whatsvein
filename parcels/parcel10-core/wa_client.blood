@@ -1,0 +1,779 @@
+namespace parcel10_core
+
+// Single-owner client (slice 10an), oracle-shaped: one
+// WaClient owns the device record, pair-code flow,
+// connection generation, the expect-disconnect,
+// authenticated and login-counted latches, the dedup
+// window, fanout retry/PDO queues, the real Signal
+// state, keepalive state and the reply counter. Pump
+// mutates the owner in place over a caller session, so
+// repeated one-frame pumps, closed/timeout returns and
+// errors after a mutation preserve everything already
+// processed; send/store failures fail as WaClientError
+// carrying the partial report. Injected now_secs and
+// now_ms drive pair-code admission, post-auth, fanout
+// timestamps, retry due checks and keepalive due
+// checks; the socket budget is real time.
+
+priv const WA_CLIENT_DEDUP_CAPACITY: u64 = 256
+
+// The public owner carries the real Signal state; the
+// loopback arm is a package-private harness constructor
+// for fake-peer candidate tests, not public surface.
+priv enum WaClientSignal {
+    Real(std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>),
+    Loopback(std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>),
+}
+
+pub struct WaClient {
+    priv config: WaClientConfig,
+    priv device: Device,
+    priv signal: WaClientSignal,
+    priv pair_code: PairCodeState,
+    priv generation: u64,
+    priv expect_disconnect: bool,
+    priv authenticated: bool,
+    priv login_counted: bool,
+    priv connected: bool,
+    priv dedup: DedupWindow,
+    priv retry: DmRetryQueue,
+    priv pdo: PdoQueue,
+    priv pdo_sent_keys: Vec<str>,
+    priv bundle_applied: Vec<str>,
+    priv reply_counter: u64,
+    priv keepalive_generation: Option<u64>,
+    priv keepalive_due_ms: i64,
+    priv keepalive_outstanding_since_ms: Option<i64>,
+    priv keepalive_failures: u64,
+}
+
+priv fn wa_client_from_signal(
+    config: WaClientConfig, device: Device,
+    move signal: WaClientSignal) -> WaClient {
+    WaClient {
+        config: config.clone(),
+        device: device.clone(),
+        signal: move signal,
+        pair_code: pair_code_state_new(),
+        generation: 0,
+        expect_disconnect: false,
+        authenticated: false,
+        login_counted: false,
+        connected: false,
+        dedup: dedup_window_new(
+            WA_CLIENT_DEDUP_CAPACITY),
+        retry: dm_retry_queue_new(),
+        pdo: pdo_queue_new(),
+        pdo_sent_keys: [],
+        bundle_applied: [],
+        reply_counter: 0,
+        keepalive_generation: Option.None,
+        keepalive_due_ms: 0,
+        keepalive_outstanding_since_ms: Option.None,
+        keepalive_failures: 0,
+    }
+}
+
+pub fn wa_client_new(
+    config: WaClientConfig, device: Device,
+    move signal: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> WaClient {
+    wa_client_from_signal(
+        config, device,
+        WaClientSignal.Real(move signal))
+}
+
+priv fn wa_client_new_loopback(
+    config: WaClientConfig, device: Device,
+    move signal: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>)
+    -> WaClient {
+    wa_client_from_signal(
+        config, device,
+        WaClientSignal.Loopback(move signal))
+}
+
+pub fn wa_client_close(move client: WaClient) {
+    match move client.signal {
+        WaClientSignal.Real(cell) =>
+            std.sync.Shared.release_mutex(move cell),
+        WaClientSignal.Loopback(cell) =>
+            std.sync.Shared.release_mutex(move cell),
+    }
+}
+
+// Repoint persistence without losing owner state, so a
+// store error recovers on redelivery.
+pub fn wa_client_set_sqlite(
+    mut client: WaClient, sqlite: SqliteConfig) {
+    client.config.sqlite = sqlite.clone()
+}
+
+// New connection generation: latches and any
+// outstanding keepalive probe clear; dedup, retry,
+// PDO, pair-code, device and the reply counter
+// survive across connections.
+pub fn wa_client_begin_connection(
+    mut client: WaClient) -> u64 {
+    client.generation += 1
+    client.expect_disconnect = false
+    client.authenticated = false
+    client.login_counted = false
+    client.connected = false
+    client.keepalive_generation = Option.None
+    client.keepalive_outstanding_since_ms = Option.None
+    client.keepalive_failures = 0
+    client.generation
+}
+
+pub fn WaClient.device(client: WaClient) -> Device {
+    client.device.clone()
+}
+
+pub fn WaClient.generation(client: WaClient) -> u64 {
+    client.generation
+}
+
+pub fn WaClient.expect_disconnect(
+    client: WaClient) -> bool {
+    client.expect_disconnect
+}
+
+pub fn WaClient.connected(client: WaClient) -> bool {
+    client.connected
+}
+
+pub fn WaClient.paired(client: WaClient) -> bool {
+    client.device.pn.is_some()
+}
+
+pub fn WaClient.pair_code_flow(client: WaClient) -> str {
+    client.pair_code.flow.code()
+}
+
+pub fn WaClient.reply_counter(client: WaClient) -> u64 {
+    client.reply_counter
+}
+
+pub fn WaClient.retry_pending(client: WaClient) -> u64 {
+    dm_retry_pending_count(client.retry.clone())
+}
+
+pub fn WaClient.pdo_pending(client: WaClient) -> u64 {
+    pdo_pending_count(client.pdo.clone())
+}
+
+pub fn WaClient.dedup_seen(
+    client: WaClient, chat: Jid, id: str) -> bool {
+    dedup_seen(client.dedup.clone(),
+        dedup_key(chat, id))
+}
+
+pub fn WaClient.keepalive_generation(
+    client: WaClient) -> Option<u64> {
+    client.keepalive_generation
+}
+
+priv fn wa_client_now_ms() -> u64
+    needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn wa_client_report_new(
+    client: WaClient) -> WaClientReport {
+    WaClientReport {
+        frames: 0,
+        qr_refs: 0,
+        qr_codes: [],
+        paired: client.paired(),
+        pair_code_flow: client.pair_code_flow(),
+        pair_errors: 0,
+        expect_disconnect: client.expect_disconnect,
+        post_auth: "",
+        connected: client.connected,
+        success_ignored: 0,
+        messages: 0,
+        outcomes: [],
+        other: 0,
+        decode_failures: 0,
+        sent: 0,
+        closed: false,
+        timed_out: false,
+        retry_pending: client.retry_pending(),
+        pdo_pending: client.pdo_pending(),
+        retry_sent: 0,
+        pdo_sent: 0,
+        pings: 0,
+    }
+}
+
+priv fn wa_client_report_snapshot(
+    client: WaClient, mut report: WaClientReport) {
+    report.paired = client.paired()
+    report.pair_code_flow = client.pair_code_flow()
+    report.expect_disconnect = client.expect_disconnect
+    report.connected = client.connected
+    report.retry_pending = client.retry_pending()
+    report.pdo_pending = client.pdo_pending()
+}
+
+priv fn wa_client_transport_error(
+    client: WaClient, mut report: WaClientReport,
+    error: WaNoiseError) -> WaClientError {
+    wa_client_report_snapshot(client, mut report)
+    WaClientError.Transport(error.clone(), report.clone())
+}
+
+priv fn wa_client_store_error(
+    client: WaClient, mut report: WaClientReport,
+    error: StoreError) -> WaClientError {
+    wa_client_report_snapshot(client, mut report)
+    WaClientError.Store(error.clone(), report.clone())
+}
+
+// Send one stanza; the caller wraps a failure into
+// WaClientError with its partial report.
+priv fn wa_client_send_node(
+    mut session: WaSession, node: StanzaNode,
+    deadline_ms: u64) -> Option<WaNoiseError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} {
+    let packed = try {
+        Option.Some(wa_binary_pack_node(node)?)
+    } catch {
+        error => {
+            return Option.Some(WaNoiseError.Transport(
+                "binary encode: ${WaBinaryError.code(error)}"))
+        }
+    }
+    let bytes = match packed {
+        Option.Some(found) => found,
+        Option.None => return Option.Some(
+            WaNoiseError.Transport(
+                "binary encode failed")),
+    }
+    try {
+        session.send_plain(bytes, deadline_ms)?
+        Option.None
+    } catch {
+        error => Option.Some(error.clone()),
+    }
+}
+
+priv fn wa_client_pdo_key(op: PdoPendingOp) -> str {
+    "${op.kind.code()}:${op.device.render()}:${op.message_id}"
+}
+
+// Drain PDO before retry. A PDO op is sent once until
+// its bundle is applied: fetch ops stay pending after
+// sending, placeholder ops leave on send. A due retry
+// resends under its original stanza id.
+priv fn wa_client_drain(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64) -> Option<WaClientError> needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random, std.sys.Fs,
+} {
+    let now_u64 = if now_ms < 0 {
+        0
+    } else {
+        now_ms.to_u64()
+    }
+    let unsent: Vec<PdoPendingOp> = []
+    for op in client.pdo.ops {
+        if !client.pdo_sent_keys.contains(
+            wa_client_pdo_key(op.clone())) {
+            unsent.push(op.clone())
+        }
+    }
+    if !unsent.is_empty() {
+        let subqueue = PdoQueue {
+            ops: unsent.clone(),
+            known_devices:
+                client.pdo.known_devices.clone(),
+            requested: client.pdo.requested.clone(),
+        }
+        let outbound = dm_outbound_memory(0)
+        let flushed = provide {
+            DmOutbound.Memory(outbound.share())
+        } {
+            pdo_flush(subqueue,
+                client.config.dm.own_pn.clone(),
+                "${client.config.reply_id_prefix}pdo-")
+        }
+        let nodes = dm_outbound_nodes(outbound)
+        std.sync.Shared.release_mutex(move outbound)
+        // Merge flushed ops back in owner order;
+        // placeholder ops that landed leave the queue.
+        let merged: Vec<PdoPendingOp> = []
+        for op in client.pdo.ops {
+            let key = wa_client_pdo_key(op.clone())
+            let replacement: Option<PdoPendingOp> =
+                Option.None
+            for candidate in flushed.0.ops {
+                if wa_client_pdo_key(
+                    candidate.clone()) == key {
+                    replacement =
+                        Option.Some(candidate.clone())
+                }
+            }
+            match replacement {
+                Option.Some(found) =>
+                    merged.push(found.clone()),
+                Option.None => {
+                    let attempted = false
+                    for prior in unsent {
+                        if wa_client_pdo_key(
+                            prior.clone()) == key {
+                            attempted = true
+                        }
+                    }
+                    if !attempted {
+                        merged.push(op.clone())
+                    }
+                },
+            }
+        }
+        client.pdo.ops = merged
+        for node in nodes {
+            let outcome = wa_client_send_node(
+                mut session, node, deadline_ms)
+            match outcome {
+                Option.Some(error) => {
+                    if WaNoiseError.code(error)
+                        == "Disconnected" {
+                        report.closed = true
+                        return Option.None
+                    }
+                    return Option.Some(
+                        wa_client_transport_error(
+                            client, mut report, error))
+                },
+                Option.None => {
+                    report.sent += 1
+                    report.pdo_sent += 1
+                },
+            }
+        }
+        // Mark sent only after every node landed, so a
+        // closed or failed drain resends on the next
+        // connection instead of losing the fetch.
+        for op in unsent {
+            let delivered_code =
+                "${op.kind.code()}:${op.device.render()}:${op.message_id}:${op.attempts + 1}"
+            if flushed.1.contains(delivered_code) {
+                client.pdo_sent_keys.push(
+                    wa_client_pdo_key(op.clone()))
+            }
+        }
+    }
+    let outbound = dm_outbound_memory(0)
+    let flushed = provide {
+        DmOutbound.Memory(outbound.share())
+    } {
+        dm_retry_flush(client.retry.clone(),
+            client.config.dm.own_pn.clone(),
+            client.device.lid.clone(), now_u64,
+            client.config.retry_timeout_ms)
+    }
+    client.retry = flushed.0
+    let nodes = dm_outbound_nodes(outbound)
+    std.sync.Shared.release_mutex(move outbound)
+    for node in nodes {
+        let outcome = wa_client_send_node(
+            mut session, node, deadline_ms)
+        match outcome {
+            Option.Some(error) => {
+                if WaNoiseError.code(error)
+                    == "Disconnected" {
+                    report.closed = true
+                    return Option.None
+                }
+                return Option.Some(
+                    wa_client_transport_error(
+                        client, mut report, error))
+            },
+            Option.None => {
+                report.sent += 1
+                report.retry_sent += 1
+            },
+        }
+    }
+    Option.None
+}
+
+// Keepalive probe due at pump entry, bound to the
+// generation that admitted success.
+priv fn wa_client_keepalive_entry(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_ms: i64) -> Option<WaClientError> needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random,
+} {
+    let config = match client.config.keepalive.clone() {
+        Option.Some(found) => found.clone(),
+        Option.None => return Option.None,
+    }
+    match client.keepalive_generation {
+        Option.Some(generation) => {
+            if generation != client.generation {
+                return Option.None
+            }
+        },
+        Option.None => return Option.None,
+    }
+    if now_ms < client.keepalive_due_ms {
+        return Option.None
+    }
+    match client.keepalive_outstanding_since_ms {
+        Option.Some(since) => {
+            if now_ms - since
+                >= config.response_deadline_ms
+                    .to_i64() {
+                client.keepalive_failures += 1
+                if client.keepalive_failures
+                    >= config.terminal_failures {
+                    return Option.Some(
+                        wa_client_transport_error(
+                            client, mut report,
+                            WaNoiseError.Transport(
+                                "keepalive dead socket after ${client.keepalive_failures} probe failures")))
+                }
+            }
+        },
+        Option.None => {},
+    }
+    let outcome: Option<WaNoiseError> = try {
+        session.send_plain(
+            config.ping_payload.clone(),
+            deadline_ms)?
+        Option.None
+    } catch {
+        error => Option.Some(error.clone()),
+    }
+    match outcome {
+        Option.Some(error) => Option.Some(
+            wa_client_transport_error(
+                client, mut report, error)),
+        Option.None => {
+            report.sent += 1
+            report.pings += 1
+            client.keepalive_outstanding_since_ms =
+                Option.Some(now_ms)
+            client.keepalive_due_ms = now_ms
+                + config.interval_ms.to_i64()
+            Option.None
+        },
+    }
+}
+
+pub fn WaClient.pump(
+    mut client: WaClient, mut session: WaSession,
+    max_frames: u64, budget_ms: u64, now_secs: i64,
+    now_ms: i64) -> WaClientReport needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.Fs,
+} fails { WaClientError } {
+    match client.signal {
+        WaClientSignal.Real(cell) => provide {
+            SignalCipher.Real(cell.share())
+        } {
+            wa_client_pump_inner(
+                mut client, mut session, max_frames,
+                budget_ms, now_secs, now_ms)?
+        },
+        WaClientSignal.Loopback(cell) => provide {
+            SignalCipher.Loopback(cell.share())
+        } {
+            wa_client_pump_inner(
+                mut client, mut session, max_frames,
+                budget_ms, now_secs, now_ms)?
+        },
+    }
+}
+
+priv fn wa_client_pump_inner(
+    mut client: WaClient, mut session: WaSession,
+    max_frames: u64, budget_ms: u64, now_secs: i64,
+    now_ms: i64) -> WaClientReport needs {
+    SignalCipher, std.sys.Net, std.sys.Poll,
+    std.sys.Clock, std.sys.Random, std.sys.Fs,
+} fails { WaClientError } {
+    let report = wa_client_report_new(client)
+    let deadline_ms = if budget_ms == 0 {
+        0
+    } else {
+        wa_client_now_ms() + budget_ms
+    }
+    match wa_client_keepalive_entry(
+        mut client, mut session, mut report,
+        deadline_ms, now_ms) {
+        Option.Some(error) => fail error,
+        Option.None => {},
+    }
+    while max_frames == 0 || report.frames < max_frames {
+        let frame: Option<Vec<u8>> = try {
+            Option.Some(session.recv_plain(
+                deadline_ms)?)
+        } catch {
+            error => match error {
+                WaNoiseError.Timeout => Option.None,
+                WaNoiseError.Disconnected => {
+                    report.closed = true
+                    wa_client_report_snapshot(
+                        client, mut report)
+                    return report
+                },
+                _ => {
+                    report.closed = true
+                    fail wa_client_transport_error(
+                        client, mut report, error)
+                },
+            }
+        }
+        let plain = match frame {
+            Option.Some(found) => found,
+            Option.None => {
+                report.timed_out = true
+                match wa_client_drain(
+                    mut client, mut session,
+                    mut report, deadline_ms, now_ms) {
+                    Option.Some(error) => fail error,
+                    Option.None => {},
+                }
+                wa_client_report_snapshot(
+                    client, mut report)
+                return report
+            },
+        }
+        // Any inbound frame clears the outstanding
+        // keepalive probe and re-arms the interval.
+        client.keepalive_outstanding_since_ms =
+            Option.None
+        client.keepalive_failures = 0
+        match client.config.keepalive.clone() {
+            Option.Some(config) => {
+                if client.keepalive_generation
+                    .is_some() {
+                    client.keepalive_due_ms = now_ms
+                        + config.interval_ms.to_i64()
+                }
+            },
+            Option.None => {},
+        }
+        report.frames += 1
+        let decoded: Option<StanzaNode> = try {
+            Option.Some(wa_binary_unpack_node(plain)?)
+        } catch {
+            _ => Option.None
+        }
+        let stanza = match decoded {
+            Option.Some(found) => found,
+            Option.None => {
+                report.decode_failures += 1
+                match wa_client_drain(
+                    mut client, mut session,
+                    mut report, deadline_ms, now_ms) {
+                    Option.Some(error) => fail error,
+                    Option.None => {},
+                }
+                if report.closed {
+                    wa_client_report_snapshot(
+                        client, mut report)
+                    return report
+                }
+                continue
+            },
+        }
+        let outcome: Option<WaClientError> =
+            if stanza.tag == "message" {
+                wa_client_handle_message(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_ms)
+            } else if stanza.tag == "receipt" {
+                wa_client_handle_receipt(
+                    mut client, stanza, mut report)
+                Option.None
+            } else if stanza.tag == "iq" {
+                wa_client_handle_iq(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms)
+            } else if stanza.tag == "success" {
+                wa_client_handle_success(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_secs,
+                    now_ms)
+            } else if stanza.tag == "notification" {
+                wa_client_handle_notification(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_secs)
+            } else {
+                report.other += 1
+                Option.None
+            }
+        match outcome {
+            Option.Some(error) => fail error,
+            Option.None => {},
+        }
+        match wa_client_drain(
+            mut client, mut session, mut report,
+            deadline_ms, now_ms) {
+            Option.Some(error) => fail error,
+            Option.None => {},
+        }
+        if report.closed {
+            wa_client_report_snapshot(
+                client, mut report)
+            return report
+        }
+    }
+    wa_client_report_snapshot(client, mut report)
+    report
+}
+
+priv fn wa_client_report_merge(
+    mut aggregate: WaClientReport,
+    slice: WaClientReport) {
+    aggregate.frames += slice.frames
+    aggregate.qr_refs += slice.qr_refs
+    for code in slice.qr_codes {
+        aggregate.qr_codes.push(code.clone())
+    }
+    aggregate.paired = slice.paired
+    aggregate.pair_code_flow =
+        slice.pair_code_flow.clone()
+    aggregate.pair_errors += slice.pair_errors
+    aggregate.expect_disconnect =
+        slice.expect_disconnect
+    if !slice.post_auth.is_empty() {
+        aggregate.post_auth = slice.post_auth.clone()
+    }
+    aggregate.connected = slice.connected
+    aggregate.success_ignored +=
+        slice.success_ignored
+    aggregate.messages += slice.messages
+    for outcome in slice.outcomes {
+        aggregate.outcomes.push(outcome.clone())
+    }
+    aggregate.other += slice.other
+    aggregate.decode_failures += slice.decode_failures
+    aggregate.sent += slice.sent
+    aggregate.closed = slice.closed
+    aggregate.timed_out = slice.timed_out
+    aggregate.retry_pending = slice.retry_pending
+    aggregate.pdo_pending = slice.pdo_pending
+    aggregate.retry_sent += slice.retry_sent
+    aggregate.pdo_sent += slice.pdo_sent
+    aggregate.pings += slice.pings
+}
+
+// Continuous driver: pump in slices with no frame cap
+// until the peer closes, including the post-pairing
+// expected disconnect, and return the aggregate
+// report. Injected time advances with real elapsed
+// time across slices so keepalive and retry due checks
+// stay live during a long run.
+pub fn WaClient.run(
+    mut client: WaClient, mut session: WaSession,
+    now_secs: i64, now_ms: i64) -> WaClientReport
+    needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.Fs,
+    } fails { WaClientError } {
+    let aggregate = wa_client_report_new(client)
+    let start_ms = wa_client_now_ms()
+    while true {
+        let elapsed = wa_client_now_ms() - start_ms
+        let slice = try {
+            Option.Some(client.pump(
+                mut session, 0, 30000,
+                now_secs + (elapsed / 1000).to_i64(),
+                now_ms + elapsed.to_i64())?)
+        } catch {
+            error => {
+                wa_client_report_merge(
+                    mut aggregate,
+                    error.report().clone())
+                let merged_error = match error {
+                    WaClientError.Transport(
+                        found, _) =>
+                        WaClientError.Transport(
+                            found.clone(),
+                            aggregate.clone()),
+                    WaClientError.Store(found, _) =>
+                        WaClientError.Store(
+                            found.clone(),
+                            aggregate.clone()),
+                }
+                fail merged_error
+            }
+        }
+        let found = match slice {
+            Option.Some(report) => report.clone(),
+            Option.None => break,
+        }
+        let closed = found.closed
+        wa_client_report_merge(mut aggregate, found)
+        if closed {
+            break
+        }
+    }
+    aggregate.timed_out = false
+    wa_client_report_snapshot(client, mut aggregate)
+    aggregate
+}
+
+// Send the companion_hello IQ from the owned config
+// and move the flow to HelloSent.
+pub fn WaClient.start_pair_code(
+    mut client: WaClient, mut session: WaSession,
+    code: str, now_secs: u64) -> WaClientReport needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Random, std.sys.Fs,
+} fails { WaClientError } {
+    let report = wa_client_report_new(client)
+    let ephemeral = match client.config
+        .pair_code_ephemeral {
+        Option.Some(found) => found,
+        Option.None => {
+            report.pair_errors += 1
+            wa_client_report_snapshot(
+                client, mut report)
+            return report
+        },
+    }
+    if client.config.pair_code_phone.is_empty() {
+        report.pair_errors += 1
+        wa_client_report_snapshot(client, mut report)
+        return report
+    }
+    let wrapped = pair_code_wrap_ephemeral_pub(
+        ephemeral.public, code.clone(),
+        client.config.pair_code_wrap_salt,
+        client.config.pair_code_wrap_iv)
+    let hello = pair_code_companion_hello_iq(
+        client.config.pair_code_phone.clone(),
+        client.device.noise_key.public_key, wrapped,
+        client.config.client_type.clone(),
+        "Chrome (Linux)", true,
+        "${client.config.reply_id_prefix}hello")
+    client.pair_code =
+        pair_code_state_hello_sent(code, now_secs)
+    let deadline_ms = wa_client_now_ms() + 30000
+    match wa_client_send_node(
+        mut session, hello, deadline_ms) {
+        Option.Some(error) => {
+            let failure = wa_client_transport_error(
+                client, mut report, error)
+            fail failure
+        },
+        Option.None => report.sent += 1,
+    }
+    wa_client_report_snapshot(client, mut report)
+    report
+}

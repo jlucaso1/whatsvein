@@ -706,11 +706,12 @@ pub struct DmFanoutContext {
     pub now_ms: u64,
 }
 
-// One DM through the pipeline with fanout: newly seen
-// recipient devices queue PDO prekey fetches, the pong
-// fans out and stays pending for its receipt, and an
-// undecryptable message queues one PDO placeholder
-// resend to the own primary.
+// One DM through the pipeline with fanout: a reply
+// attempt observes the recipient devices, queueing one
+// PDO prekey fetch per newly seen device, and the pong
+// stays pending for its receipt. An undecryptable
+// message observes only its sender and queues one PDO
+// placeholder resend to the own primary.
 pub fn dm_ping_pong_fanout(
     window: DedupWindow, config: DmPipelineConfig,
     node: StanzaNode, reply_id: str,
@@ -718,13 +719,7 @@ pub fn dm_ping_pong_fanout(
     retry: DmRetryQueue, pdo: PdoQueue)
     -> (DedupWindow, DmOutcome, DmRetryQueue, PdoQueue)
     needs { SignalCipher, DmOutbound } {
-    let devices: Vec<Jid> = []
-    for target in context.recipient_targets {
-        devices.push(target.device.clone())
-    }
-    let observed = pdo_observe_devices(
-        pdo.clone(), context.chat.clone(), devices)
-    let next_pdo = observed.0
+    let next_pdo = pdo.clone()
     let result = dm_ping_pong_with_fanout(
         window.clone(), config.clone(), node.clone(),
         reply_id.clone(), Option.Some(context.clone()))
@@ -768,6 +763,16 @@ pub fn dm_ping_pong_fanout(
         },
         Option.None => {},
     }
+    if outcome.reply_id.is_some() {
+        let devices: Vec<Jid> = []
+        for target in context.recipient_targets {
+            devices.push(target.device.clone())
+        }
+        let observed = pdo_observe_devices(
+            next_pdo.clone(), context.chat.clone(),
+            devices)
+        next_pdo = observed.0
+    }
     if outcome.kind == DmOutcomeKind.Undecryptable
         || outcome.kind == DmOutcomeKind.DecryptFailed {
         let primary = config.own_pn.clone()
@@ -775,6 +780,15 @@ pub fn dm_ping_pong_fanout(
         let chat = match outcome.chat.clone() {
             Option.Some(found) => found.clone(),
             Option.None => context.chat.clone(),
+        }
+        match stanza_jid_attr(node.clone(), "from") {
+            Option.Some(sender) => {
+                let observed = pdo_observe_devices(
+                    next_pdo.clone(), chat.clone(),
+                    [sender.clone()])
+                next_pdo = observed.0
+            },
+            Option.None => {},
         }
         let queued = pdo_request_placeholder(
             next_pdo.clone(), primary, chat,

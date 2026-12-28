@@ -469,18 +469,19 @@ priv fn ak_server(channel: std.sync.Channel<str>)
             device.clone(), wa_test_kp(201), 7))?
     let sign = ak_next_node(
         conn, mut buffer, mut decoder, mut done.read)?
-    // Success: unified, active, presence come back.
+    // Success under the expect-disconnect latch is
+    // ignored; presence is counted other. Post-auth
+    // runs on the next connection, not this one.
     ak_server_send(conn, mut done.write,
         stanza_node("success", [
             ak_attr("lid", "123456789012345:4@lid"),
             ak_attr("t", "1700000100"),
         ], []))?
-    let unified = ak_next_node(
-        conn, mut buffer, mut decoder, mut done.read)?
-    let active = ak_next_node(
-        conn, mut buffer, mut decoder, mut done.read)?
-    let presence = ak_next_node(
-        conn, mut buffer, mut decoder, mut done.read)?
+    ak_server_send(conn, mut done.write,
+        stanza_node("presence", [
+            ak_attr("from", AK_PEER),
+            ak_attr("type", "available"),
+        ], []))?
     // DM ping through the declared loopback cipher.
     let peer = loopback_cipher_memory(
         std.bytes.of_str(AK_KEY))
@@ -506,54 +507,74 @@ priv fn ak_server(channel: std.sync.Channel<str>)
         conn, mut buffer, mut decoder, mut done.read)?
     let dm_ack = ak_next_node(
         conn, mut buffer, mut decoder, mut done.read)?
-    "ack=${stanza_render(ack)};sign=${stanza_render(sign)};unified=${stanza_render(unified)};active=${stanza_render(active)};presence=${stanza_render(presence)};reply=${stanza_render(reply)};receipt=${stanza_render(receipt)};dm_ack=${stanza_render(dm_ack)}"
+    let fetch = ak_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    "ack=${stanza_render(ack)};sign=${stanza_render(sign)};reply=${stanza_render(reply)};receipt=${stanza_render(receipt)};dm_ack=${stanza_render(dm_ack)};fetch=${stanza_render(fetch)}"
 }
 
 priv fn ak_client(
-    channel: std.sync.Channel<str>, db_path: str)
+    channel: std.sync.Channel<str>, db_path: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<LoopbackCipherState>>)
     -> str needs {
-        SignalCipher, std.sys.Net, std.sys.Dns,
-        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
         std.sys.TlsRoots, std.sys.Fs,
     } fails {
-        WaNoiseError, std.sync.ChannelClosed, JidError,
-        StoreError,
+        WaClientError, WaNoiseError,
+        std.sync.ChannelClosed, JidError, StoreError,
     } {
-    let port = std.sync.Channel.recv(channel)?
-    let device = wa_test_device(false)?
-    let sqlite = sqlite_config_default(db_path.clone())
-    sqlite_provision_device(sqlite.clone(),
-        device.clone())?
-    let config = wa_test_config(port)
-    let session = wa_session_connect(
-        config, device.clone(), 0)?
-    defer wa_session_close(move session)
-    let host = WaPairHostConfig {
-        sqlite: sqlite.clone(),
-        dm: DmPipelineConfig {
-            own_pn: parse_jid(AK_OWN)?,
-            active: true,
-            pad: 7,
-        },
-        reply_id_prefix: "AK-",
-        client_type: "1",
-        generation: 1,
-        pairing_armed_sync: false,
-        now_secs: 1700000000,
-        now_ms: 1700000000000,
-        sign_randomness: wa_test_fill64(22),
-        pair_code: pair_code_state_new(),
-        pair_code_phone: "",
-        pair_code_ephemeral: Option.None,
-        pair_code_random_material: wa_test_fill32(31),
-        pair_code_salt: wa_test_fill32(32),
-        pair_code_nonce: [0u8; 12],
+    let prepared = try {
+        let port = std.sync.Channel.recv(channel)?
+        let device = wa_test_device(false)?
+        let sqlite = sqlite_config_default(
+            db_path.clone())
+        sqlite_provision_device(sqlite.clone(),
+            device.clone())?
+        let own_pn = parse_jid(AK_OWN)?
+        let host = wa_client_config_default(
+            sqlite.clone(),
+            DmPipelineConfig {
+                own_pn: own_pn.clone(),
+                active: true,
+                pad: 7,
+            },
+            DmFanoutContext {
+                chat: own_pn.to_user_jid(),
+                recipient_targets: [],
+                own_targets: [],
+                own_lid: Option.None,
+                now_ms: 0,
+            },
+            wa_test_fill64(22))
+        host.reply_id_prefix = "AK-"
+        host.pairing_armed_sync = false
+        host.show_qr_payload = true
+        (wa_client_new_loopback(
+            host, device, move bot),
+            wa_test_config(port), sqlite)
+    } catch {
+        error => {
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }
     }
-    let (paired_device, _window, report) =
-        wa_pair_host_pump(
-            mut session, device.clone(),
-            dedup_window_new(16), host, 4, 20000)?
-    let loaded = sqlite_load_device(sqlite.clone())?
+    let (client, config, sqlite) = prepared
+    defer wa_client_close(move client)
+    let session = wa_session_connect(
+        config, client.device(), 0)?
+    defer wa_session_close(move session)
+    let _generation = wa_client_begin_connection(
+        mut client)
+    let report = client.pump(
+        mut session, 5, 20000, 1700000000,
+        1700000000000)?
+    let paired_device = client.device()
+    let loaded: Option<Device> = try {
+        sqlite_load_device(sqlite.clone())?
+    } catch {
+        _ => Option.None
+    }
     let persisted = match loaded {
         Option.Some(found) => device_summary(found),
         Option.None => "none",
@@ -561,7 +582,7 @@ priv fn ak_client(
     "${report.summary()};post_auth=${report.post_auth};qr0=${report.qr_codes[0]};pn=${paired_device.pn.is_some()};persisted=${persisted}"
 }
 
-test "wa pair host fake peer pair success post auth ping" {
+test "wa pair host fake peer pair success latch ping" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("p10ak")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -571,38 +592,33 @@ test "wa pair host fake peer pair success post auth ping" {
         defer std.sync.Shared.release_mutex(move bot)
         let channel = std.sync.Channel.new<str>(2)
         defer std.sync.Channel.release(move channel)
-        let outcome = provide {
-            SignalCipher.Loopback(bot.share())
-        } {
-            scope {
-                all {
-                    ak_server(channel)?,
-                    ak_client(channel, db_path.clone())?,
-                }
+        let outcome = scope {
+            all {
+                ak_server(channel)?,
+                ak_client(
+                    channel, db_path.clone(),
+                    bot.share())?,
             }
         }
         assert outcome.0.contains(
             "id=\"pair-device-1\" type=\"result\"")
         assert outcome.0.contains("pair-device-sign")
         assert outcome.0.contains("key-index=\"7\"")
-        assert outcome.0.contains("unified_session")
-        assert outcome.0.contains("<active/>")
-        assert outcome.0.contains(
-            "type=\"available\" name=\"Biz Name\"")
+        assert !outcome.0.contains("unified_session")
         assert outcome.0.contains(
             "<receipt to=\"${AK_PEER}\" id=\"PING1\"/>")
-        assert outcome.1.contains("frames=4")
+        assert outcome.1.contains("frames=5")
         assert outcome.1.contains("qr=2")
         assert outcome.1.contains("paired=true")
         assert outcome.1.contains(
             "expect_disconnect=true")
-        assert outcome.1.contains("connected=true")
+        assert outcome.1.contains("connected=false")
         assert outcome.1.contains("messages=1")
         assert outcome.1.contains("qr0=ref-alpha,")
         assert outcome.1.contains("pn=true")
         assert outcome.1.contains(
             "pn=5511000000000:4@s.whatsapp.net")
         assert outcome.1.contains("push=Biz Name")
-        assert outcome.1.contains("login=1")
+        assert outcome.1.contains("login=0")
     }
 }

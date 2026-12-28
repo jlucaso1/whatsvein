@@ -90,6 +90,12 @@ priv fn am_server(
     let pong3 = am_decrypt_text(
         peer3.share(), am_addr(AL_OWN), for3.0.clone(),
         for3.1.clone())?
+    // PDO drain after the frame: one prekey fetch per
+    // newly observed recipient device.
+    let fetch1 = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
+    let fetch2 = al_next_node(
+        conn, mut buffer, mut decoder, mut done.read)?
     // Redeliver the same ping stanza, re-sealed under
     // the next transport counter: ack only.
     let frame2 = wa_frame_encode(done.write.seal(
@@ -104,62 +110,62 @@ priv fn am_server(
 priv fn am_client(
     channel: std.sync.Channel<str>,
     peer3_bundle: PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
 ) -> str needs {
-    SignalCipher, std.sys.Net, std.sys.Dns,
-    std.sys.Poll, std.sys.Clock, std.sys.Random,
-    std.sys.TlsRoots,
+    std.sys.Net, std.sys.Dns, std.sys.Poll,
+    std.sys.Clock, std.sys.Random,
+    std.sys.TlsRoots, std.sys.Fs,
 } fails {
-    WaNoiseError, std.sync.ChannelClosed, JidError,
+    WaClientError, WaNoiseError,
+    std.sync.ChannelClosed, JidError,
 } {
-    let port = std.sync.Channel.recv(channel)?
-    let device = wa_test_device(false)?
-    let config = wa_test_config(port)
-    let own_pn = parse_jid(AL_OWN)?
-    let chat = parse_jid(AM_CHAT)?
-    let peer2_jid = parse_jid(AL_PEER)?
-    let peer3_jid = parse_jid(AM_PEER3)?
-    let session = wa_session_connect(config, device, 0)?
-    let host = WaDmHostConfig {
-        dm: DmPipelineConfig {
-            own_pn,
-            active: true,
-            pad: 7,
-        },
-        reply_id_prefix: "R",
-    }
-    let state = WaDmHostFanoutState {
-        context: DmFanoutContext {
-            chat,
-            recipient_targets: [
-                dm_fanout_target(peer2_jid.clone()),
-                dm_fanout_target_with_bundle(
-                    peer3_jid.clone(),
-                    peer3_bundle.clone())],
-            own_targets: [],
-            own_lid: Option.None,
-            now_ms: 0,
-        },
-        retry: dm_retry_queue_new(),
-        pdo: pdo_queue_new(),
-    }
-    let outcome = try {
-        let (_window, report, next_state) =
-            wa_dm_host_pump_fanout(
-                mut session, dedup_window_new(16), host,
-                state.clone(), 2, 15000)?
-        Option.Some((report, next_state))
+    let prepared = try {
+        let port = std.sync.Channel.recv(channel)?
+        let device = wa_test_device(false)?
+        let own_pn = parse_jid(AL_OWN)?
+        let chat = parse_jid(AM_CHAT)?
+        let peer2_jid = parse_jid(AL_PEER)?
+        let peer3_jid = parse_jid(AM_PEER3)?
+        let host = wa_client_config_default(
+            sqlite_config_default(":memory:"),
+            DmPipelineConfig {
+                own_pn,
+                active: true,
+                pad: 7,
+            },
+            DmFanoutContext {
+                chat,
+                recipient_targets: [
+                    dm_fanout_target(peer2_jid.clone()),
+                    dm_fanout_target_with_bundle(
+                        peer3_jid.clone(),
+                        peer3_bundle.clone())],
+                own_targets: [],
+                own_lid: Option.None,
+                now_ms: 0,
+            },
+            wa_test_fill64(22))
+        host.reply_id_prefix = "R"
+        (wa_client_new(host, device, move bot),
+            wa_test_config(port))
     } catch {
         error => {
-            wa_session_close(move session)
+            std.sync.Shared.release_mutex(move bot)
             fail error
         }
     }
-    wa_session_close(move session)
-    match outcome {
-        Option.Some(found) =>
-            "${found.0.summary()};outcomes=${found.0.outcomes.len()}:${found.0.outcomes[0]}:${found.0.outcomes[1]};retry=${dm_retry_pending_count(found.1.retry.clone())};pdo=${pdo_pending_count(found.1.pdo.clone())}",
-        Option.None => "none",
-    }
+    let (client, config) = prepared
+    defer wa_client_close(move client)
+    let session = wa_session_connect(
+        config, client.device(), 0)?
+    defer wa_session_close(move session)
+    let _generation = wa_client_begin_connection(
+        mut client)
+    let report = client.pump(
+        mut session, 2, 15000, 1700000000,
+        1700000000000)?
+    "${report.summary()};outcomes=${report.outcomes.len()}:${report.outcomes[0]}:${report.outcomes[1]};retry=${client.retry_pending()};pdo=${client.pdo_pending()}"
 }
 
 test "fanout fake peer ping pong over noise dedup" {
@@ -174,17 +180,14 @@ test "fanout fake peer ping pong over noise dedup" {
         let peer3_bundle = al_bundle(peer3.share(), 3)?
         let channel = std.sync.Channel.new<str>(2)
         defer std.sync.Channel.release(move channel)
-        let outcome = provide {
-            SignalCipher.Real(bot.share())
-        } {
-            scope {
-                all {
-                    am_server(
-                        channel, peer2.share(),
-                        peer3.share(), bundle.clone())?,
-                    am_client(
-                        channel, peer3_bundle.clone())?,
-                }
+        let outcome = scope {
+            all {
+                am_server(
+                    channel, peer2.share(),
+                    peer3.share(), bundle.clone())?,
+                am_client(
+                    channel, peer3_bundle.clone(),
+                    bot.share())?,
             }
         }
         assert outcome.0.contains("encs=2")
@@ -200,7 +203,7 @@ test "fanout fake peer ping pong over noise dedup" {
             "dup=<ack class=\"message\" id=\"PING1\"")
         assert outcome.1.contains("frames=2")
         assert outcome.1.contains("messages=2")
-        assert outcome.1.contains("sent=4")
+        assert outcome.1.contains("sent=6")
         assert outcome.1.contains(
             "outcomes=2:Replied:Duplicate")
         assert outcome.1.contains("retry=1")

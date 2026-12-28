@@ -1,0 +1,111 @@
+namespace parcel10_core
+
+// WaClient configuration, typed errors and the
+// per-pump report (slice 10an). The owner and pump
+// live in wa_client.blood. QR payloads are pairing
+// secrets: qr_codes is populated only when
+// show_qr_payload is true, qr_refs always counts, and
+// summary renders counts and flags only.
+
+pub struct WaClientConfig {
+    pub sqlite: SqliteConfig,
+    pub dm: DmPipelineConfig,
+    pub fanout: DmFanoutContext,
+    pub reply_id_prefix: str,
+    pub client_type: str,
+    pub pairing_armed_sync: bool,
+    pub sign_randomness: [u8; 64],
+    pub pair_code_phone: str,
+    pub pair_code_ephemeral: Option<CurveKeyPair>,
+    pub pair_code_random_material: [u8; 32],
+    pub pair_code_salt: [u8; 32],
+    pub pair_code_nonce: [u8; 12],
+    pub pair_code_wrap_salt: [u8; 32],
+    pub pair_code_wrap_iv: [u8; 16],
+    pub keepalive: Option<WaKeepaliveConfig>,
+    pub retry_timeout_ms: u64,
+    pub show_qr_payload: bool,
+}
+
+pub fn wa_client_config_default(
+    sqlite: SqliteConfig, dm: DmPipelineConfig,
+    fanout: DmFanoutContext,
+    sign_randomness: [u8; 64]) -> WaClientConfig {
+    WaClientConfig {
+        sqlite: sqlite.clone(),
+        dm: dm.clone(),
+        fanout: fanout.clone(),
+        reply_id_prefix: "WV-",
+        client_type: "1",
+        pairing_armed_sync: true,
+        sign_randomness,
+        pair_code_phone: "",
+        pair_code_ephemeral: Option.None,
+        pair_code_random_material: [0u8; 32],
+        pair_code_salt: [0u8; 32],
+        pair_code_nonce: [0u8; 12],
+        pair_code_wrap_salt: [0u8; 32],
+        pair_code_wrap_iv: [0u8; 16],
+        keepalive: Option.None,
+        retry_timeout_ms: 30000,
+        show_qr_payload: false,
+    }
+}
+
+pub struct WaClientReport {
+    pub frames: u64,
+    pub qr_refs: u64,
+    pub qr_codes: Vec<str>,
+    pub paired: bool,
+    pub pair_code_flow: str,
+    pub pair_errors: u64,
+    pub expect_disconnect: bool,
+    pub post_auth: str,
+    pub connected: bool,
+    pub success_ignored: u64,
+    pub messages: u64,
+    pub outcomes: Vec<str>,
+    pub other: u64,
+    pub decode_failures: u64,
+    pub sent: u64,
+    pub closed: bool,
+    pub timed_out: bool,
+    pub retry_pending: u64,
+    pub pdo_pending: u64,
+    pub retry_sent: u64,
+    pub pdo_sent: u64,
+    pub pings: u64,
+}
+
+pub fn WaClientReport.summary(
+    report: WaClientReport) -> str {
+    "frames=${report.frames};qr=${report.qr_refs};paired=${report.paired};pair_errors=${report.pair_errors};expect_disconnect=${report.expect_disconnect};connected=${report.connected};success_ignored=${report.success_ignored};messages=${report.messages};other=${report.other};decode_failures=${report.decode_failures};sent=${report.sent};closed=${report.closed};timed_out=${report.timed_out};retry_pending=${report.retry_pending};pdo_pending=${report.pdo_pending};retry_sent=${report.retry_sent};pdo_sent=${report.pdo_sent};pings=${report.pings}"
+}
+
+// Send or store failure after a mutation: the partial
+// report rides the error and the owner keeps the
+// mutated state, so nothing processed is discarded
+// with the failure.
+pub enum WaClientError {
+    Transport(WaNoiseError, WaClientReport),
+    Store(StoreError, WaClientReport),
+}
+
+pub fn WaClientError.code(error: WaClientError) -> str {
+    match error {
+        WaClientError.Transport(found, _) =>
+            "Transport:${WaNoiseError.code(found.clone())}",
+        WaClientError.Store(found, _) =>
+            "Store:${StoreError.code(found.clone())}",
+    }
+}
+
+pub fn WaClientError.report(
+    error: WaClientError) -> WaClientReport {
+    match error {
+        WaClientError.Transport(_, report) =>
+            report.clone(),
+        WaClientError.Store(_, report) =>
+            report.clone(),
+    }
+}
