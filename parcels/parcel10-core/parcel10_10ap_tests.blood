@@ -11,7 +11,7 @@ namespace parcel10_core
 // fail on the pre-10ap tree, where queues die with
 // the owner and post-auth steps are declared out.
 
-priv fn ao_has(report: WaClientReport, text: str)
+priv fn ap_has(report: WaClientReport, text: str)
     -> bool {
     for outcome in report.outcomes {
         if outcome.contains(text) {
@@ -21,7 +21,7 @@ priv fn ao_has(report: WaClientReport, text: str)
     false
 }
 
-priv fn ao_upload_request() -> UploadPreKeysRequest {
+priv fn ap_upload_request() -> UploadPreKeysRequest {
     UploadPreKeysRequest {
         registration_id: 2222,
         identity_key: al_fill32(51).to_vec(),
@@ -33,7 +33,7 @@ priv fn ao_upload_request() -> UploadPreKeysRequest {
     }
 }
 
-priv fn ao_config(
+priv fn ap_config(
     db_path: str, peer3_bundle: PreKeyBundleRecord,
     mode: str) -> WaClientConfig
     fails { JidError, WaBinaryError } {
@@ -45,7 +45,7 @@ priv fn ao_config(
     }
     if mode == "post-auth" {
         config.upload_prekeys =
-            Option.Some(ao_upload_request())
+            Option.Some(ap_upload_request())
     }
     if mode == "pdo-response" {
         config.pdo_bundle_inputs = PreKeyFetchInputs {
@@ -62,7 +62,7 @@ priv fn ao_config(
     config
 }
 
-priv fn ao_bundle_node(
+priv fn ap_bundle_node(
     jid_text: str, bundle: PreKeyBundleRecord)
     -> StanzaNode {
     let registration = bundle.registration_id
@@ -101,7 +101,7 @@ priv fn ao_bundle_node(
     ])
 }
 
-priv fn ao_iq_result(
+priv fn ap_iq_result(
     request_id: str, children: Vec<StanzaNode>)
     -> StanzaNode {
     stanza_node("iq", [
@@ -111,7 +111,7 @@ priv fn ao_iq_result(
     ], children)
 }
 
-priv fn ao_ib_offline(count: str) -> StanzaNode {
+priv fn ap_ib_offline(count: str) -> StanzaNode {
     stanza_node("ib", [
         ak_attr("from", "s.whatsapp.net"),
     ], [stanza_node("offline", [
@@ -119,7 +119,7 @@ priv fn ao_ib_offline(count: str) -> StanzaNode {
     ], [])])
 }
 
-priv fn ao_read_nodes(
+priv fn ap_read_nodes(
     conn: std.os.Fd, mut buffer: Vec<u8>,
     mut decoder: WaFrameDecoder,
     mut read_cipher: WaTransportCipher, count: u64)
@@ -136,7 +136,7 @@ priv fn ao_read_nodes(
     out
 }
 
-priv fn ao_client_new(
+priv fn ap_client_new(
     db_path: str, peer3_bundle: PreKeyBundleRecord,
     mode: str, push_name: str,
     move bot: std.sync.Shared<
@@ -152,7 +152,7 @@ priv fn ao_client_new(
         sqlite_save_device(
             sqlite_config_default(db_path.clone()),
             device.clone())?
-        let config = ao_config(
+        let config = ap_config(
             db_path, peer3_bundle, mode.clone())?
         if mode == "initial-sync" {
             config.pairing_armed_sync = true
@@ -166,7 +166,7 @@ priv fn ao_client_new(
     }
 }
 
-priv fn ao_client(
+priv fn ap_client(
     mode: str, channel: std.sync.Channel<str>,
     db_path: str, peer3_bundle: PreKeyBundleRecord,
     peer2_bundle: PreKeyBundleRecord,
@@ -193,7 +193,7 @@ priv fn ao_client(
     } else {
         "Biz Name"
     }
-    let client = ao_client_new(
+    let client = ap_client_new(
         db_path.clone(), peer3_bundle.clone(), mode,
         push_name, move bot)?
     defer wa_client_close(move client)
@@ -214,14 +214,14 @@ priv fn ao_client(
             let applied = client.pump(
                 mut session, 1, 15000, AN_SECS,
                 AN_MS)?
-            assert ao_has(applied, "PdoBundleApplied")
+            assert ap_has(applied, "PdoBundleApplied")
             assert client.pdo_pending() == 1
             let rejected = client.pump(
                 mut session, 1, 15000, AN_SECS,
                 AN_MS)?
-            assert ao_has(
+            assert ap_has(
                 rejected, "PdoBundleRejected")
-            assert ao_has(rejected, ":404")
+            assert ap_has(rejected, ":404")
             assert client.pdo_pending() == 1
             // The rejected fetch lost its sent mark,
             // so the drain after that frame resends it.
@@ -240,7 +240,7 @@ priv fn ao_client(
         let _change3 = al_process_bundle(
             bot2.share(), am_addr(AM_PEER3),
             peer3_bundle.clone())?
-        let client2 = ao_client_new(
+        let client2 = ap_client_new(
             db_path.clone(), peer3_bundle.clone(),
             mode, "Biz Name", bot2.share())?
         defer wa_client_close(move client2)
@@ -252,7 +252,7 @@ priv fn ao_client(
         defer wa_session_close(move session2)
         let success2 = client2.pump(
             mut session2, 1, 15000, AN_SECS, AN_MS)?
-        assert ao_has(success2, "QueuesRestored")
+        assert ap_has(success2, "QueuesRestored")
         assert client2.retry_pending() == 1
         assert client2.pdo_pending() == 2
         let drain = client2.pump(
@@ -264,11 +264,11 @@ priv fn ao_client(
         let receipt = client2.pump(
             mut session2, 1, 15000, AN_SECS,
             AN_MS + 2000)?
-        assert ao_has(receipt, "ReceiptCleared")
+        assert ap_has(receipt, "ReceiptCleared")
         assert client2.retry_pending() == 0
         // Second restart: the cleared reply stays
         // cleared and the PDO fetches stay pending.
-        let client3 = ao_client_new(
+        let client3 = ap_client_new(
             db_path.clone(), peer3_bundle.clone(),
             mode, "Biz Name", bot3.share())?
         defer wa_client_close(move client3)
@@ -279,7 +279,7 @@ priv fn ao_client(
         defer wa_session_close(move session3)
         let success3 = client3.pump(
             mut session3, 1, 15000, AN_SECS, AN_MS)?
-        assert ao_has(success3, "QueuesRestored")
+        assert ap_has(success3, "QueuesRestored")
         assert client3.retry_pending() == 0
         assert client3.pdo_pending() == 2
         let closed3 = client3.pump(
@@ -293,14 +293,14 @@ priv fn ao_client(
     assert !success.connected
     assert client.post_auth_parked()
         == "WaitOfflineDelivery"
-    assert ao_has(success, "WaitOfflineDelivery:Parked")
+    assert ap_has(success, "WaitOfflineDelivery:Parked")
     if mode == "post-auth" {
-        assert ao_has(success, "UploadPreKeys:Sent")
+        assert ap_has(success, "UploadPreKeys:Sent")
         assert success.sent == 3
     }
     if mode == "initial-sync"
         || mode == "offline-timeout" {
-        assert ao_has(success, "UploadPreKeys:NoContract")
+        assert ap_has(success, "UploadPreKeys:NoContract")
         assert success.sent == 2
     }
     if mode == "offline-timeout" {
@@ -308,8 +308,8 @@ priv fn ao_client(
             mut session, 1, 300, AN_SECS,
             AN_MS + 61000)?
         assert advanced.timed_out || advanced.closed
-        assert ao_has(advanced, "WaitOfflineDelivery:Timeout")
-        assert ao_has(
+        assert ap_has(advanced, "WaitOfflineDelivery:Timeout")
+        assert ap_has(
             advanced, "BackgroundQueries:props:Sent")
         assert client.connected()
         let closed = client.pump(
@@ -320,12 +320,12 @@ priv fn ao_client(
     }
     let offline = client.pump(
         mut session, 1, 15000, AN_SECS, AN_MS)?
-    assert ao_has(offline, "OfflineDelivered:2")
-    assert ao_has(
+    assert ap_has(offline, "OfflineDelivered:2")
+    assert ap_has(
         offline, "BackgroundQueries:props:Sent")
-    assert ao_has(
+    assert ap_has(
         offline, "BackgroundQueries:digest:Sent")
-    assert ao_has(
+    assert ap_has(
         offline,
         "BackgroundQueries:tc_token_prune:DeferredLocalStore")
     if mode == "post-auth" {
@@ -334,7 +334,7 @@ priv fn ao_client(
             let answer = client.pump(
                 mut session, 1, 15000, AN_SECS,
                 AN_MS)?
-            assert ao_has(answer, "PostAuthQueryDone")
+            assert ap_has(answer, "PostAuthQueryDone")
         }
         let closed = client.pump(
             mut session, 1, 15000, AN_SECS, AN_MS)?
@@ -345,16 +345,16 @@ priv fn ao_client(
     assert !client.connected()
     assert client.post_auth_parked()
         == "InitialAppStateSync"
-    assert ao_has(
+    assert ap_has(
         offline, "InitialAppStateSync:Parked")
     let synced = client.pump(
         mut session, 1, 15000, AN_SECS, AN_MS)?
-    assert ao_has(
+    assert ap_has(
         synced, "PostAuthQueryDone:initial_app_state_sync")
-    assert ao_has(
+    assert ap_has(
         synced,
         "SendPresenceAvailable:SkippedEmptyPushName")
-    assert ao_has(synced, "DispatchConnected:Done")
+    assert ap_has(synced, "DispatchConnected:Done")
     assert client.connected()
     let closed = client.pump(
         mut session, 1, 15000, AN_SECS, AN_MS)?
@@ -362,7 +362,7 @@ priv fn ao_client(
     "synced=${synced.outcomes};connected=${client.connected()}"
 }
 
-priv fn ao_server_conn(
+priv fn ap_server_conn(
     channel: std.sync.Channel<str>)
     -> (std.os.Fd, Vec<u8>, WaFrameDecoder,
         WaTransportCipher, WaTransportCipher)
@@ -373,7 +373,7 @@ priv fn ao_server_conn(
     an_accept(channel)?
 }
 
-priv fn ao_server(
+priv fn ap_server(
     mode: str, channel: std.sync.Channel<str>,
     move peer2: std.sync.Shared<
         std.sync.Mutex<SignalRealState>>,
@@ -390,7 +390,7 @@ priv fn ao_server(
     defer std.sync.Shared.release_mutex(move peer2)
     defer std.sync.Shared.release_mutex(move peer3)
     let (conn, buffer, decoder, write_cipher,
-        read_cipher) = ao_server_conn(channel)?
+        read_cipher) = ap_server_conn(channel)?
     defer std.sys.Net.close_quiet(move conn)
     ak_server_send(conn, mut write_cipher,
         an_success_node())?
@@ -406,21 +406,21 @@ priv fn ao_server(
             conn, mut buffer, mut decoder,
             mut read_cipher, peer2.share(),
             peer3.share())?
-        let fetches = ao_read_nodes(
+        let fetches = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 2)?
         let out = "post=${post};${pong};fetch=${fetches}"
         if mode == "pdo-response" {
             ak_server_send(conn, mut write_cipher,
-                ao_iq_result("pdo-answer", [
+                ap_iq_result("pdo-answer", [
                     stanza_node("list", [], [
-                        ao_bundle_node(
+                        ap_bundle_node(
                             AM_PEER3,
                             peer3_bundle.clone()),
                     ]),
                 ]))?
             ak_server_send(conn, mut write_cipher,
-                ao_iq_result("pdo-reject", [
+                ap_iq_result("pdo-reject", [
                     stanza_node("list", [], [
                         stanza_node("user", [
                             ak_attr("jid", AL_PEER),
@@ -429,27 +429,27 @@ priv fn ao_server(
                         ], [])]),
                     ]),
                 ]))?
-            let resent = ao_read_nodes(
+            let resent = ap_read_nodes(
                 conn, mut buffer, mut decoder,
                 mut read_cipher, 1)?
             return "${out};resent=${resent}"
         }
         // Restart connections two and three.
         let (conn2, buffer2, decoder2,
-            write2, read2) = ao_server_conn(channel)?
+            write2, read2) = ap_server_conn(channel)?
         defer std.sys.Net.close_quiet(move conn2)
         ak_server_send(conn2, mut write2,
             an_success_node())?
         let post2 = an_read3(
             conn2, mut buffer2, mut decoder2,
             mut read2)?
-        let retry = ao_read_nodes(
+        let retry = ap_read_nodes(
             conn2, mut buffer2, mut decoder2,
             mut read2, 1)?
         ak_server_send(conn2, mut write2,
             an_receipt_node("WV-1"))?
         let (conn3, buffer3, decoder3,
-            write3, read3) = ao_server_conn(channel)?
+            write3, read3) = ap_server_conn(channel)?
         defer std.sys.Net.close_quiet(move conn3)
         ak_server_send(conn3, mut write3,
             an_success_node())?
@@ -459,32 +459,32 @@ priv fn ao_server(
         return "${out};post2=${post2};retry=${retry};post3=${post3}"
     }
     if mode == "post-auth" {
-        let first = ao_read_nodes(
+        let first = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 3)?
         ak_server_send(conn, mut write_cipher,
-            ao_ib_offline("2"))?
-        let rest = ao_read_nodes(
+            ap_ib_offline("2"))?
+        let rest = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 6)?
         for kind in ["props", "blocklist", "privacy",
             "digest", "own_device_list"] {
             ak_server_send(conn, mut write_cipher,
-                ao_iq_result("WV-bg-${kind}", []))?
+                ap_iq_result("WV-bg-${kind}", []))?
         }
         return "first=${first};rest=${rest}"
     }
     if mode == "initial-sync" {
-        let first = ao_read_nodes(
+        let first = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 2)?
         ak_server_send(conn, mut write_cipher,
-            ao_ib_offline("2"))?
-        let rest = ao_read_nodes(
+            ap_ib_offline("2"))?
+        let rest = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 6)?
         ak_server_send(conn, mut write_cipher,
-            ao_iq_result("WV-initial-sync", [
+            ap_iq_result("WV-initial-sync", [
                 stanza_node("sync", [], [
                     stanza_node("collection", [
                         ak_attr("name",
@@ -501,16 +501,16 @@ priv fn ao_server(
         return "first=${first};rest=${rest}"
     }
     // offline-timeout
-    let first = ao_read_nodes(
+    let first = ap_read_nodes(
         conn, mut buffer, mut decoder,
         mut read_cipher, 2)?
-    let rest = ao_read_nodes(
+    let rest = ap_read_nodes(
         conn, mut buffer, mut decoder,
         mut read_cipher, 6)?
     "first=${first};rest=${rest}"
 }
 
-priv fn ao_run(mode: str) -> (str, str) needs {
+priv fn ap_run(mode: str) -> (str, str) needs {
     std.sys.Host, std.tasks.Tasks, std.sys.Net,
     std.sys.Dns, std.sys.Poll, std.sys.Clock,
     std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
@@ -540,11 +540,11 @@ priv fn ao_run(mode: str) -> (str, str) needs {
     defer std.sync.Channel.release(move channel)
     scope {
         all {
-            ao_server(
+            ap_server(
                 mode.clone(), channel, peer2.share(),
                 peer3.share(), bot_bundle.clone(),
                 peer3_bundle.clone())?,
-            ao_client(
+            ap_client(
                 mode.clone(), channel,
                 db_path.clone(),
                 peer3_bundle.clone(),
@@ -643,7 +643,7 @@ test "queue store persists receipt clear across load" {
 
 test "post auth driver nodes carry oracle shapes" {
     let upload = upload_prekeys_node(
-        "WV-upload", ao_upload_request())
+        "WV-upload", ap_upload_request())
     let rendered = stanza_render(upload)
     assert rendered.contains("xmlns=\"encrypt\"")
     assert rendered.contains("type=\"set\"")
@@ -676,7 +676,7 @@ test "post auth driver nodes carry oracle shapes" {
 
 test "wa client queues survive restart receipt clears" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let outcome = ao_run("restart")?
+        let outcome = ap_run("restart")?
         assert outcome.0.contains("retry=|<message")
         assert outcome.0.contains("id=\"WV-1\"")
         assert outcome.1.contains("QueuesRestored")
@@ -687,7 +687,7 @@ test "wa client queues survive restart receipt clears" {
 
 test "wa client pdo bundle answer applies and rejects" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let outcome = ao_run("pdo-response")?
+        let outcome = ap_run("pdo-response")?
         assert outcome.1.contains("PdoBundleApplied")
         assert outcome.1.contains("PdoBundleRejected")
         assert outcome.1.contains("pdo=1")
@@ -697,7 +697,7 @@ test "wa client pdo bundle answer applies and rejects" {
 
 test "wa client post auth driver oracle order" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let outcome = ao_run("post-auth")?
+        let outcome = ap_run("post-auth")?
         assert outcome.0.contains("unified_session")
         assert outcome.0.contains("xmlns=\"encrypt\"")
         assert outcome.0.contains("xmlns=\"abt\"")
@@ -712,7 +712,7 @@ test "wa client post auth driver oracle order" {
 
 test "wa client initial app state sync gates connected" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let outcome = ao_run("initial-sync")?
+        let outcome = ap_run("initial-sync")?
         assert outcome.0.contains("w:sync:app:state")
         assert outcome.0.contains("critical_block")
         assert outcome.1.contains(
@@ -723,7 +723,7 @@ test "wa client initial app state sync gates connected" {
 
 test "wa client offline wait timeout advances driver" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let outcome = ao_run("offline-timeout")?
+        let outcome = ap_run("offline-timeout")?
         assert outcome.1.contains(
             "WaitOfflineDelivery:Timeout")
         assert outcome.1.contains("connected=true")

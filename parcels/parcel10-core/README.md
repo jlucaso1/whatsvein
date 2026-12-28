@@ -410,6 +410,15 @@ and `start_pair_code`; the tuple-threaded host pumps
 are deleted and the pairing example drives `run`.
 Store persistence of queues and sessions, PDO
 response handling and real account proof stay out.
+Slice 10ao resolves fanout devices in
+`wa_device_host.blood` and `wa_dm_host.blood`: a
+one-hour TTL device cache with LRU bounds, usync
+devices-v2 queries with hash/ts hints, encrypt
+bundle fetch for sessionless devices, companion ADV
+validation from the response, and classic session
+establishment with any Kyber key stripped (no
+pqsupport requested). The pairing example enables
+`device_resolution`.
 Slice 10ap persists the retry and PDO queues in
 SQLite (`wa_queue_store.blood`, restored on the
 owner's first pump and written after every mutating

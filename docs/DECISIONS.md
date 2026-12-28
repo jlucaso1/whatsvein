@@ -5558,3 +5558,49 @@ Parcel 10 slice 10ao sealed at 9 appended checks
 (P10-4967..P10-4975; parcel 10 total 4975). The 10al
 Kyber-refusal check is superseded in place by the
 strip-to-classic verdict.
+## 2026-12-28 Parcel 10 slice 10ap: persistent queues, post-auth driver
+
+Retry and PDO queues persist in SQLite (`retry_queue`
+and `pdo_queue` records next to the device row,
+versioned codec, corrupt records fail loud) and the
+`WaClient` owner restores them on its first pump
+against a store and persists after every frame,
+timeout drain and error path that mutated them. A
+restart resumes pending replies under their original
+stanza ids, PDO fetches with their sent marks, known
+devices and placeholder once-per-message slots; a
+receipt clears the persisted reply. The oracle keeps
+these queues in memory, so durability is a declared
+port divergence for restart safety. PDO prekey-fetch
+answers now process: bundles apply through the real
+Signal layer and clear their fetch, rejected devices
+record their code and lose the sent mark so the drain
+resends, and malformed answers record a typed
+outcome. ADV validation inputs stay with the
+device-resolution host through `pdo_bundle_inputs`.
+
+Post-auth executes the plan in oracle order with a
+typed outcome per step and no silent skip: unified
+session, prekey upload through the minimal
+`UploadPreKeysRequest` contract the key-owning host
+supplies, active IQ, the offline-delivery wait
+parked until the ib offline bulletin or the 60 s
+oracle timeout on injected time, background queries
+(props, blocklist, privacy, digest, own device list;
+tc-token prune recorded deferred until its store
+couples in), then initial app-state sync of the
+critical collections gating presence and Connected
+on the fresh-pairing path, or presence and Connected
+directly on the reconnect path. IQ answers route
+back to the asking step or query. The driver is
+opt-in (`post_auth_driver`, on in the pairing
+example with an upload contract built from the
+device row) until the sealed 10an harness reseals
+onto it; with it off, unexecuted steps record
+`PostAuth:<step>:Deferred` outcomes and the wire shape is
+unchanged. Declared out: app-state patch application
+beyond the critical sync request and answer, props
+and privacy response application, digest validation
+and repair, tc-token pruning, Signal session
+persistence, kyber bundles, VoIP and real account
+proof. This slice does not close parcel 10.

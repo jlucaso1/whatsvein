@@ -52,6 +52,9 @@ pub struct WaClient {
     priv keepalive_due_ms: i64,
     priv keepalive_outstanding_since_ms: Option<i64>,
     priv keepalive_failures: u64,
+    priv queues_restored: bool,
+    priv queues_snapshot: Vec<u8>,
+    priv post_auth: PostAuthDriverState,
 }
 
 priv fn wa_client_from_signal(
@@ -83,6 +86,9 @@ priv fn wa_client_from_signal(
         keepalive_due_ms: 0,
         keepalive_outstanding_since_ms: Option.None,
         keepalive_failures: 0,
+        queues_restored: false,
+        queues_snapshot: [],
+        post_auth: post_auth_driver_new(),
     }
 }
 
@@ -119,6 +125,11 @@ pub fn wa_client_close(move client: WaClient) {
 pub fn wa_client_set_sqlite(
     mut client: WaClient, sqlite: SqliteConfig) {
     client.config.sqlite = sqlite.clone()
+    // The new store owns its own queue records; the
+    // next pump restores from it when the owner queues
+    // are empty, or persists the owner queues over it.
+    client.queues_restored = false
+    client.queues_snapshot = []
 }
 
 // New connection generation: latches and any
@@ -135,6 +146,7 @@ pub fn wa_client_begin_connection(
     client.keepalive_generation = Option.None
     client.keepalive_outstanding_since_ms = Option.None
     client.keepalive_failures = 0
+    client.post_auth = post_auth_driver_new()
     // In-flight queries belong to the dead
     // connection; a held reply re-resolves on the
     // next message instead of waiting forever. The
@@ -181,6 +193,16 @@ pub fn WaClient.retry_pending(client: WaClient) -> u64 {
 
 pub fn WaClient.pdo_pending(client: WaClient) -> u64 {
     pdo_pending_count(client.pdo.clone())
+}
+
+pub fn WaClient.post_auth_parked(
+    client: WaClient) -> str {
+    client.post_auth.parked_on.clone()
+}
+
+pub fn WaClient.offline_completed(
+    client: WaClient) -> bool {
+    client.post_auth.offline_completed
 }
 
 pub fn WaClient.dedup_seen(
@@ -250,6 +272,7 @@ priv fn wa_client_store_error(
     wa_client_report_snapshot(client, mut report)
     WaClientError.Store(error.clone(), report.clone())
 }
+
 
 // Send one stanza; the caller wraps a failure into
 // WaClientError with its partial report.
@@ -528,7 +551,14 @@ priv fn wa_client_pump_inner(
     } else {
         wa_client_now_ms() + budget_ms
     }
+    wa_client_restore_queues(mut client, mut report)
     match wa_client_keepalive_entry(
+        mut client, mut session, mut report,
+        deadline_ms, now_ms) {
+        Option.Some(error) => fail error,
+        Option.None => {},
+    }
+    match wa_client_post_auth_deadline(
         mut client, mut session, mut report,
         deadline_ms, now_ms) {
         Option.Some(error) => fail error,
@@ -561,6 +591,20 @@ priv fn wa_client_pump_inner(
                 match wa_client_drain(
                     mut client, mut session,
                     mut report, deadline_ms, now_ms) {
+                    Option.Some(error) => {
+                        match wa_client_persist_queues(
+                            mut client, mut report) {
+                            Option.Some(store_error) =>
+                                report.outcomes.push(
+                                    "QueuePersistFailed:${store_error.code()}"),
+                            Option.None => {},
+                        }
+                        fail error
+                    },
+                    Option.None => {},
+                }
+                match wa_client_persist_queues(
+                    mut client, mut report) {
                     Option.Some(error) => fail error,
                     Option.None => {},
                 }
@@ -600,6 +644,11 @@ priv fn wa_client_pump_inner(
                     Option.Some(error) => fail error,
                     Option.None => {},
                 }
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(error) => fail error,
+                    Option.None => {},
+                }
                 if report.closed {
                     wa_client_report_snapshot(
                         client, mut report)
@@ -618,11 +667,16 @@ priv fn wa_client_pump_inner(
                 wa_client_handle_receipt(
                     mut client, stanza, mut report)
                 Option.None
-            } else if stanza.tag == "iq" {
+            } else if stanza.tag == "iq"
+                || stanza.tag == "list" {
                 wa_client_handle_iq(
                     mut client, mut session, stanza,
                     mut report, deadline_ms, now_secs,
                     now_ms)
+            } else if stanza.tag == "ib" {
+                wa_client_handle_ib(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_ms)
             } else if stanza.tag == "success" {
                 wa_client_handle_success(
                     mut client, mut session, stanza,
@@ -637,12 +691,35 @@ priv fn wa_client_pump_inner(
                 Option.None
             }
         match outcome {
-            Option.Some(error) => fail error,
+            Option.Some(error) => {
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(store_error) =>
+                        report.outcomes.push(
+                            "QueuePersistFailed:${store_error.code()}"),
+                    Option.None => {},
+                }
+                fail error
+            },
             Option.None => {},
         }
         match wa_client_drain(
             mut client, mut session, mut report,
             deadline_ms, now_ms) {
+            Option.Some(error) => {
+                match wa_client_persist_queues(
+                    mut client, mut report) {
+                    Option.Some(store_error) =>
+                        report.outcomes.push(
+                            "QueuePersistFailed:${store_error.code()}"),
+                    Option.None => {},
+                }
+                fail error
+            },
+            Option.None => {},
+        }
+        match wa_client_persist_queues(
+            mut client, mut report) {
             Option.Some(error) => fail error,
             Option.None => {},
         }
@@ -654,98 +731,6 @@ priv fn wa_client_pump_inner(
     }
     wa_client_report_snapshot(client, mut report)
     report
-}
-
-priv fn wa_client_report_merge(
-    mut aggregate: WaClientReport,
-    slice: WaClientReport) {
-    aggregate.frames += slice.frames
-    aggregate.qr_refs += slice.qr_refs
-    for code in slice.qr_codes {
-        aggregate.qr_codes.push(code.clone())
-    }
-    aggregate.paired = slice.paired
-    aggregate.pair_code_flow =
-        slice.pair_code_flow.clone()
-    aggregate.pair_errors += slice.pair_errors
-    aggregate.expect_disconnect =
-        slice.expect_disconnect
-    if !slice.post_auth.is_empty() {
-        aggregate.post_auth = slice.post_auth.clone()
-    }
-    aggregate.connected = slice.connected
-    aggregate.success_ignored +=
-        slice.success_ignored
-    aggregate.messages += slice.messages
-    for outcome in slice.outcomes {
-        aggregate.outcomes.push(outcome.clone())
-    }
-    aggregate.other += slice.other
-    aggregate.decode_failures += slice.decode_failures
-    aggregate.sent += slice.sent
-    aggregate.closed = slice.closed
-    aggregate.timed_out = slice.timed_out
-    aggregate.retry_pending = slice.retry_pending
-    aggregate.pdo_pending = slice.pdo_pending
-    aggregate.retry_sent += slice.retry_sent
-    aggregate.pdo_sent += slice.pdo_sent
-    aggregate.pings += slice.pings
-}
-
-// Continuous driver: pump in slices with no frame cap
-// until the peer closes, including the post-pairing
-// expected disconnect, and return the aggregate
-// report. Injected time advances with real elapsed
-// time across slices so keepalive and retry due checks
-// stay live during a long run.
-pub fn WaClient.run(
-    mut client: WaClient, mut session: WaSession,
-    now_secs: i64, now_ms: i64) -> WaClientReport
-    needs {
-        std.sys.Net, std.sys.Poll, std.sys.Clock,
-        std.sys.Random, std.sys.Fs,
-    } fails { WaClientError } {
-    let aggregate = wa_client_report_new(client)
-    let start_ms = wa_client_now_ms()
-    while true {
-        let elapsed = wa_client_now_ms() - start_ms
-        let slice = try {
-            Option.Some(client.pump(
-                mut session, 0, 30000,
-                now_secs + (elapsed / 1000).to_i64(),
-                now_ms + elapsed.to_i64())?)
-        } catch {
-            error => {
-                wa_client_report_merge(
-                    mut aggregate,
-                    error.report().clone())
-                let merged_error = match error {
-                    WaClientError.Transport(
-                        found, _) =>
-                        WaClientError.Transport(
-                            found.clone(),
-                            aggregate.clone()),
-                    WaClientError.Store(found, _) =>
-                        WaClientError.Store(
-                            found.clone(),
-                            aggregate.clone()),
-                }
-                fail merged_error
-            }
-        }
-        let found = match slice {
-            Option.Some(report) => report.clone(),
-            Option.None => break,
-        }
-        let closed = found.closed
-        wa_client_report_merge(mut aggregate, found)
-        if closed {
-            break
-        }
-    }
-    aggregate.timed_out = false
-    wa_client_report_snapshot(client, mut aggregate)
-    aggregate
 }
 
 // Send the companion_hello IQ from the owned config
