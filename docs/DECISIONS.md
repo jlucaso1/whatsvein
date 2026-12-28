@@ -5604,3 +5604,76 @@ and privacy response application, digest validation
 and repair, tc-token pruning, Signal session
 persistence, kyber bundles, VoIP and real account
 proof. This slice does not close parcel 10.
+
+## 2026-12-28 Parcel 10 slice 10aq: prekey host, durable Signal, retry receipts
+
+The queue/post-auth slice and the device-resolution
+slice both arrived as 10ao; integration keeps device
+resolution as 10ao and renumbers queue/post-auth to
+10ap without dropping checks. Slice 10aq then wires
+the key-owning host into the single-owner `WaClient`.
+With `prekey_host` on (the pairing example sets it),
+post-auth allocates one-time ids from the persisted
+FIRST/NEXT watermarks, clamps the batch to 812,
+persists the private keys and advanced NEXT watermark
+before sending the encrypt IQ, and only confirms the
+range after a result. An error, transport failure, or
+unknown pending range at reconnect abandons those ids,
+clears `server_has_prekeys`, deletes their private rows,
+and never re-offers them. An encrypt notification count
+below 812 forces another upload after offline-bulletin
+deduplication; a digest 404 also forces re-upload.
+Signed rotation is due after 27 days, stages and
+persists the replacement before upload, promotes it
+only on confirmation, retains at most three old signed
+keys for decrypt, tombstones a 406/409-refused staged
+id, and keeps the staged key for a 5xx retry.
+
+Signal sessions (including ratchet and skipped-key
+state), identities, sender keys, one-time prekeys, and
+signed records persist in SQLite behind a versioned
+codec. Restore is once per store and refuses to
+overwrite a corrupt or foreign-identity store. Flush
+order writes sessions before deleting consumed or
+abandoned one-time rows, so a consumed key leaves only
+with its durable session; reply and retry-resend paths
+flush before sending and abort the send on flush
+failure. This is table-ordered durability, not one
+atomic transaction across every table. The pairing
+example no longer regenerates one-time ids from NEXT on
+each run. `signal_persistence` defaults on for a real
+file-backed client; loopback and `:memory:` stores skip
+it. `post_auth_driver` and `device_resolution` remain
+opt-in in `WaClient` defaults because enabling them by
+default would change the sealed 10an wire shape; the
+example enables both plus `prekey_host`.
+
+Post-auth answers now apply what the owner can apply:
+props hash and privacy status persist on the device,
+own-device lists enter the device cache, initial-sync
+collection versions are recorded, and expired tc-token
+rows are pruned with a declared seven-day bound.
+Blocklist storage, digest repair, and app-state patch
+application remain typed deferred outcomes. Retry
+receipts are wired both ways: undecryptable inbound
+messages emit a retry receipt with registration,
+identity, and signed-key material from count two;
+inbound retry counts 1..4 resend the original padded
+message from a two-hour, 256-entry in-memory sent store,
+and count five or malformed counts refuse. The sent
+store survives reconnect in the owner but not process
+restart. PDO placeholders are gated to 14 days, or 24
+hours for a participant LID; a missing timestamp admits.
+The PDO age gates and tc-token bound are declared port
+interpretations, not independently executed oracle
+proof. The sealed 10an undecryptable harness is updated
+in place for the new retry-receipt node and outcome.
+
+Declared out, honestly: app-state patch application,
+blocklist persistence, digest repair, durable sent-store
+restart, atomic multi-table Signal flush, PQXDH
+sessions, VoIP, and real account or endpoint proof.
+This slice does not close parcel 10. Parcel 10 slice
+10ap sealed at 8 appended checks
+(P10-4976..P10-4983) and slice 10aq at 13 appended
+checks (P10-4984..P10-4996; parcel 10 total 4996).

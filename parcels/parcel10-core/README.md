@@ -429,3 +429,21 @@ in `wa_post_auth_driver.blood` and
 offline-delivery wait, background queries and
 initial app-state sync, each step recording a typed
 outcome. The pairing example enables the driver.
+Slice 10aq adds the prekey host and durable Signal
+state: one-time prekey upload from the device
+FIRST/NEXT watermarks (batch clamped to 812,
+private keys persisted before the IQ, failed or
+unknown ids abandoned and never re-offered),
+encrypt-count forced upload with offline dedup,
+digest 404 re-upload, signed rotation at 27 days
+with stage/promote/prune and retention of three,
+SQLite persistence of sessions, identities, sender
+keys, prekeys and signed records with flush before
+send, post-auth answer application (props hash,
+privacy, own devices, initial sync versions,
+tc-token prune), and retry receipts with a two-hour
+sent store and PDO placeholder age gates. The
+pairing example enables the prekey host; the
+post-auth driver and device resolution stay opt-in
+in `WaClient` defaults so the sealed wire shape
+holds, and are on in the example.
