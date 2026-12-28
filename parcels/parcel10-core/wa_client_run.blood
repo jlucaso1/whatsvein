@@ -1,0 +1,97 @@
+namespace parcel10_core
+
+// Continuous WaClient driver: aggregate report merge
+// and the run loop over pump slices.
+
+priv fn wa_client_report_merge(
+    mut aggregate: WaClientReport,
+    slice: WaClientReport) {
+    aggregate.frames += slice.frames
+    aggregate.qr_refs += slice.qr_refs
+    for code in slice.qr_codes {
+        aggregate.qr_codes.push(code.clone())
+    }
+    aggregate.paired = slice.paired
+    aggregate.pair_code_flow =
+        slice.pair_code_flow.clone()
+    aggregate.pair_errors += slice.pair_errors
+    aggregate.expect_disconnect =
+        slice.expect_disconnect
+    if !slice.post_auth.is_empty() {
+        aggregate.post_auth = slice.post_auth.clone()
+    }
+    aggregate.connected = slice.connected
+    aggregate.success_ignored +=
+        slice.success_ignored
+    aggregate.messages += slice.messages
+    for outcome in slice.outcomes {
+        aggregate.outcomes.push(outcome.clone())
+    }
+    aggregate.other += slice.other
+    aggregate.decode_failures += slice.decode_failures
+    aggregate.sent += slice.sent
+    aggregate.closed = slice.closed
+    aggregate.timed_out = slice.timed_out
+    aggregate.retry_pending = slice.retry_pending
+    aggregate.pdo_pending = slice.pdo_pending
+    aggregate.retry_sent += slice.retry_sent
+    aggregate.pdo_sent += slice.pdo_sent
+    aggregate.pings += slice.pings
+}
+
+// Continuous driver: pump in slices with no frame cap
+// until the peer closes, including the post-pairing
+// expected disconnect, and return the aggregate
+// report. Injected time advances with real elapsed
+// time across slices so keepalive and retry due checks
+// stay live during a long run.
+pub fn WaClient.run(
+    mut client: WaClient, mut session: WaSession,
+    now_secs: i64, now_ms: i64) -> WaClientReport
+    needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.Fs,
+    } fails { WaClientError } {
+    let aggregate = wa_client_report_new(client)
+    let start_ms = wa_client_now_ms()
+    while true {
+        let elapsed = wa_client_now_ms() - start_ms
+        let slice = try {
+            Option.Some(client.pump(
+                mut session, 0, 30000,
+                now_secs + (elapsed / 1000).to_i64(),
+                now_ms + elapsed.to_i64())?)
+        } catch {
+            error => {
+                wa_client_report_merge(
+                    mut aggregate,
+                    error.report().clone())
+                let merged_error = match error {
+                    WaClientError.Transport(
+                        found, _) =>
+                        WaClientError.Transport(
+                            found.clone(),
+                            aggregate.clone()),
+                    WaClientError.Store(found, _) =>
+                        WaClientError.Store(
+                            found.clone(),
+                            aggregate.clone()),
+                }
+                fail merged_error
+            }
+        }
+        let found = match slice {
+            Option.Some(report) => report.clone(),
+            Option.None => break,
+        }
+        let closed = found.closed
+        wa_client_report_merge(mut aggregate, found)
+        if closed {
+            break
+        }
+    }
+    aggregate.timed_out = false
+    wa_client_report_snapshot(client, mut aggregate)
+    aggregate
+}
+
