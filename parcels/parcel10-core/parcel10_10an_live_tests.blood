@@ -1,0 +1,471 @@
+namespace parcel10_core
+
+// Slice 10an fake-peer proof: the single-owner WaClient
+// driven in the production regime, repeated one-frame
+// pumps over a real socket and Noise session, with real
+// Signal on both ends. No real account or endpoint.
+
+priv fn an_accept(
+    channel: std.sync.Channel<str>)
+    -> (std.os.Fd, Vec<u8>, WaFrameDecoder,
+        WaTransportCipher, WaTransportCipher)
+    needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+    } {
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {})?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+    }
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${port}")
+    let conn = std.sys.Net.accept(listener)?
+    let buffer: Vec<u8> = []
+    let parts = an_handshake(move conn, mut buffer)?
+    (parts.0, buffer, parts.1, parts.2, parts.3)
+}
+
+priv fn an_handshake(
+    move conn: std.os.Fd, mut buffer: Vec<u8>)
+    -> (std.os.Fd, WaFrameDecoder, WaTransportCipher,
+        WaTransportCipher)
+    needs { std.sys.Net } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+    } {
+    let outcome = try {
+        Option.Some(an_handshake_inner(
+            conn, mut buffer)?)
+    } catch {
+        error => {
+            std.sys.Net.close_quiet(move conn)
+            fail error
+        }
+    }
+    match outcome {
+        Option.Some(parts) => (move conn,
+            parts.0, parts.1, parts.2),
+        Option.None => {
+            std.sys.Net.close_quiet(move conn)
+            fail WaNoiseError.Transport(
+                "accept ended without a session")
+        },
+    }
+}
+
+priv fn an_handshake_inner(
+    conn: std.os.Fd, mut buffer: Vec<u8>)
+    -> (WaFrameDecoder, WaTransportCipher,
+        WaTransportCipher)
+    needs { std.sys.Net } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+    } {
+    let head = wa_test_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = wa_ws_accept_key(key)
+    std.sys.Net.send(conn, bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = wa_frame_decoder_new()
+    hello_decoder.feed(
+        wa_test_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = wa_xx_responder_new(
+        wa_test_device_kp(163), wa_test_cert_chain(),
+        wa_test_fill32(212))
+    let server_hello = wa_xx_responder_respond(
+        mut responder, hello)?
+    wa_test_send_ws(conn, WA_WS_OP_BINARY,
+        wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        wa_test_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    (wa_frame_decoder_new(), done.write, done.read)
+}
+
+priv fn an_read3(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher) -> str
+    needs { std.sys.Net } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+    } {
+    let first = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let second = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let third = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    "${stanza_render(first)}|${stanza_render(second)}|${stanza_render(third)}"
+}
+
+priv fn an_read_pong(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let reply = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let receipt = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let ack = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let encs = am_participant_encs(reply.clone())
+    let for2 = am_enc_for(encs.clone(), AL_PEER)
+    let pong2 = am_decrypt_text(
+        peer2.share(), am_addr(AL_OWN), for2.0.clone(),
+        for2.1.clone())?
+    let for3 = am_enc_for(encs.clone(), AM_PEER3)
+    let pong3 = if for3.0.is_empty() {
+        "-"
+    } else {
+        am_decrypt_text(
+            peer3.share(), am_addr(AL_OWN),
+            for3.0.clone(), for3.1.clone())?
+    }
+    "reply=${stanza_render(reply)};receipt=${stanza_render(receipt)};ack=${stanza_render(ack)};encs=${encs.len()};pong2=${pong2};pong3=${pong3}"
+}
+
+priv fn an_ping_sealed(
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord, process: bool)
+    -> SerializedCiphertext needs { std.sys.Random }
+    fails { SignalProtocolError } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    if process {
+        let _change = al_process_bundle(
+            peer2.share(), am_addr(AL_OWN),
+            bot_bundle.clone())?
+    }
+    provide { SignalCipher.Real(peer2.share()) } {
+        signal_cipher_encrypt_pairwise(
+            am_addr(AL_OWN), am_padded("ping"))?
+    }
+}
+
+priv fn an_server_second(
+    channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord, ping_id: str,
+    process: bool) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = an_accept(channel)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    ak_server_send(conn, mut write_cipher,
+        an_success_node())?
+    let sealed = an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), process)?
+    ak_server_send(conn, mut write_cipher,
+        an_ping_node(sealed, ping_id.clone()))?
+    let post = an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let pong = an_read_pong(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer2.share(),
+        peer3.share())?
+    "post=${post};${pong}"
+}
+
+priv fn an_server_pair(
+    mode: str, channel: std.sync.Channel<str>)
+    -> str needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError, JidError,
+        CurveKeyError, PrimaryLinkError,
+    } {
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = an_accept(channel)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let hello = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let out = "hello=${stanza_render(hello)}"
+    ak_server_send(conn, mut write_cipher,
+        an_hello_response_node())?
+    if mode == "paircode-wrong" {
+        ak_server_send(conn, mut write_cipher,
+            an_primary_hello_node(
+                bytes_of_str("wrong-ref")))?
+    }
+    ak_server_send(conn, mut write_cipher,
+        an_primary_hello_node(
+            bytes_of_str("code-ref")))?
+    let finish = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${out};finish=${stanza_render(finish)}"
+    let device = an_device(false)?
+    ak_server_send(conn, mut write_cipher,
+        an_signed_pair_success(
+            device, an_pair_code_adv_secret()?))?
+    let sign = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${out};sign=${stanza_render(sign)}"
+    ak_server_send(conn, mut write_cipher,
+        an_success_node())?
+    ak_server_send(conn, mut write_cipher,
+        an_presence_node())?
+    out
+}
+
+priv fn an_server_qr(
+    mode: str, channel: std.sync.Channel<str>)
+    -> str needs { std.sys.Net } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError, JidError,
+    } {
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = an_accept(channel)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    let device = an_device(false)?
+    let out = ""
+    if mode == "qr" {
+        ak_server_send(conn, mut write_cipher,
+            an_pair_device_node())?
+        let ack = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "ack=${stanza_render(ack)}"
+    }
+    ak_server_send(conn, mut write_cipher,
+        an_signed_pair_success(
+            device.clone(), device.adv_secret_key))?
+    if mode == "store-pair" {
+        ak_server_send(conn, mut write_cipher,
+            an_signed_pair_success(
+                device.clone(),
+                device.adv_secret_key))?
+    }
+    let sign = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${out};sign=${stanza_render(sign)}"
+    if mode == "qr" {
+        ak_server_send(conn, mut write_cipher,
+            an_success_node())?
+        ak_server_send(conn, mut write_cipher,
+            an_presence_node())?
+    }
+    out
+}
+
+priv fn an_server_paired(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move primary: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, JidError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move primary)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = an_accept(channel)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    ak_server_send(conn, mut write_cipher,
+        an_success_node())?
+    if mode == "success-repeat"
+        || mode == "store-success" {
+        ak_server_send(conn, mut write_cipher,
+            an_success_node())?
+    }
+    if mode == "driver64" {
+        for _i in 0..70 {
+            ak_server_send(conn, mut write_cipher,
+                an_presence_node())?
+        }
+    }
+    if mode == "fanout" || mode == "closed"
+        || mode == "timeout-drain"
+        || mode == "success-repeat"
+        || mode == "driver64" || mode == "counter" {
+        let sealed = an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), true)?
+        let node = an_ping_node(sealed, "PING1")
+        ak_server_send(conn, mut write_cipher,
+            node.clone())?
+        let post = an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let pong = an_read_pong(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer2.share(),
+            peer3.share())?
+        let out = "post=${post};${pong}"
+        let fetch1 = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let fetch2 = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${out};fetch=${stanza_render(fetch1)}|${stanza_render(fetch2)}"
+        if mode == "fanout" {
+            ak_server_send(conn, mut write_cipher,
+                node.clone())?
+            let dup_ack = ak_next_node(
+                conn, mut buffer, mut decoder,
+                mut read_cipher)?
+            ak_server_send(conn, mut write_cipher,
+                an_receipt_node("WV-1"))?
+            let sealed2 = an_ping_sealed(
+                peer2.share(), bot_bundle.clone(),
+                false)?
+            ak_server_send(conn, mut write_cipher,
+                an_ping_node(sealed2, "PING2"))?
+            let pong2 = an_read_pong(
+                conn, mut buffer, mut decoder,
+                mut read_cipher, peer2.share(),
+                peer3.share())?
+            out = "${out};dup=${stanza_render(dup_ack)};second=${pong2}"
+        }
+        if mode == "timeout-drain" {
+            let retry = ak_next_node(
+                conn, mut buffer, mut decoder,
+                mut read_cipher)?
+            out = "${out};retry=${stanza_render(retry)}"
+            ak_server_send(conn, mut write_cipher,
+                an_receipt_node("WV-1"))?
+        }
+        return out
+    }
+    if mode == "keepalive" {
+        let post = an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let ping = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        ak_server_send(conn, mut write_cipher,
+            an_presence_node())?
+        return "post=${post};ping=${stanza_render(ping)}"
+    }
+    if mode == "undecryptable" {
+        let post = an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        ak_server_send(conn, mut write_cipher,
+            an_bad_node("BAD1"))?
+        let fetch = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let placeholder = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let encs = am_participant_encs(
+            placeholder.clone())
+        let entry = am_enc_for(encs, AN_PRIMARY)
+        let opened = al_decrypt(
+            primary.share(), am_addr(AL_OWN),
+            SerializedCiphertext {
+                kind: CiphertextMessageType.PreKey,
+                bytes: entry.1.clone(),
+            })?
+        let plain = unpad_message(
+            opened.plaintext, 2)?
+        ak_server_send(conn, mut write_cipher,
+            an_bad_node("BAD1"))?
+        let expected = pdo_placeholder_proto(
+            am_jid(AM_CHAT), "BAD1")
+        return "post=${post};fetch=${stanza_render(fetch)};placeholder=${stanza_render(placeholder)};proto_ok=${plain == expected}"
+    }
+    // store-success: post-auth nodes after the repeat.
+    let post = an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    "post=${post}"
+}
+
+priv fn an_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move primary: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, JidError, CurveKeyError,
+        PrimaryLinkError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move primary)
+    if mode == "paircode" || mode == "paircode-wrong"
+        || mode == "rerun" {
+        let out = an_server_pair(
+            mode.clone(), channel)?
+        if mode == "rerun" {
+            let second = an_server_second(
+                channel, peer2.share(), peer3.share(),
+                bot_bundle.clone(), "PING1", true)?
+            return "${out};${second}"
+        }
+        return out
+    }
+    if mode == "qr" || mode == "store-pair" {
+        return an_server_qr(mode.clone(), channel)?
+    }
+    let out = an_server_paired(
+        mode.clone(), channel, peer2.share(),
+        peer3.share(), primary.share(),
+        bot_bundle.clone())?
+    if mode == "counter" {
+        let second = an_server_second(
+            channel, peer2.share(), peer3.share(),
+            bot_bundle.clone(), "PING2", false)?
+        return "${out};second=${second}"
+    }
+    out
+}

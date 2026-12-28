@@ -1,0 +1,580 @@
+namespace parcel10_core
+
+// Slice 10an fake-peer client side: one WaClient
+// driven through repeated one-frame pumps, closed and
+// timeout returns, store errors and the continuous
+// driver, against the fake peer in the live tests file.
+
+priv fn an_state(client: WaClient) -> str {
+    "gen=${client.generation()};paired=${client.paired()};connected=${client.connected()};latch=${client.expect_disconnect()};flow=${client.pair_code_flow()};login=${client.device().login_counter};counter=${client.reply_counter()};retry=${client.retry_pending()};pdo=${client.pdo_pending()};dedup=${client.dedup_seen(am_jid(AM_CHAT), "PING1")}"
+}
+
+priv fn an_connect(
+    channel: std.sync.Channel<str>, device: Device)
+    -> WaSession needs {
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    } fails {
+        WaNoiseError, std.sync.ChannelClosed,
+    } {
+    let port = std.sync.Channel.recv(channel)?
+    wa_session_connect(
+        wa_test_config(port), device.clone(), 0)?
+}
+
+priv fn an_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str, bad_path: str,
+    peer3_bundle: PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> str
+    needs {
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+    } {
+    let paired = mode != "paircode"
+        && mode != "paircode-wrong" && mode != "rerun"
+        && mode != "qr" && mode != "store-pair"
+    let client = try {
+        let device = an_device(paired)?
+        sqlite_provision_device(
+            sqlite_config_default(db_path.clone()),
+            device.clone())?
+        wa_client_new(
+            an_config(db_path.clone(), bad_path.clone(),
+                peer3_bundle.clone(), mode.clone())?,
+            device.clone(), move bot)
+    } catch {
+        error => {
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }
+    }
+    let device = client.device()
+    assert wa_client_begin_connection(mut client) == 1
+    defer wa_client_close(move client)
+    let session = an_connect(channel, device.clone())?
+    defer wa_session_close(move session)
+    let out = ""
+    if mode == "paircode" || mode == "paircode-wrong"
+        || mode == "rerun" {
+        let started = client.start_pair_code(
+            mut session, AN_CODE,
+            AN_SECS.to_u64())?
+        assert started.sent == 1
+        assert started.pair_code_flow == "HelloSent"
+        let hello = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert hello.frames == 1
+        assert hello.pair_code_flow
+            == "WaitingPrimaryHello"
+        assert client.pair_code_flow()
+            == "WaitingPrimaryHello"
+        if mode == "paircode-wrong" {
+            let wrong = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            assert wrong.sent == 0
+            assert wrong.pair_code_flow
+                == "WaitingPrimaryHello"
+            out = "wrong=${wrong.summary()};"
+        }
+        let finish = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert finish.sent == 1
+        assert finish.pair_code_flow
+            == "WaitingPairSuccess"
+        let paired_report = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert paired_report.paired
+        assert paired_report.expect_disconnect
+        assert paired_report.pair_code_flow
+            == "Completed"
+        assert client.paired()
+        assert client.expect_disconnect()
+        // Success under the latch is ignored: no
+        // post-auth nodes, no login bump, not connected.
+        let ignored = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert ignored.success_ignored == 1
+        assert ignored.sent == 0
+        assert !ignored.connected
+        assert client.device().login_counter == 0
+        let presence = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert presence.other == 1
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        assert client.paired()
+        assert client.pair_code_flow() == "Completed"
+        out = "${out}hello=${hello.summary()};finish=${finish.summary()};paired=${paired_report.summary()};ignored=${ignored.summary()};closed=${closed.summary()};${an_state(client)}"
+        if mode == "rerun" {
+            assert wa_client_begin_connection(
+                mut client) == 2
+            assert !client.expect_disconnect()
+            let session2 = an_connect(
+                channel, client.device())?
+            defer wa_session_close(move session2)
+            let run = client.run(
+                mut session2, AN_SECS, AN_MS)?
+            assert run.closed
+            assert run.connected
+            assert run.frames == 2
+            assert run.messages == 1
+            assert client.device().login_counter == 1
+            assert client.reply_counter() == 1
+            out = "${out};run=${run.summary()};${an_state(client)}"
+        }
+        return out
+    }
+    if mode == "qr" {
+        let refs = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert refs.qr_refs == 2
+        assert refs.qr_codes.is_empty()
+        assert !refs.summary().contains("ref-alpha")
+        let paired_report = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert paired_report.paired
+        assert paired_report.expect_disconnect
+        let ignored = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert ignored.success_ignored == 1
+        assert ignored.sent == 0
+        let presence = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert presence.other == 1
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        assert client.paired()
+        out = "refs=${refs.summary()};paired=${paired_report.summary()};ignored=${ignored.summary()};closed=${closed.summary()};${an_state(client)}"
+        return out
+    }
+    if mode == "store-pair" || mode == "store-success" {
+        // The bad path really cannot persist.
+        let probe = try {
+            sqlite_save_device(
+                sqlite_config_default(
+                    bad_path.clone()),
+                device.clone())?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert probe == "store-error"
+        let failed = try {
+            let report = client.pump(
+                mut session, 1, 15000, AN_SECS,
+                AN_MS)?
+            "ok:${report.summary()}"
+        } catch {
+            error =>
+                "err:${error.code()};${error.report().summary()}"
+        }
+        assert failed.contains("err:Store")
+        if mode == "store-pair" {
+            // Mutation preserved in the owner even
+            // though persist failed and no sign left.
+            assert failed.contains("paired=true")
+            assert client.paired()
+            assert client.expect_disconnect()
+        } else {
+            assert failed.contains("frames=1")
+            assert client.device().login_counter == 4
+            assert !client.connected()
+        }
+        wa_client_set_sqlite(mut client,
+            sqlite_config_default(db_path.clone()))
+        let recovered = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        if mode == "store-pair" {
+            assert recovered.paired
+            assert recovered.sent == 1
+            let loaded = sqlite_load_device(
+                sqlite_config_default(
+                    db_path.clone()))?
+            match loaded {
+                Option.Some(found) =>
+                    assert found.pn.is_some(),
+                Option.None => assert false,
+            }
+        } else {
+            // Repeat success completes post-auth
+            // without a second login bump.
+            assert recovered.connected
+            assert recovered.sent == 3
+            assert client.device().login_counter == 4
+        }
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        out = "failed=${failed};recovered=${recovered.summary()};closed=${closed.summary()};${an_state(client)}"
+        return out
+    }
+    if mode == "driver64" {
+        let run = client.run(
+            mut session, AN_SECS, AN_MS)?
+        assert run.closed
+        assert run.connected
+        assert run.frames == 72
+        assert run.messages == 1
+        assert run.other == 70
+        assert client.device().login_counter == 4
+        out = "run=${run.summary()};${an_state(client)}"
+        return out
+    }
+    // Paired one-frame modes.
+    let success = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert success.connected
+    assert success.sent == 3
+    assert client.device().login_counter == 4
+    out = "success=${success.summary()}"
+    if mode == "success-repeat" {
+        let again = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert again.success_ignored == 1
+        assert again.sent == 0
+        assert client.device().login_counter == 4
+        out = "${out};again=${again.summary()}"
+    }
+    if mode == "keepalive" {
+        assert client.keepalive_generation()
+            == Option.Some(1)
+        let early = client.pump(
+            mut session, 1, 300, AN_SECS,
+            AN_MS + 500)?
+        assert early.timed_out
+        assert early.pings == 0
+        let due = client.pump(
+            mut session, 1, 15000, AN_SECS,
+            AN_MS + 1500)?
+        assert due.pings == 1
+        assert due.frames == 1
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS,
+            AN_MS + 1500)?
+        assert closed.closed
+        out = "${out};early=${early.summary()};due=${due.summary()};closed=${closed.summary()};${an_state(client)}"
+        return out
+    }
+    if mode == "undecryptable" {
+        let bad = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert bad.messages == 1
+        assert bad.outcomes.len() == 1
+        assert bad.outcomes[0] == "DecryptFailed"
+        assert bad.pdo_sent == 2
+        assert client.pdo_pending() == 1
+        let again = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert again.messages == 1
+        assert again.pdo_sent == 0
+        assert client.pdo_pending() == 1
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        assert client.pdo_pending() == 1
+        out = "${out};bad=${bad.summary()};again=${again.summary()};closed=${closed.summary()};${an_state(client)}"
+        return out
+    }
+    // Message modes: fanout, closed, timeout-drain,
+    // success-repeat, counter.
+    let ping = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert ping.messages == 1
+    assert ping.outcomes[0] == "Replied"
+    assert ping.pdo_sent == 2
+    assert client.reply_counter() == 1
+    assert client.retry_pending() == 1
+    assert client.pdo_pending() == 2
+    assert client.dedup_seen(
+        am_jid(AM_CHAT), "PING1")
+    out = "${out};ping=${ping.summary()}"
+    if mode == "fanout" {
+        let dup = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert dup.outcomes[0] == "Duplicate"
+        assert dup.sent == 1
+        assert client.reply_counter() == 1
+        assert client.retry_pending() == 1
+        let receipt = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert receipt.outcomes[0]
+            == "ReceiptCleared"
+        assert client.retry_pending() == 0
+        let second = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert second.outcomes[0] == "Replied"
+        assert client.reply_counter() == 2
+        assert client.retry_pending() == 1
+        out = "${out};dup=${dup.summary()};receipt=${receipt.summary()};second=${second.summary()}"
+    }
+    if mode == "timeout-drain" {
+        let timed = client.pump(
+            mut session, 1, 300, AN_SECS, AN_MS)?
+        assert timed.timed_out
+        assert timed.retry_sent == 0
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        let drain = client.pump(
+            mut session, 1, 300, AN_SECS,
+            AN_MS + 2000)?
+        assert drain.timed_out
+        assert drain.retry_sent == 1
+        assert drain.pdo_sent == 0
+        assert client.retry_pending() == 1
+        let receipt = client.pump(
+            mut session, 1, 15000, AN_SECS,
+            AN_MS + 2000)?
+        assert receipt.outcomes[0]
+            == "ReceiptCleared"
+        assert client.retry_pending() == 0
+        out = "${out};timed=${timed.summary()};drain=${drain.summary()};receipt=${receipt.summary()}"
+    }
+    let closed = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert closed.closed
+    // Closed preserves every processed queue.
+    assert client.dedup_seen(
+        am_jid(AM_CHAT), "PING1")
+    if mode == "closed" || mode == "success-repeat" {
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        assert client.reply_counter() == 1
+    }
+    out = "${out};closed=${closed.summary()};${an_state(client)}"
+    if mode == "counter" {
+        assert wa_client_begin_connection(
+            mut client) == 2
+        let session2 = an_connect(
+            channel, client.device())?
+        defer wa_session_close(move session2)
+        let success2 = client.pump(
+            mut session2, 1, 15000, AN_SECS, AN_MS)?
+        assert success2.connected
+        assert client.device().login_counter == 5
+        assert client.dedup_seen(
+            am_jid(AM_CHAT), "PING1")
+        let second = client.pump(
+            mut session2, 1, 15000, AN_SECS, AN_MS)?
+        assert second.outcomes[0] == "Replied"
+        assert client.reply_counter() == 2
+        let closed2 = client.pump(
+            mut session2, 1, 15000, AN_SECS, AN_MS)?
+        assert closed2.closed
+        out = "${out};success2=${success2.summary()};second=${second.summary()};closed2=${closed2.summary()};${an_state(client)}"
+    }
+    out
+}
+
+priv fn an_exchange(
+    mode: str, db_path: str, bad_path: str)
+    -> (str, str) needs {
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, CurveKeyError,
+        PrimaryLinkError,
+    } {
+    let bot = am_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer2 = am_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = am_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let primary = am_party(85, 5555, 102, 119)
+    defer std.sync.Shared.release_mutex(move primary)
+    let bot_bundle = al_bundle(bot.share(), 4)?
+    let peer3_bundle = al_bundle(peer3.share(), 3)?
+    let primary_bundle = al_bundle(primary.share(), 0)?
+    let _change = al_process_bundle(
+        bot.share(), am_addr(AN_PRIMARY),
+        primary_bundle)?
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    scope {
+        all {
+            an_server(
+                mode.clone(), channel, peer2.share(),
+                peer3.share(), primary.share(),
+                bot_bundle.clone())?,
+            an_client(
+                mode.clone(), channel,
+                db_path.clone(), bad_path.clone(),
+                peer3_bundle.clone(), bot.share())?,
+        }
+    }
+}
+
+priv fn an_run(mode: str) -> (str, str)
+    needs {
+        std.sys.Host, std.tasks.Tasks, std.sys.Net,
+        std.sys.Dns, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, CurveKeyError,
+        PrimaryLinkError,
+    } {
+    let dir = std.r#test.TempDir.with_prefix("p10an")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    an_exchange(
+        mode, "${dir.path()}/store.db",
+        "${dir.path()}/missing/store.db")?
+}
+
+test "wa client pair code one frame pumps to paired" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("paircode")?
+        assert outcome.0.contains("companion_hello")
+        assert outcome.0.contains("companion_finish")
+        assert outcome.0.contains("pair-device-sign")
+        assert outcome.1.contains("flow=Completed")
+        assert outcome.1.contains("latch=true")
+        assert outcome.1.contains("login=0")
+    }
+}
+
+test "wa client pair code wrong ref not admitted" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("paircode-wrong")?
+        assert outcome.0.contains("companion_finish")
+        assert outcome.1.contains("wrong=frames=1")
+        assert outcome.1.contains("flow=Completed")
+    }
+}
+
+test "wa client rerun paired connected ping pong" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("rerun")?
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.0.contains("id=\"WV-1\"")
+        assert outcome.1.contains("gen=2")
+        assert outcome.1.contains("connected=true")
+        assert outcome.1.contains("login=1")
+    }
+}
+
+test "wa client qr one frame pumps qr hidden" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("qr")?
+        assert outcome.0.contains("pair-device-sign")
+        assert outcome.1.contains("refs=frames=1;qr=2")
+        assert !outcome.1.contains("ref-alpha")
+        assert outcome.1.contains("paired=true")
+    }
+}
+
+test "wa client fanout duplicate receipt counter" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("fanout")?
+        assert outcome.0.contains("encs=2")
+        assert outcome.0.contains("pong3=pong")
+        assert outcome.0.contains("id=\"WV-2\"")
+        assert outcome.1.contains("counter=2")
+        assert outcome.1.contains("dedup=true")
+    }
+}
+
+test "wa client closed preserves retry pdo dedup" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("closed")?
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.1.contains("closed=true")
+        assert outcome.1.contains("retry=1")
+        assert outcome.1.contains("pdo=2")
+        assert outcome.1.contains("counter=1")
+    }
+}
+
+test "wa client timeout preserves drain retry pdo" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("timeout-drain")?
+        assert outcome.0.contains("retry=<message")
+        assert outcome.0.contains("id=\"WV-1\"")
+        assert outcome.1.contains("timed_out=true")
+        assert outcome.1.contains("retry=0")
+    }
+}
+
+test "wa client success repeated idempotent" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("success-repeat")?
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.1.contains("login=4")
+        assert outcome.1.contains("again=frames=1")
+    }
+}
+
+test "wa client store error pair preserves state" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("store-pair")?
+        assert outcome.0.contains("pair-device-sign")
+        assert outcome.1.contains("err:Store")
+        assert outcome.1.contains("paired=true")
+    }
+}
+
+test "wa client store error success login once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("store-success")?
+        assert outcome.0.contains("unified_session")
+        assert outcome.1.contains("err:Store")
+        assert outcome.1.contains("login=4")
+        assert outcome.1.contains("connected=true")
+    }
+}
+
+test "wa client driver run beyond 64 frames" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("driver64")?
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.1.contains("frames=72")
+        assert outcome.1.contains("connected=true")
+    }
+}
+
+test "wa client keepalive generation ping due" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("keepalive")?
+        assert outcome.0.contains("urn:xmpp:ping")
+        assert outcome.1.contains("pings=1")
+        assert outcome.1.contains("connected=true")
+    }
+}
+
+test "wa client undecryptable placeholder once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("undecryptable")?
+        assert outcome.0.contains("proto_ok=true")
+        assert outcome.1.contains("pdo=1")
+    }
+}
+
+test "wa client counter dedup across connections" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = an_run("counter")?
+        assert outcome.0.contains("id=\"WV-2\"")
+        assert outcome.1.contains("gen=2")
+        assert outcome.1.contains("login=5")
+        assert outcome.1.contains("counter=2")
+        assert outcome.1.contains("dedup=true")
+    }
+}

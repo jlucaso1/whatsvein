@@ -1,0 +1,257 @@
+namespace parcel10_core
+
+// Slice 10an single-owner client: one WaClient owns the
+// device, pair-code flow, connection generation, the
+// expect-disconnect and authenticated latches, the dedup
+// window, fanout retry/PDO queues, the Signal state,
+// keepalive and the reply counter. Pumps mutate the
+// owner in place, so the production regime of repeated
+// one-frame pumps, closed/timeout returns and errors
+// after a mutation cannot lose processed state. These
+// checks fail on the pre-10an tree, where no WaClient
+// exists and the host pumps thread state by hand.
+// No real account or endpoint: fake peer over loopback.
+
+priv const AN_SECS: i64 = 1700000000
+priv const AN_MS: i64 = 1700000000000
+priv const AN_CODE: str = "ABCD2345"
+priv const AN_PRIMARY: str =
+    "5511000000000@s.whatsapp.net"
+
+priv fn an_device(paired: bool) -> Device
+    fails { JidError } {
+    let device = wa_test_device(false)?
+    if paired {
+        device.pn = Option.Some(parse_jid(AL_OWN)?)
+        device.lid = Option.Some(parse_jid(
+            "123456789012345:4@lid")?)
+        device.push_name = "Biz Name"
+        device.login_counter = 3
+    }
+    device
+}
+
+priv fn an_config(
+    db_path: str, bad_path: str,
+    peer3_bundle: PreKeyBundleRecord, mode: str)
+    -> WaClientConfig fails { JidError, WaBinaryError } {
+    let config = wa_client_config_default(
+        sqlite_config_default(db_path.clone()),
+        DmPipelineConfig {
+            own_pn: parse_jid(AL_OWN)?,
+            active: true,
+            pad: 7,
+        },
+        DmFanoutContext {
+            chat: parse_jid(AM_CHAT)?,
+            recipient_targets: [
+                dm_fanout_target(parse_jid(AL_PEER)?),
+                dm_fanout_target_with_bundle(
+                    parse_jid(AM_PEER3)?,
+                    peer3_bundle.clone())],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 0,
+        },
+        wa_test_fill64(22))
+    config.pairing_armed_sync = false
+    config.pair_code_phone = "5511999999999"
+    config.pair_code_ephemeral =
+        Option.Some(wa_test_kp(210))
+    config.pair_code_random_material =
+        wa_test_fill32(31)
+    config.pair_code_salt = wa_test_fill32(32)
+    config.pair_code_wrap_salt = wa_test_fill32(33)
+    config.pair_code_wrap_iv = [7u8; 16]
+    config.retry_timeout_ms = 1000
+    if mode == "keepalive" {
+        config.keepalive = Option.Some(
+            WaKeepaliveConfig {
+                ping_payload: wa_binary_ping_payload(
+                    "WV-keepalive")?,
+                interval_ms: 1000,
+                response_deadline_ms: 20000,
+                terminal_failures: 3,
+            })
+    }
+    if mode == "store-pair" || mode == "store-success" {
+        config.sqlite = sqlite_config_default(
+            bad_path.clone())
+    }
+    config
+}
+
+priv fn an_success_node() -> StanzaNode {
+    stanza_node("success", [
+        ak_attr("lid", "123456789012345:4@lid"),
+        ak_attr("t", "1700000100"),
+    ], [])
+}
+
+priv fn an_presence_node() -> StanzaNode {
+    stanza_node("presence", [
+        ak_attr("from", AL_PEER),
+        ak_attr("type", "available"),
+    ], [])
+}
+
+priv fn an_receipt_node(id: str) -> StanzaNode {
+    stanza_node("receipt", [
+        ak_attr("from", AL_PEER),
+        ak_attr("id", id.clone()),
+        ak_attr("type", "read"),
+    ], [])
+}
+
+priv fn an_ping_node(
+    sealed: SerializedCiphertext, id: str)
+    -> StanzaNode {
+    let enc_type = if CiphertextMessageType.code(
+        sealed.kind) == "PreKey" {
+        "pkmsg"
+    } else {
+        "msg"
+    }
+    stanza_node("message", [
+        ak_attr("from", AL_PEER),
+        ak_attr("id", id.clone()),
+        ak_attr("type", "text"),
+        ak_attr("t", "1700000000"),
+    ], [stanza_bytes_node("enc", [
+        ak_attr("v", "2"), ak_attr("type", enc_type),
+    ], sealed.bytes.clone())])
+}
+
+priv fn an_bad_node(id: str) -> StanzaNode {
+    stanza_node("message", [
+        ak_attr("from", AL_PEER),
+        ak_attr("id", id.clone()),
+        ak_attr("type", "text"),
+    ], [stanza_bytes_node("enc", [
+        ak_attr("v", "2"), ak_attr("type", "msg"),
+    ], [51, 1, 2, 3])])
+}
+
+priv fn an_pair_device_node() -> StanzaNode {
+    stanza_node("iq", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("type", "set"),
+        ak_attr("id", "pair-device-1"),
+    ], [stanza_node("pair-device", [], [
+        stanza_bytes_node("ref", [],
+            bytes_of_str("ref-alpha")),
+        stanza_bytes_node("ref", [],
+            bytes_of_str("ref-beta")),
+    ])])
+}
+
+priv fn an_hello_response_node() -> StanzaNode {
+    stanza_node("iq", [
+        ak_attr("type", "result"),
+        ak_attr("id", "WV-hello"),
+    ], [stanza_node("link_code_companion_reg", [], [
+        stanza_bytes_node("link_code_pairing_ref", [],
+            bytes_of_str("code-ref")),
+    ])])
+}
+
+priv fn an_primary_hello_node(
+    pairing_ref: Vec<u8>) -> StanzaNode {
+    let wrapped = pair_code_wrap_ephemeral_pub(
+        wa_test_kp(211).public, AN_CODE,
+        wa_test_fill32(34), [9u8; 16])
+    stanza_node("notification", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("id", "primary-hello-1"),
+    ], [stanza_node("link_code_companion_reg", [], [
+        stanza_bytes_node(
+            "link_code_pairing_wrapped_primary_ephemeral_pub",
+            [], wrapped),
+        stanza_bytes_node("primary_identity_pub", [],
+            wa_test_kp(212).public.to_vec()),
+        stanza_bytes_node("link_code_pairing_ref", [],
+            pairing_ref.clone()),
+    ])])
+}
+
+// Pair-success signed for an explicit ADV secret: the
+// pair-code bundle secret in the pair-code modes, the
+// device secret in the QR mode.
+priv fn an_signed_pair_success(
+    device: Device, adv_secret: [u8; 32])
+    -> StanzaNode {
+    let signed = device.clone()
+    signed.adv_secret_key = adv_secret
+    ak_signed_pair_success(
+        signed, wa_test_kp(201), 7)
+}
+
+priv fn an_pair_code_adv_secret() -> [u8; 32]
+    fails { JidError, CurveKeyError,
+        PrimaryLinkError } {
+    let device = an_device(false)?
+    let bundle = pair_code_prepare_bundle(
+        wa_test_kp(210), wa_test_kp(211).public,
+        wa_test_kp(212).public,
+        device.identity_key.clone(),
+        wa_test_fill32(31), wa_test_fill32(32),
+        [0u8; 12])?
+    bundle.adv_secret_key
+}
+
+test "wa client config defaults hide qr payload" {
+    let config = wa_client_config_default(
+        sqlite_config_default("unused.db"),
+        DmPipelineConfig {
+            own_pn: am_jid(AL_OWN),
+            active: true,
+            pad: 7,
+        },
+        DmFanoutContext {
+            chat: am_jid(AM_CHAT),
+            recipient_targets: [],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 0,
+        },
+        wa_test_fill64(22))
+    // QR payloads are pairing secrets: never surfaced
+    // unless the owner opts in explicitly.
+    assert !config.show_qr_payload
+    assert config.reply_id_prefix == "WV-"
+    assert config.retry_timeout_ms == 30000
+    assert config.keepalive.is_none()
+    assert config.pair_code_phone == ""
+}
+
+test "wa client report summary never leaks secrets" {
+    let report = WaClientReport {
+        frames: 2,
+        qr_refs: 2,
+        qr_codes: ["ref-alpha,noise,identity,secret,1"],
+        paired: false,
+        pair_code_flow: "WaitingPrimaryHello",
+        pair_errors: 0,
+        expect_disconnect: false,
+        post_auth: "",
+        connected: false,
+        success_ignored: 0,
+        messages: 0,
+        outcomes: [],
+        other: 0,
+        decode_failures: 0,
+        sent: 1,
+        closed: false,
+        timed_out: false,
+        retry_pending: 0,
+        pdo_pending: 0,
+        retry_sent: 0,
+        pdo_sent: 0,
+        pings: 0,
+    }
+    let summary = report.summary()
+    assert summary.contains("qr=2")
+    assert !summary.contains("ref-alpha")
+    assert !summary.contains("secret")
+    assert !summary.contains(AN_CODE)
+}
