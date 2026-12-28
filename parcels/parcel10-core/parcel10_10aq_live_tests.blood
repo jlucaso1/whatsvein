@@ -130,13 +130,19 @@ priv fn aq_client(
             mut session2, 1, 15000, AN_SECS, AN_MS)?
         assert aq_has(success2, "SignalRestored")
         assert aq_has(success2, "QueuesRestored")
+        assert aq_has(success2, "SentStoreRestored:1")
+        // Retry receipt for the pre-restart reply:
+        // only the durable sent store can answer it.
+        let resent2 = client2.pump(
+            mut session2, 1, 15000, AN_SECS, AN_MS)?
+        assert aq_has(resent2, "RetryResent:1")
         let ping2 = client2.pump(
             mut session2, 1, 15000, AN_SECS, AN_MS)?
         assert ping2.outcomes[0] == "Replied"
         let closed2 = client2.pump(
             mut session2, 1, 15000, AN_SECS, AN_MS)?
         assert closed2.closed
-        return "restored=${success2.outcomes};reply=${ping2.outcomes}"
+        return "restored=${success2.outcomes};resent=${resent2.outcomes};reply=${ping2.outcomes}"
     }
     // Post-auth prekey modes park on offline delivery.
     let success = client.pump(
@@ -170,13 +176,13 @@ priv fn aq_client(
         assert outcomes.contains("PrivacyApplied:1")
         assert outcomes.contains("DigestOk:4")
         assert outcomes.contains("OwnDevicesCached:2")
-        assert outcomes.contains("BlocklistCount:1")
+        assert outcomes.contains("BlocklistStored:1")
         let closed = client.pump(
             mut session, 1, 15000, AN_SECS, AN_MS)?
         assert closed.closed
         return "confirmed=${confirmed.outcomes};answers=${outcomes}"
     }
-    if mode == "abandon" {
+    if mode == "abandon" || mode == "digest-empty" {
         let failed = client.pump(
             mut session, 1, 15000, AN_SECS, AN_MS)?
         assert aq_has(
@@ -189,7 +195,11 @@ priv fn aq_client(
         assert client.connected()
         let digest = client.pump(
             mut session, 1, 15000, AN_SECS, AN_MS)?
-        assert aq_has(digest, "Digest404Reupload")
+        if mode == "digest-empty" {
+            assert aq_has(digest, "DigestEmpty:Reupload")
+        } else {
+            assert aq_has(digest, "Digest404Reupload")
+        }
         assert aq_has(
             digest, "PreKeysUploadSent:4-7")
         let confirmed = client.pump(
@@ -304,6 +314,26 @@ priv fn aq_server(
         let post2 = an_read3(
             conn2, mut buffer2, mut decoder2,
             mut read2)?
+        ak_server_send(conn2, mut write2,
+            stanza_node("receipt", [
+                ak_attr("from", AM_CHAT),
+                ak_attr("participant", AL_PEER),
+                ak_attr("id", "WV-1"),
+                ak_attr("type", "retry"),
+            ], [stanza_node("retry", [
+                ak_attr("count", "1"),
+                ak_attr("id", "WV-1"),
+            ], [])]))?
+        let resent2 = ak_next_node(
+            conn2, mut buffer2, mut decoder2,
+            mut read2)?
+        let encs2 = am_participant_encs(
+            resent2.clone())
+        let entry2 = am_enc_for(encs2, AL_PEER)
+        let text2 = am_decrypt_text(
+            peer2.share(), am_addr(AL_OWN),
+            entry2.0.clone(), entry2.1.clone())?
+        assert text2 == "pong"
         let sealed2 = an_ping_sealed(
             peer2.share(), bot_bundle.clone(), false)?
         ak_server_send(conn2, mut write2,
@@ -380,7 +410,7 @@ priv fn aq_server(
             ]))?
         return "first=${first};rest=${rest}"
     }
-    if mode == "abandon" {
+    if mode == "abandon" || mode == "digest-empty" {
         ak_server_send(conn, mut write_cipher,
             aq_iq_error("WV-upload-prekeys-1", "500"))?
         ak_server_send(conn, mut write_cipher,
@@ -388,8 +418,16 @@ priv fn aq_server(
         let rest = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 6)?
-        ak_server_send(conn, mut write_cipher,
-            aq_iq_error("WV-bg-digest", "404"))?
+        if mode == "digest-empty" {
+            ak_server_send(conn, mut write_cipher,
+                aq_iq_result("WV-bg-digest", [
+                    stanza_bytes_node(
+                        "digest", [], []),
+                ]))?
+        } else {
+            ak_server_send(conn, mut write_cipher,
+                aq_iq_error("WV-bg-digest", "404"))?
+        }
         let reupload = ap_read_nodes(
             conn, mut buffer, mut decoder,
             mut read_cipher, 1)?
@@ -506,5 +544,14 @@ test "wa client retry receipt resends and cap refuses" {
         assert outcome.1.contains("RetryResent:1")
         assert outcome.1.contains("RetryRefused:5")
         assert outcome.0.contains("text=pong")
+    }
+}
+
+test "wa client digest empty reuploads fresh" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = aq_run("digest-empty")?
+        assert outcome.1.contains("DigestEmpty:Reupload")
+        assert outcome.1.contains("PreKeysUploadSent:4-7")
+        assert outcome.1.contains("PreKeysConfirmed:4-7")
     }
 }

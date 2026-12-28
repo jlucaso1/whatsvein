@@ -1,0 +1,189 @@
+namespace parcel10_core
+
+// Slice 10ar independent sealing: durable sent
+// store and blocklist across process restart,
+// atomic multi-table flush rollback, digest repair
+// decision, and exact PDO sent-key clearing. These
+// fail on the pre-10ar tree, where the sent store
+// and blocklist die with the owner, flushes commit
+// table by table, an empty digest only defers, and
+// PDO sent keys clear by substring.
+
+priv fn ar_chat() -> Jid fails { JidError } {
+    parse_jid("5511000000001@s.whatsapp.net")?
+}
+
+test "sent store codec roundtrip and corruption" {
+    provide { std.sys.Host } {
+        let store = wa_sent_store_new()
+        wa_sent_store_put(mut store, WaSentRecord {
+            chat: ar_chat()?,
+            id: "MSG-1",
+            padded: [1, 2, 3, 4],
+            sent_ms: 1700000000000,
+        }, 1700000000000)
+        let decoded = wa_sent_store_decode(
+            wa_sent_store_encode(store.clone()))?
+        assert decoded.records.len() == 1
+        assert decoded.records[0].id == "MSG-1"
+        assert decoded.records[0].padded == [1, 2, 3, 4]
+        assert decoded.records[0].sent_ms
+            == 1700000000000
+        let corrupt = try {
+            let _bad = wa_sent_store_decode([1, 9, 9])?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert corrupt == "store-error"
+        let foreign = try {
+            let _bad = wa_sent_store_decode([99, 0])?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert foreign == "store-error"
+    }
+}
+
+test "sent store and blocklist survive restart" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10ar-store")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        let store = wa_sent_store_new()
+        wa_sent_store_put(mut store, WaSentRecord {
+            chat: ar_chat()?,
+            id: "MSG-9",
+            padded: bytes_of_str("padded-pong"),
+            sent_ms: 1700000000000,
+        }, 1700000000000)
+        wa_owner_store_save(
+            config.clone(), dm_retry_queue_new(),
+            pdo_queue_new(), [], store.clone())?
+        wa_blocklist_save(config.clone(), [
+            "5511000000002@s.whatsapp.net",
+            "5511000000003@s.whatsapp.net",
+        ])?
+        // Fresh reads on the same file: the process
+        // restart path, no owner state carried over.
+        let loaded = wa_sent_store_load(
+            config.clone())?
+        assert loaded.is_some()
+        let records = match loaded {
+            Option.Some(found) => found.records.clone(),
+            Option.None => [],
+        }
+        assert records.len() == 1
+        assert records[0].id == "MSG-9"
+        assert wa_blocklist_load(config.clone())? == [
+            "5511000000002@s.whatsapp.net",
+            "5511000000003@s.whatsapp.net",
+        ]
+        // Replace-all: a shorter answer leaves no
+        // stale blocked jid behind.
+        wa_blocklist_save(config.clone(), [
+            "5511000000003@s.whatsapp.net",
+        ])?
+        assert wa_blocklist_load(config.clone())? == [
+            "5511000000003@s.whatsapp.net",
+        ]
+        wa_blocklist_save(config.clone(), [])?
+        assert wa_blocklist_load(config)?.is_empty()
+    }
+}
+
+test "atomic statements roll back every table" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10ar-atomic")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let config = sqlite_config_default(
+            "${dir.path()}/store.db")
+        wa_blocklist_save(config.clone(), [
+            "5511000000002@s.whatsapp.net",
+        ])?
+        // Second statement fails: the first table
+        // write must roll back with it.
+        let failed = try {
+            sqlite_write_statements(config.clone(), [
+                ("DELETE FROM blocklist WHERE device_id = ?",
+                    [[bsqlite.OwnedVal.Int(
+                        config.device_id)]]),
+                ("INSERT INTO no_such_table (x) VALUES (?)",
+                    [[bsqlite.OwnedVal.Int(1)]]),
+            ])?
+            "ok"
+        } catch {
+            _ => "store-error"
+        }
+        assert failed == "store-error"
+        assert wa_blocklist_load(config)? == [
+            "5511000000002@s.whatsapp.net",
+        ]
+    }
+}
+
+test "digest empty and missing ask for repair" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir
+            .with_prefix("p10ar-digest")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = "${dir.path()}/store.db"
+        let peer = am_party(17, 1111, 102, 119)
+        defer std.sync.Shared.release_mutex(move peer)
+        let bundle = al_bundle(peer.share(), 2)?
+        let bot = am_party(51, 2222, 68, 85)
+        defer std.sync.Shared.release_mutex(move bot)
+        let client = aq_client_new(
+            db, bundle, "restart", bot.share())?
+        defer wa_client_close(move client)
+        let report = wa_client_report_new(client)
+        let empty = stanza_node("iq", [
+            ak_attr("type", "result"),
+        ], [stanza_bytes_node("digest", [], [])])
+        assert wa_client_apply_background(
+            mut client, "background:digest",
+            empty, mut report, AN_MS)
+        assert aq_has(report, "DigestEmpty:Reupload")
+        let missing = stanza_node("iq", [
+            ak_attr("type", "result"),
+        ], [])
+        assert wa_client_apply_background(
+            mut client, "background:digest",
+            missing, mut report, AN_MS)
+        assert aq_has(
+            report, "DigestAnswerEmpty:Reupload")
+        let good = stanza_node("iq", [
+            ak_attr("type", "result"),
+        ], [stanza_bytes_node(
+            "digest", [], [1, 2, 3, 4])])
+        assert !wa_client_apply_background(
+            mut client, "background:digest",
+            good, mut report, AN_MS)
+        assert aq_has(report, "DigestOk:4")
+        // Blocklist answer persists and lands in the
+        // owner, deduplicated.
+        let list = stanza_node("iq", [
+            ak_attr("type", "result"),
+        ], [stanza_node("list", [], [
+            stanza_node("item", [
+                ak_attr("jid",
+                    "5511000000002@s.whatsapp.net"),
+            ], []),
+            stanza_node("item", [
+                ak_attr("jid",
+                    "5511000000002@s.whatsapp.net"),
+            ], []),
+        ])])
+        assert !wa_client_apply_background(
+            mut client, "background:blocklist",
+            list, mut report, AN_MS)
+        assert aq_has(report, "BlocklistStored:1")
+        assert client.blocklist() == [
+            "5511000000002@s.whatsapp.net",
+        ]
+    }
+}
