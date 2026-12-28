@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sealed-check runner for parcel 10 slices 10a through 10am.
+"""Sealed-check runner for parcel 10 slices 10a through 10an.
 
 Generates one Blood harness with exactly one test per check in
 checks.json from the sealed fixtures, then runs `blood test` in the
@@ -55,6 +55,7 @@ from gen_10aj import gen_10aj  # noqa: E402
 from gen_10ak import gen_10ak  # noqa: E402
 from gen_10al import gen_10al  # noqa: E402
 from gen_10am import gen_10am  # noqa: E402
+from gen_10an import gen_10an  # noqa: E402
 from send_checks import gen_send  # noqa: E402
 
 P = "parcel10_core"
@@ -2433,6 +2434,1123 @@ priv fn fx_am_exchange() -> (str, str) needs {{
         }}
     }}
 }}
+
+
+priv const FX_AN_PEER: str = "5511999999999:2@s.whatsapp.net"
+priv const FX_AN_PEER3: str = "5511999999999:3@s.whatsapp.net"
+priv const FX_AN_CHAT: str = "5511999999999@s.whatsapp.net"
+
+// Slice 10an single-owner client: one parcel10_core.WaClient owns the
+// device, pair-code flow, connection generation, the
+// expect-disconnect and authenticated latches, the dedup
+// window, fanout retry/PDO queues, the Signal state,
+// keepalive and the reply counter. Pumps mutate the
+// owner in place, so the production regime of repeated
+// one-frame pumps, closed/timeout returns and errors
+// after a mutation cannot lose processed state. These
+// checks fail on the pre-10an tree, where no parcel10_core.WaClient
+// exists and the host pumps thread state by hand.
+// No real account or endpoint: fake peer over loopback.
+
+priv const FX_AN_SECS: i64 = 1700000000
+priv const FX_AN_MS: i64 = 1700000000000
+priv const FX_AN_CODE: str = "ABCD2345"
+priv const FX_AN_PRIMARY: str =
+    "5511000000000@s.whatsapp.net"
+
+priv fn fx_an_device(paired: bool) -> parcel10_core.Device
+    fails {{ parcel10_core.JidError }} {{
+    let device = fx_wa_device(false)?
+    if paired {{
+        device.pn = Option.Some(parcel10_core.parse_jid(FX_AK_OWN)?)
+        device.lid = Option.Some(parcel10_core.parse_jid(
+            "123456789012345:4@lid")?)
+        device.push_name = "Biz Name"
+        device.login_counter = 3
+    }}
+    device
+}}
+
+priv fn fx_an_config(
+    db_path: str, bad_path: str,
+    peer3_bundle: parcel10_core.PreKeyBundleRecord, mode: str)
+    -> parcel10_core.WaClientConfig fails {{ parcel10_core.JidError, parcel10_core.WaBinaryError }} {{
+    let config = parcel10_core.wa_client_config_default(
+        parcel10_core.sqlite_config_default(db_path.clone()),
+        parcel10_core.DmPipelineConfig {{
+            own_pn: parcel10_core.parse_jid(FX_AK_OWN)?,
+            active: true,
+            pad: 7,
+        }},
+        parcel10_core.DmFanoutContext {{
+            chat: parcel10_core.parse_jid(FX_AN_CHAT)?,
+            recipient_targets: [
+                parcel10_core.dm_fanout_target(parcel10_core.parse_jid(FX_AN_PEER)?),
+                parcel10_core.dm_fanout_target_with_bundle(
+                    parcel10_core.parse_jid(FX_AN_PEER3)?,
+                    peer3_bundle.clone())],
+            own_targets: [],
+            own_lid: Option.None,
+            now_ms: 0,
+        }},
+        fx_wa_fill64(22))
+    config.pairing_armed_sync = false
+    config.pair_code_phone = "5511999999999"
+    config.pair_code_ephemeral =
+        Option.Some(fx_wa_kp(210))
+    config.pair_code_random_material =
+        fx_fill32(31)
+    config.pair_code_salt = fx_fill32(32)
+    config.pair_code_wrap_salt = fx_fill32(33)
+    config.pair_code_wrap_iv = [7u8; 16]
+    config.retry_timeout_ms = 1000
+    if mode == "keepalive" {{
+        config.keepalive = Option.Some(
+            parcel10_core.WaKeepaliveConfig {{
+                ping_payload: parcel10_core.wa_binary_ping_payload(
+                    "WV-keepalive")?,
+                interval_ms: 1000,
+                response_deadline_ms: 20000,
+                terminal_failures: 3,
+            }})
+    }}
+    if mode == "store-pair" || mode == "store-success" {{
+        config.sqlite = parcel10_core.sqlite_config_default(
+            bad_path.clone())
+    }}
+    config
+}}
+
+priv fn fx_an_success_node() -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("success", [
+        fx_aj_attr("lid", "123456789012345:4@lid"),
+        fx_aj_attr("t", "1700000100"),
+    ], [])
+}}
+
+priv fn fx_an_presence_node() -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("presence", [
+        fx_aj_attr("from", FX_AN_PEER),
+        fx_aj_attr("type", "available"),
+    ], [])
+}}
+
+priv fn fx_an_receipt_node(id: str) -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("receipt", [
+        fx_aj_attr("from", FX_AN_PEER),
+        fx_aj_attr("id", id.clone()),
+        fx_aj_attr("type", "read"),
+    ], [])
+}}
+
+priv fn fx_an_ping_node(
+    sealed: parcel10_core.SerializedCiphertext, id: str)
+    -> parcel10_core.StanzaNode {{
+    let enc_type = if parcel10_core.CiphertextMessageType.code(
+        sealed.kind) == "PreKey" {{
+        "pkmsg"
+    }} else {{
+        "msg"
+    }}
+    parcel10_core.stanza_node("message", [
+        fx_aj_attr("from", FX_AN_PEER),
+        fx_aj_attr("id", id.clone()),
+        fx_aj_attr("type", "text"),
+        fx_aj_attr("t", "1700000000"),
+    ], [parcel10_core.stanza_bytes_node("enc", [
+        fx_aj_attr("v", "2"), fx_aj_attr("type", enc_type),
+    ], sealed.bytes.clone())])
+}}
+
+priv fn fx_an_bad_node(id: str) -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("message", [
+        fx_aj_attr("from", FX_AN_PEER),
+        fx_aj_attr("id", id.clone()),
+        fx_aj_attr("type", "text"),
+    ], [parcel10_core.stanza_bytes_node("enc", [
+        fx_aj_attr("v", "2"), fx_aj_attr("type", "msg"),
+    ], [51, 1, 2, 3])])
+}}
+
+priv fn fx_an_pair_device_node() -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("iq", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+        fx_aj_attr("type", "set"),
+        fx_aj_attr("id", "pair-device-1"),
+    ], [parcel10_core.stanza_node("pair-device", [], [
+        parcel10_core.stanza_bytes_node("ref", [],
+            parcel10_core.bytes_of_str("ref-alpha")),
+        parcel10_core.stanza_bytes_node("ref", [],
+            parcel10_core.bytes_of_str("ref-beta")),
+    ])])
+}}
+
+priv fn fx_an_hello_response_node() -> parcel10_core.StanzaNode {{
+    parcel10_core.stanza_node("iq", [
+        fx_aj_attr("type", "result"),
+        fx_aj_attr("id", "WV-hello"),
+    ], [parcel10_core.stanza_node("link_code_companion_reg", [], [
+        parcel10_core.stanza_bytes_node("link_code_pairing_ref", [],
+            parcel10_core.bytes_of_str("code-ref")),
+    ])])
+}}
+
+priv fn fx_an_primary_hello_node(
+    pairing_ref: Vec<u8>) -> parcel10_core.StanzaNode {{
+    let wrapped = parcel10_core.pair_code_wrap_ephemeral_pub(
+        fx_wa_kp(211).public, FX_AN_CODE,
+        fx_fill32(34), [9u8; 16])
+    parcel10_core.stanza_node("notification", [
+        fx_aj_attr("from", "s.whatsapp.net"),
+        fx_aj_attr("id", "primary-hello-1"),
+    ], [parcel10_core.stanza_node("link_code_companion_reg", [], [
+        parcel10_core.stanza_bytes_node(
+            "link_code_pairing_wrapped_primary_ephemeral_pub",
+            [], wrapped),
+        parcel10_core.stanza_bytes_node("primary_identity_pub", [],
+            fx_wa_kp(212).public.to_vec()),
+        parcel10_core.stanza_bytes_node("link_code_pairing_ref", [],
+            pairing_ref.clone()),
+    ])])
+}}
+
+// Pair-success signed for an explicit ADV secret: the
+// pair-code bundle secret in the pair-code modes, the
+// device secret in the QR mode.
+priv fn fx_an_signed_pair_success(
+    device: parcel10_core.Device, adv_secret: [u8; 32])
+    -> parcel10_core.StanzaNode {{
+    let signed = device.clone()
+    signed.adv_secret_key = adv_secret
+    fx_ak_signed_pair_success(
+        signed, fx_wa_kp(201), 7)
+}}
+
+priv fn fx_an_pair_code_adv_secret() -> [u8; 32]
+    fails {{ parcel10_core.JidError, parcel10_core.CurveKeyError,
+        parcel10_core.PrimaryLinkError }} {{
+    let device = fx_an_device(false)?
+    let bundle = parcel10_core.pair_code_prepare_bundle(
+        fx_wa_kp(210), fx_wa_kp(211).public,
+        fx_wa_kp(212).public,
+        device.identity_key.clone(),
+        fx_fill32(31), fx_fill32(32),
+        [0u8; 12])?
+    bundle.adv_secret_key
+}}
+
+
+
+// Slice 10an fake-peer proof: the single-owner parcel10_core.WaClient
+// driven in the production regime, repeated one-frame
+// pumps over a real socket and Noise session, with real
+// Signal on both ends. No real account or endpoint.
+
+priv fn fx_an_accept(
+    channel: std.sync.Channel<str>)
+    -> (std.os.Fd, Vec<u8>, parcel10_core.WaFrameDecoder,
+        parcel10_core.WaTransportCipher, parcel10_core.WaTransportCipher)
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    let listener = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(0),
+        std.sys.ListenOptions {{}})?
+    defer {{
+        std.sys.Net.close_quiet(move listener)
+    }}
+    let port = std.sys.Net.local_port(listener)?
+    let _sent = std.sync.Channel.send(channel, "${{port}}")
+    let conn = std.sys.Net.accept(listener)?
+    let buffer: Vec<u8> = []
+    let parts = fx_an_handshake(move conn, mut buffer)?
+    (parts.0, buffer, parts.1, parts.2, parts.3)
+}}
+
+priv fn fx_an_handshake(
+    move conn: std.os.Fd, mut buffer: Vec<u8>)
+    -> (std.os.Fd, parcel10_core.WaFrameDecoder, parcel10_core.WaTransportCipher,
+        parcel10_core.WaTransportCipher)
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    let outcome = try {{
+        Option.Some(fx_an_handshake_inner(
+            conn, mut buffer)?)
+    }} catch {{
+        error => {{
+            std.sys.Net.close_quiet(move conn)
+            fail error
+        }}
+    }}
+    match outcome {{
+        Option.Some(parts) => (move conn,
+            parts.0, parts.1, parts.2),
+        Option.None => {{
+            std.sys.Net.close_quiet(move conn)
+            fail parcel10_core.WaNoiseError.Transport(
+                "accept ended without a session")
+        }},
+    }}
+}}
+
+priv fn fx_an_handshake_inner(
+    conn: std.os.Fd, mut buffer: Vec<u8>)
+    -> (parcel10_core.WaFrameDecoder, parcel10_core.WaTransportCipher,
+        parcel10_core.WaTransportCipher)
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    let head = fx_wa_read_head(conn, mut buffer)?
+    let key_at = (head.find("sec-websocket-key: ")
+        ?? 0) + 19
+    let key = head[key_at..key_at + 24].clone()
+    let accept = parcel10_core.wa_ws_accept_key(key)
+    std.sys.Net.send(conn, parcel10_core.bytes_of_str(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${{accept}}\r\n\r\n"))?
+    let (_hello_op, hello_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let hello_decoder = parcel10_core.wa_frame_decoder_new()
+    hello_decoder.feed(
+        fx_wa_strip_header(hello_message))
+    let hello = hello_decoder.next_frame() ?? []
+    let responder = parcel10_core.wa_xx_responder_new(
+        fx_wa_device_kp(163), fx_wa_cert_chain(),
+        fx_fill32(212))
+    let server_hello = parcel10_core.wa_xx_responder_respond(
+        mut responder, hello)?
+    fx_wa_send_ws(conn, parcel10_core.WA_WS_OP_BINARY,
+        parcel10_core.wa_frame_encode(server_hello, Option.None)?)?
+    let (_op, finish_message) =
+        fx_wa_read_ws_frame(conn, mut buffer)?
+    let finish_decoder = parcel10_core.wa_frame_decoder_new()
+    finish_decoder.feed(finish_message)
+    let done = parcel10_core.wa_xx_responder_finish(
+        mut responder,
+        finish_decoder.next_frame() ?? [])?
+    (parcel10_core.wa_frame_decoder_new(), done.write, done.read)
+}}
+
+priv fn fx_an_read3(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher) -> str
+    needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+    }} {{
+    let first = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let second = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let third = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    "${{parcel10_core.stanza_render(first)}}|${{parcel10_core.stanza_render(second)}}|${{parcel10_core.stanza_render(third)}}"
+}}
+
+priv fn fx_an_read_pong(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: parcel10_core.WaFrameDecoder,
+    mut read_cipher: parcel10_core.WaTransportCipher,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let reply = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let receipt = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let ack = fx_aj_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let encs = fx_am_encs(reply.clone())
+    let for2 = fx_am_enc_for(encs.clone(), FX_AN_PEER)
+    let pong2 = fx_am_decrypt_text(
+        peer2.share(), fx_am_addr(FX_AK_OWN), for2.0.clone(),
+        for2.1.clone())?
+    let for3 = fx_am_enc_for(encs.clone(), FX_AN_PEER3)
+    let pong3 = if for3.0.is_empty() {{
+        "-"
+    }} else {{
+        fx_am_decrypt_text(
+            peer3.share(), fx_am_addr(FX_AK_OWN),
+            for3.0.clone(), for3.1.clone())?
+    }}
+    "reply=${{parcel10_core.stanza_render(reply)}};receipt=${{parcel10_core.stanza_render(receipt)}};ack=${{parcel10_core.stanza_render(ack)}};encs=${{encs.len()}};pong2=${{pong2}};pong3=${{pong3}}"
+}}
+
+priv fn fx_an_ping_sealed(
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord, process: bool)
+    -> parcel10_core.SerializedCiphertext needs {{ std.sys.Random }}
+    fails {{ parcel10_core.SignalProtocolError }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    if process {{
+        let _change = fx_al_process_bundle(
+            peer2.share(), fx_am_addr(FX_AK_OWN),
+            bot_bundle.clone())?
+    }}
+    provide {{ parcel10_core.SignalCipher.Real(peer2.share()) }} {{
+        parcel10_core.signal_cipher_encrypt_pairwise(
+            fx_am_addr(FX_AK_OWN), fx_am_padded("ping"))?
+    }}
+}}
+
+priv fn fx_an_server_second(
+    channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord, ping_id: str,
+    process: bool) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    let sealed = fx_an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), process)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_ping_node(sealed, ping_id.clone()))?
+    let post = fx_an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let pong = fx_an_read_pong(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer2.share(),
+        peer3.share())?
+    "post=${{post}};${{pong}}"
+}}
+
+priv fn fx_an_server_pair(
+    mode: str, channel: std.sync.Channel<str>)
+    -> str needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError, parcel10_core.JidError,
+        parcel10_core.CurveKeyError, parcel10_core.PrimaryLinkError,
+    }} {{
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let hello = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let out = "hello=${{parcel10_core.stanza_render(hello)}}"
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_hello_response_node())?
+    if mode == "paircode-wrong" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_primary_hello_node(
+                parcel10_core.bytes_of_str("wrong-ref")))?
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_primary_hello_node(
+            parcel10_core.bytes_of_str("code-ref")))?
+    let finish = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${{out}};finish=${{parcel10_core.stanza_render(finish)}}"
+    let device = fx_an_device(false)?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_signed_pair_success(
+            device, fx_an_pair_code_adv_secret()?))?
+    let sign = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${{out}};sign=${{parcel10_core.stanza_render(sign)}}"
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_presence_node())?
+    out
+}}
+
+priv fn fx_an_server_qr(
+    mode: str, channel: std.sync.Channel<str>)
+    -> str needs {{ std.sys.Net }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError, parcel10_core.JidError,
+    }} {{
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    let device = fx_an_device(false)?
+    let out = ""
+    if mode == "qr" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_pair_device_node())?
+        let ack = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "ack=${{parcel10_core.stanza_render(ack)}}"
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_signed_pair_success(
+            device.clone(), device.adv_secret_key))?
+    if mode == "store-pair" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_signed_pair_success(
+                device.clone(),
+                device.adv_secret_key))?
+    }}
+    let sign = fx_aj_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${{out}};sign=${{parcel10_core.stanza_render(sign)}}"
+    if mode == "qr" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_success_node())?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_presence_node())?
+    }}
+    out
+}}
+
+priv fn fx_an_server_paired(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move primary: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.JidError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move primary)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = fx_an_accept(channel)?
+    defer {{
+        std.sys.Net.close_quiet(move conn)
+    }}
+    fx_fx_ak_server_send(conn, mut write_cipher,
+        fx_an_success_node())?
+    if mode == "success-repeat"
+        || mode == "store-success" {{
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_success_node())?
+    }}
+    if mode == "driver64" {{
+        for _i in 0..70 {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_an_presence_node())?
+        }}
+    }}
+    if mode == "fanout" || mode == "closed"
+        || mode == "timeout-drain"
+        || mode == "success-repeat"
+        || mode == "driver64" || mode == "counter" {{
+        let sealed = fx_an_ping_sealed(
+            peer2.share(), bot_bundle.clone(), true)?
+        let node = fx_an_ping_node(sealed, "PING1")
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            node.clone())?
+        let post = fx_an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let pong = fx_an_read_pong(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer2.share(),
+            peer3.share())?
+        let out = "post=${{post}};${{pong}}"
+        let fetch1 = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let fetch2 = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${{out}};fetch=${{parcel10_core.stanza_render(fetch1)}}|${{parcel10_core.stanza_render(fetch2)}}"
+        if mode == "fanout" {{
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                node.clone())?
+            let dup_ack = fx_aj_next_node(
+                conn, mut buffer, mut decoder,
+                mut read_cipher)?
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_an_receipt_node("WV-1"))?
+            let sealed2 = fx_an_ping_sealed(
+                peer2.share(), bot_bundle.clone(),
+                false)?
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_an_ping_node(sealed2, "PING2"))?
+            let pong2 = fx_an_read_pong(
+                conn, mut buffer, mut decoder,
+                mut read_cipher, peer2.share(),
+                peer3.share())?
+            out = "${{out}};dup=${{parcel10_core.stanza_render(dup_ack)}};second=${{pong2}}"
+        }}
+        if mode == "timeout-drain" {{
+            let retry = fx_aj_next_node(
+                conn, mut buffer, mut decoder,
+                mut read_cipher)?
+            out = "${{out}};retry=${{parcel10_core.stanza_render(retry)}}"
+            fx_fx_ak_server_send(conn, mut write_cipher,
+                fx_an_receipt_node("WV-1"))?
+        }}
+        return out
+    }}
+    if mode == "keepalive" {{
+        let post = fx_an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let ping = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_presence_node())?
+        return "post=${{post}};ping=${{parcel10_core.stanza_render(ping)}}"
+    }}
+    if mode == "undecryptable" {{
+        let post = fx_an_read3(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_bad_node("BAD1"))?
+        let fetch = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let placeholder = fx_aj_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        let encs = fx_am_encs(
+            placeholder.clone())
+        let entry = fx_am_enc_for(encs, FX_AN_PRIMARY)
+        let opened = fx_al_decrypt(
+            primary.share(), fx_am_addr(FX_AK_OWN),
+            parcel10_core.SerializedCiphertext {{
+                kind: parcel10_core.CiphertextMessageType.PreKey,
+                bytes: entry.1.clone(),
+            }})?
+        let plain = parcel10_core.unpad_message(
+            opened.plaintext, 2)?
+        fx_fx_ak_server_send(conn, mut write_cipher,
+            fx_an_bad_node("BAD1"))?
+        let expected = parcel10_core.pdo_placeholder_proto(
+            fx_am_jid(FX_AN_CHAT), "BAD1")
+        return "post=${{post}};fetch=${{parcel10_core.stanza_render(fetch)}};placeholder=${{parcel10_core.stanza_render(placeholder)}};proto_ok=${{plain == expected}}"
+    }}
+    // store-success: post-auth nodes after the repeat.
+    let post = fx_an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    "post=${{post}}"
+}}
+
+priv fn fx_an_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    move primary: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>,
+    bot_bundle: parcel10_core.PreKeyBundleRecord) -> str
+    needs {{ std.sys.Net, std.sys.Random }} fails {{
+        std.sys.IoError, std.sync.ChannelClosed,
+        parcel10_core.WaNoiseError, parcel10_core.WaBinaryError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.JidError, parcel10_core.CurveKeyError,
+        parcel10_core.PrimaryLinkError,
+    }} {{
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move primary)
+    if mode == "paircode" || mode == "paircode-wrong"
+        || mode == "rerun" {{
+        let out = fx_an_server_pair(
+            mode.clone(), channel)?
+        if mode == "rerun" {{
+            let second = fx_an_server_second(
+                channel, peer2.share(), peer3.share(),
+                bot_bundle.clone(), "PING1", true)?
+            return "${{out}};${{second}}"
+        }}
+        return out
+    }}
+    if mode == "qr" || mode == "store-pair" {{
+        return fx_an_server_qr(mode.clone(), channel)?
+    }}
+    let out = fx_an_server_paired(
+        mode.clone(), channel, peer2.share(),
+        peer3.share(), primary.share(),
+        bot_bundle.clone())?
+    if mode == "counter" {{
+        let second = fx_an_server_second(
+            channel, peer2.share(), peer3.share(),
+            bot_bundle.clone(), "PING2", false)?
+        return "${{out}};second=${{second}}"
+    }}
+    out
+}}
+
+
+// Slice 10an fake-peer client side: one parcel10_core.WaClient
+// driven through repeated one-frame pumps, closed and
+// timeout returns, store errors and the continuous
+// driver, against the fake peer in the live tests file.
+
+priv fn fx_an_state(client: parcel10_core.WaClient) -> str {{
+    "gen=${{client.generation()}};paired=${{client.paired()}};connected=${{client.connected()}};latch=${{client.expect_disconnect()}};flow=${{client.pair_code_flow()}};login=${{client.device().login_counter}};counter=${{client.reply_counter()}};retry=${{client.retry_pending()}};pdo=${{client.pdo_pending()}};dedup=${{client.dedup_seen(fx_am_jid(FX_AN_CHAT), "PING1")}}"
+}}
+
+priv fn fx_an_connect(
+    channel: std.sync.Channel<str>, device: parcel10_core.Device)
+    -> parcel10_core.WaSession needs {{
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots,
+    }} fails {{
+        parcel10_core.WaNoiseError, std.sync.ChannelClosed,
+    }} {{
+    let port = std.sync.Channel.recv(channel)?
+    parcel10_core.wa_session_connect(
+        fx_wa_config(port), device.clone(), 0)?
+}}
+
+priv fn fx_an_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str, bad_path: str,
+    peer3_bundle: parcel10_core.PreKeyBundleRecord,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<parcel10_core.SignalRealState>>) -> str
+    needs {{
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+    }} {{
+    let paired = mode != "paircode"
+        && mode != "paircode-wrong" && mode != "rerun"
+        && mode != "qr" && mode != "store-pair"
+    let client = try {{
+        let device = fx_an_device(paired)?
+        parcel10_core.sqlite_provision_device(
+            parcel10_core.sqlite_config_default(db_path.clone()),
+            device.clone())?
+        parcel10_core.wa_client_new(
+            fx_an_config(db_path.clone(), bad_path.clone(),
+                peer3_bundle.clone(), mode.clone())?,
+            device.clone(), move bot)
+    }} catch {{
+        error => {{
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }}
+    }}
+    let device = client.device()
+    assert parcel10_core.wa_client_begin_connection(mut client) == 1
+    defer parcel10_core.wa_client_close(move client)
+    let session = fx_an_connect(channel, device.clone())?
+    defer parcel10_core.wa_session_close(move session)
+    let out = ""
+    if mode == "paircode" || mode == "paircode-wrong"
+        || mode == "rerun" {{
+        let started = client.start_pair_code(
+            mut session, FX_AN_CODE,
+            FX_AN_SECS.to_u64())?
+        assert started.sent == 1
+        assert started.pair_code_flow == "HelloSent"
+        let hello = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert hello.frames == 1
+        assert hello.pair_code_flow
+            == "WaitingPrimaryHello"
+        assert client.pair_code_flow()
+            == "WaitingPrimaryHello"
+        if mode == "paircode-wrong" {{
+            let wrong = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            assert wrong.sent == 0
+            assert wrong.pair_code_flow
+                == "WaitingPrimaryHello"
+            out = "wrong=${{wrong.summary()}};"
+        }}
+        let finish = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert finish.sent == 1
+        assert finish.pair_code_flow
+            == "WaitingPairSuccess"
+        let paired_report = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert paired_report.paired
+        assert paired_report.expect_disconnect
+        assert paired_report.pair_code_flow
+            == "Completed"
+        assert client.paired()
+        assert client.expect_disconnect()
+        // Success under the latch is ignored: no
+        // post-auth nodes, no login bump, not connected.
+        let ignored = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert ignored.success_ignored == 1
+        assert ignored.sent == 0
+        assert !ignored.connected
+        assert client.device().login_counter == 0
+        let presence = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert presence.other == 1
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        assert client.paired()
+        assert client.pair_code_flow() == "Completed"
+        out = "${{out}}hello=${{hello.summary()}};finish=${{finish.summary()}};paired=${{paired_report.summary()}};ignored=${{ignored.summary()}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+        if mode == "rerun" {{
+            assert parcel10_core.wa_client_begin_connection(
+                mut client) == 2
+            assert !client.expect_disconnect()
+            let session2 = fx_an_connect(
+                channel, client.device())?
+            defer parcel10_core.wa_session_close(move session2)
+            let run = client.run(
+                mut session2, FX_AN_SECS, FX_AN_MS)?
+            assert run.closed
+            assert run.connected
+            assert run.frames == 2
+            assert run.messages == 1
+            assert client.device().login_counter == 1
+            assert client.reply_counter() == 1
+            out = "${{out}};run=${{run.summary()}};${{fx_an_state(client)}}"
+        }}
+        return out
+    }}
+    if mode == "qr" {{
+        let refs = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert refs.qr_refs == 2
+        assert refs.qr_codes.is_empty()
+        assert !refs.summary().contains("ref-alpha")
+        let paired_report = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert paired_report.paired
+        assert paired_report.expect_disconnect
+        let ignored = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert ignored.success_ignored == 1
+        assert ignored.sent == 0
+        let presence = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert presence.other == 1
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        assert client.paired()
+        out = "refs=${{refs.summary()}};paired=${{paired_report.summary()}};ignored=${{ignored.summary()}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+        return out
+    }}
+    if mode == "store-pair" || mode == "store-success" {{
+        // The bad path really cannot persist.
+        let probe = try {{
+            parcel10_core.sqlite_save_device(
+                parcel10_core.sqlite_config_default(
+                    bad_path.clone()),
+                device.clone())?
+            "ok"
+        }} catch {{
+            _ => "store-error"
+        }}
+        assert probe == "store-error"
+        let failed = try {{
+            let report = client.pump(
+                mut session, 1, 15000, FX_AN_SECS,
+                FX_AN_MS)?
+            "ok:${{report.summary()}}"
+        }} catch {{
+            error =>
+                "err:${{error.code()}};${{error.report().summary()}}"
+        }}
+        assert failed.contains("err:Store")
+        if mode == "store-pair" {{
+            // Mutation preserved in the owner even
+            // though persist failed and no sign left.
+            assert failed.contains("paired=true")
+            assert client.paired()
+            assert client.expect_disconnect()
+        }} else {{
+            assert failed.contains("frames=1")
+            assert client.device().login_counter == 4
+            assert !client.connected()
+        }}
+        parcel10_core.wa_client_set_sqlite(mut client,
+            parcel10_core.sqlite_config_default(db_path.clone()))
+        let recovered = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        if mode == "store-pair" {{
+            assert recovered.paired
+            assert recovered.sent == 1
+            let loaded = parcel10_core.sqlite_load_device(
+                parcel10_core.sqlite_config_default(
+                    db_path.clone()))?
+            match loaded {{
+                Option.Some(found) =>
+                    assert found.pn.is_some(),
+                Option.None => assert false,
+            }}
+        }} else {{
+            // Repeat success completes post-auth
+            // without a second login bump.
+            assert recovered.connected
+            assert recovered.sent == 3
+            assert client.device().login_counter == 4
+        }}
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        out = "failed=${{failed}};recovered=${{recovered.summary()}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+        return out
+    }}
+    if mode == "driver64" {{
+        let run = client.run(
+            mut session, FX_AN_SECS, FX_AN_MS)?
+        assert run.closed
+        assert run.connected
+        assert run.frames == 72
+        assert run.messages == 1
+        assert run.other == 70
+        assert client.device().login_counter == 4
+        out = "run=${{run.summary()}};${{fx_an_state(client)}}"
+        return out
+    }}
+    // Paired one-frame modes.
+    let success = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert success.connected
+    assert success.sent == 3
+    assert client.device().login_counter == 4
+    out = "success=${{success.summary()}}"
+    if mode == "success-repeat" {{
+        let again = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert again.success_ignored == 1
+        assert again.sent == 0
+        assert client.device().login_counter == 4
+        out = "${{out}};again=${{again.summary()}}"
+    }}
+    if mode == "keepalive" {{
+        assert client.keepalive_generation()
+            == Option.Some(1)
+        let early = client.pump(
+            mut session, 1, 300, FX_AN_SECS,
+            FX_AN_MS + 500)?
+        assert early.timed_out
+        assert early.pings == 0
+        let due = client.pump(
+            mut session, 1, 15000, FX_AN_SECS,
+            FX_AN_MS + 1500)?
+        assert due.pings == 1
+        assert due.frames == 1
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS,
+            FX_AN_MS + 1500)?
+        assert closed.closed
+        out = "${{out}};early=${{early.summary()}};due=${{due.summary()}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+        return out
+    }}
+    if mode == "undecryptable" {{
+        let bad = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert bad.messages == 1
+        assert bad.outcomes.len() == 1
+        assert bad.outcomes[0] == "DecryptFailed"
+        assert bad.pdo_sent == 2
+        assert client.pdo_pending() == 1
+        let again = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert again.messages == 1
+        assert again.pdo_sent == 0
+        assert client.pdo_pending() == 1
+        let closed = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed.closed
+        assert client.pdo_pending() == 1
+        out = "${{out}};bad=${{bad.summary()}};again=${{again.summary()}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+        return out
+    }}
+    // Message modes: fanout, closed, timeout-drain,
+    // success-repeat, counter.
+    let ping = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert ping.messages == 1
+    assert ping.outcomes[0] == "Replied"
+    assert ping.pdo_sent == 2
+    assert client.reply_counter() == 1
+    assert client.retry_pending() == 1
+    assert client.pdo_pending() == 2
+    assert client.dedup_seen(
+        fx_am_jid(FX_AN_CHAT), "PING1")
+    out = "${{out}};ping=${{ping.summary()}}"
+    if mode == "fanout" {{
+        let dup = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert dup.outcomes[0] == "Duplicate"
+        assert dup.sent == 1
+        assert client.reply_counter() == 1
+        assert client.retry_pending() == 1
+        let receipt = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert receipt.outcomes[0]
+            == "ReceiptCleared"
+        assert client.retry_pending() == 0
+        let second = client.pump(
+            mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert second.outcomes[0] == "Replied"
+        assert client.reply_counter() == 2
+        assert client.retry_pending() == 1
+        out = "${{out}};dup=${{dup.summary()}};receipt=${{receipt.summary()}};second=${{second.summary()}}"
+    }}
+    if mode == "timeout-drain" {{
+        let timed = client.pump(
+            mut session, 1, 300, FX_AN_SECS, FX_AN_MS)?
+        assert timed.timed_out
+        assert timed.retry_sent == 0
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        let drain = client.pump(
+            mut session, 1, 300, FX_AN_SECS,
+            FX_AN_MS + 2000)?
+        assert drain.timed_out
+        assert drain.retry_sent == 1
+        assert drain.pdo_sent == 0
+        assert client.retry_pending() == 1
+        let receipt = client.pump(
+            mut session, 1, 15000, FX_AN_SECS,
+            FX_AN_MS + 2000)?
+        assert receipt.outcomes[0]
+            == "ReceiptCleared"
+        assert client.retry_pending() == 0
+        out = "${{out}};timed=${{timed.summary()}};drain=${{drain.summary()}};receipt=${{receipt.summary()}}"
+    }}
+    let closed = client.pump(
+        mut session, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+    assert closed.closed
+    // Closed preserves every processed queue.
+    assert client.dedup_seen(
+        fx_am_jid(FX_AN_CHAT), "PING1")
+    if mode == "closed" || mode == "success-repeat" {{
+        assert client.retry_pending() == 1
+        assert client.pdo_pending() == 2
+        assert client.reply_counter() == 1
+    }}
+    out = "${{out}};closed=${{closed.summary()}};${{fx_an_state(client)}}"
+    if mode == "counter" {{
+        assert parcel10_core.wa_client_begin_connection(
+            mut client) == 2
+        let session2 = fx_an_connect(
+            channel, client.device())?
+        defer parcel10_core.wa_session_close(move session2)
+        let success2 = client.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert success2.connected
+        assert client.device().login_counter == 5
+        assert client.dedup_seen(
+            fx_am_jid(FX_AN_CHAT), "PING1")
+        let second = client.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert second.outcomes[0] == "Replied"
+        assert client.reply_counter() == 2
+        let closed2 = client.pump(
+            mut session2, 1, 15000, FX_AN_SECS, FX_AN_MS)?
+        assert closed2.closed
+        out = "${{out}};success2=${{success2.summary()}};second=${{second.summary()}};closed2=${{closed2.summary()}};${{fx_an_state(client)}}"
+    }}
+    out
+}}
+
+priv fn fx_an_exchange(
+    mode: str, db_path: str, bad_path: str)
+    -> (str, str) needs {{
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.CurveKeyError,
+        parcel10_core.PrimaryLinkError,
+    }} {{
+    let bot = fx_al_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer2 = fx_al_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = fx_al_party(34, 3333, 136, 153)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let primary = fx_al_party(85, 5555, 102, 119)
+    defer std.sync.Shared.release_mutex(move primary)
+    let bot_bundle = fx_al_bundle(bot.share(), 4)?
+    let peer3_bundle = fx_al_bundle(peer3.share(), 3)?
+    let primary_bundle = fx_al_bundle(primary.share(), 0)?
+    let _change = fx_al_process_bundle(
+        bot.share(), fx_am_addr(FX_AN_PRIMARY),
+        primary_bundle)?
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    scope {{
+        all {{
+            fx_an_server(
+                mode.clone(), channel, peer2.share(),
+                peer3.share(), primary.share(),
+                bot_bundle.clone())?,
+            fx_an_client(
+                mode.clone(), channel,
+                db_path.clone(), bad_path.clone(),
+                peer3_bundle.clone(), bot.share())?,
+        }}
+    }}
+}}
+
+priv fn fx_an_run(mode: str) -> (str, str)
+    needs {{
+        std.sys.Host, std.tasks.Tasks, std.sys.Net,
+        std.sys.Dns, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+    }} fails {{
+        parcel10_core.WaClientError, parcel10_core.WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, parcel10_core.JidError,
+        parcel10_core.WaBinaryError, parcel10_core.StoreError,
+        parcel10_core.SignalProtocolError, parcel10_core.PaddingError,
+        parcel10_core.ProtoDecodeError, parcel10_core.CurveKeyError,
+        parcel10_core.PrimaryLinkError,
+    }} {{
+    let dir = std.r#test.TempDir.with_prefix("p10an")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    fx_an_exchange(
+        mode, "${{dir.path()}}/store.db",
+        "${{dir.path()}}/missing/store.db")?
+}}
 """
 
 
@@ -2513,6 +3631,7 @@ class Fixtures:
         self.pair_host = json.loads((contract / "fixtures/pair_host.json").read_text())
         self.signal_real = json.loads((contract / "fixtures/signal_real.json").read_text())
         self.dm_fanout = json.loads((contract / "fixtures/dm_fanout.json").read_text())
+        self.client_owner = json.loads((contract / "fixtures/client_owner.json").read_text())
         self.checks = json.loads((contract / "checks.json").read_text())["checks"]
 
 
@@ -2608,6 +3727,8 @@ def gen(fx: Fixtures, check) -> list[str]:
         return gen_10al(fx.signal_real, check)
     if kind.startswith("10am."):
         return gen_10am(fx.dm_fanout, check)
+    if kind.startswith("10an."):
+        return gen_10an(fx.client_owner, check)
     j, t, s, b10 = fx.jid, fx.types, fx.store, fx.store10b
     if kind.startswith("send_") or kind in SEND_KINDS:
         return gen_send(fx.send, kind, case)

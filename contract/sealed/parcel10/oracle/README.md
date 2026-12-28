@@ -105,3 +105,16 @@ rules transcribed from `src/client/lifecycle.rs`, `builder.rs`,
 `session_state.rs`, `subsystem.rs`, `connection_scope.rs`,
 `notification_scope.rs`, `interceptor.rs` and `adapters.rs` at the
 same pin; the oracle was read, not executed.
+Slice 10an: `seal_10an.py` appends the single-owner
+client fixtures and checks after P10-4950 and reseals
+the manifest, recording Blood 0.0.25. Rules transcribed
+from `src/client/` ownership, `handle_success`
+admission and login-counter gating in
+`src/client/node_io.rs`, and the post-pairing 515
+expected-disconnect lifecycle in
+`src/client/lifecycle.rs` at the same pin; the oracle
+was read, not executed. The fake-peer scenarios pin the
+production regime the earlier bounded pumps missed:
+repeated one-frame pumps, closed/timeout preservation,
+error partial reports, success idempotence and the
+uncapped driver re-running paired.

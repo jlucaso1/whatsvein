@@ -1,6 +1,6 @@
-# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am sealed checks
+# Parcel 10 slices 10a+10b+10c+10d+10e+10f+10g+10h+10i+10j+10k+10l+10m+10n+10o+10p+10q+10r+10s+10t+10u+10v+10w+10x+10y+10z+10aa+10ab+10ac+10ad+10ae+10af+10ag+10ah+10ai+10aj+10ak+10al+10am+10an sealed checks
 
-4950 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
+4966 checks. Oracle pin `162a04aa152007cdb9f7fe817dfd8aa6381cc9d2`.
 
 - P10-001 constants None: jid and secret constants
 - P10-002 server 0: server Pn table
@@ -4952,3 +4952,19 @@
 - P10-4948 10am.body 13: fake peer fanout pong over noise dedup
 - P10-4949 10am.body 14: pipeline reply send failure retry due resend
 - P10-4950 10am.body 15: fanout stanza participants pkmsg shape
+- P10-4951 10an.body 0: client config defaults hide qr payload
+- P10-4952 10an.body 1: pair code one frame pumps to paired latch
+- P10-4953 10an.body 2: pair code wrong ref hello not admitted
+- P10-4954 10an.body 3: rerun paired second connection ping pong
+- P10-4955 10an.body 4: qr one frame pumps payload hidden paired
+- P10-4956 10an.body 5: fanout duplicate receipt counter dedup
+- P10-4957 10an.body 6: closed after ping preserves retry pdo dedup
+- P10-4958 10an.body 7: timeout preserves then drains retry pdo
+- P10-4959 10an.body 8: success repeated idempotent login once
+- P10-4960 10an.body 9: store error pair success preserves state
+- P10-4961 10an.body 10: store error success repeat login once
+- P10-4962 10an.body 11: driver run beyond 64 frames to closed
+- P10-4963 10an.body 12: keepalive generation ping due inbound
+- P10-4964 10an.body 13: undecryptable placeholder pdo once drain
+- P10-4965 10an.body 14: counter dedup login across connections
+- P10-4966 10an.body 15: report summary never leaks qr or code

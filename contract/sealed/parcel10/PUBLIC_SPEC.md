@@ -1780,3 +1780,150 @@ load, load-all ordered by the stored id, and remove, all
 device-scoped. A support reader exposes the uploaded flag.
 The remaining store tables, migrations, reader pool, WAL
 and packed prekeys stay out.
+
+## Slice 10an: single-owner client
+
+One `WaClient` owns the device record, pair-code flow
+state, connection generation, the expect-disconnect and
+authenticated latches, the dedup window, fanout
+retry/PDO queues, the real Signal state, keepalive
+state and the reply counter. Host pumps no longer thread
+that state through callers: repeated one-frame pumps,
+closed/timeout returns and errors after a mutation
+preserve everything already processed. Oracle reference
+is the `Client` object in `src/client/`, with
+`handle_success` admission (expected-disconnect pending
+ignores the stanza; authentication is claimed once per
+connection; the login counter bumps only for
+already-paired logins) and the post-pairing 515 ending a
+connection with the expected-disconnect latch set.
+
+Exact surface (parameters are read borrows unless marked
+`move`; the owner clones what it keeps):
+
+- `WaClientConfig { sqlite: SqliteConfig,
+  dm: DmPipelineConfig, fanout: DmFanoutContext,
+  reply_id_prefix: str, client_type: str,
+  pairing_armed_sync: bool, sign_randomness: [u8; 64],
+  pair_code_phone: str,
+  pair_code_ephemeral: Option<CurveKeyPair>,
+  pair_code_random_material: [u8; 32],
+  pair_code_salt: [u8; 32], pair_code_nonce: [u8; 12],
+  pair_code_wrap_salt: [u8; 32],
+  pair_code_wrap_iv: [u8; 16],
+  keepalive: Option<WaKeepaliveConfig>,
+  retry_timeout_ms: u64, show_qr_payload: bool }`
+- `wa_client_config_default(sqlite, dm, fanout,
+  sign_randomness) -> WaClientConfig` with
+  `reply_id_prefix = "WV-"`, `client_type = "1"`,
+  `pairing_armed_sync = true`, empty pair-code fields,
+  `keepalive = None`, `retry_timeout_ms = 30000` and
+  `show_qr_payload = false`. QR payloads are pairing
+  secrets and are never surfaced by default.
+- `wa_client_new(config, device, move signal:
+  Shared<Mutex<SignalRealState>>) -> WaClient`;
+  `wa_client_close(move client)` releases the Signal
+  share; `wa_client_set_sqlite(mut client, sqlite)`
+  repoints persistence without losing owner state.
+- `wa_client_begin_connection(mut client) -> u64`
+  increments the generation, clears the
+  expect-disconnect, authenticated, login-counted and
+  connected latches and any outstanding keepalive
+  probe, and returns the new generation. Dedup, retry,
+  PDO, pair-code, device and the reply counter survive
+  across connections.
+- `WaClient.pump(mut client, mut session: WaSession,
+  max_frames: u64, budget_ms: u64, now_secs: i64,
+  now_ms: i64) -> WaClientReport` with
+  `needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
+  std.sys.Random, std.sys.Fs }` and
+  `fails { WaClientError }`. `max_frames = 0` is
+  unbounded. Injected `now_secs`/`now_ms` drive
+  pair-code admission, post-auth, fanout timestamps,
+  retry due checks and keepalive due checks; the socket
+  budget is real time.
+- `WaClient.run(mut client, mut session, now_secs,
+  now_ms) -> WaClientReport`, same needs/fails: the
+  continuous driver. It pumps in slices with no frame
+  cap until the peer closes (including the post-pairing
+  expected disconnect) and returns the aggregate
+  report. The pairing example drives `run`, prints a QR
+  payload only under its explicit opt-in flag, and has
+  no round cap; after pairing it begins a new
+  connection on the same owner and runs again.
+- `WaClient.start_pair_code(mut client, mut session,
+  code: str, now_secs: u64) -> WaClientReport`, same
+  needs/fails: sends the companion_hello IQ (id
+  `reply_id_prefix + "hello"`) from the owned config
+  and moves the flow to `HelloSent`.
+- Accessors: `WaClient.device(client) -> Device`,
+  `.generation() -> u64`, `.expect_disconnect() ->
+  bool`, `.connected() -> bool`, `.paired() -> bool`,
+  `.pair_code_flow() -> str`, `.reply_counter() ->
+  u64`, `.retry_pending() -> u64`, `.pdo_pending() ->
+  u64`, `.dedup_seen(client, chat: Jid, id: str) ->
+  bool`, `.keepalive_generation() -> Option<u64>`.
+- `WaClientReport { frames, qr_refs, qr_codes, paired,
+  pair_code_flow, pair_errors, expect_disconnect,
+  post_auth, connected, success_ignored, messages,
+  outcomes, other, decode_failures, sent, closed,
+  timed_out, retry_pending, pdo_pending, retry_sent,
+  pdo_sent, pings }` (counts `u64`, flags `bool`,
+  `qr_codes`/`outcomes` `Vec<str>`, the rest `str`).
+  `WaClientReport.summary(report)` renders counts and
+  flags only, never a QR payload or pair code.
+  `qr_codes` is populated only when
+  `show_qr_payload` is true; `qr_refs` always counts.
+- `WaClientError::Transport(WaNoiseError,
+  WaClientReport)` and `WaClientError::Store(
+  StoreError, WaClientReport)`, with
+  `WaClientError.code(error) -> str` prefixed
+  `Transport:`/`Store:` and
+  `WaClientError.report(error) -> WaClientReport`
+  carrying the partial report. Any send or store
+  failure after a mutation fails this way; the owner
+  keeps the mutated state.
+
+Semantics pinned by the checks:
+
+- Pair-device acks and counts refs; pair-success
+  applies, persists, then sends pair-device-sign, sets
+  the expect-disconnect latch and completes the
+  pair-code flow. A repeated pair-success re-sends the
+  sign response, so a store error before the first sign
+  recovers on redelivery after `wa_client_set_sqlite`.
+- A success under the expect-disconnect latch, or a
+  second success in one generation, increments
+  `success_ignored`, sends nothing and does not bump
+  the login counter. An admitted success applies lid
+  and the login bump (already-paired only, once per
+  generation), persists, sends unified session, active
+  and presence per the post-auth plan, records
+  `connected` from the plan and spawns keepalive bound
+  to the generation. A store error during success
+  preserves the lid/login mutation, leaves the
+  authenticated latch unclaimed and sends nothing; the
+  repeated success then completes post-auth without a
+  second login bump.
+- Message stanzas run the fanout pipeline over the
+  owned dedup/retry/PDO state; reply ids are
+  `reply_id_prefix` plus the owned counter starting at
+  1, consumed only by a reply attempt (duplicates and
+  undecryptable messages consume none). Receipt stanzas
+  clear the pending retry and record `ReceiptCleared`
+  or `ReceiptUnknown` in `outcomes`.
+- PDO and retry drain after each processed frame and
+  on budget expiry, PDO before retry: a PDO op is sent
+  once until its bundle is applied (fetch ops stay
+  pending, placeholder ops leave on send), and a due
+  retry resends under its original stanza id. Drain
+  sends count in `pdo_sent`/`retry_sent` and `sent`.
+- Keepalive pings send the configured payload when due
+  at pump entry; any inbound frame clears the
+  outstanding probe. `keepalive_generation` is the
+  generation that admitted success, or `None` when no
+  keepalive is configured or none admitted yet.
+- Closed and timed-out pumps return their report with
+  `closed`/`timed_out` set and every queue, latch,
+  counter and flow exactly as processed; nothing is
+  rolled back to the pump's starting state.

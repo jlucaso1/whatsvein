@@ -684,3 +684,19 @@ queues, PQXDH/kyber sessions, VoIP, real account
 proof. The pairing example runs the real Signal layer
 and stays owner-gated, never run here against a real
 account.
+
+## Slice 10an covered
+| Oracle file | Status |
+|---|---|
+| `src/client/` Client ownership, `src/client/node_io.rs` handle_success, `src/client/lifecycle.rs` post-pairing 515 | P+C: one WaClient owns device, pair-code, generation, expect-disconnect/authenticated latches, dedup, fanout retry/PDO, Signal, keepalive and reply counter; one-frame pumps pair by code and QR to the latch, success under the latch or repeated is ignored without a login bump, closed/timeout and store errors preserve processed state with a partial report, retry/PDO drain after frames and on expiry, receipts clear retry, the continuous driver runs past 64 frames and re-runs paired on a second connection to connected ping-pong. |
+Slice 10an divergences: clock readings are injected per
+pump where the oracle reads its runtime clock; fanout
+targets stay explicit config; PDO fetch ops drain once
+until bundle apply. The checks were written against
+this target API before the owner landed and fail on the
+pre-10an tree by the missing WaClient names.
+Slice 10an out, declared: app-state initial sync
+execution, background query execution beyond the plan,
+device resolution and bundle fetch transport, PDO
+response handling, store persistence of sessions and
+queues, kyber bundles, VoIP, real account proof.
