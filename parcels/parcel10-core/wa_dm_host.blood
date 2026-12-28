@@ -17,38 +17,83 @@ namespace parcel10_core
 // the bundle on later replies, because reprocessing
 // the same bundle resets the Signal session and the
 // peer can no longer decrypt.
+//
+// With device_resolution on (slice 10ao) the fanout
+// targets are the resolved devices instead: a fresh
+// cache answers at once, a miss or stale entry sends
+// one usync devices IQ for the chat and own users
+// and holds the reply whole, the usync result fills
+// the cache, devices without a known session get one
+// bundle-fetch IQ, fetched bundles establish their
+// sessions, and only then does the held reply fan
+// out. A user the usync reply omits with a hint
+// keeps its stale list refreshed; a user omitted
+// with no hint, or a failed query, falls back to
+// the sender device so the reply still lands.
 
-priv fn wa_client_handle_message(
+priv fn wa_client_own_device(
+    client: WaClient) -> Jid {
+    client.config.dm.own_pn.clone()
+}
+
+priv fn wa_client_session_known(
+    client: WaClient, device: Jid) -> bool {
+    client.bundle_applied.contains(device.render())
+        || client.known_sessions.contains(
+            device.render())
+}
+
+priv fn wa_client_send_query(
+    mut client: WaClient, mut session: WaSession,
+    node: StanzaNode, kind: str, users: Vec<Jid>,
+    mut report: WaClientReport, deadline_ms: u64)
+    -> Option<WaClientError> needs {
+        std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random,
+    } {
+    let id = stanza_attr(node.clone(), "id") ?? ""
+    match wa_client_send_node(
+        mut session, node, deadline_ms) {
+        Option.Some(error) => Option.Some(
+            wa_client_transport_error(
+                client, mut report, error)),
+        Option.None => {
+            report.sent += 1
+            client.pending_queries.push(
+                WaPendingQuery {
+                    id: id.clone(),
+                    kind: kind.clone(),
+                    users: users.clone(),
+                })
+            Option.None
+        },
+    }
+}
+
+// Reply now with explicit targets through the sealed
+// fanout pipeline.
+priv fn wa_client_reply_message(
     mut client: WaClient, mut session: WaSession,
     stanza: StanzaNode, mut report: WaClientReport,
-    deadline_ms: u64, now_ms: i64)
+    deadline_ms: u64, now_ms: i64,
+    recipient_targets: Vec<DmFanoutTarget>,
+    own_targets: Vec<DmFanoutTarget>, chat: Jid)
     -> Option<WaClientError> needs {
         SignalCipher, std.sys.Net, std.sys.Poll,
         std.sys.Clock, std.sys.Random,
     } {
-    report.messages += 1
     let reply_id =
         "${client.config.reply_id_prefix}${client.reply_counter + 1}"
     let context = client.config.fanout.clone()
+    context.chat = chat.clone()
     context.now_ms = if now_ms < 0 {
         0
     } else {
         now_ms.to_u64()
     }
-    if context.recipient_targets.is_empty()
-        && context.own_targets.is_empty() {
-        match stanza_jid_attr(stanza.clone(), "from") {
-            Option.Some(sender) => {
-                context.chat = sender.to_user_jid()
-                context.recipient_targets =
-                    [dm_fanout_target(sender.clone())]
-            },
-            Option.None => {},
-        }
-    }
     let bundle_devices: Vec<str> = []
     let recipients: Vec<DmFanoutTarget> = []
-    for target in context.recipient_targets {
+    for target in recipient_targets {
         if target.bundle.is_some()
             && !client.bundle_applied.contains(
                 target.device.render()) {
@@ -62,21 +107,21 @@ priv fn wa_client_handle_message(
         }
     }
     context.recipient_targets = recipients
-    let own_targets: Vec<DmFanoutTarget> = []
-    for target in context.own_targets {
+    let resolved_own: Vec<DmFanoutTarget> = []
+    for target in own_targets {
         if target.bundle.is_some()
             && !client.bundle_applied.contains(
                 target.device.render()) {
             bundle_devices.push(
                 target.device.render())
-            own_targets.push(target.clone())
+            resolved_own.push(target.clone())
         } else {
-            own_targets.push(
+            resolved_own.push(
                 dm_fanout_target(
                     target.device.clone()))
         }
     }
-    context.own_targets = own_targets
+    context.own_targets = resolved_own
     let outbound = dm_outbound_memory(0)
     let outcome = provide {
         DmOutbound.Memory(outbound.share())
@@ -96,6 +141,16 @@ priv fn wa_client_handle_message(
         for device in bundle_devices {
             client.bundle_applied.push(device.clone())
         }
+        match stanza_jid_attr(stanza.clone(), "from") {
+            Option.Some(sender) => {
+                if !client.known_sessions.contains(
+                    sender.render()) {
+                    client.known_sessions.push(
+                        sender.render())
+                }
+            },
+            Option.None => {},
+        }
     }
     let nodes = dm_outbound_nodes(outbound)
     std.sync.Shared.release_mutex(move outbound)
@@ -112,6 +167,332 @@ priv fn wa_client_handle_message(
         }
     }
     Option.None
+}
+
+// Advance one held reply: resolve, fetch bundles, or
+// reply with the resolved targets.
+priv fn wa_client_advance_pending(
+    mut client: WaClient, mut session: WaSession,
+    mut report: WaClientReport, deadline_ms: u64,
+    now_secs: i64, now_ms: i64)
+    -> Option<WaClientError> needs {
+        SignalCipher, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+    } {
+    if client.pending_dm.is_empty() {
+        return Option.None
+    }
+    let pending = client.pending_dm[0].clone()
+    let own = wa_client_own_device(client)
+    let own_user = own.to_user_jid()
+    let users = [pending.chat.clone(), own_user.clone()]
+    let missing: Vec<Jid> = []
+    let recipient_devices: Vec<Jid> = []
+    let own_devices: Vec<Jid> = []
+    for user in users {
+        match device_cache_get(
+            mut client.device_cache, user.clone(),
+            now_secs) {
+            Option.Some(devices) => {
+                if jid_eq(user.clone(),
+                          pending.chat.clone()) {
+                    recipient_devices = devices.clone()
+                } else {
+                    own_devices = devices.clone()
+                }
+            },
+            Option.None => {
+                // Omitted after a hinted query means
+                // unchanged: keep the stale list.
+                if pending.stage >= 1 {
+                    match device_cache_stale_devices(
+                        client.device_cache.clone(),
+                        user.clone()) {
+                        Option.Some(devices) => {
+                            let _refreshed =
+                                device_cache_refresh(
+                                    mut client.device_cache,
+                                    user.clone(),
+                                    now_secs)
+                            if jid_eq(
+                                user.clone(),
+                                pending.chat.clone()) {
+                                recipient_devices =
+                                    devices.clone()
+                            } else {
+                                own_devices =
+                                    devices.clone()
+                            }
+                        },
+                        Option.None =>
+                            missing.push(user.clone()),
+                    }
+                } else {
+                    missing.push(user.clone())
+                }
+            },
+        }
+    }
+    if !missing.is_empty() {
+        if pending.stage >= 1 {
+            // No list and no hint: answer the sender
+            // device rather than holding forever.
+            client.pending_dm = wa_pending_dm_rest(
+                client.pending_dm.clone())
+            report.outcomes.push(
+                "ResolutionFallback")
+            return wa_client_reply_message(
+                mut client, mut session,
+                pending.stanza.clone(), mut report,
+                deadline_ms, now_ms,
+                [dm_fanout_target(
+                    pending.sender.clone())],
+                [], pending.chat.clone())
+        }
+        client.iq_counter += 1
+        let id = "${client.config.reply_id_prefix}usync-${client.iq_counter}"
+        let node = wa_usync_devices_iq(
+            id, id.clone(), missing.clone(),
+            client.device_cache.clone())
+        report.outcomes.push("Resolving")
+        return wa_client_send_query(
+            mut client, mut session, node, "usync",
+            missing, mut report, deadline_ms)
+    }
+    let recipients: Vec<DmFanoutTarget> = []
+    let own_targets: Vec<DmFanoutTarget> = []
+    let need_bundle: Vec<Jid> = []
+    for device in recipient_devices {
+        if jid_eq(device.clone(), own.clone()) {
+            continue
+        }
+        recipients.push(
+            dm_fanout_target(device.clone()))
+        if !wa_client_session_known(
+            client, device.clone()) {
+            need_bundle.push(device.clone())
+        }
+    }
+    for device in own_devices {
+        if jid_eq(device.clone(), own.clone()) {
+            continue
+        }
+        own_targets.push(
+            dm_fanout_target(device.clone()))
+        if !wa_client_session_known(
+            client, device.clone()) {
+            need_bundle.push(device.clone())
+        }
+    }
+    if !need_bundle.is_empty() && pending.stage < 2 {
+        client.iq_counter += 1
+        let id = "${client.config.reply_id_prefix}bundles-${client.iq_counter}"
+        let node = wa_fetch_bundles_iq(
+            id, need_bundle.clone())
+        report.outcomes.push("FetchingBundles")
+        return wa_client_send_query(
+            mut client, mut session, node, "bundles",
+            need_bundle, mut report, deadline_ms)
+    }
+    client.pending_dm = wa_pending_dm_rest(
+        client.pending_dm.clone())
+    report.outcomes.push(
+        "Resolved:${recipients.len()}+${own_targets.len()}")
+    wa_client_reply_message(
+        mut client, mut session, pending.stanza.clone(),
+        mut report, deadline_ms, now_ms, recipients,
+        own_targets, pending.chat.clone())
+}
+
+priv fn wa_pending_dm_rest(
+    pending: Vec<WaPendingDm>) -> Vec<WaPendingDm> {
+    let rest: Vec<WaPendingDm> = []
+    for i in 1..pending.len() {
+        rest.push(pending[i].clone())
+    }
+    rest
+}
+
+priv fn wa_client_handle_message(
+    mut client: WaClient, mut session: WaSession,
+    stanza: StanzaNode, mut report: WaClientReport,
+    deadline_ms: u64, now_secs: i64, now_ms: i64)
+    -> Option<WaClientError> needs {
+        SignalCipher, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+    } {
+    report.messages += 1
+    if client.config.device_resolution {
+        match stanza_jid_attr(stanza.clone(), "from") {
+            Option.Some(sender) => {
+                client.pending_dm.push(WaPendingDm {
+                    stanza: stanza.clone(),
+                    chat: sender.to_user_jid(),
+                    sender: sender.clone(),
+                    stage: 0,
+                })
+                if client.pending_dm.len() == 1 {
+                    return wa_client_advance_pending(
+                        mut client, mut session,
+                        mut report, deadline_ms,
+                        now_secs, now_ms)
+                }
+                report.outcomes.push("Queued")
+                return Option.None
+            },
+            Option.None => {},
+        }
+    }
+    let context = client.config.fanout.clone()
+    let chat = context.chat.clone()
+    let recipients = context.recipient_targets.clone()
+    let own_targets = context.own_targets.clone()
+    if recipients.is_empty() && own_targets.is_empty() {
+        match stanza_jid_attr(stanza.clone(), "from") {
+            Option.Some(sender) => {
+                return wa_client_reply_message(
+                    mut client, mut session, stanza,
+                    mut report, deadline_ms, now_ms,
+                    [dm_fanout_target(sender.clone())],
+                    [], sender.to_user_jid())
+            },
+            Option.None => {},
+        }
+    }
+    wa_client_reply_message(
+        mut client, mut session, stanza, mut report,
+        deadline_ms, now_ms, recipients, own_targets,
+        chat)
+}
+
+// An IQ result for a pending resolution or bundle
+// query. Returns none when the id is not ours.
+pub fn wa_client_handle_query_result(
+    mut client: WaClient, mut session: WaSession,
+    stanza: StanzaNode, mut report: WaClientReport,
+    deadline_ms: u64, now_secs: i64, now_ms: i64)
+    -> Option<Option<WaClientError>> needs {
+        SignalCipher, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+    } {
+    let id = stanza_attr(stanza.clone(), "id") ?? ""
+    let query: Option<WaPendingQuery> = Option.None
+    let kept: Vec<WaPendingQuery> = []
+    for pending in client.pending_queries {
+        if pending.id == id && query.is_none() {
+            query = Option.Some(pending.clone())
+        } else {
+            kept.push(pending.clone())
+        }
+    }
+    let found = match query {
+        Option.Some(value) => value.clone(),
+        Option.None => return Option.None,
+    }
+    client.pending_queries = kept
+    let kind = stanza_attr(stanza.clone(), "type")
+        ?? ""
+    if kind == "error" {
+        report.outcomes.push("ResolutionFailed")
+        if !client.pending_dm.is_empty() {
+            client.pending_dm[0].stage = 2
+            return Option.Some(
+                wa_client_advance_pending(
+                    mut client, mut session,
+                    mut report, deadline_ms, now_secs,
+                    now_ms))
+        }
+        return Option.Some(Option.None)
+    }
+    if found.kind == "usync" {
+        let lists = try {
+            parse_user_devices_response(
+                stanza.clone(), false)?
+        } catch {
+            _ => []
+        }
+        let total: u64 = 0
+        for list in lists {
+            total += list.devices.len()
+            device_cache_put(
+                mut client.device_cache, list.clone(),
+                now_secs)
+        }
+        report.outcomes.push("Usync:${total}")
+        if !client.pending_dm.is_empty()
+            && client.pending_dm[0].stage < 1 {
+            client.pending_dm[0].stage = 1
+        }
+    } else {
+        let inputs = wa_bundle_fetch_inputs(
+            stanza.clone())
+        let outcome: Option<BundleFetchOutcome> = try {
+            Option.Some(parse_prekeys_response(
+                stanza.clone(), inputs)?)
+        } catch {
+            _ => Option.None
+        }
+        let applied: u64 = 0
+        let rejected: u64 = 0
+        match outcome {
+            Option.Some(found_outcome) => {
+                rejected =
+                    found_outcome.rejected.len()
+                for entry in found_outcome.bundles {
+                    let device = entry.0.clone()
+                    let ok = try {
+                        let _change =
+                            signal_cipher_process_bundle(
+                                device
+                                    .signal_address(),
+                                entry.1.clone())?
+                        true
+                    } catch {
+                        _ => false
+                    }
+                    if ok {
+                        applied += 1
+                        if !client.bundle_applied
+                            .contains(device.render()) {
+                            client.bundle_applied.push(
+                                device.render())
+                        }
+                        if !client.known_sessions
+                            .contains(device.render()) {
+                            client.known_sessions.push(
+                                device.render())
+                        }
+                        // Clear its PDO fetch op;
+                        // the session is already
+                        // established above.
+                        let ops: Vec<PdoPendingOp> =
+                            []
+                        for op in client.pdo.ops {
+                            if op.kind
+                                == PdoOpKind.PreKeyFetch
+                                && jid_eq(
+                                    op.device.clone(),
+                                    device.clone()) {
+                                continue
+                            }
+                            ops.push(op.clone())
+                        }
+                        client.pdo.ops = ops
+                    }
+                }
+            },
+            Option.None => {},
+        }
+        report.outcomes.push(
+            "BundlesApplied:${applied}:rejected:${rejected}")
+        if !client.pending_dm.is_empty()
+            && client.pending_dm[0].stage < 2 {
+            client.pending_dm[0].stage = 2
+        }
+    }
+    Option.Some(wa_client_advance_pending(
+        mut client, mut session, mut report,
+        deadline_ms, now_secs, now_ms))
 }
 
 priv fn wa_client_handle_receipt(

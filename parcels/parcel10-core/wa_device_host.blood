@@ -1,0 +1,457 @@
+namespace parcel10_core
+
+// Device resolution and bundle fetch transport for
+// the WaClient owner (slice 10ao). The oracle resolves
+// fanout devices cache-first (device registry cache,
+// one hour TTL, bounded entries: src/cache_config.rs),
+// falls through to a usync devices-v2 IQ on a miss
+// (DeviceListSpec in wacore/src/iq/usync.rs, mode
+// query, context message), fetches prekey bundles for
+// devices without a session through the encrypt IQ
+// with no pq support requested (PreKeyFetchSpec,
+// pq_support false by default), and invalidates the
+// cached list on a devices notification
+// (invalidate_device_cache). Kyber verdict: the
+// oracle PqSignalPolicy defaults to Disabled and PQ
+// sessions are opt-in FollowServer plus AB props
+// (src/pq_signal.rs); the classic fanout path strips
+// a Kyber key the server sent anyway and processes a
+// classic bundle (wacore/src/send/encrypt.rs,
+// install_classic_prekey_bundle), so refusing PQ
+// while establishing the classic session is the
+// compatible behaviour, not refusing the session.
+
+pub const DEVICE_CACHE_TTL_SECS: i64 = 3600
+pub const DEVICE_CACHE_CAPACITY: u64 = 20000
+
+pub struct DeviceCacheEntry {
+    pub user: Jid,
+    pub devices: Vec<Jid>,
+    pub phash: Option<str>,
+    pub fetched_at_secs: i64,
+}
+
+// Entries are kept least-recently-used first; a hit
+// or a refresh moves the user to the back.
+pub struct DeviceCache {
+    pub entries: Vec<DeviceCacheEntry>,
+    pub capacity: u64,
+    pub ttl_secs: i64,
+}
+
+pub fn device_cache_new() -> DeviceCache {
+    DeviceCache {
+        entries: [],
+        capacity: DEVICE_CACHE_CAPACITY,
+        ttl_secs: DEVICE_CACHE_TTL_SECS,
+    }
+}
+
+pub fn device_cache_with_limits(
+    capacity: u64, ttl_secs: i64) -> DeviceCache {
+    DeviceCache { entries: [], capacity, ttl_secs }
+}
+
+priv fn device_cache_index(
+    cache: DeviceCache, user: Jid) -> Option<u64> {
+    let subject = device_list_account_subject(user)
+    for i in 0..cache.entries.len() {
+        if jid_eq(cache.entries[i].user.clone(),
+                  subject.clone()) {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+// Fresh devices for a user, or none on a miss or an
+// entry at or past its TTL. A stale entry stays for
+// its phash hint: a usync reply omitting the user
+// then means unchanged, not unknown.
+pub fn device_cache_get(
+    mut cache: DeviceCache, user: Jid, now_secs: i64)
+    -> Option<Vec<Jid>> {
+    let index = match device_cache_index(
+        cache.clone(), user.clone()) {
+        Option.Some(found) => found,
+        Option.None => return Option.None,
+    }
+    let entry = cache.entries[index].clone()
+    if now_secs - entry.fetched_at_secs
+        >= cache.ttl_secs {
+        return Option.None
+    }
+    let kept: Vec<DeviceCacheEntry> = []
+    for i in 0..cache.entries.len() {
+        if i != index {
+            kept.push(cache.entries[i].clone())
+        }
+    }
+    kept.push(entry.clone())
+    cache.entries = kept
+    Option.Some(entry.devices.clone())
+}
+
+// The stored phash and fetch time for a user, fresh
+// or stale: the usync hint lets the server omit an
+// unchanged user.
+pub fn device_cache_hint(
+    cache: DeviceCache, user: Jid)
+    -> Option<(str, i64)> {
+    match device_cache_index(cache.clone(), user) {
+        Option.Some(index) => {
+            let entry = cache.entries[index].clone()
+            match entry.phash {
+                Option.Some(phash) => Option.Some(
+                    (phash.clone(),
+                     entry.fetched_at_secs)),
+                Option.None => Option.None,
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
+// Insert or replace one user's list, evicting the
+// least recently used entries past capacity. An
+// empty list is not cached: the oracle treats it as
+// unresolved and falls through to the network.
+pub fn device_cache_put(
+    mut cache: DeviceCache, list: UserDeviceList,
+    now_secs: i64) {
+    if list.devices.is_empty() {
+        return
+    }
+    let devices: Vec<Jid> = []
+    for device in list.devices {
+        devices.push(list.user.with_device_hosting(
+            device.device, device.is_hosted))
+    }
+    let subject =
+        device_list_account_subject(list.user.clone())
+    let kept: Vec<DeviceCacheEntry> = []
+    for entry in cache.entries {
+        if !jid_eq(entry.user.clone(),
+                   subject.clone()) {
+            kept.push(entry.clone())
+        }
+    }
+    kept.push(DeviceCacheEntry {
+        user: subject,
+        devices,
+        phash: list.phash.clone(),
+        fetched_at_secs: now_secs,
+    })
+    while kept.len() > cache.capacity
+        && !kept.is_empty() {
+        let rest: Vec<DeviceCacheEntry> = []
+        for i in 1..kept.len() {
+            rest.push(kept[i].clone())
+        }
+        kept = rest
+    }
+    cache.entries = kept
+}
+
+// Drop every entry for one account user, whatever
+// device form the notification named.
+pub fn device_cache_invalidate(
+    mut cache: DeviceCache, user: Jid) -> bool {
+    let subject = device_list_account_subject(user)
+    let kept: Vec<DeviceCacheEntry> = []
+    let dropped = false
+    for entry in cache.entries {
+        if jid_eq(entry.user.clone(),
+                  subject.clone()) {
+            dropped = true
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    cache.entries = kept
+    dropped
+}
+
+pub fn device_cache_len(cache: DeviceCache) -> u64 {
+    cache.entries.len()
+}
+
+priv fn wa_device_attr(key: str, value: str)
+    -> StanzaAttr {
+    StanzaAttr { key: key.clone(), value: value.clone() }
+}
+
+// The usync devices-v2 IQ for these users, with a
+// device_hash/ts hint per user the cache can name.
+pub fn wa_usync_devices_iq(
+    id: str, sid: str, users: Vec<Jid>,
+    cache: DeviceCache) -> StanzaNode {
+    let user_nodes: Vec<StanzaNode> = []
+    for user in users {
+        let subject =
+            device_list_account_subject(user.clone())
+        let children: Vec<StanzaNode> = []
+        match device_cache_hint(
+            cache.clone(), subject.clone()) {
+            Option.Some(hint) => children.push(
+                stanza_empty_node("devices", [
+                    wa_device_attr(
+                        "device_hash", hint.0.clone()),
+                    wa_device_attr(
+                        "ts", "${hint.1}"),
+                ])),
+            Option.None => {},
+        }
+        user_nodes.push(stanza_node("user", [
+            wa_device_attr("jid", subject.render()),
+        ], children))
+    }
+    stanza_node("iq", [
+        wa_device_attr("xmlns", "usync"),
+        wa_device_attr("type", "get"),
+        wa_device_attr("to", WA_SERVER_JID),
+        wa_device_attr("id", id.clone()),
+    ], [stanza_node("usync", [
+        wa_device_attr("sid", sid.clone()),
+        wa_device_attr("mode", "query"),
+        wa_device_attr("context", "message"),
+        wa_device_attr("index", "0"),
+        wa_device_attr("last", "true"),
+    ], [
+        stanza_node("query", [], [
+            stanza_empty_node("devices", [
+                wa_device_attr("version", "2"),
+            ]),
+        ]),
+        stanza_node("list", [], user_nodes),
+    ])])
+}
+
+// The encrypt bundle-fetch IQ. No pqsupport is
+// requested: classic bundles only, matching the
+// oracle default policy.
+pub fn wa_fetch_bundles_iq(
+    id: str, devices: Vec<Jid>) -> StanzaNode {
+    stanza_node("iq", [
+        wa_device_attr("xmlns", "encrypt"),
+        wa_device_attr("type", "get"),
+        wa_device_attr("to", WA_SERVER_JID),
+        wa_device_attr("id", id.clone()),
+    ], [build_fetch_prekeys_request(
+        devices, Option.None, false)])
+}
+
+// ADV inputs for a bundle-fetch response, computed
+// from the response itself: a companion bundle is
+// accepted only when its device-identity validates
+// against the identity key the bundle carries, with
+// the account key read from the signed blob. The
+// primary in the same response, when present, is the
+// trusted account fallback.
+pub fn wa_bundle_fetch_inputs(
+    response: StanzaNode) -> PreKeyFetchInputs {
+    let inputs = prekey_fetch_inputs_empty()
+    let list = match prekey_child_node(
+        response.clone(), "list") {
+        Option.Some(found) => found,
+        Option.None => return inputs,
+    }
+    // Primaries first: their identity is the account
+    // anchor companions must match.
+    for user in stanza_children(list.clone()) {
+        if user.tag != "user" {
+            continue
+        }
+        let jid = match stanza_attr(
+            user.clone(), "jid") {
+            Option.Some(text) => try {
+                parse_jid(text)?
+            } catch {
+                _ => continue
+            },
+            Option.None => continue,
+        }
+        if jid.device != 0 {
+            continue
+        }
+        match prekey_child_bytes(
+            user.clone(), "identity") {
+            Option.Some(identity) => {
+                if identity.len() == 32 {
+                    inputs.account_identities.push(
+                        (jid.clone(), identity.clone()))
+                    inputs.verified_primaries.push(
+                        jid.clone())
+                }
+            },
+            Option.None => {},
+        }
+        match prekey_child_node(
+            user.clone(), "keys") {
+            Option.Some(keys) => match
+                prekey_child_bytes(keys, "identity") {
+                Option.Some(identity) => {
+                    if identity.len() == 32 {
+                        inputs.account_identities.push(
+                            (jid.clone(),
+                             identity.clone()))
+                        inputs.verified_primaries
+                            .push(jid.clone())
+                    }
+                },
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+    }
+    for user in stanza_children(list) {
+        if user.tag != "user" {
+            continue
+        }
+        let jid = match stanza_attr(
+            user.clone(), "jid") {
+            Option.Some(text) => try {
+                normalize_prekey_jid(parse_jid(text)?)
+            } catch {
+                _ => continue
+            },
+            Option.None => continue,
+        }
+        if jid.device == 0 {
+            continue
+        }
+        let identity_bytes = match prekey_child_node(
+            user.clone(), "keys") {
+            Option.Some(keys) => match
+                prekey_child_bytes(keys, "identity") {
+                Option.Some(found) =>
+                    Option.Some(found.clone()),
+                Option.None => prekey_child_bytes(
+                    user.clone(), "identity"),
+            },
+            Option.None => prekey_child_bytes(
+                user.clone(), "identity"),
+        }
+        let identity = match identity_bytes {
+            Option.Some(found) => found,
+            Option.None => continue,
+        }
+        if identity.len() != 32 {
+            continue
+        }
+        let identity32: [u8; 32] = [0u8; 32]
+        for i in 0..32 {
+            identity32[i] = identity[i]
+        }
+        let blob = match companion_identity_bytes(
+            user.clone()) {
+            Option.Some(found) => found,
+            Option.None => continue,
+        }
+        let fallback: Option<[u8; 32]> = Option.None
+        for entry in inputs.account_identities {
+            if jid_eq(
+                device_list_account_subject(
+                    entry.0.clone()),
+                device_list_account_subject(
+                    jid.clone()))
+                && entry.1.len() == 32 {
+                let key: [u8; 32] = [0u8; 32]
+                for i in 0..32 {
+                    key[i] = entry.1[i]
+                }
+                fallback = Option.Some(key)
+            }
+        }
+        let verdict = validate_adv_with_identity_key(
+            blob.clone(), identity32, fallback,
+            jid.clone())
+        inputs.adv_outcomes.push(
+            (jid.clone(), verdict))
+        let signed: Option<AdvSignedDeviceIdentity> = try {
+            Option.Some(
+                adv_signed_device_identity_decode(
+                    blob.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        match signed {
+            Option.Some(found) => match
+                found.account_signature_key {
+                Option.Some(key) => inputs
+                    .adv_account_keys.push(
+                        (jid.clone(), key.clone())),
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+    }
+    inputs
+}
+
+// A devices notification invalidates the sender's
+// cached list; anything else is not ours.
+pub fn wa_devices_notification_user(
+    stanza: StanzaNode) -> Option<Jid> {
+    if stanza.tag != "notification" {
+        return Option.None
+    }
+    let kind = stanza_attr(stanza.clone(), "type")
+        ?? ""
+    let has_devices = false
+    for child in stanza_children(stanza.clone()) {
+        if child.tag == "devices" {
+            has_devices = true
+        }
+    }
+    if kind != "devices" && !has_devices {
+        return Option.None
+    }
+    match stanza_jid_attr(stanza, "from") {
+        Option.Some(from) => Option.Some(from.clone()),
+        Option.None => Option.None,
+    }
+}
+
+// Devices of a stale entry, for the omitted-means-
+// unchanged usync reply. Refreshing its timestamp
+// makes the preserved list fresh again.
+pub fn device_cache_stale_devices(
+    cache: DeviceCache, user: Jid) -> Option<Vec<Jid>> {
+    match device_cache_index(cache.clone(), user) {
+        Option.Some(index) => Option.Some(
+            cache.entries[index].devices.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn device_cache_refresh(
+    mut cache: DeviceCache, user: Jid,
+    now_secs: i64) -> bool {
+    match device_cache_index(cache.clone(), user) {
+        Option.Some(index) => {
+            cache.entries[index].fetched_at_secs =
+                now_secs
+            true
+        },
+        Option.None => false,
+    }
+}
+
+// One in-flight resolution or bundle query, matched
+// to its IQ result by id. A reply waiting on it is
+// held whole, so closed and timeout pumps preserve
+// the pending message exactly as processed.
+pub struct WaPendingQuery {
+    pub id: str,
+    pub kind: str,
+    pub users: Vec<Jid>,
+}
+
+pub struct WaPendingDm {
+    pub stanza: StanzaNode,
+    pub chat: Jid,
+    pub sender: Jid,
+    // 0 fresh, 1 usync answered, 2 bundles answered.
+    pub stage: u64,
+}

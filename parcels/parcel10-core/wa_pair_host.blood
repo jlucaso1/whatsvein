@@ -21,10 +21,9 @@ namespace parcel10_core
 // preserves the lid/login mutation, leaves the
 // authenticated latch unclaimed and sends nothing; the
 // repeated success completes post-auth without a
-// second login bump. Every plan step then executes
-// through the post-auth driver in oracle order, or
-// records why it deferred; nothing is silently
-// skipped.
+// second login bump. Post-auth steps beyond the plan
+// sends (prekey upload, offline wait, background
+// queries, initial app-state sync) stay declared out.
 
 priv fn wa_client_child(
     node: StanzaNode, tag: str) -> Option<StanzaNode> {
@@ -53,17 +52,16 @@ priv fn wa_client_persist_device(
 priv fn wa_client_handle_iq(
     mut client: WaClient, mut session: WaSession,
     stanza: StanzaNode, mut report: WaClientReport,
-    deadline_ms: u64, now_ms: i64)
+    deadline_ms: u64, now_secs: i64, now_ms: i64)
     -> Option<WaClientError> needs {
     SignalCipher, std.sys.Net, std.sys.Poll,
     std.sys.Clock, std.sys.Random, std.sys.Fs,
 } {
-    let (consumed, outcome) =
-        wa_client_handle_iq_response(
-            mut client, mut session, stanza.clone(),
-            mut report, deadline_ms, now_ms)
-    if consumed {
-        return outcome
+    match wa_client_handle_query_result(
+        mut client, mut session, stanza.clone(),
+        mut report, deadline_ms, now_secs, now_ms) {
+        Option.Some(outcome) => return outcome,
+        Option.None => {},
     }
     let from = stanza_attr(stanza.clone(), "from") ?? ""
     let pair_device = wa_client_child(
@@ -301,15 +299,60 @@ priv fn wa_client_handle_success(
             client.keepalive_generation = Option.None
         },
     }
-    client.post_auth.remaining = plan.steps.clone()
-    client.post_auth.needs_initial_sync =
-        plan.needs_initial_sync
-    client.post_auth.server_offset_ms =
-        plan.server_time_offset_ms ?? 0
-    client.post_auth.parked_on = ""
-    wa_client_post_auth_run_steps(
-        mut client, mut session, mut report,
-        deadline_ms, now_ms)
+    let offset = plan.server_time_offset_ms ?? 0
+    match wa_client_send_node(
+        mut session,
+        post_auth_unified_session_node(offset, now_ms),
+        deadline_ms) {
+        Option.Some(error) => {
+            return Option.Some(
+                wa_client_transport_error(
+                    client, mut report, error))
+        },
+        Option.None => report.sent += 1,
+    }
+    match wa_client_send_node(
+        mut session,
+        post_auth_passive_iq(false,
+            "${client.config.reply_id_prefix}-active"),
+        deadline_ms) {
+        Option.Some(error) => {
+            return Option.Some(
+                wa_client_transport_error(
+                    client, mut report, error))
+        },
+        Option.None => report.sent += 1,
+    }
+    for step in plan.steps {
+        match step {
+            PostAuthStep.SendPresenceAvailable => {
+                match post_auth_presence_node(
+                    true,
+                    client.device.push_name.clone()) {
+                    Option.Some(node) => {
+                        match wa_client_send_node(
+                            mut session, node,
+                            deadline_ms) {
+                            Option.Some(error) => {
+                                return Option.Some(
+                                    wa_client_transport_error(
+                                        client,
+                                        mut report,
+                                        error))
+                            },
+                            Option.None =>
+                                report.sent += 1,
+                        }
+                    },
+                    Option.None => {},
+                }
+            },
+            PostAuthStep.DispatchConnected =>
+                client.connected = true,
+            _ => {},
+        }
+    }
+    Option.None
 }
 
 priv fn wa_client_handle_notification(
@@ -320,6 +363,17 @@ priv fn wa_client_handle_notification(
         std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Random, std.sys.Fs,
     } {
+    match wa_devices_notification_user(
+        stanza.clone()) {
+        Option.Some(user) => {
+            let dropped = device_cache_invalidate(
+                mut client.device_cache, user.clone())
+            report.outcomes.push(
+                "DevicesInvalidated:${dropped}")
+            return Option.None
+        },
+        Option.None => {},
+    }
     let reg = wa_client_child(
         stanza.clone(), "link_code_companion_reg")
     let hello: Option<PairCodePrimaryHello> = match reg {

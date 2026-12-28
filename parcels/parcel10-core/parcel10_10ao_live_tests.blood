@@ -1,0 +1,505 @@
+namespace parcel10_core
+
+// Slice 10ao fake-peer proof: a ping with no
+// configured fanout resolves chat and own devices
+// over usync, fetches bundles for the sessionless
+// resolved devices (one carrying a Kyber key, which
+// strips to classic), and the pong fans out to every
+// resolved device with real Signal. A second ping
+// answers from cache with no query, a devices
+// notification invalidates and the third ping
+// re-resolves to a smaller set. Fallback modes cover
+// an omitted user and a query error. No real account.
+
+priv fn ao_usync_result(
+    id: str, peer_devices: Vec<u16>) -> StanzaNode {
+    let peer_nodes: Vec<StanzaNode> = []
+    for device in peer_devices {
+        peer_nodes.push(stanza_empty_node("device", [
+            ak_attr("id", "${device}"),
+            ak_attr("key-index", "1"),
+        ]))
+    }
+    let own_nodes: Vec<StanzaNode> = []
+    for device in [0u16, 4u16, 5u16] {
+        own_nodes.push(stanza_empty_node("device", [
+            ak_attr("id", "${device}"),
+            ak_attr("key-index", "1"),
+        ]))
+    }
+    stanza_node("iq", [
+        ak_attr("from", "s.whatsapp.net"),
+        ak_attr("type", "result"),
+        ak_attr("id", id.clone()),
+    ], [stanza_node("usync", [
+        ak_attr("sid", id.clone()),
+    ], [stanza_node("list", [], [
+        stanza_node("user", [
+            ak_attr("jid", AM_CHAT),
+        ], [stanza_node("devices", [], [
+            stanza_node("device-list", [
+                ak_attr("hash", "2:peerhash"),
+            ], peer_nodes),
+            stanza_bytes_node("key-index-list", [],
+                [1, 2, 3]),
+        ])]),
+        stanza_node("user", [
+            ak_attr("jid", AO_OWN0),
+        ], [stanza_node("devices", [], [
+            stanza_node("device-list", [
+                ak_attr("hash", "2:ownhash"),
+            ], own_nodes),
+            stanza_bytes_node("key-index-list", [],
+                [4, 5, 6]),
+        ])]),
+    ])])])
+}
+
+priv fn ao_read_reply(
+    conn: std.os.Fd, mut buffer: Vec<u8>,
+    mut decoder: WaFrameDecoder,
+    mut read_cipher: WaTransportCipher,
+    move peer0: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move own0: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move own5: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer0)
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move own0)
+    defer std.sync.Shared.release_mutex(move own5)
+    let reply = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let receipt = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let ack = ak_next_node(
+        conn, mut buffer, mut decoder, mut read_cipher)?
+    let encs = am_participant_encs(reply.clone())
+    let pong0 = ao_decrypt_for(
+        peer0.share(), encs.clone(), AO_PEER0)?
+    let pong2 = ao_decrypt_for(
+        peer2.share(), encs.clone(), AL_PEER)?
+    let pong3 = ao_decrypt_for(
+        peer3.share(), encs.clone(), AM_PEER3)?
+    let pong_own0 = ao_decrypt_for(
+        own0.share(), encs.clone(), AO_OWN0)?
+    let pong_own5 = ao_decrypt_for(
+        own5.share(), encs.clone(), AO_OWN5)?
+    "reply=${stanza_render(reply)};encs=${encs.len()};pong0=${pong0};pong2=${pong2};pong3=${pong3};own0=${pong_own0};own5=${pong_own5};receipt=${stanza_render(receipt)};ack=${stanza_render(ack)}"
+}
+
+priv fn ao_decrypt_for(
+    move cell: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    encs: Vec<(str, str, Vec<u8>)>, jid: str) -> str
+    needs { std.sys.Random } fails {
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    defer std.sync.Shared.release_mutex(move cell)
+    let entry = am_enc_for(encs, jid.clone())
+    if entry.0.is_empty() {
+        return "-"
+    }
+    am_decrypt_text(cell.share(), am_addr(AL_OWN),
+                    entry.0.clone(), entry.1.clone())?
+}
+
+priv fn ao_server(
+    mode: str, channel: std.sync.Channel<str>,
+    move peer0: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer2: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move peer3: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move own0: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    move own5: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>,
+    bot_bundle: PreKeyBundleRecord,
+    bundles: Vec<StanzaNode>) -> str
+    needs { std.sys.Net, std.sys.Random } fails {
+        std.sys.IoError, std.sync.ChannelClosed,
+        WaNoiseError, WaBinaryError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError, JidError,
+    } {
+    defer std.sync.Shared.release_mutex(move peer0)
+    defer std.sync.Shared.release_mutex(move peer2)
+    defer std.sync.Shared.release_mutex(move peer3)
+    defer std.sync.Shared.release_mutex(move own0)
+    defer std.sync.Shared.release_mutex(move own5)
+    let (conn, buffer, decoder, write_cipher,
+        read_cipher) = an_accept(channel)?
+    defer {
+        std.sys.Net.close_quiet(move conn)
+    }
+    ak_server_send(conn, mut write_cipher,
+        an_success_node())?
+    let sealed = an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), true)?
+    ak_server_send(conn, mut write_cipher,
+        an_ping_node(sealed, "PING1"))?
+    let post = an_read3(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let usync = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    let out = "post=${post};usync=${stanza_render(usync)}"
+    if mode == "resolve-error" {
+        ak_server_send(conn, mut write_cipher,
+            stanza_node("iq", [
+                ak_attr("from", "s.whatsapp.net"),
+                ak_attr("type", "error"),
+                ak_attr("id", "WV-usync-1"),
+            ], [stanza_empty_node("error", [
+                ak_attr("code", "500"),
+            ])]))?
+        let reply = ao_read_reply(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer0.share(),
+            peer2.share(), peer3.share(),
+            own0.share(), own5.share())?
+        return "${out};${reply}"
+    }
+    if mode == "resolve-omit" {
+        // Only the own user answers; the chat user is
+        // omitted with no hint on file.
+        let result = ao_usync_result(
+            "WV-usync-1", [0u16, 2u16, 3u16])
+        let trimmed = stanza_node("iq", [
+            ak_attr("from", "s.whatsapp.net"),
+            ak_attr("type", "result"),
+            ak_attr("id", "WV-usync-1"),
+        ], [stanza_node("usync", [], [
+            stanza_node("list", [], [
+                stanza_node("user", [
+                    ak_attr("jid", AO_OWN0),
+                ], [stanza_node("devices", [], [
+                    stanza_node("device-list", [
+                        ak_attr("hash", "2:ownhash"),
+                    ], [
+                        stanza_empty_node("device", [
+                            ak_attr("id", "0"),
+                            ak_attr("key-index", "1"),
+                        ]),
+                        stanza_empty_node("device", [
+                            ak_attr("id", "4"),
+                            ak_attr("key-index", "1"),
+                        ]),
+                    ]),
+                    stanza_bytes_node(
+                        "key-index-list", [], [4, 5]),
+                ])]),
+            ]),
+        ])])
+        let _ = result
+        ak_server_send(conn, mut write_cipher,
+            trimmed)?
+        let reply = ao_read_reply(
+            conn, mut buffer, mut decoder,
+            mut read_cipher, peer0.share(),
+            peer2.share(), peer3.share(),
+            own0.share(), own5.share())?
+        return "${out};${reply}"
+    }
+    ak_server_send(conn, mut write_cipher,
+        ao_usync_result("WV-usync-1",
+                        [0u16, 2u16, 3u16]))?
+    let fetch = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${out};fetch=${stanza_render(fetch)}"
+    ak_server_send(conn, mut write_cipher,
+        stanza_node("iq", [
+            ak_attr("from", "s.whatsapp.net"),
+            ak_attr("type", "result"),
+            ak_attr("id", "WV-bundles-2"),
+        ], [stanza_node("list", [], bundles.clone())]))?
+    let reply = ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    out = "${out};${reply}"
+    // PDO fetches for the newly observed recipient
+    // devices drain after the reply.
+    for _i in 0..3 {
+        let pdo = ak_next_node(
+            conn, mut buffer, mut decoder,
+            mut read_cipher)?
+        out = "${out};pdo=${stanza_render(pdo)}"
+    }
+    // Second ping: cache hit, no query before reply.
+    let sealed2 = an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), false)?
+    ak_server_send(conn, mut write_cipher,
+        an_ping_node(sealed2, "PING2"))?
+    let reply2 = ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    out = "${out};second=${reply2}"
+    // Devices notification invalidates the chat list;
+    // the third ping re-resolves to a smaller set and
+    // needs no bundle fetch (sessions are known).
+    ak_server_send(conn, mut write_cipher,
+        stanza_node("notification", [
+            ak_attr("from", AM_CHAT),
+            ak_attr("type", "devices"),
+            ak_attr("id", "dev-note-1"),
+        ], []))?
+    let sealed3 = an_ping_sealed(
+        peer2.share(), bot_bundle.clone(), false)?
+    ak_server_send(conn, mut write_cipher,
+        an_ping_node(sealed3, "PING3"))?
+    let usync2 = ak_next_node(
+        conn, mut buffer, mut decoder,
+        mut read_cipher)?
+    out = "${out};usync2=${stanza_render(usync2)}"
+    ak_server_send(conn, mut write_cipher,
+        ao_usync_result("WV-usync-3",
+                        [0u16, 2u16]))?
+    let reply3 = ao_read_reply(
+        conn, mut buffer, mut decoder,
+        mut read_cipher, peer0.share(), peer2.share(),
+        peer3.share(), own0.share(), own5.share())?
+    "${out};third=${reply3}"
+}
+
+priv fn ao_client(
+    mode: str, channel: std.sync.Channel<str>,
+    db_path: str,
+    move bot: std.sync.Shared<
+        std.sync.Mutex<SignalRealState>>) -> str
+    needs {
+        std.sys.Net, std.sys.Dns, std.sys.Poll,
+        std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+    } {
+    let client = try {
+        let device = an_device(true)?
+        sqlite_provision_device(
+            sqlite_config_default(db_path.clone()),
+            device.clone())?
+        let config = wa_client_config_default(
+            sqlite_config_default(db_path.clone()),
+            DmPipelineConfig {
+                own_pn: parse_jid(AL_OWN)?,
+                active: true, pad: 7,
+            },
+            DmFanoutContext {
+                chat: parse_jid(AM_CHAT)?,
+                recipient_targets: [],
+                own_targets: [],
+                own_lid: Option.None, now_ms: 0,
+            }, wa_test_fill64(22))
+        config.pairing_armed_sync = false
+        config.device_resolution = true
+        config.retry_timeout_ms = 1000
+        wa_client_new(config, device.clone(),
+                      move bot)
+    } catch {
+        error => {
+            std.sync.Shared.release_mutex(move bot)
+            fail error
+        }
+    }
+    assert wa_client_begin_connection(mut client) == 1
+    defer wa_client_close(move client)
+    let session = an_connect(
+        channel, client.device())?
+    defer wa_session_close(move session)
+    let success = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert success.connected
+    let ping = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert ping.outcomes[0] == "Resolving"
+    assert client.pending_queries() == 1
+    assert client.pending_dm() == 1
+    let out = "ping=${ping.summary()}"
+    if mode != "resolve" {
+        let answered = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert answered.outcomes.contains(
+            "ResolutionFallback")
+        assert client.pending_dm() == 0
+        assert client.reply_counter() == 1
+        let closed = client.pump(
+            mut session, 1, 15000, AN_SECS, AN_MS)?
+        assert closed.closed
+        return "${out};answered=${answered.summary()};outcomes=${answered.outcomes};closed=${closed.summary()};cache=${client.device_cache_len()}"
+    }
+    let usync = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert usync.outcomes[0] == "Usync:6"
+    assert usync.outcomes[1] == "FetchingBundles"
+    assert client.device_cache_len() == 2
+    assert client.cached_devices(
+        am_jid(AM_CHAT), AN_SECS).len() == 3
+    let bundles = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert bundles.outcomes[0]
+        == "BundlesApplied:4:rejected:0"
+    assert bundles.outcomes[1] == "Resolved:3+2"
+    assert bundles.outcomes[2] == "Replied"
+    assert client.pending_dm() == 0
+    assert client.reply_counter() == 1
+    out = "${out};usync=${usync.summary()};bundles=${bundles.summary()};outcomes=${bundles.outcomes}"
+    let second = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert second.outcomes[0] == "Resolved:3+2"
+    assert second.outcomes[1] == "Replied"
+    assert client.pending_queries() == 0
+    assert client.reply_counter() == 2
+    let note = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert note.outcomes[0]
+        == "DevicesInvalidated:true"
+    assert client.device_cache_len() == 1
+    let third = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert third.outcomes[0] == "Resolving"
+    let resolved = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert resolved.outcomes[0] == "Usync:5"
+    assert resolved.outcomes[1] == "Resolved:2+2"
+    assert resolved.outcomes[2] == "Replied"
+    assert client.reply_counter() == 3
+    let closed = client.pump(
+        mut session, 1, 15000, AN_SECS, AN_MS)?
+    assert closed.closed
+    "${out};second=${second.summary()};note=${note.summary()};third=${resolved.summary()};closed=${closed.summary()};cache=${client.device_cache_len()};counter=${client.reply_counter()}"
+}
+
+priv fn ao_exchange(
+    mode: str, db_path: str) -> (str, str) needs {
+        std.sys.Net, std.tasks.Tasks, std.sys.Dns,
+        std.sys.Poll, std.sys.Clock, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    let bot = am_party(51, 2222, 68, 85)
+    defer std.sync.Shared.release_mutex(move bot)
+    let peer0 = am_party(0x44, 4444, 0x45, 0x46)
+    defer std.sync.Shared.release_mutex(move peer0)
+    let peer2 = am_party(17, 1111, 102, 119)
+    defer std.sync.Shared.release_mutex(move peer2)
+    let peer3 = am_party(0x22, 3333, 0x88, 0x99)
+    defer std.sync.Shared.release_mutex(move peer3)
+    let own0 = am_party(0x66, 6666, 0x67, 0x68)
+    defer std.sync.Shared.release_mutex(move own0)
+    let own5 = am_party(0x77, 7777, 0x78, 0x79)
+    defer std.sync.Shared.release_mutex(move own5)
+    let bot_bundle = al_bundle(bot.share(), 4)?
+    let bundles: Vec<StanzaNode> = [
+        ao_bundle_node(AO_PEER0,
+            al_bundle(peer0.share(), 0)?,
+            Option.None, false),
+        ao_bundle_node(AM_PEER3,
+            al_bundle(peer3.share(), 3)?,
+            Option.Some(ao_device_identity(
+                0x44, 0x22)), true),
+        ao_bundle_node(AO_OWN0,
+            al_bundle(own0.share(), 0)?,
+            Option.None, false),
+        ao_bundle_node(AO_OWN5,
+            al_bundle(own5.share(), 5)?,
+            Option.Some(ao_device_identity(
+                0x66, 0x77)), false),
+    ]
+    let channel = std.sync.Channel.new<str>(2)
+    defer std.sync.Channel.release(move channel)
+    scope {
+        all {
+            ao_server(
+                mode.clone(), channel, peer0.share(),
+                peer2.share(), peer3.share(),
+                own0.share(), own5.share(),
+                bot_bundle.clone(), bundles)?,
+            ao_client(
+                mode.clone(), channel,
+                db_path.clone(), bot.share())?,
+        }
+    }
+}
+
+priv fn ao_run(mode: str) -> (str, str)
+    needs {
+        std.sys.Host, std.tasks.Tasks, std.sys.Net,
+        std.sys.Dns, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots, std.sys.Fs,
+    } fails {
+        WaClientError, WaNoiseError, std.sys.IoError,
+        std.sync.ChannelClosed, JidError,
+        WaBinaryError, StoreError,
+        SignalProtocolError, PaddingError,
+        ProtoDecodeError,
+    } {
+    let dir = std.r#test.TempDir.with_prefix("p10ao")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    ao_exchange(mode, "${dir.path()}/store.db")?
+}
+
+test "resolution usync bundles fanout cache invalidate" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("resolve")?
+        assert outcome.0.contains("xmlns=\"usync\"")
+        assert outcome.0.contains(
+            "<devices version=\"2\"/>")
+        assert outcome.0.contains("xmlns=\"encrypt\"")
+        assert !outcome.0.contains("pqsupport")
+        assert outcome.0.contains("encs=5")
+        assert outcome.0.contains("pong0=pong")
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.0.contains("pong3=pong")
+        assert outcome.0.contains("own0=pong")
+        assert outcome.0.contains("own5=pong")
+        assert outcome.0.contains("third=")
+        assert outcome.0.contains("pong3=-")
+        assert outcome.1.contains("cache=2")
+        assert outcome.1.contains("counter=3")
+    }
+}
+
+test "resolution omitted user falls back to sender" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("resolve-omit")?
+        assert outcome.0.contains("encs=1")
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.1.contains(
+            "ResolutionFallback")
+    }
+}
+
+test "resolution query error falls back to sender" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let outcome = ao_run("resolve-error")?
+        assert outcome.0.contains("encs=1")
+        assert outcome.0.contains("pong2=pong")
+        assert outcome.1.contains(
+            "ResolutionFallback")
+    }
+}

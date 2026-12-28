@@ -1,0 +1,366 @@
+namespace parcel10_core
+
+// Slice 10ao device resolution and bundle fetch:
+// cache-first usync resolution with TTL, LRU
+// eviction and notification invalidation, bundle
+// fetch establishing sessions for resolved devices,
+// fanout to the resolved set, and the Kyber verdict
+// (classic session, Kyber stripped, no pqsupport
+// requested). These checks fail on the pre-10ao
+// tree, where no resolution transport exists and a
+// Kyber bundle refused the whole session. No real
+// account or endpoint: fake peer over loopback.
+
+priv const AO_PEER0: str =
+    "5511999999999@s.whatsapp.net"
+priv const AO_OWN0: str =
+    "5511000000000@s.whatsapp.net"
+priv const AO_OWN5: str =
+    "5511000000000:5@s.whatsapp.net"
+
+priv fn ao_list(
+    user: str, devices: Vec<u16>,
+    phash: Option<str>) -> UserDeviceList {
+    let parsed: Vec<UsyncDevice> = []
+    for device in devices {
+        parsed.push(usync_device_new(
+            device, Option.Some(1)))
+    }
+    UserDeviceList {
+        user: am_jid(user),
+        devices: parsed,
+        phash: phash.clone(),
+        key_index_bytes: Option.Some([1, 2, 3]),
+    }
+}
+
+test "device cache ttl miss stale hint refresh" {
+    let cache = device_cache_with_limits(10, 3600)
+    assert device_cache_get(
+        mut cache, am_jid(AM_CHAT), 1000).is_none()
+    device_cache_put(mut cache, ao_list(
+        AM_CHAT, [0, 2, 3], Option.Some("2:abc")),
+        1000)
+    let fresh = device_cache_get(
+        mut cache, am_jid(AL_PEER), 1000 + 3599)
+    match fresh {
+        Option.Some(devices) =>
+            assert devices.len() == 3,
+        Option.None => assert false,
+    }
+    // At the TTL the entry is stale, not fresh, but
+    // its hint and list survive for an omitted reply.
+    assert device_cache_get(
+        mut cache, am_jid(AM_CHAT), 1000 + 3600)
+        .is_none()
+    match device_cache_hint(cache.clone(),
+                            am_jid(AM_CHAT)) {
+        Option.Some(hint) => {
+            assert hint.0 == "2:abc"
+            assert hint.1 == 1000
+        },
+        Option.None => assert false,
+    }
+    match device_cache_stale_devices(
+        cache.clone(), am_jid(AM_CHAT)) {
+        Option.Some(devices) =>
+            assert devices.len() == 3,
+        Option.None => assert false,
+    }
+    assert device_cache_refresh(
+        mut cache, am_jid(AM_CHAT), 5000)
+    assert device_cache_get(
+        mut cache, am_jid(AM_CHAT), 5000).is_some()
+    // Empty lists never cache.
+    device_cache_put(mut cache, ao_list(
+        AO_OWN0, [], Option.None), 5000)
+    assert device_cache_len(cache.clone()) == 1
+}
+
+test "device cache lru eviction and invalidation" {
+    let cache = device_cache_with_limits(2, 3600)
+    device_cache_put(mut cache, ao_list(
+        "5511000000001@s.whatsapp.net", [0],
+        Option.None), 100)
+    device_cache_put(mut cache, ao_list(
+        "5511000000002@s.whatsapp.net", [0],
+        Option.None), 100)
+    // Touch the first so the second is evicted next.
+    assert device_cache_get(mut cache, am_jid(
+        "5511000000001@s.whatsapp.net"), 101).is_some()
+    device_cache_put(mut cache, ao_list(
+        "5511000000003@s.whatsapp.net", [0],
+        Option.None), 102)
+    assert device_cache_len(cache.clone()) == 2
+    assert device_cache_get(mut cache, am_jid(
+        "5511000000002@s.whatsapp.net"), 103).is_none()
+    assert device_cache_get(mut cache, am_jid(
+        "5511000000001@s.whatsapp.net"), 103).is_some()
+    // Replacement does not grow the cache.
+    device_cache_put(mut cache, ao_list(
+        "5511000000001@s.whatsapp.net", [0, 7],
+        Option.Some("2:def")), 104)
+    assert device_cache_len(cache.clone()) == 2
+    assert device_cache_invalidate(mut cache, am_jid(
+        "5511000000001:7@s.whatsapp.net"))
+    assert !device_cache_invalidate(mut cache, am_jid(
+        "5511000000001@s.whatsapp.net"))
+    assert device_cache_len(cache.clone()) == 1
+}
+
+test "usync and bundle iq shapes no pqsupport" {
+    let cache = device_cache_new()
+    device_cache_put(mut cache, ao_list(
+        AM_CHAT, [0, 2], Option.Some("2:abc")), 777)
+    let iq = wa_usync_devices_iq(
+        "WV-usync-1", "WV-usync-1",
+        [am_jid(AM_CHAT), am_jid(AO_OWN0)],
+        cache.clone())
+    let rendered = stanza_render(iq)
+    assert rendered.contains("xmlns=\"usync\"")
+    assert rendered.contains("mode=\"query\"")
+    assert rendered.contains("context=\"message\"")
+    assert rendered.contains(
+        "<devices version=\"2\"/>")
+    assert rendered.contains(
+        "device_hash=\"2:abc\" ts=\"777\"")
+    assert rendered.contains(
+        "jid=\"5511000000000@s.whatsapp.net\"")
+    let fetch = wa_fetch_bundles_iq(
+        "WV-bundles-2",
+        [am_jid(AO_PEER0), am_jid(AM_PEER3)])
+    let fetch_rendered = stanza_render(fetch)
+    assert fetch_rendered.contains(
+        "xmlns=\"encrypt\"")
+    assert fetch_rendered.contains(
+        "jid=\"5511999999999:3@s.whatsapp.net\"")
+    // Classic only: PQ is never requested.
+    assert !fetch_rendered.contains("pqsupport")
+    assert !fetch_rendered.contains("reason=")
+}
+
+test "kyber bundle strips to classic session" {
+    provide { std.sys.Host } {
+        let alice = am_party(0x11, 1111, 0x66, 0x77)
+        defer std.sync.Shared.release_mutex(
+            move alice)
+        let bob = am_party(0x33, 2222, 0x44, 0x55)
+        defer std.sync.Shared.release_mutex(move bob)
+        let kyber_public: Vec<u8> = []
+        for _i in 0..1568 {
+            kyber_public.push(9)
+        }
+        let kyber_sig: Vec<u8> = []
+        for _i in 0..64 {
+            kyber_sig.push(8)
+        }
+        let bundle = pre_key_bundle_with_kyber(
+            al_bundle(bob.share(), 2)?, 7,
+            kyber_public, kyber_sig)?
+        assert pre_key_bundle_has_kyber(
+            bundle.clone())
+        // Pre-10ao this refused the whole session.
+        let _change = al_process_bundle(
+            alice.share(), AL_PEER, bundle)?
+        let sealed = al_encrypt(
+            alice.share(), AL_PEER, "classic")?
+        assert CiphertextMessageType.code(
+            sealed.kind) == "PreKey"
+        let opened = al_decrypt(
+            bob.share(), AL_OWN, sealed)?
+        assert al_text(opened) == "classic"
+    }
+}
+
+priv fn ao_device_identity(
+    primary_fill: u8, companion_fill: u8)
+    -> Vec<u8> {
+    let primary = curve_key_pair_from_secret(
+        al_fill32(primary_fill))
+    let companion = curve_key_pair_from_secret(
+        al_fill32(companion_fill))
+    let details = adv_device_identity_encode(
+        AdvDeviceIdentity {
+            raw_id: Option.Some(1),
+            timestamp: Option.Some(1700000000),
+            key_index: Option.Some(1),
+            account_type: Option.Some(
+                AdvEncryptionType.E2ee),
+            device_type: Option.Some(
+                AdvEncryptionType.E2ee),
+        })
+    let account_sig = xeddsa_sign(
+        primary.secret,
+        adv_account_signature_message(
+            details.clone(), companion.public,
+            Option.Some(AdvEncryptionType.E2ee)),
+        al_fill64(0xB1))
+    let device_sig = xeddsa_sign(
+        companion.secret,
+        adv_device_signature_message(
+            details.clone(), companion.public,
+            Option.Some(AdvEncryptionType.E2ee),
+            primary.public, false),
+        al_fill64(0xB2))
+    adv_signed_device_identity_encode(
+        AdvSignedDeviceIdentity {
+            details: Option.Some(details),
+            account_signature_key: Option.Some(
+                primary.public.to_vec()),
+            account_signature: Option.Some(
+                account_sig.to_vec()),
+            device_signature: Option.Some(
+                device_sig.to_vec()),
+        })
+}
+
+priv fn ao_bundle_node(
+    jid: str, bundle: PreKeyBundleRecord,
+    device_identity: Option<Vec<u8>>,
+    with_kyber: bool) -> StanzaNode {
+    let registration = bundle.registration_id
+    let children: Vec<StanzaNode> = [
+        stanza_bytes_node("registration", [], [
+            ((registration >> 24) & 255).to_u8(),
+            ((registration >> 16) & 255).to_u8(),
+            ((registration >> 8) & 255).to_u8(),
+            (registration & 255).to_u8(),
+        ]),
+        stanza_bytes_node("type", [], [5]),
+        stanza_bytes_node("identity", [],
+            bundle.identity_key.clone()),
+    ]
+    match bundle.pre_key_id {
+        Option.Some(id) => children.push(
+            stanza_node("key", [], [
+                stanza_bytes_node("id", [],
+                    prekey_id_to_3bytes(id)),
+                stanza_bytes_node("value", [],
+                    bundle.pre_key_public.clone()
+                        ?? []),
+            ])),
+        Option.None => {},
+    }
+    children.push(stanza_node("skey", [], [
+        stanza_bytes_node("id", [],
+            prekey_id_to_3bytes(
+                bundle.signed_pre_key_id)),
+        stanza_bytes_node("value", [],
+            bundle.signed_pre_key_public.clone()),
+        stanza_bytes_node("signature", [],
+            bundle.signed_pre_key_signature
+                .clone()),
+    ]))
+    if with_kyber {
+        let kyber_public: Vec<u8> = []
+        for _i in 0..1568 {
+            kyber_public.push(9)
+        }
+        let kyber_sig: Vec<u8> = []
+        for _i in 0..64 {
+            kyber_sig.push(8)
+        }
+        children.push(stanza_node("pqkey", [], [
+            stanza_bytes_node("id", [],
+                prekey_id_to_3bytes(7)),
+            stanza_bytes_node("value", [],
+                kyber_public),
+            stanza_bytes_node("signature", [],
+                kyber_sig),
+        ]))
+    }
+    match device_identity {
+        Option.Some(blob) => children.push(
+            stanza_bytes_node("device-identity", [],
+                blob.clone())),
+        Option.None => {},
+    }
+    stanza_node("user", [
+        StanzaAttr {
+            key: "jid", value: jid.clone() },
+    ], children)
+}
+
+test "bundle inputs adv companion valid invalid" {
+    provide { std.sys.Host } {
+        let primary = am_party(0x44, 4444, 0x45, 0x46)
+        defer std.sync.Shared.release_mutex(
+            move primary)
+        let companion = am_party(
+            0x22, 3333, 0x88, 0x99)
+        defer std.sync.Shared.release_mutex(
+            move companion)
+        let good = stanza_node("iq", [], [
+            stanza_node("list", [], [
+                ao_bundle_node(AO_PEER0,
+                    al_bundle(primary.share(), 0)?,
+                    Option.None, false),
+                ao_bundle_node(AM_PEER3,
+                    al_bundle(companion.share(), 3)?,
+                    Option.Some(ao_device_identity(
+                        0x44, 0x22)), true),
+            ]),
+        ])
+        let inputs = wa_bundle_fetch_inputs(
+            good.clone())
+        assert inputs.adv_outcomes.len() == 1
+        assert inputs.adv_outcomes[0].1
+            == AdvValidation.Valid
+        let outcome = parse_prekeys_response(
+            good, inputs)?
+        assert outcome.bundles.len() == 2
+        assert pre_key_bundle_has_kyber(
+            outcome.bundles[1].1.clone())
+        // A blob signed by another account is refused:
+        // the companion bundle is dropped, primary kept.
+        let bad = stanza_node("iq", [], [
+            stanza_node("list", [], [
+                ao_bundle_node(AO_PEER0,
+                    al_bundle(primary.share(), 0)?,
+                    Option.None, false),
+                ao_bundle_node(AM_PEER3,
+                    al_bundle(companion.share(), 3)?,
+                    Option.Some(ao_device_identity(
+                        0x55, 0x22)), false),
+            ]),
+        ])
+        let bad_inputs = wa_bundle_fetch_inputs(
+            bad.clone())
+        assert bad_inputs.adv_outcomes[0].1
+            == AdvValidation.Invalid
+        let bad_outcome = parse_prekeys_response(
+            bad, bad_inputs)?
+        assert bad_outcome.bundles.len() == 1
+    }
+}
+
+test "devices notification user and config default" {
+    let note = stanza_node("notification", [
+        ak_attr("from", AM_CHAT),
+        ak_attr("type", "devices"),
+    ], [])
+    match wa_devices_notification_user(note) {
+        Option.Some(user) =>
+            assert user.render() == AM_CHAT,
+        Option.None => assert false,
+    }
+    let other = stanza_node("notification", [
+        ak_attr("from", AM_CHAT),
+        ak_attr("type", "picture"),
+    ], [])
+    assert wa_devices_notification_user(other)
+        .is_none()
+    let config = wa_client_config_default(
+        sqlite_config_default("unused.db"),
+        DmPipelineConfig {
+            own_pn: am_jid(AL_OWN),
+            active: true, pad: 7,
+        },
+        DmFanoutContext {
+            chat: am_jid(AM_CHAT),
+            recipient_targets: [],
+            own_targets: [],
+            own_lid: Option.None, now_ms: 0,
+        }, wa_test_fill64(22))
+    assert !config.device_resolution
+}
