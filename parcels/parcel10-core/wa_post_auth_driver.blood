@@ -1,0 +1,207 @@
+namespace parcel10_core
+
+// Post-auth driver (slice 10ao): executes the
+// PostAuthPlan in oracle order instead of declaring
+// steps out. Unified session, then the prekey upload,
+// then the active IQ, then the offline-delivery wait
+// parks the driver until the ib offline bulletin (or
+// the 60 s oracle wait timeout on injected time);
+// background queries and the initial app-state sync
+// run after the wait, presence and Connected last on
+// the reconnect path, and after the critical
+// collections answer on the fresh-pairing path. Every
+// step records a typed outcome; no step is silently
+// skipped. The driver is opt-in per client config
+// until the sealed harness reseals onto it; with it
+// off, unexecuted steps record PostAuthDeferred.
+
+// Minimal prekey-upload contract for the host that
+// owns key generation and rotation: the driver sends
+// exactly this material once per admitted success, in
+// the oracle upload IQ shape, and records the result
+// or error answer by request id. Generating,
+// persisting and marking keys uploaded stays with
+// the supplying host.
+pub struct UploadPreKeysRequest {
+    pub registration_id: u64,
+    pub identity_key: Vec<u8>,
+    pub signed_pre_key_id: u64,
+    pub signed_pre_key_public: Vec<u8>,
+    pub signed_pre_key_signature: Vec<u8>,
+    pub pre_keys: Vec<(u64, Vec<u8>)>,
+}
+
+pub fn upload_prekeys_node(
+    request_id: str,
+    request: UploadPreKeysRequest) -> StanzaNode {
+    stanza_node("iq", [
+        post_auth_attr("id", request_id),
+        post_auth_attr("xmlns", "encrypt"),
+        post_auth_attr("type", "set"),
+        post_auth_attr("to", WA_SERVER_JID),
+    ], build_upload_prekeys_request(
+        request.registration_id,
+        request.identity_key.clone(),
+        request.signed_pre_key_id,
+        request.signed_pre_key_public.clone(),
+        request.signed_pre_key_signature.clone(),
+        request.pre_keys.clone()))
+}
+
+
+priv fn post_auth_iq_get(
+    request_id: str, xmlns: str,
+    children: Vec<StanzaNode>) -> StanzaNode {
+    stanza_node("iq", [
+        post_auth_attr("id", request_id),
+        post_auth_attr("xmlns", xmlns),
+        post_auth_attr("type", "get"),
+        post_auth_attr("to", WA_SERVER_JID),
+    ], children)
+}
+
+// Background initialization queries in oracle join
+// order: props, blocklist, privacy, digest and the
+// own device list. The tc-token prune is local store
+// work with no wire node; the driver records it as
+// deferred until the token store couples in.
+pub fn post_auth_background_node(
+    kind: str, request_id: str,
+    own_pn: Option<Jid>, own_lid: Option<Jid>,
+    props_hash: Option<str>) -> Option<StanzaNode> {
+    match kind {
+        "props" => {
+            let attrs: Vec<StanzaAttr> = [
+                post_auth_attr("protocol", "1")]
+            match props_hash {
+                Option.Some(hash) => attrs.push(
+                    post_auth_attr("hash", hash)),
+                Option.None => {},
+            }
+            Option.Some(post_auth_iq_get(request_id.clone(), "abt", [
+                stanza_node("props", attrs, [])]))
+        },
+        "blocklist" => Option.Some(post_auth_iq_get(
+            request_id.clone(), "blocklist", [])),
+        "privacy" => Option.Some(post_auth_iq_get(request_id.clone(), "privacy", [
+            stanza_node("privacy", [], [])])),
+        "digest" => Option.Some(post_auth_iq_get(request_id.clone(), "encrypt", [
+            stanza_node("digest", [], [])])),
+        "own_device_list" => {
+            let users: Vec<StanzaNode> = []
+            match own_pn {
+                Option.Some(jid) => users.push(
+                    stanza_node("user", [
+                        post_auth_attr("jid",
+                            jid.to_user_jid().render()),
+                    ], [])),
+                Option.None => {},
+            }
+            match own_lid {
+                Option.Some(jid) => users.push(
+                    stanza_node("user", [
+                        post_auth_attr("jid",
+                            jid.to_user_jid().render()),
+                    ], [])),
+                Option.None => {},
+            }
+            if users.is_empty() {
+                return Option.None
+            }
+            Option.Some(stanza_node("iq", [
+                post_auth_attr("id",
+                    request_id.clone()),
+                post_auth_attr("xmlns", "usync"),
+                post_auth_attr("type", "get"),
+                post_auth_attr("to", WA_SERVER_JID),
+            ], [stanza_node("usync", [
+                post_auth_attr("context", "interactive"),
+                post_auth_attr("mode", "query"),
+                post_auth_attr("sid",
+                    request_id.clone()),
+                post_auth_attr("last", "true"),
+                post_auth_attr("index", "0"),
+            ], [
+                stanza_node("query", [], [
+                    stanza_node("devices", [
+                        post_auth_attr(
+                            "version", "2"),
+                    ], []),
+                ]),
+                stanza_node("list", [], users),
+            ])]))
+        },
+        _ => Option.None,
+    }
+}
+
+// Initial app-state sync request for the critical
+// collections, in the oracle sync IQ shape. Version
+// and snapshot flags come from the caller state; a
+// fresh pairing asks version 0 with snapshot.
+pub fn post_auth_initial_sync_node(
+    request_id: str,
+    collections: Vec<(str, u64, bool)>)
+    -> StanzaNode {
+    let nodes: Vec<StanzaNode> = []
+    for collection in collections {
+        nodes.push(stanza_node("collection", [
+            post_auth_attr("name",
+                collection.0.clone()),
+            post_auth_attr("return_snapshot",
+                if collection.2 {
+                    "true"
+                } else {
+                    "false"
+                }),
+            post_auth_attr("version",
+                "${collection.1}"),
+        ], []))
+    }
+    stanza_node("iq", [
+        post_auth_attr("id", request_id),
+        post_auth_attr("xmlns", "w:sync:app:state"),
+        post_auth_attr("type", "set"),
+        post_auth_attr("to", WA_SERVER_JID),
+    ], [stanza_node("sync", [], nodes)])
+}
+
+pub fn post_auth_critical_collections()
+    -> Vec<(str, u64, bool)> {
+    [
+        (WAPatchName.CriticalBlock.as_str(), 0, true),
+        (WAPatchName.CriticalUnblockLow.as_str(),
+            0, true),
+    ]
+}
+
+// Driver state parked between pumps. Remaining steps
+// execute in order when the wait they park on
+// resolves; pending IQ ids map answers back to the
+// step or query that asked.
+pub struct PostAuthDriverState {
+    pub remaining: Vec<PostAuthStep>,
+    pub parked_on: str,
+    pub parked_since_ms: i64,
+    pub pending_iq: Vec<(str, str)>,
+    pub offline_completed: bool,
+    pub offline_count: u64,
+    pub needs_initial_sync: bool,
+}
+
+pub fn post_auth_driver_new() -> PostAuthDriverState {
+    PostAuthDriverState {
+        remaining: [],
+        parked_on: "",
+        parked_since_ms: 0,
+        pending_iq: [],
+        offline_completed: false,
+        offline_count: 0,
+        needs_initial_sync: false,
+    }
+}
+
+pub fn PostAuthDriverState.parked(
+    state: PostAuthDriverState) -> bool {
+    !state.parked_on.is_empty()
+}

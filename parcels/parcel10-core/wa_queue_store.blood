@@ -1,0 +1,391 @@
+namespace parcel10_core
+
+// Durable retry/PDO queues (slice 10ao): the WaClient
+// owner state that used to die with the process now
+// persists in SQLite next to the device row, so a
+// restart resumes pending replies, PDO operations,
+// known devices, placeholder once-per-message slots and
+// sent-fetch marks exactly as processed. The oracle
+// keeps these queues in memory; persistence is the
+// port's restart contract, declared as a divergence.
+// One versioned record per queue in its own table,
+// scoped by device_id like every batch table. A
+// corrupt or foreign-version record fails loud as a
+// store error; it is never silently read as empty.
+
+priv const WA_QUEUE_RECORD_VERSION: u8 = 1
+priv const WA_RETRY_QUEUE_TABLE: str = "retry_queue"
+priv const WA_PDO_QUEUE_TABLE: str = "pdo_queue"
+priv const WA_QUEUE_RECORD_KEY: str = "owner"
+
+// --- Codec: varint and length-prefixed fields ---
+
+priv fn wa_queue_put_varint(
+    mut out: Vec<u8>, value: u64) {
+    let rest = value
+    while true {
+        let byte = (rest & 127).to_u8()
+        rest >>= 7
+        if rest == 0 {
+            out.push(byte)
+            break
+        }
+        out.push(byte | 128)
+    }
+}
+
+priv fn wa_queue_put_bytes(
+    mut out: Vec<u8>, data: Vec<u8>) {
+    wa_queue_put_varint(mut out, data.len())
+    for byte in data {
+        out.push(byte)
+    }
+}
+
+priv fn wa_queue_put_str(mut out: Vec<u8>, text: str) {
+    wa_queue_put_bytes(
+        mut out, std.bytes.of_str(text.clone()))
+}
+
+priv fn wa_queue_put_jid(mut out: Vec<u8>, jid: Jid) {
+    wa_queue_put_str(mut out, jid.user.clone())
+    wa_queue_put_str(mut out, jid.server.wire())
+    out.push(jid.agent)
+    wa_queue_put_varint(mut out, jid.device.to_u64())
+    wa_queue_put_varint(
+        mut out, jid.integrator.to_u64())
+}
+
+priv fn wa_queue_put_jids(
+    mut out: Vec<u8>, jids: Vec<Jid>) {
+    wa_queue_put_varint(mut out, jids.len())
+    for jid in jids {
+        wa_queue_put_jid(mut out, jid.clone())
+    }
+}
+
+priv fn wa_queue_put_strs(
+    mut out: Vec<u8>, texts: Vec<str>) {
+    wa_queue_put_varint(mut out, texts.len())
+    for text in texts {
+        wa_queue_put_str(mut out, text.clone())
+    }
+}
+
+priv struct WaQueueReader {
+    priv data: Vec<u8>,
+    priv pos: u64,
+}
+
+priv fn wa_queue_corrupt(
+    detail: str) -> StoreError {
+    StoreError.Validation(
+        "queue record corrupt: ${detail}")
+}
+
+priv fn WaQueueReader.varint(
+    mut reader: WaQueueReader) -> u64
+    fails { StoreError } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while true {
+        if reader.pos >= reader.data.len() {
+            fail wa_queue_corrupt("truncated varint")
+        }
+        let byte = reader.data[reader.pos]
+        reader.pos += 1
+        if shift == 63 && (byte & 127) > 1 {
+            fail wa_queue_corrupt("varint overflow")
+        }
+        value |= (byte & 127).to_u64() << shift
+        if byte & 128 == 0 {
+            return value
+        }
+        shift += 7
+        if shift > 63 {
+            fail wa_queue_corrupt("varint too long")
+        }
+    }
+    value
+}
+
+priv fn WaQueueReader.bytes(
+    mut reader: WaQueueReader) -> Vec<u8>
+    fails { StoreError } {
+    let length = reader.varint()?
+    if length > reader.data.len() - reader.pos {
+        fail wa_queue_corrupt("truncated field")
+    }
+    let out: Vec<u8> = []
+    for _i in 0..length {
+        out.push(reader.data[reader.pos])
+        reader.pos += 1
+    }
+    out
+}
+
+priv fn WaQueueReader.text(
+    mut reader: WaQueueReader) -> str
+    fails { StoreError } {
+    let bytes = reader.bytes()?
+    try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        _ => fail wa_queue_corrupt("invalid utf-8"),
+    }
+}
+
+priv fn WaQueueReader.jid(
+    mut reader: WaQueueReader) -> Jid
+    fails { StoreError } {
+    let user = reader.text()?
+    let wire = reader.text()?
+    let server = match server_parse_known(wire) {
+        Option.Some(found) => found,
+        Option.None =>
+            fail wa_queue_corrupt("unknown server"),
+    }
+    if reader.pos >= reader.data.len() {
+        fail wa_queue_corrupt("truncated jid")
+    }
+    let agent = reader.data[reader.pos]
+    reader.pos += 1
+    let device = reader.varint()?
+    let integrator = reader.varint()?
+    if device > 65535 || integrator > 65535 {
+        fail wa_queue_corrupt("jid field overflow")
+    }
+    make_jid(user, server, agent, device.to_u16(),
+        integrator.to_u16())
+}
+
+priv fn WaQueueReader.jids(
+    mut reader: WaQueueReader) -> Vec<Jid>
+    fails { StoreError } {
+    let count = reader.varint()?
+    if count > 100000 {
+        fail wa_queue_corrupt("jid list too long")
+    }
+    let out: Vec<Jid> = []
+    for _i in 0..count {
+        out.push(reader.jid()?)
+    }
+    out
+}
+
+priv fn WaQueueReader.texts(
+    mut reader: WaQueueReader) -> Vec<str>
+    fails { StoreError } {
+    let count = reader.varint()?
+    if count > 100000 {
+        fail wa_queue_corrupt("text list too long")
+    }
+    let out: Vec<str> = []
+    for _i in 0..count {
+        out.push(reader.text()?)
+    }
+    out
+}
+
+priv fn WaQueueReader.finish(
+    reader: WaQueueReader) fails { StoreError } {
+    if reader.pos != reader.data.len() {
+        fail wa_queue_corrupt("trailing bytes")
+    }
+}
+
+priv fn wa_queue_reader(
+    data: Vec<u8>) -> WaQueueReader
+    fails { StoreError } {
+    if data.is_empty() {
+        fail wa_queue_corrupt("empty record")
+    }
+    if data[0] != WA_QUEUE_RECORD_VERSION {
+        fail wa_queue_corrupt(
+            "unsupported version ${data[0]}")
+    }
+    WaQueueReader { data: data.clone(), pos: 1 }
+}
+
+// --- Retry queue record ---
+
+pub fn wa_retry_queue_encode(
+    queue: DmRetryQueue) -> Vec<u8> {
+    let out: Vec<u8> = [WA_QUEUE_RECORD_VERSION]
+    wa_queue_put_varint(
+        mut out, queue.dropped_exhausted)
+    wa_queue_put_varint(mut out, queue.pending.len())
+    for pending in queue.pending {
+        wa_queue_put_jid(mut out, pending.chat.clone())
+        wa_queue_put_str(
+            mut out, pending.reply_id.clone())
+        wa_queue_put_bytes(
+            mut out, pending.padded.clone())
+        wa_queue_put_jids(
+            mut out, pending.recipient_devices.clone())
+        wa_queue_put_jids(
+            mut out, pending.own_devices.clone())
+        wa_queue_put_varint(mut out, pending.attempts)
+        wa_queue_put_varint(
+            mut out, pending.last_sent_ms)
+    }
+    out
+}
+
+pub fn wa_retry_queue_decode(
+    data: Vec<u8>) -> DmRetryQueue
+    fails { StoreError } {
+    let reader = wa_queue_reader(data)?
+    let dropped = reader.varint()?
+    let count = reader.varint()?
+    if count > 100000 {
+        fail wa_queue_corrupt("retry list too long")
+    }
+    let pending: Vec<DmPendingReply> = []
+    for _i in 0..count {
+        let chat = reader.jid()?
+        let reply_id = reader.text()?
+        let padded = reader.bytes()?
+        let recipient_devices = reader.jids()?
+        let own_devices = reader.jids()?
+        let attempts = reader.varint()?
+        let last_sent_ms = reader.varint()?
+        pending.push(DmPendingReply {
+            chat,
+            reply_id,
+            padded,
+            recipient_devices,
+            own_devices,
+            attempts,
+            last_sent_ms,
+        })
+    }
+    reader.finish()?
+    DmRetryQueue {
+        pending,
+        dropped_exhausted: dropped,
+    }
+}
+
+// --- PDO queue record, with sent-fetch marks ---
+
+pub fn wa_pdo_queue_encode(
+    queue: PdoQueue, sent_keys: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = [WA_QUEUE_RECORD_VERSION]
+    wa_queue_put_varint(mut out, queue.ops.len())
+    for op in queue.ops {
+        out.push(match op.kind {
+            PdoOpKind.PreKeyFetch => 0u8,
+            PdoOpKind.PlaceholderResend => 1u8,
+        })
+        wa_queue_put_jid(mut out, op.device.clone())
+        wa_queue_put_jid(mut out, op.chat.clone())
+        wa_queue_put_str(
+            mut out, op.message_id.clone())
+        wa_queue_put_varint(mut out, op.attempts)
+    }
+    wa_queue_put_jids(
+        mut out, queue.known_devices.clone())
+    wa_queue_put_strs(mut out, queue.requested.clone())
+    wa_queue_put_strs(mut out, sent_keys.clone())
+    out
+}
+
+pub fn wa_pdo_queue_decode(
+    data: Vec<u8>) -> (PdoQueue, Vec<str>)
+    fails { StoreError } {
+    let reader = wa_queue_reader(data)?
+    let count = reader.varint()?
+    if count > 100000 {
+        fail wa_queue_corrupt("pdo list too long")
+    }
+    let ops: Vec<PdoPendingOp> = []
+    for _i in 0..count {
+        if reader.pos >= reader.data.len() {
+            fail wa_queue_corrupt("truncated pdo op")
+        }
+        let kind_byte = reader.data[reader.pos]
+        reader.pos += 1
+        let kind = match kind_byte {
+            0 => PdoOpKind.PreKeyFetch,
+            1 => PdoOpKind.PlaceholderResend,
+            _ => fail wa_queue_corrupt(
+                "unknown pdo kind ${kind_byte}"),
+        }
+        let device = reader.jid()?
+        let chat = reader.jid()?
+        let message_id = reader.text()?
+        let attempts = reader.varint()?
+        ops.push(PdoPendingOp {
+            kind,
+            device,
+            chat,
+            message_id,
+            attempts,
+        })
+    }
+    let known_devices = reader.jids()?
+    let requested = reader.texts()?
+    let sent_keys = reader.texts()?
+    reader.finish()?
+    (PdoQueue { ops, known_devices, requested },
+        sent_keys)
+}
+
+// --- SQLite coupling over the batch backend ---
+
+// Both records write in one call; each table write is
+// its own transaction, so a failure between them
+// leaves the retry record newer than the PDO record
+// and the next persist rewrites both.
+pub fn wa_queue_store_save(
+    config: SqliteConfig, retry: DmRetryQueue,
+    pdo: PdoQueue, sent_keys: Vec<str>)
+    needs { std.sys.Fs } fails { StoreError } {
+    provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.put_batch(WA_RETRY_QUEUE_TABLE, [(
+            WA_QUEUE_RECORD_KEY.clone(),
+            wa_retry_queue_encode(retry.clone()))])?
+        BackendIo.put_batch(WA_PDO_QUEUE_TABLE, [(
+            WA_QUEUE_RECORD_KEY.clone(),
+            wa_pdo_queue_encode(
+                pdo.clone(), sent_keys.clone()))])?
+    }
+}
+
+// Absent records read as absent, not empty queues, so
+// a first run and a drained store stay distinct.
+pub fn wa_queue_store_load(
+    config: SqliteConfig)
+    -> Option<(DmRetryQueue, PdoQueue, Vec<str>)>
+    needs { std.sys.Fs } fails { StoreError } {
+    let retry_rows = provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.get_batch(WA_RETRY_QUEUE_TABLE,
+            [WA_QUEUE_RECORD_KEY.clone()])?
+    }
+    let pdo_rows = provide {
+        BackendIo.Sqlite(move config.clone())
+    } {
+        BackendIo.get_batch(WA_PDO_QUEUE_TABLE,
+            [WA_QUEUE_RECORD_KEY.clone()])?
+    }
+    if retry_rows.is_empty() && pdo_rows.is_empty() {
+        return Option.None
+    }
+    let retry = if retry_rows.is_empty() {
+        dm_retry_queue_new()
+    } else {
+        wa_retry_queue_decode(retry_rows[0].1.clone())?
+    }
+    let empty_keys: Vec<str> = []
+    let (pdo, sent_keys) = if pdo_rows.is_empty() {
+        (pdo_queue_new(), empty_keys)
+    } else {
+        wa_pdo_queue_decode(pdo_rows[0].1.clone())?
+    }
+    Option.Some((retry, pdo, sent_keys))
+}
