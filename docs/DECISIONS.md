@@ -5503,7 +5503,7 @@ This slice does not close parcel 10. Parcel 10 slice
 10an sealed at 16 appended checks
 (P10-4951..P10-4966; parcel 10 total 4966).
 
-## 2026-12-28 Parcel 10 slice 10ao: persistent queues, post-auth driver
+## 2026-12-28 Parcel 10 slice 10ap: persistent queues, post-auth driver
 
 Retry and PDO queues persist in SQLite (`retry_queue`
 and `pdo_queue` records next to the device row,
